@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("color-scheme") ?? "light dark";
+    } catch {}
+  </script>
+  <title>AgyRemote — Antigravity Web UI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@400..500&family=Google+Sans:wght@400..500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body class="preload">
+  <div id="app-shell" class="app-shell">
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+    <!-- Left Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="Conversations">
+      <div class="sidebar-inner">
+        <div class="sidebar-top">
+          <div class="brand">
+            <span class="brand-icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.5l-1.9-5.9L4 10.7l6.1-1.9L12 3z"/>
+              </svg>
+            </span>
+            <span class="brand-title">AgyRemote</span>
+          </div>
+          <button id="btn-sidebar-close" class="icon-btn mobile-only" type="button" aria-label="Close sidebar">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="sidebar-actions">
+          <button id="btn-new-chat" class="new-chat-btn" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+            <span>New chat</span>
+          </button>
+
+          <!-- Workspace Filter Dropdown -->
+          <div class="dropdown-wrap">
+            <button
+              id="workspace-trigger"
+              class="dropdown-trigger workspace-trigger"
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              commandfor="workspace-menu"
+              command="toggle-popover"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+              </svg>
+              <span id="workspace-trigger-label" class="truncate">All workspaces</span>
+              <svg class="chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6"/>
+              </svg>
+            </button>
+            <div id="workspace-menu" class="menu-popover" popover="auto">
+              <div focusgroup="menu nomemory" aria-labelledby="workspace-trigger" data-menu-kind="workspace">
+                <div id="workspace-menu-group" role="group" aria-label="Workspace filter">
+                  <button type="button" role="menuitemradio" aria-checked="true" data-value="all">All workspaces</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <label class="search-box" aria-label="Filter conversations">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+            </svg>
+            <input id="chat-search" type="search" placeholder="Filter conversations...">
+          </label>
+        </div>
+
+        <nav id="chat-list" class="chat-list" aria-label="Recent sessions"></nav>
+
+        <div class="sidebar-footer">
+          <div class="sidebar-meta">
+            <span id="acp-status-dot" class="status-dot is-connecting" aria-hidden="true"></span>
+            <span id="acp-status-text" class="truncate">Connecting to agy acp...</span>
+          </div>
+          <div class="footer-btns">
+            <button id="btn-open-settings" class="footer-btn" type="button">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3"/>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+              </svg>
+              <span>Settings</span>
+            </button>
+            <button id="btn-logout" class="footer-btn" type="button" aria-label="Sign out" title="Sign out">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
+              </svg>
+              <span>Sign out</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Main Area -->
+    <main id="main-area" class="main-area">
+      <!-- Chat View -->
+      <section id="view-chat" class="view-chat">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button id="btn-sidebar-toggle" class="icon-btn" type="button" aria-label="Toggle conversations sidebar">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>
+              </svg>
+            </button>
+            <div class="topbar-title-group">
+              <h1 id="active-chat-title" class="topbar-title truncate">AgyRemote</h1>
+              <span id="active-chat-cwd" class="topbar-cwd truncate"></span>
+            </div>
+          </div>
+
+          <div class="topbar-right">
+            <button id="btn-inspector-toggle" class="topbar-btn" type="button" aria-expanded="true" aria-label="Toggle Workspace panel">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>
+              </svg>
+              <span>Workspace</span>
+              <span id="topbar-changes-count" class="count-text tabular">0</span>
+            </button>
+          </div>
+        </header>
+
+        <div class="message-stage">
+          <div id="message-scroll" class="message-scroll">
+            <div id="message-list" class="message-list"></div>
+          </div>
+          <button
+            id="btn-scroll-bottom"
+            class="scroll-bottom-btn"
+            type="button"
+            aria-label="Scroll to bottom"
+            title="Scroll to bottom"
+            hidden
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 5v14M5 12l7 7 7-7"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Floating Bottom Composer -->
+        <div class="composer-region">
+          <div id="docked-checklist" class="docked-checklist" hidden></div>
+          <div id="orchestrator-proceed-bar" class="orch-proceed-bar" hidden></div>
+          <div id="composer-card" class="composer-card">
+            <div id="slash-menu" class="slash-menu" role="listbox" aria-label="Slash commands" hidden></div>
+            <div id="attachment-chips" class="attachment-chips" hidden></div>
+            <input id="attach-image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+
+            <div class="composer-editor-wrap">
+              <div
+                id="prompt-input"
+                class="composer-editor is-empty"
+                contenteditable="true"
+                role="textbox"
+                aria-multiline="true"
+                aria-label="Prompt message"
+                data-placeholder="Reply to Antigravity... (type / for commands)"
+                spellcheck="true"
+              ></div>
+            </div>
+
+            <div class="composer-bar">
+              <div class="composer-controls-left">
+                <!-- Attach (+) Dropdown -->
+                <div class="dropdown-wrap">
+                  <button
+                    id="attach-trigger"
+                    class="composer-icon-btn"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-label="Attach context"
+                    commandfor="attach-menu"
+                    command="toggle-popover"
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 5v14M5 12h14"/>
+                    </svg>
+                  </button>
+                  <div id="attach-menu" class="menu-popover menu-up" popover="auto">
+                    <div focusgroup="menu nomemory" aria-labelledby="attach-trigger" data-menu-kind="attach">
+                      <button type="button" data-attach-action="image">Attach image</button>
+                      <button type="button" data-attach-action="file">Attach workspace file</button>
+                      <button type="button" data-attach-action="folder">Add extra folder</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Execution Mode Dropdown -->
+                <div class="dropdown-wrap">
+                  <button
+                    id="mode-trigger"
+                    class="composer-pill-btn"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    commandfor="mode-menu"
+                    command="toggle-popover"
+                  >
+                    <span id="mode-trigger-label">Default</span>
+                    <svg class="chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m6 9 6 6 6-6"/>
+                    </svg>
+                  </button>
+                  <div id="mode-menu" class="menu-popover menu-up menu-wide" popover="auto">
+                    <div id="mode-menu-container" focusgroup="menu nomemory" aria-labelledby="mode-trigger" data-menu-kind="mode"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="composer-controls-right">
+                <!-- Model Picker Dropdown -->
+                <div class="dropdown-wrap">
+                  <button
+                    id="model-trigger"
+                    class="composer-pill-btn"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    commandfor="model-menu"
+                    command="toggle-popover"
+                  >
+                    <span id="model-trigger-label">Gemini 4 Neon</span>
+                    <svg class="chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m6 9 6 6 6-6"/>
+                    </svg>
+                  </button>
+                  <div id="model-menu" class="menu-popover menu-up menu-end menu-wide" popover="auto">
+                    <div id="model-menu-container" focusgroup="menu nomemory" aria-labelledby="model-trigger" data-menu-kind="model"></div>
+                  </div>
+                </div>
+
+                <!-- Thinking / Effort Dropdown -->
+                <div class="dropdown-wrap">
+                  <button
+                    id="effort-trigger"
+                    class="composer-pill-btn"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    commandfor="effort-menu"
+                    command="toggle-popover"
+                  >
+                    <span id="effort-trigger-label">High</span>
+                    <svg class="chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m6 9 6 6 6-6"/>
+                    </svg>
+                  </button>
+                  <div id="effort-menu" class="menu-popover menu-up menu-end" popover="auto">
+                    <div id="effort-menu-group" focusgroup="menu nomemory" aria-labelledby="effort-trigger" data-menu-kind="effort"></div>
+                  </div>
+                </div>
+
+                <!-- Orchestrator (Custom) Roles Popover -->
+                <div id="orch-config-wrap" class="dropdown-wrap" hidden>
+                  <button
+                    id="orch-config-trigger"
+                    class="composer-pill-btn"
+                    type="button"
+                    aria-expanded="false"
+                    commandfor="orch-config-menu"
+                    command="toggle-popover"
+                  >
+                    <span id="orch-config-label"></span>
+                    <svg class="chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m6 9 6 6 6-6"/>
+                    </svg>
+                  </button>
+                  <div id="orch-config-menu" class="menu-popover menu-up menu-end orch-popover" popover="auto"></div>
+                </div>
+
+                <button id="btn-send" class="send-btn" type="button" aria-label="Send message">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 19V5M5 12l7-7 7 7"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <p id="composer-footnote" class="composer-footnote">Connected to Antigravity ACP</p>
+        </div>
+      </section>
+
+      <!-- Settings View -->
+      <section id="view-settings" class="view-settings" aria-label="Settings" hidden>
+        <header class="settings-header">
+          <div class="settings-header-left">
+            <button id="btn-settings-back" class="back-btn" type="button">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m15 18-6-6 6-6"/>
+              </svg>
+              <span>Back to chat</span>
+            </button>
+            <h1 tabindex="-1">Settings</h1>
+          </div>
+          <span class="settings-note">Saved to ~/.config/agyremote/config.json · local agy settings unchanged</span>
+        </header>
+
+        <div class="settings-layout">
+          <nav id="settings-nav" class="settings-nav" aria-label="Settings categories">
+            <button type="button" class="settings-nav-btn" aria-current="page" data-panel="general">General</button>
+            <button type="button" class="settings-nav-btn" data-panel="models">Models &amp; Agent</button>
+            <button type="button" class="settings-nav-btn" data-panel="permissions">Permissions &amp; Sandbox</button>
+            <button type="button" class="settings-nav-btn" data-panel="acp">ACP &amp; Quota</button>
+            <button type="button" class="settings-nav-btn" data-panel="security">Security</button>
+          </nav>
+
+          <div id="settings-body" class="settings-body">
+            <!-- General -->
+            <div class="settings-panel" data-panel="general">
+              <h2>General</h2>
+              <p class="panel-lead">Customize appearance, default workspace, and local interface behavior.</p>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <span class="setting-label">Appearance</span>
+                  <span class="setting-desc">Switch between System, Light, and Dark palettes.</span>
+                </div>
+                <div class="segmented" role="radiogroup" aria-label="Appearance theme">
+                  <button type="button" class="seg-btn" role="radio" aria-checked="true" data-theme="system" id="theme-system-btn">System</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-theme="light">Light</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-theme="dark">Dark</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-default-cwd">Default workspace</label>
+                  <span class="setting-desc">Directory opened when starting a fresh conversation.</span>
+                </div>
+                <input id="set-default-cwd" class="ui-input mono" type="text" list="workspace-datalist" placeholder="~/Projects/agyremote">
+                <datalist id="workspace-datalist"></datalist>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-density">Prose density</label>
+                  <span class="setting-desc">Adjust spacing between messages and code blocks.</span>
+                </div>
+                <select id="set-density" class="ui-select">
+                  <option value="comfortable">Comfortable</option>
+                  <option value="compact">Compact</option>
+                </select>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <span class="setting-label">Verbosity</span>
+                  <span class="setting-desc">Low auto-collapses thinking, exploring, and file edits into a compact summary.</span>
+                </div>
+                <div class="segmented" role="radiogroup" aria-label="Output verbosity">
+                  <button type="button" class="seg-btn" role="radio" aria-checked="true" data-verbosity="low">Low</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-verbosity="normal">Normal</button>
+                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-verbosity="verbose">Verbose</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-expand-thinking">Expand thinking blocks by default</label>
+                  <span class="setting-desc">Automatically open reasoning summaries while turns stream.</span>
+                </div>
+                <input id="set-expand-thinking" class="ui-switch" type="checkbox">
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-enter-send">Enter to send message</label>
+                  <span class="setting-desc">Use Shift + Enter to insert a newline.</span>
+                </div>
+                <input id="set-enter-send" class="ui-switch" type="checkbox" checked>
+              </div>
+            </div>
+
+            <!-- Models & Agent -->
+            <div class="settings-panel" data-panel="models" hidden>
+              <h2>Models &amp; Agent</h2>
+              <p class="panel-lead">Defaults applied to new ACP sessions. Existing <code>~/.gemini/antigravity-cli/settings.json</code> is untouched.</p>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-default-model">Default model</label>
+                  <span class="setting-desc">Model selected when creating a new ACP session.</span>
+                </div>
+                <select id="set-default-model" class="ui-select"></select>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-default-effort">Default thinking level</label>
+                  <span class="setting-desc">Reasoning budget passed via <code>session/set_config_option</code>.</span>
+                </div>
+                <select id="set-default-effort" class="ui-select"></select>
+              </div>
+
+              <div id="settings-orchestrator-block" class="setting-block" hidden>
+                <div class="setting-info">
+                  <span class="setting-label">Orchestrator (Custom) roles</span>
+                  <span class="setting-desc">Independent Planner &amp; Executor model + thinking effort for two-phase ACP execution.</span>
+                </div>
+                <div class="settings-orch-grid">
+                  <div class="settings-orch-role">
+                    <label class="setting-label" for="set-orch-planner-model">Planner</label>
+                    <div class="settings-orch-pair">
+                      <select id="set-orch-planner-model" class="ui-select"></select>
+                      <div id="set-orch-planner-effort" class="settings-effort-seg" role="group" aria-label="Planner thinking level"></div>
+                    </div>
+                  </div>
+                  <div class="settings-orch-role">
+                    <label class="setting-label" for="set-orch-executor-model">Executor</label>
+                    <div class="settings-orch-pair">
+                      <select id="set-orch-executor-model" class="ui-select"></select>
+                      <div id="set-orch-executor-effort" class="settings-effort-seg" role="group" aria-label="Executor thinking level"></div>
+                    </div>
+                  </div>
+                </div>
+                <span id="settings-orch-cli-hint" class="setting-desc"></span>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-default-mode">Default execution mode</label>
+                  <span class="setting-desc">Controls approval behavior for edits and shell tools.</span>
+                </div>
+                <select id="set-default-mode" class="ui-select">
+                  <option value="default">Default (ask)</option>
+                  <option value="accept-edits">Accept edits</option>
+                  <option value="plan">Plan</option>
+                </select>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-compact-threshold">Auto-compact warning threshold</label>
+                  <span class="setting-desc">Highlight context usage in Environment once window passes <span id="compact-threshold-readout" class="tabular">80%</span>.</span>
+                </div>
+                <div class="range-wrap">
+                  <input id="set-compact-threshold" type="range" min="50" max="95" step="5" value="80">
+                </div>
+              </div>
+            </div>
+
+            <!-- Permissions & Sandbox -->
+            <div class="settings-panel" data-panel="permissions" hidden>
+              <h2>Permissions &amp; Sandbox</h2>
+              <p class="panel-lead">Enforced by AgyRemote on ACP launch and incoming tool permission requests.</p>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-sandbox">Terminal sandbox</label>
+                  <span class="setting-desc">Pass <code>--sandbox</code> when launching <code>agy acp</code>.</span>
+                </div>
+                <input id="set-sandbox" class="ui-switch" type="checkbox" checked>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-nonworkspace-files">Non-workspace file access</label>
+                  <span class="setting-desc">Default stance for reads/writes outside the active repository root.</span>
+                </div>
+                <select id="set-nonworkspace-files" class="ui-select">
+                  <option value="ask">Ask</option>
+                  <option value="allow">Allow</option>
+                  <option value="deny">Deny</option>
+                </select>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-internet-policy">Internet access policy</label>
+                  <span class="setting-desc">Control outbound requests from agent tools.</span>
+                </div>
+                <select id="set-internet-policy" class="ui-select">
+                  <option value="ask">Ask</option>
+                  <option value="allow" selected>Allow</option>
+                  <option value="deny">Deny</option>
+                </select>
+              </div>
+
+              <div class="setting-block">
+                <div class="setting-info">
+                  <span class="setting-label">Command &amp; read allowlist</span>
+                  <span class="setting-desc">Auto-approves matching <code>session/request_permission</code> requests with allow-once.</span>
+                </div>
+                <div id="allowlist-chips" class="chip-list"></div>
+                <form id="allowlist-form" class="inline-add-form">
+                  <input id="allowlist-input" type="text" placeholder="e.g. command(npm test)">
+                  <button type="submit" class="secondary-btn">Add rule</button>
+                </form>
+              </div>
+            </div>
+
+            <!-- ACP & Quota -->
+            <div class="settings-panel" data-panel="acp" hidden>
+              <h2>ACP &amp; Quota</h2>
+              <p class="panel-lead">Antigravity ACP daemon process flags and QuotaTracker HTTP API configuration.</p>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-agy-bin"><code>agy</code> binary path</label>
+                  <span class="setting-desc">Official unmodified Antigravity CLI binary.</span>
+                </div>
+                <input id="set-agy-bin" class="ui-input mono" type="text" value="agy">
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-per-session">Isolate worker processes (<code>--process-per-session</code>)</label>
+                  <span class="setting-desc">Run each concurrent session in its own worker process.</span>
+                </div>
+                <input id="set-per-session" class="ui-switch" type="checkbox" checked>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-quotatracker-url">QuotaTracker endpoint</label>
+                  <span class="setting-desc">Local QuotaTracker HTTP API used for passive reads and Sync <code>/quota</code>.</span>
+                </div>
+                <input id="set-quotatracker-url" class="ui-input mono" type="url" value="http://127.0.0.1:5001">
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-quotatracker-password">QuotaTracker password</label>
+                  <span id="qt-pw-status" class="setting-desc">Sent as Bearer token to QuotaTracker (leave blank to keep unchanged).</span>
+                </div>
+                <div class="inline-input-pair">
+                  <input id="set-quotatracker-password" class="ui-input" type="password" placeholder="Enter QuotaTracker password">
+                  <button id="btn-clear-qt-pw" type="button" class="secondary-btn" hidden>Clear</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-quota-ttl">Background poll interval</label>
+                  <span class="setting-desc">How often the UI passively refreshes QuotaTracker status.</span>
+                </div>
+                <select id="set-quota-ttl" class="ui-select">
+                  <option value="300">5 minutes</option>
+                  <option value="600" selected>10 minutes</option>
+                  <option value="1800">30 minutes</option>
+                  <option value="0">Manual only</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Security -->
+            <div class="settings-panel" data-panel="security" hidden>
+              <h2>Security</h2>
+              <p class="panel-lead">Access password rotation, host binding, and active browser sessions.</p>
+
+              <div id="default-pw-banner" class="callout warning" hidden>
+                <div class="callout-title">Default password active</div>
+                <div>AgyRemote is currently using the bootstrap password <code>admin</code>. Set a strong password below before accessing remotely.</div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-bind-addr">Bind address</label>
+                  <span class="setting-desc">Bind to loopback behind Tailscale Serve or an SSH tunnel.</span>
+                </div>
+                <input id="set-bind-addr" class="ui-input mono" type="text" value="127.0.0.1:5003" readonly>
+              </div>
+
+              <form id="password-form" class="setting-block">
+                <div class="setting-info">
+                  <span class="setting-label">Access password</span>
+                  <span class="setting-desc">Stored hashed with <code>scrypt</code> in <code>~/.config/agyremote/auth.json</code>. Rotating signs out other devices.</span>
+                </div>
+                <div class="pw-grid">
+                  <input id="set-pw-current" class="ui-input" type="password" autocomplete="current-password" placeholder="Current password" required>
+                  <input id="set-pw-next" class="ui-input" type="password" autocomplete="new-password" placeholder="New password (min 4 chars)" required>
+                  <button type="submit" class="secondary-btn">Update password</button>
+                </div>
+                <p id="pw-form-status" class="setting-desc" role="alert" hidden></p>
+              </form>
+
+              <div class="setting-block">
+                <div class="setting-info">
+                  <span class="setting-label">Active browser sessions</span>
+                  <span class="setting-desc">Signed cookie sessions currently valid on this host.</span>
+                </div>
+                <div id="active-sessions-list" class="session-rows"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <footer class="settings-footer">
+          <button id="btn-settings-reset" class="secondary-btn" type="button">Reset defaults</button>
+          <button id="btn-settings-save" class="primary-btn" type="button">Save changes</button>
+        </footer>
+      </section>
+    </main>
+
+    <!-- Right Collapsible & Resizable Workspace Panel -->
+    <aside id="inspector" class="inspector" aria-label="Workspace panel">
+      <div
+        id="inspector-resizer"
+        class="inspector-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize workspace panel (drag or use arrow keys; double-click to reset)"
+        tabindex="0"
+      ></div>
+      <div class="inspector-inner">
+        <div class="inspector-header">
+          <div class="inspector-tabbar" role="tablist" aria-label="Workspace panels">
+            <button type="button" class="inspector-tab" role="tab" aria-selected="true" data-inspector-tab="environment">Environment</button>
+            <button type="button" class="inspector-tab" role="tab" aria-selected="false" data-inspector-tab="changes">
+              <span>Changes</span>
+              <span id="tab-changes-count" class="tab-count tabular">0</span>
+            </button>
+            <button type="button" class="inspector-tab" role="tab" aria-selected="false" data-inspector-tab="terminal">Terminal</button>
+            <button type="button" class="inspector-tab" role="tab" aria-selected="false" data-inspector-tab="files">Files</button>
+            <button type="button" class="inspector-tab" role="tab" aria-selected="false" data-inspector-tab="browser">Browser</button>
+          </div>
+          <button id="btn-inspector-close" class="icon-btn" type="button" aria-label="Close workspace panel">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+
+        <div id="inspector-content" class="inspector-content"></div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Attach Workspace File Dialog -->
+  <dialog id="file-picker-dialog" class="ui-dialog" aria-labelledby="file-picker-title">
+    <div class="dialog-header">
+      <h2 id="file-picker-title">Attach workspace file</h2>
+      <button type="button" class="icon-btn" data-dialog-close="file-picker-dialog" aria-label="Close dialog">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 6L6 18M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+    <div class="dialog-body">
+      <input id="file-picker-search" class="ui-input mono" type="search" placeholder="Filter workspace files...">
+      <div id="file-picker-list" class="dialog-list"></div>
+    </div>
+  </dialog>
+
+  <!-- Add Extra Folder / New Session Folder Dialog -->
+  <dialog id="folder-dialog" class="ui-dialog" aria-labelledby="folder-dialog-title">
+    <form id="folder-dialog-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="folder-dialog-title">Add extra folder</h2>
+        <button type="button" class="icon-btn" data-dialog-close="folder-dialog" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <p class="dialog-hint">Additional directory passed when creating the next ACP session.</p>
+        <input id="folder-dialog-input" class="ui-input mono" type="text" list="workspace-datalist" placeholder="~/Projects/quotatracker" required>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="secondary-btn" data-dialog-close="folder-dialog">Cancel</button>
+        <button type="submit" class="primary-btn">Add folder</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

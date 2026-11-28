@@ -1,0 +1,11 @@
+{
+  "name": "agyremote",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Local Claude-inspired web UI and agy acp bridge for Google Antigravity CLI",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  }
+}
