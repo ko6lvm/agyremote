@@ -5664,7 +5664,7 @@ function sanitizeComposerDom({ fromDelete = false } = {}, rootEl = promptInputEl
         el.className = "";
       }
       el.removeAttribute?.("data-lang");
-    if (el.tagName === "SPAN" || el.tagName === "FONT" || (el.tagName === "MARK" && (!cleanComposerChars(el.textContent || "") || el.parentNode?.tagName === "PRE" || el.parentNode?.tagName === "CODE"))) {
+    } else if (el.tagName === "SPAN" || el.tagName === "FONT" || (el.tagName === "MARK" && (!cleanComposerChars(el.textContent || "") || el.parentNode?.tagName === "PRE" || el.parentNode?.tagName === "CODE"))) {
       const parent = el.parentNode;
       if (wasCollapsed && caretNode === el) {
         const siblings = Array.from(parent.childNodes || []);
