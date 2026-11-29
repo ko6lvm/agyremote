@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("color-scheme") ?? "light dark";
+    } catch {}
+  </script>
+  <title>Sign in — AgyRemote</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@400..500&family=Google+Sans:wght@400..500&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg-canvas: light-dark(#faf9f5, #191918);
+      --bg-surface: light-dark(#ffffff, #242321);
+      --bg-input: light-dark(#f5f3ec, #1b1a18);
+      --border: light-dark(#e2dfd6, #353430);
+      --border-focus: light-dark(#c96442, #d97757);
+      --text-primary: light-dark(#1a1917, #eceae4);
+      --text-secondary: light-dark(#6b675e, #9e9b93);
+      --accent: light-dark(#c96442, #d97757);
+      --accent-hover: light-dark(#b55434, #e28668);
+      --danger-text: light-dark(#b32d2d, #f28b82);
+      --shadow: light-dark(0 12px 36px rgba(26, 25, 23, 0.08), 0 16px 40px rgba(0, 0, 0, 0.35));
+    }
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+      color-scheme: dark;
+    }
+    :root:has(> head > meta[name="color-scheme"][content="light"]) {
+      color-scheme: light;
+    }
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      font-family: "Google Sans", system-ui, -apple-system, sans-serif;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      -webkit-font-smoothing: antialiased;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 380px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 32px 28px 28px;
+      box-shadow: var(--shadow);
+    }
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--accent);
+      flex: none;
+    }
+    .brand-name {
+      font-size: 17px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 21px;
+      font-weight: 500;
+      letter-spacing: -0.015em;
+    }
+    .subtitle {
+      margin: 0 0 22px;
+      font-size: 14px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+    label {
+      display: block;
+      font-size: 13px;
+      font-weight: 500;
+      margin-bottom: 7px;
+      color: var(--text-primary);
+    }
+    input[type="password"] {
+      width: 100%;
+      padding: 11px 13px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 15px;
+      outline: none;
+      transition: border-color 120ms ease;
+    }
+    input[type="password"]:focus {
+      border-color: var(--border-focus);
+    }
+    .error-msg {
+      margin: 10px 0 0;
+      color: var(--danger-text);
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    .error-msg[hidden] {
+      display: none;
+    }
+    button[type="submit"] {
+      margin-top: 18px;
+      width: 100%;
+      padding: 11px 16px;
+      border: 0;
+      border-radius: 11px;
+      background: var(--accent);
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 14.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 120ms ease, opacity 120ms ease;
+    }
+    button[type="submit"]:hover {
+      background: var(--accent-hover);
+    }
+    button[type="submit"]:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+    .hint {
+      margin: 16px 0 0;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+    code {
+      font-family: "Google Sans Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+    }
+  </style>
+</head>
+<body>
+  <main class="login-card">
+    <div class="brand-row">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.5l-1.9-5.9L4 10.7l6.1-1.9L12 3z"/>
+        </svg>
+      </div>
+      <span class="brand-name">AgyRemote</span>
+    </div>
+    <h1>Welcome back</h1>
+    <p class="subtitle">Sign in to continue to your local Antigravity CLI workspace.</p>
+
+    <form id="login-form">
+      <label for="password-input">Access password</label>
+      <input
+        id="password-input"
+        name="password"
+        type="password"
+        autocomplete="current-password"
+        placeholder="Enter password"
+        required
+        autofocus
+      >
+      <div id="login-error" class="error-msg" role="alert" hidden></div>
+      <button id="login-submit" type="submit">Sign in</button>
+    </form>
+
+    <p class="hint">Local Antigravity ACP instance</p>
+  </main>
+
+  <script>
+    const form = document.getElementById("login-form");
+    const pwInput = document.getElementById("password-input");
+    const errEl = document.getElementById("login-error");
+    const submitBtn = document.getElementById("login-submit");
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errEl.hidden = true;
+      errEl.textContent = "";
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Signing in...";
+      try {
+        const res = await fetch("/api/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: pwInput.value }),
+        });
+        if (res.ok) {
+          window.location.replace("/");
+          return;
+        }
+        let msg = "Invalid password";
+        try {
+          const data = await res.json();
+          if (data?.error) msg = data.error;
+        } catch {}
+        errEl.textContent = msg;
+        errEl.hidden = false;
+        pwInput.select();
+        pwInput.focus();
+      } catch {
+        errEl.textContent = "Unable to reach local server.";
+        errEl.hidden = false;
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Sign in";
+      }
+    });
+  </script>
+</body>
+</html>
