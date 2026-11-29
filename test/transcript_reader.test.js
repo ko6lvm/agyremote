@@ -172,10 +172,132 @@ test("readTranscriptPageFromDisk extracts multi-model turn hints and enforces MA
     fs.writeFileSync(path.join(smallDir, "transcript_full.jsonl"), smallLines.join("\n") + "\n");
     const smallPage = readTranscriptPageFromDisk(smallSid, { cwd: "/repo", limit: 2, geminiRoot: root });
     assert.deepEqual(smallPage.modelHints.tailTurnModels, ["gemini-4-neon-xhigh"]);
+    assert.equal(smallPage.modelHints.multiModelTurnHasPlanExit, false);
     assert.deepEqual(smallPage.modelHints.multiModelTurnPair, {
       first: "gemini-4-neon-xhigh",
       last: "gemini-4-hydrogen-xhigh",
     });
+
+    // Trailing /compact turn (no PLANNER_RESPONSE) + exit_plan_mode in previous turn + preset worker lookback
+    const compactSid = "disk-hints-compact";
+    const compactDir = path.join(root, "brain", compactSid, ".system_generated", "logs");
+    fs.mkdirSync(compactDir, { recursive: true });
+    const compactLines = [
+      JSON.stringify({ type: "USER_INPUT", content: "<USER_REQUEST>\nLegacy preset\n</USER_REQUEST>" }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        model: "gemini-pro-orchestrator",
+        tool_calls: [{ name: "exit_plan_mode", args: {} }],
+      }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-flash-worker-agy", content: "Done." }),
+      JSON.stringify({ type: "USER_INPUT", content: "<USER_REQUEST>\nPlan it\n</USER_REQUEST>" }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        model: "gemini-4-neon-xhigh",
+        tool_calls: [{ name: "exit_plan_mode", args: {} }],
+      }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4-hydrogen-xhigh", content: "Implemented" }),
+      JSON.stringify({ type: "USER_INPUT", content: "<USER_REQUEST>\n/compact\n</USER_REQUEST>" }),
+      JSON.stringify({ type: "CHECKPOINT", input_tokens: 4000, content: "Compacted" }),
+    ];
+    fs.writeFileSync(path.join(compactDir, "transcript_full.jsonl"), compactLines.join("\n") + "\n");
+    const compactPage = readTranscriptPageFromDisk(compactSid, { cwd: "/repo", limit: 2, geminiRoot: root });
+    assert.equal(compactPage.modelHints.lastModelId, "gemini-4-hydrogen-xhigh");
+    assert.deepEqual(compactPage.modelHints.tailTurnModels, ["gemini-4-neon-xhigh", "gemini-4-hydrogen-xhigh"]);
+    assert.equal(compactPage.modelHints.multiModelTurnHasPlanExit, true);
+    assert.equal(compactPage.modelHints.lastPresetModelId, "gemini-pro-orchestrator");
+    assert.deepEqual(compactPage.modelHints.multiModelTurnPair, {
+      first: "gemini-4-neon-xhigh",
+      last: "gemini-4-hydrogen-xhigh",
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("readTranscriptPageFromDisk renders manual /compact banners, mid-turn auto-compaction blocks, and includes cache_read_tokens in usage", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-tr-compact-test-"));
+  try {
+    const sid = "disk-compact-1";
+    const logDir = path.join(root, "brain", sid, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+
+    const lines = [
+      // Turn 0: Auto-compaction mid-turn inside assistant reply
+      JSON.stringify({ type: "USER_INPUT", content: "<USER_REQUEST>\nRefactor\n</USER_REQUEST>" }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        model: "gemini-4-neon-xhigh",
+        input_tokens: 4000,
+        cache_read_tokens: 180000,
+        output_tokens: 500,
+        content: "Checking files.",
+      }),
+      JSON.stringify({
+        type: "CHECKPOINT",
+        input_tokens: 2000,
+        cache_read_tokens: 240000,
+        output_tokens: 3200,
+        created_at: "2026-11-28T20:00:00Z",
+        content: "Auto summary",
+      }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        model: "gemini-4-neon-xhigh",
+        input_tokens: 1500,
+        cache_read_tokens: 19000,
+        output_tokens: 400,
+        content: "Finished after compaction.",
+      }),
+      // Turn 1: Manual /compact with a following turn measuring exact newTokens
+      JSON.stringify({
+        type: "USER_INPUT",
+        content:
+          "<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n/compact is a [Slash Command]:\n</ADDITIONAL_METADATA>",
+      }),
+      JSON.stringify({
+        type: "CHECKPOINT",
+        input_tokens: 2171,
+        cache_read_tokens: 265075,
+        output_tokens: 4338,
+        created_at: "2026-11-28T22:50:12Z",
+        content: "Manual compaction checkpoint",
+      }),
+      // Turn 2: Follow-up measuring newTokens = 20590
+      JSON.stringify({ type: "USER_INPUT", content: "<USER_REQUEST>\nNext question\n</USER_REQUEST>" }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        model: "gemini-4-neon-xhigh",
+        input_tokens: 20590,
+        cache_read_tokens: 0,
+        output_tokens: 800,
+        content: "Answer on compacted context.",
+      }),
+    ];
+    fs.writeFileSync(path.join(logDir, "transcript_full.jsonl"), lines.join("\n") + "\n");
+
+    const page = readTranscriptPageFromDisk(sid, { cwd: "/repo", limit: 10, geminiRoot: root });
+    assert.ok(page);
+    // Usage includes input + cache_read + output from latest PLANNER_RESPONSE
+    assert.equal(page.usage.used, 20590 + 0 + 800);
+
+    // Turn 0 assistant has inline mid-turn auto-compaction block: 242000 -> 20500
+    const asst0 = page.messages.find((m) => m.id === "turn-0-m-1");
+    assert.ok(asst0);
+    const inlineComp = asst0.blocks.find((b) => b.type === "compaction");
+    assert.ok(inlineComp);
+    assert.equal(inlineComp.manual, false);
+    assert.equal(inlineComp.oldTokens, 242000);
+    assert.equal(inlineComp.newTokens, 20500);
+    assert.equal(inlineComp.newTokensEstimated, false);
+
+    // Turn 1 emits standalone manual compaction message: 267246 -> 20590
+    const manualMsg = page.messages.find((m) => m.role === "compaction");
+    assert.ok(manualMsg);
+    assert.equal(manualMsg.manual, true);
+    assert.equal(manualMsg.oldTokens, 267246);
+    assert.equal(manualMsg.newTokens, 20590);
+    assert.equal(manualMsg.newTokensEstimated, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

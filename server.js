@@ -14,14 +14,18 @@ import {
 } from "./lib/auth.js";
 import { AcpBridge } from "./lib/acp_bridge.js";
 import { handleProxyRequest, listLocalListeners } from "./lib/browser_proxy.js";
+import { ChatMetaStore } from "./lib/chat_meta.js";
 import {
+  expandHome,
   loadConfig,
   resetConfig,
   saveConfig,
   toPublicConfig,
 } from "./lib/config.js";
 import { getQuotaSnapshot, syncQuotaSnapshot } from "./lib/quota.js";
+import { AntigravityProjectStore } from "./lib/projects.js";
 import { DEFAULT_PAGE_LIMIT } from "./lib/model_state.js";
+import { readSwarmState, SwarmWatcher } from "./lib/swarm.js";
 import { readTranscriptPageFromDisk } from "./lib/transcript_reader.js";
 import { TranscriptWatcher } from "./lib/transcript_watcher.js";
 import { TerminalManager } from "./lib/terminal.js";
@@ -181,31 +185,71 @@ export function createAppServer(opts = {}) {
 
   let currentConfig = loadConfig(configOpts);
   const auth = opts.auth || new AuthStore({ ...configOpts, authPath: opts.authPath });
+  const chatMetaStore = opts.chatMetaStore || new ChatMetaStore({ ...configOpts, metaPath: opts.metaPath });
+  const projectStore =
+    opts.projectStore ||
+    new AntigravityProjectStore({
+      geminiRoot: opts.geminiRoot,
+      projectsDir: opts.projectsDir,
+    });
   const rateLimiter = new LoginRateLimiter();
   const acp = opts.acpBridge || new AcpBridge(() => currentConfig);
   const terminals = opts.terminalManager || new TerminalManager();
   const transcriptWatcher = opts.transcriptWatcher || new TranscriptWatcher();
+  const swarmWatcher = opts.swarmWatcher || new SwarmWatcher({ geminiRoot: opts.geminiRoot });
   const acpClients = new Set();
+
+  function applyChatMetaToSession(s) {
+    if (!s || !s.sessionId) return s;
+    const meta = chatMetaStore.get(s.sessionId);
+    const proj = projectStore.resolveForSession(s);
+    return {
+      ...s,
+      cwd: proj.cwd || s.cwd,
+      projectId: proj.projectId,
+      projectName: proj.projectName,
+      projectKey: proj.projectKey,
+      projectCwd: proj.projectCwd,
+      projectWorkspacePaths: proj.projectWorkspacePaths,
+      acpTitle: s.acpTitle || s.title,
+      title: meta.customTitle || s.title,
+      hasCustomTitle: Boolean(meta.customTitle),
+      archived: Boolean(meta.archived),
+      archivedAt: meta.archivedAt || null,
+    };
+  }
 
   acp.on("session_event", (evt) => {
     for (const client of acpClients) {
       if (client.ws.closed) continue;
-      if (!client.sessionId || client.sessionId === evt.sessionId) {
-        client.ws.sendJson(evt);
-      }
+      client.ws.sendJson(evt);
     }
   });
 
   transcriptWatcher.on("disk_update", ({ sessionId, page }) => {
-    // Live streaming ACP turn owns updates when busy in AgyRemote
+    // Live streaming ACP turn owns main text/tool stream, but sync mid-turn compactions & usage from disk
     const liveSess = acp.getLoadedSession(sessionId);
-    if (liveSess?.busy) return;
+    if (liveSess?.busy) {
+      acp.syncLiveDiskProgress(sessionId, page);
+      return;
+    }
+    acp.syncTranscriptFromDiskPage(sessionId, page);
     const resolvedModelState =
       liveSess?.modelState ||
       acp.chatModelStore.resolve(sessionId, page?.modelHints || null, {
         defaultCfg: currentConfig,
       });
-    const enrichedPage = page ? { ...page, modelState: resolvedModelState } : page;
+    const meta = chatMetaStore.get(sessionId);
+    const enrichedPage = page
+      ? {
+          ...page,
+          title: meta.customTitle || page.title,
+          hasCustomTitle: Boolean(meta.customTitle),
+          archived: Boolean(meta.archived),
+          archivedAt: meta.archivedAt || null,
+          modelState: resolvedModelState,
+        }
+      : page;
     for (const client of acpClients) {
       if (client.ws.closed) continue;
       if (client.sessionId === sessionId) {
@@ -218,6 +262,15 @@ export function createAppServer(opts = {}) {
     for (const client of acpClients) {
       if (!client.ws.closed) {
         client.ws.sendJson({ type: "acp_status", status });
+      }
+    }
+  });
+
+  swarmWatcher.on("swarm_update", ({ sessionId, swarm }) => {
+    for (const client of acpClients) {
+      if (client.ws.closed) continue;
+      if (client.sessionId === sessionId) {
+        client.ws.sendJson({ type: "swarm_update", sessionId, swarm });
       }
     }
   });
@@ -362,11 +415,12 @@ export function createAppServer(opts = {}) {
       if (method === "GET" && pathname === "/api/bootstrap") {
         let sessions = [];
         try {
-          sessions = await acp.listSessions();
+          sessions = (await acp.listSessions()).map(applyChatMetaToSession);
         } catch {
           sessions = [];
         }
         const workspaces = listWorkspaces(currentConfig, sessions);
+        const projects = projectStore.listProjects(sessions);
         sendJson(
           res,
           200,
@@ -378,6 +432,7 @@ export function createAppServer(opts = {}) {
             currentSessionSid: authRes.sid,
             settings: toPublicConfig(currentConfig),
             workspaces,
+            projects,
             sessions,
           },
           {},
@@ -387,22 +442,46 @@ export function createAppServer(opts = {}) {
       }
 
       if (method === "GET" && pathname === "/api/sessions") {
-        const sessions = await acp.listSessions();
-        sendJson(res, 200, { sessions });
+        const sessions = (await acp.listSessions()).map(applyChatMetaToSession);
+        const projects = projectStore.listProjects(sessions);
+        sendJson(res, 200, { sessions, projects });
+        return;
+      }
+
+      const sessMetaMatch = /^\/api\/sessions\/([^/]+)\/meta$/.exec(pathname);
+      if (sessMetaMatch && method === "PATCH") {
+        const sessionId = decodeURIComponent(sessMetaMatch[1]);
+        const body = await readJsonBody(req);
+        const meta = chatMetaStore.update(sessionId, body);
+        if (meta.customTitle) {
+          acp.setSessionLocalTitle(sessionId, meta.customTitle);
+        }
+        for (const client of acpClients) {
+          if (!client.ws.closed) {
+            client.ws.sendJson({ type: "session_meta_updated", sessionId, meta });
+          }
+        }
+        sendJson(res, 200, { ok: true, sessionId, meta });
         return;
       }
 
       if (method === "POST" && pathname === "/api/sessions") {
         const body = await readJsonBody(req);
+        const rawCwd = typeof body.cwd === "string" && body.cwd.trim() ? expandHome(body.cwd) : undefined;
+        const rawExtraDirs = Array.isArray(body.additionalDirectories)
+          ? body.additionalDirectories
+              .filter((d) => typeof d === "string" && d.trim())
+              .map((d) => expandHome(d))
+          : undefined;
         const session = await acp.createSession({
-          cwd: body.cwd,
-          additionalDirectories: body.additionalDirectories,
+          cwd: rawCwd,
+          additionalDirectories: rawExtraDirs,
           model: body.model,
           effort: body.effort,
           mode: body.mode,
           modelState: body.modelState,
         });
-        sendJson(res, 201, session);
+        sendJson(res, 201, applyChatMetaToSession(session));
         return;
       }
 
@@ -420,11 +499,11 @@ export function createAppServer(opts = {}) {
             sendJson(
               res,
               200,
-              {
+              applyChatMetaToSession({
                 source: "memory",
                 hasDiskHistory: true,
                 ...memPage,
-              },
+              }),
               {},
               req,
             );
@@ -443,12 +522,12 @@ export function createAppServer(opts = {}) {
           sendJson(
             res,
             200,
-            {
+            applyChatMetaToSession({
               ...diskPage,
               acpAttached: Boolean(loaded),
               modelState,
               awaitingProceed: Boolean(loaded?.awaitingProceed),
-            },
+            }),
             {},
             req,
           );
@@ -459,21 +538,33 @@ export function createAppServer(opts = {}) {
         const missingModelState =
           loadedMissing?.modelState ||
           acp.chatModelStore.resolve(sessionId, null, { defaultCfg: currentConfig });
-        sendJson(res, 200, {
-          source: "missing",
-          acpAttached: Boolean(loadedMissing),
-          hasDiskHistory: false,
-          sessionId,
-          cwd,
-          messages: [],
-          totalMessages: 0,
-          startIndex: 0,
-          endIndex: 0,
-          nextBefore: 0,
-          hasMore: false,
-          modelState: missingModelState,
-          awaitingProceed: Boolean(loadedMissing?.awaitingProceed),
-        });
+        sendJson(
+          res,
+          200,
+          applyChatMetaToSession({
+            source: "missing",
+            acpAttached: Boolean(loadedMissing),
+            hasDiskHistory: false,
+            sessionId,
+            cwd,
+            messages: [],
+            totalMessages: 0,
+            startIndex: 0,
+            endIndex: 0,
+            nextBefore: 0,
+            hasMore: false,
+            modelState: missingModelState,
+            awaitingProceed: Boolean(loadedMissing?.awaitingProceed),
+          }),
+        );
+        return;
+      }
+
+      const swarmMatch = /^\/api\/sessions\/([^/]+)\/swarm$/.exec(pathname);
+      if (swarmMatch && method === "GET") {
+        const sessionId = decodeURIComponent(swarmMatch[1]);
+        const swarm = readSwarmState(sessionId, { geminiRoot: opts.geminiRoot });
+        sendJson(res, 200, swarm, {}, req);
         return;
       }
 
@@ -487,7 +578,7 @@ export function createAppServer(opts = {}) {
             sessionId,
             cwd: body.cwd,
           });
-          sendJson(res, 200, meta);
+          sendJson(res, 200, applyChatMetaToSession(meta));
           return;
         }
         if (action === "load") {
@@ -498,7 +589,7 @@ export function createAppServer(opts = {}) {
             force: Boolean(body.force),
             limit: Number(body.limit || DEFAULT_PAGE_LIMIT),
           });
-          sendJson(res, 200, session, {}, req);
+          sendJson(res, 200, applyChatMetaToSession(session), {}, req);
           return;
         }
         if (action === "config") {
@@ -723,10 +814,12 @@ export function createAppServer(opts = {}) {
     if (client.sessionId === cleanNext) return;
     if (client.sessionId) {
       transcriptWatcher.unsubscribe(client.sessionId);
+      swarmWatcher.unsubscribe(client.sessionId);
     }
     client.sessionId = cleanNext;
     if (cleanNext) {
       transcriptWatcher.subscribe(cleanNext, nextCwd || currentConfig.defaultCwd);
+      swarmWatcher.subscribe(cleanNext);
     }
   }
 
@@ -792,7 +885,7 @@ export function createAppServer(opts = {}) {
         const cols = Number(authInfo.urlObj.searchParams.get("cols") || 100);
         const rows = Number(authInfo.urlObj.searchParams.get("rows") || 30);
         const ptySession = terminals.getOrCreate(cwd, { cols, rows });
-        ptySession.attach(ws);
+        ptySession.attach(ws, { cols, rows });
 
         ws.on("message", (raw) => {
           let msg;
@@ -818,6 +911,7 @@ export function createAppServer(opts = {}) {
 
   async function shutdown() {
     transcriptWatcher.closeAll();
+    swarmWatcher.closeAll();
     wsHub.closeAll();
     terminals.shutdownAll();
     await acp.shutdown();

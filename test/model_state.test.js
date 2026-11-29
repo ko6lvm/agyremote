@@ -118,7 +118,7 @@ test("inferModelStateFromDisk handles annotations, multi-model turns, conflict r
       executor: { model: "gemini-4-hydrogen", effort: "xhigh" },
     });
 
-    // 1. Single-phase tail turn + plan_execute annotation recalls Orchestrator cleanly
+    // 1. Single-phase tail turn + plan_execute annotation recalls native Orchestrator (Neon)
     fs.writeFileSync(
       path.join(root, "annotations", "sess-orch.pbtxt"),
       'title:"Orch" plan_execute:true\n',
@@ -132,12 +132,149 @@ test("inferModelStateFromDisk handles annotations, multi-model turns, conflict r
         lastModelId: "gemini-4-neon-xhigh",
         tailTurnModels: ["gemini-4-neon-xhigh"],
         multiModelTurnPair: { first: "gemini-4-neon-xhigh", last: "gemini-4-hydrogen-xhigh" },
+        multiModelTurnHasPlanExit: true,
       },
       { geminiRoot: root },
     );
-    assert.equal(sOrch.kind, "orchestrator");
-    assert.deepEqual(sOrch.orchestrator.planner, { model: "gemini-4-neon", effort: "xhigh" });
-    assert.deepEqual(sOrch.orchestrator.executor, { model: "gemini-4-hydrogen", effort: "xhigh" });
+    assert.equal(sOrch.kind, "preset");
+    assert.equal(sOrch.model, "gemini-pro-orchestrator-neon");
+
+    // 1b. Native Orchestrator presets (Neon, Carbon, Argon) work for two-phase and single-phase
+    // even when settings.json defaults to Neon
+    fs.writeFileSync(
+      path.join(root, "annotations", "sess-carbon.pbtxt"),
+      'title:"Carbon Orch" plan_execute:true\n',
+    );
+    const sCarbonTwoPhase = inferModelStateFromDisk(
+      "sess-carbon",
+      {
+        lastModelId: "gemini-4-carbon-high",
+        tailTurnModels: ["gemini-4-carbon-high"],
+        multiModelTurnPair: { first: "gemini-4-carbon-high", last: "gemini-4-hydrogen-high" },
+        multiModelTurnHasPlanExit: true,
+      },
+      { geminiRoot: root },
+    );
+    assert.equal(sCarbonTwoPhase.kind, "preset");
+    assert.equal(sCarbonTwoPhase.model, "gemini-pro-orchestrator");
+
+    const sCarbonSinglePhase = inferModelStateFromDisk(
+      "sess-carbon",
+      {
+        lastModelId: "gemini-4-carbon-high",
+        tailTurnModels: ["gemini-4-carbon-high"],
+        multiModelTurnPair: null,
+      },
+      { geminiRoot: root },
+    );
+    assert.equal(sCarbonSinglePhase.kind, "preset");
+    assert.equal(sCarbonSinglePhase.model, "gemini-pro-orchestrator");
+
+    fs.writeFileSync(
+      path.join(root, "annotations", "sess-argon.pbtxt"),
+      'title:"Argon Orch" plan_execute:true\n',
+    );
+    const sArgonTwoPhase = inferModelStateFromDisk(
+      "sess-argon",
+      {
+        lastModelId: "gemini-4-argon-high",
+        tailTurnModels: ["gemini-4-argon-high"],
+        multiModelTurnPair: { first: "gemini-4-argon-high", last: "gemini-4-hydrogen-high" },
+        multiModelTurnHasPlanExit: true,
+      },
+      { geminiRoot: root },
+    );
+    assert.equal(sArgonTwoPhase.kind, "preset");
+    assert.equal(sArgonTwoPhase.model, "gemini-pro-orchestrator-argon");
+
+    const sArgonSinglePhase = inferModelStateFromDisk(
+      "sess-argon",
+      {
+        lastModelId: "gemini-4-argon-high",
+        tailTurnModels: ["gemini-4-argon-high"],
+        multiModelTurnPair: null,
+      },
+      { geminiRoot: root },
+    );
+    assert.equal(sArgonSinglePhase.kind, "preset");
+    assert.equal(sArgonSinglePhase.model, "gemini-pro-orchestrator-argon");
+
+    // 1c. Legacy native preset ending on gemini-flash-worker-agy resolves via tail or lastPresetModelId
+    const sWorkerTail = inferModelStateFromDisk(
+      "sess-legacy-worker",
+      {
+        lastModelId: "gemini-flash-worker-agy",
+        tailTurnModels: ["gemini-pro-orchestrator", "gemini-flash-worker-agy"],
+        lastPresetModelId: "gemini-pro-orchestrator",
+      },
+      { geminiRoot: root },
+    );
+    assert.equal(sWorkerTail.kind, "preset");
+    assert.equal(sWorkerTail.model, "gemini-pro-orchestrator");
+
+    // 1d. Orphan gemini-flash-worker-agy falls back to config default, never invalid single model
+    const sOrphanWorker = inferModelStateFromDisk(
+      "sess-orphan-worker",
+      {
+        lastModelId: "gemini-flash-worker-agy",
+        tailTurnModels: ["gemini-flash-worker-agy"],
+      },
+      { geminiRoot: root },
+    );
+    assert.equal(sOrphanWorker.kind, "single");
+    assert.equal(sOrphanWorker.model, "gemini-4-neon");
+
+    // 1e. Truly custom orchestrator pairings keep kind="orchestrator" (Orchestrator Custom)
+    fs.writeFileSync(
+      path.join(root, "annotations", "sess-custom-opus.pbtxt"),
+      'title:"Custom Opus Orch" plan_execute:true\n',
+    );
+    const sCustomOpus = inferModelStateFromDisk(
+      "sess-custom-opus",
+      {
+        lastModelId: "claude-opus-5-5-high",
+        tailTurnModels: ["claude-opus-5-5-high"],
+        multiModelTurnPair: { first: "claude-opus-5-5-high", last: "gemini-4-hydrogen-xhigh" },
+        multiModelTurnHasPlanExit: true,
+      },
+      { geminiRoot: root },
+    );
+    assert.equal(sCustomOpus.kind, "orchestrator");
+    assert.deepEqual(sCustomOpus.orchestrator.planner, { model: "claude-opus-5-5", effort: "high" });
+    assert.deepEqual(sCustomOpus.orchestrator.executor, { model: "gemini-4-hydrogen", effort: "xhigh" });
+
+    fs.writeFileSync(
+      path.join(root, "annotations", "sess-custom-sonnet.pbtxt"),
+      'title:"Custom Sonnet Exec" plan_execute:true\n',
+    );
+    const sCustomSonnet = inferModelStateFromDisk(
+      "sess-custom-sonnet",
+      {
+        lastModelId: "gemini-4-neon-xhigh",
+        tailTurnModels: ["gemini-4-neon-xhigh"],
+        multiModelTurnPair: { first: "gemini-4-neon-xhigh", last: "claude-sonnet-5-5-high" },
+        multiModelTurnHasPlanExit: true,
+      },
+      { geminiRoot: root },
+    );
+    assert.equal(sCustomSonnet.kind, "orchestrator");
+    assert.deepEqual(sCustomSonnet.orchestrator.planner, { model: "gemini-4-neon", effort: "xhigh" });
+    assert.deepEqual(sCustomSonnet.orchestrator.executor, { model: "claude-sonnet-5-5", effort: "high" });
+
+    // 1f. Mid-turn non-plan-execute switch without plan_execute:true stays single model
+    const sMidTurnSwitch = inferModelStateFromDisk(
+      "sess-switch",
+      {
+        lastModelId: "claude-opus-5-5-high",
+        tailTurnModels: ["gemini-4-neon-high", "claude-opus-5-5-high"],
+        multiModelTurnPair: { first: "gemini-4-neon-high", last: "claude-opus-5-5-high" },
+        multiModelTurnHasPlanExit: false,
+      },
+      { geminiRoot: root },
+    );
+    assert.equal(sMidTurnSwitch.kind, "single");
+    assert.equal(sMidTurnSwitch.model, "claude-opus-5-5");
+    assert.equal(sMidTurnSwitch.effort, "high");
 
     // 2. Conflict rule: stale plan_execute:true but sole tail model switched to Claude Opus
     const sConflict = inferModelStateFromDisk(

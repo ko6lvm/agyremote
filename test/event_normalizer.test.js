@@ -173,3 +173,41 @@ test("sliceTranscriptPage, truncateOutput, parseCommandOutput, and formatModelId
   assert.equal(formatModelIdLabel("claude-sonnet-5-5-low"), "Claude Sonnet 5.5 · Low");
   assert.equal(formatModelIdLabel("gpt-oss-120b-medium"), "GPT-OSS 120B (Medium)");
 });
+
+test("applySessionUpdate normalizes enter_plan_mode and exit_plan_mode into plan_mode blocks and preserves body across updates", () => {
+  const tr = createTurnTranscript({ sessionId: "sess-plan", cwd: "/tmp" });
+
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "pm-exit",
+    name: "exit_plan_mode",
+    status: "in_progress",
+    args: { plan: "# Plan\n1. Do work" },
+  });
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "pm-exit",
+    name: "exit_plan_mode",
+    status: "completed",
+    args: {},
+  });
+
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "pm-enter",
+    name: "enter_plan_mode",
+    status: "completed",
+    args: { reason: "Review failure status report." },
+  });
+
+  const blocks = serializeTranscript(tr).messages[0].blocks;
+  assert.deepEqual(
+    blocks.map((b) => [b.type, b.action, b.status]),
+    [
+      ["plan_mode", "exit", "done"],
+      ["plan_mode", "enter", "done"],
+    ],
+  );
+  assert.equal(blocks[0].body, "# Plan\n1. Do work");
+  assert.equal(blocks[1].body, "Review failure status report.");
+});

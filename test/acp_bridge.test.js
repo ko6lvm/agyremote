@@ -8,6 +8,7 @@ import { PassThrough } from "node:stream";
 import readline from "node:readline";
 import { AcpBridge, matchesAllowlist } from "../lib/acp_bridge.js";
 import { ChatModelStore } from "../lib/model_state.js";
+import { readTranscriptPageFromDisk } from "../lib/transcript_reader.js";
 
 function createFakeAcpChild() {
   const child = new EventEmitter();
@@ -120,11 +121,20 @@ function createFakeAcpChild() {
             },
           }) + "\n",
         );
+        const promptResult = { stopReason: "end_turn" };
+        if (promptText.includes("WithAcpUsage")) {
+          promptResult.usage = {
+            inputTokens: 12000,
+            cachedReadTokens: 8000,
+            outputTokens: 350,
+            totalTokens: 20350,
+          };
+        }
         child.stdout.write(
           JSON.stringify({
             jsonrpc: "2.0",
             id: msg.id,
-            result: { stopReason: "end_turn" },
+            result: promptResult,
           }) + "\n",
         );
         return;
@@ -471,5 +481,181 @@ test("AcpBridge recalls per-chat model across resume and orchestrates two-phase 
   } finally {
     fs.rmSync(cfgDir, { recursive: true, force: true });
     fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge syncLiveDiskProgress streams mid-turn compaction & usage and normalizes turn_done usage", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-live-cfg-"));
+  const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-live-gem-"));
+  const { child } = createFakeAcpChild();
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: true,
+    sandbox: false,
+    defaultCwd: "/home/ryankim/Projects/agyremote",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    geminiRoot,
+  });
+
+  try {
+    const created = await bridge.createSession({ cwd: cfg.defaultCwd });
+    const sid = created.sessionId;
+    const logDir = path.join(geminiRoot, "brain", sid, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    const logPath = path.join(logDir, "transcript_full.jsonl");
+
+    // 1. Verify ACP res.usage shape { inputTokens, cachedReadTokens, outputTokens } normalizes to { used, size }
+    const doneNormP = new Promise((resolve) => {
+      const h = (ev) => {
+        if (ev.type === "turn_done") {
+          bridge.off("session_event", h);
+          resolve(ev);
+        }
+      };
+      bridge.on("session_event", h);
+    });
+    await bridge.sendPrompt(sid, { text: "NoPerm: WithAcpUsage check" });
+    const doneNorm = await doneNormP;
+    assert.deepEqual(doneNorm.usage, { used: 20350, size: 1048576 });
+
+    // 2. While busy on next turn, simulate disk flushing step usage -> compaction -> post-compaction step
+    const events = [];
+    const onEvt = (ev) => events.push(ev);
+    bridge.on("session_event", onEvt);
+
+    const turnPrompt = "Run diagnostics and fix";
+    await bridge.sendPrompt(sid, { text: turnPrompt });
+    const sess = bridge.loadedSessions.get(sid);
+    assert.equal(sess.busy, true);
+
+    const baseRows = [
+      {
+        type: "USER_INPUT",
+        content: `<USER_REQUEST>\n${turnPrompt}\n</USER_REQUEST>`,
+      },
+      {
+        type: "PLANNER_RESPONSE",
+        model: "gemini-pro-orchestrator-neon",
+        input_tokens: 50000,
+        cache_read_tokens: 490000,
+        output_tokens: 1200,
+        content: "Checking...",
+      },
+    ];
+    fs.writeFileSync(logPath, baseRows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const page1 = readTranscriptPageFromDisk(sid, { cwd: cfg.defaultCwd, geminiRoot });
+    assert.equal(bridge.syncLiveDiskProgress(sid, page1), true);
+    const usageEv = events.find((e) => e.type === "session_update" && e.updateKind === "usage");
+    assert.ok(usageEv);
+    assert.deepEqual(usageEv.usage, { used: 541200, size: 1048576 });
+
+    // Mid-turn CHECKPOINT before post-compaction PLANNER_RESPONSE -> estimated newTokens + inline block
+    const rowsWithCheckpoint = [
+      ...baseRows,
+      {
+        type: "CHECKPOINT",
+        input_tokens: 8774,
+        cache_read_tokens: 539946,
+        output_tokens: 5560,
+        created_at: "2026-11-29T01:49:08Z",
+        content: "Mid-turn compaction summary",
+      },
+    ];
+    fs.writeFileSync(logPath, rowsWithCheckpoint.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const page2 = readTranscriptPageFromDisk(sid, { cwd: cfg.defaultCwd, geminiRoot });
+    assert.equal(bridge.syncLiveDiskProgress(sid, page2), true);
+    const compEv1 = events.find((e) => e.type === "session_update" && e.updateKind === "compaction");
+    assert.ok(compEv1);
+    const compBlks1 = (compEv1.tailMessage.blocks || []).filter((b) => b.type === "compaction");
+    assert.equal(compBlks1.length, 1);
+    assert.equal(compBlks1[0].manual, false);
+    assert.equal(compBlks1[0].oldTokens, 548720);
+    assert.equal(compBlks1[0].newTokens, 5560);
+    assert.equal(compBlks1[0].newTokensEstimated, true);
+
+    // Next PLANNER_RESPONSE writes -> updates exact measured newTokens in place without duplicating block
+    const rowsPostCompaction = [
+      ...rowsWithCheckpoint,
+      {
+        type: "PLANNER_RESPONSE",
+        model: "gemini-pro-orchestrator-neon",
+        input_tokens: 5948,
+        cache_read_tokens: 15349,
+        output_tokens: 872,
+        content: "Resumed after compaction.",
+      },
+    ];
+    fs.writeFileSync(logPath, rowsPostCompaction.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const page3 = readTranscriptPageFromDisk(sid, { cwd: cfg.defaultCwd, geminiRoot });
+    assert.equal(bridge.syncLiveDiskProgress(sid, page3), true);
+    const compEvts = events.filter((e) => e.type === "session_update" && e.updateKind === "compaction");
+    assert.equal(compEvts.length, 2);
+    const compBlks2 = (compEvts[1].tailMessage.blocks || []).filter((b) => b.type === "compaction");
+    assert.equal(compBlks2.length, 1);
+    assert.equal(compBlks2[0].newTokens, 21297);
+    assert.equal(compBlks2[0].newTokensEstimated, false);
+    assert.equal(compEvts[1].usage.used, 5948 + 15349 + 872);
+
+    // Finish pending permission so shutdown is clean
+    const perm = [...bridge.pendingPermissions.values()][0];
+    if (perm) bridge.resolvePermission(perm.requestId, { optionId: "allow_once" });
+    await new Promise((r) => setTimeout(r, 30));
+    bridge.off("session_event", onEvt);
+    await bridge.shutdown();
+  } finally {
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge emits session_detached for loaded sessions when child process exits", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-exit-"));
+  const { child } = createFakeAcpChild();
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: false,
+    sandbox: false,
+    defaultCwd: "/home/ryankim/Projects/agyremote",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    idleSessionTtlMs: 0,
+  });
+
+  try {
+    const detached = [];
+    bridge.on("session_event", (ev) => {
+      if (ev.type === "session_detached") detached.push(ev);
+    });
+
+    const sess = await bridge.createSession({ cwd: cfg.defaultCwd });
+    const loaded = bridge.loadedSessions.get(sess.sessionId);
+    loaded.busy = true;
+
+    // Prevent auto-reconnect respawn inside test cleanup
+    bridge.shuttingDown = true;
+    child.emit("exit", 1, null);
+
+    assert.equal(bridge.loadedSessions.size, 0);
+    assert.ok(
+      detached.some(
+        (ev) => ev.sessionId === sess.sessionId && ev.reason === "acp_exited" && ev.cwd === cfg.defaultCwd,
+      ),
+    );
+    await bridge.shutdown();
+  } finally {
+    fs.rmSync(cfgDir, { recursive: true, force: true });
   }
 });
