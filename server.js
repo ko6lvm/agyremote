@@ -41,7 +41,18 @@ import { attachWebSocketServer } from "./lib/ws.js";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.join(__dirname, "public");
-const APP_VERSION = "0.2.0";
+
+function readPackageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8"));
+    if (typeof pkg?.version === "string" && pkg.version.trim()) return pkg.version.trim();
+  } catch {
+    // Fall back below
+  }
+  return "0.2.1";
+}
+
+const APP_VERSION = readPackageVersion();
 
 const AUTH_BODY_LIMIT = 4096;
 const JSON_BODY_LIMIT = 128 * 1024;
@@ -198,6 +209,11 @@ export function createAppServer(opts = {}) {
   const transcriptWatcher = opts.transcriptWatcher || new TranscriptWatcher();
   const swarmWatcher = opts.swarmWatcher || new SwarmWatcher({ geminiRoot: opts.geminiRoot });
   const acpClients = new Set();
+  const serverInfo = {
+    version: APP_VERSION,
+    startedAt: new Date().toISOString(),
+    pid: process.pid,
+  };
 
   function applyChatMetaToSession(s) {
     if (!s || !s.sessionId) return s;
@@ -205,7 +221,7 @@ export function createAppServer(opts = {}) {
     const proj = projectStore.resolveForSession(s);
     return {
       ...s,
-      cwd: proj.cwd || s.cwd,
+      cwd: proj.cwd,
       projectId: proj.projectId,
       projectName: proj.projectName,
       projectKey: proj.projectKey,
@@ -240,9 +256,16 @@ export function createAppServer(opts = {}) {
         defaultCfg: currentConfig,
       });
     const meta = chatMetaStore.get(sessionId);
+    const proj = projectStore.resolveForSession({ sessionId, cwd: page?.cwd || "" });
     const enrichedPage = page
       ? {
           ...page,
+          cwd: proj.cwd,
+          projectId: proj.projectId,
+          projectName: proj.projectName,
+          projectKey: proj.projectKey,
+          projectCwd: proj.projectCwd,
+          projectWorkspacePaths: proj.projectWorkspacePaths,
           title: meta.customTitle || page.title,
           hasCustomTitle: Boolean(meta.customTitle),
           archived: Boolean(meta.archived),
@@ -261,7 +284,7 @@ export function createAppServer(opts = {}) {
   acp.on("status", (status) => {
     for (const client of acpClients) {
       if (!client.ws.closed) {
-        client.ws.sendJson({ type: "acp_status", status });
+        client.ws.sendJson({ type: "acp_status", status, server: serverInfo });
       }
     }
   });
@@ -292,6 +315,7 @@ export function createAppServer(opts = {}) {
       sendJson(res, 200, {
         status: "ok",
         version: APP_VERSION,
+        server: serverInfo,
         bind: `${host}:${effectivePort}`,
         acp: acp.getStatus(),
       });
@@ -426,6 +450,7 @@ export function createAppServer(opts = {}) {
           200,
           {
             version: APP_VERSION,
+            server: serverInfo,
             bindAddr: `${host}:${effectivePort}`,
             acp: acp.getStatus(),
             usingDefaultPassword: auth.usingDefaultPassword(),
@@ -488,7 +513,9 @@ export function createAppServer(opts = {}) {
       const sessHistoryMatch = /^\/api\/sessions\/([^/]+)\/history$/.exec(pathname);
       if (sessHistoryMatch && method === "GET") {
         const sessionId = decodeURIComponent(sessHistoryMatch[1]);
-        const cwd = urlObj.searchParams.get("cwd") || currentConfig.defaultCwd;
+        const rawCwd = urlObj.searchParams.get("cwd") || "";
+        const proj = projectStore.resolveForSession({ sessionId, cwd: rawCwd });
+        const cwd = proj.cwd;
         const limit = Number(urlObj.searchParams.get("limit") || DEFAULT_PAGE_LIMIT);
         const before = urlObj.searchParams.get("before");
         const hasBefore = before !== null && before !== "";
@@ -669,27 +696,47 @@ export function createAppServer(opts = {}) {
       // Workspace inspection routes
       if (method === "GET" && pathname === "/api/workspace/environment") {
         const sessionId = urlObj.searchParams.get("sessionId") || "";
-        const cwd = urlObj.searchParams.get("cwd") || currentConfig.defaultCwd;
+        const hasCwdParam = urlObj.searchParams.has("cwd");
+        const rawCwd = urlObj.searchParams.get("cwd") || "";
+        let effectiveCwd = hasCwdParam ? rawCwd : currentConfig.defaultCwd;
+        let projectLabel = "";
+        let noWorkspace = hasCwdParam && !rawCwd;
+        if (sessionId) {
+          const proj = projectStore.resolveForSession({ sessionId, cwd: rawCwd });
+          effectiveCwd = hasCwdParam ? rawCwd : proj.cwd;
+          projectLabel = proj.projectName || (proj.projectKey === "__unassigned__" ? "Unassigned" : "");
+          noWorkspace = !effectiveCwd;
+        }
         const env = await getEnvironmentInfo({
           sessionId,
-          cwd,
+          cwd: effectiveCwd,
+          noWorkspace,
+          projectLabel,
           acpStatus: acp.getStatus(),
           session: acp.getLoadedSession(sessionId),
           cfg: currentConfig,
+          serverInfo,
         });
         sendJson(res, 200, env);
         return;
       }
 
       if (method === "GET" && pathname === "/api/workspace/changes") {
-        const cwd = urlObj.searchParams.get("cwd") || currentConfig.defaultCwd;
+        const hasCwdParam = urlObj.searchParams.has("cwd");
+        const rawCwd = urlObj.searchParams.get("cwd") || "";
+        if (hasCwdParam && !rawCwd) {
+          sendJson(res, 200, { isGitRepo: false, noWorkspace: true, branch: null, files: [] });
+          return;
+        }
+        const cwd = rawCwd || currentConfig.defaultCwd;
         const changes = await getGitChanges(cwd);
         sendJson(res, 200, changes);
         return;
       }
 
       if (method === "GET" && pathname === "/api/workspace/tree") {
-        const cwd = urlObj.searchParams.get("cwd") || currentConfig.defaultCwd;
+        const hasCwdParam = urlObj.searchParams.has("cwd");
+        const cwd = hasCwdParam ? urlObj.searchParams.get("cwd") || "" : currentConfig.defaultCwd;
         const sessionId = urlObj.searchParams.get("sessionId") || "";
         const relDir = urlObj.searchParams.get("path") || "";
         const tree = await getFileTree(cwd, sessionId, relDir);
@@ -698,7 +745,8 @@ export function createAppServer(opts = {}) {
       }
 
       if (method === "GET" && pathname === "/api/workspace/file") {
-        const cwd = urlObj.searchParams.get("cwd") || currentConfig.defaultCwd;
+        const hasCwdParam = urlObj.searchParams.has("cwd");
+        const cwd = hasCwdParam ? urlObj.searchParams.get("cwd") || "" : currentConfig.defaultCwd;
         const sessionId = urlObj.searchParams.get("sessionId") || "";
         const relPath = urlObj.searchParams.get("path") || "";
         const source = urlObj.searchParams.get("source") || "workspace";
@@ -818,7 +866,8 @@ export function createAppServer(opts = {}) {
     }
     client.sessionId = cleanNext;
     if (cleanNext) {
-      transcriptWatcher.subscribe(cleanNext, nextCwd || currentConfig.defaultCwd);
+      const proj = projectStore.resolveForSession({ sessionId: cleanNext, cwd: nextCwd || "" });
+      transcriptWatcher.subscribe(cleanNext, proj.cwd);
       swarmWatcher.subscribe(cleanNext);
     }
   }
@@ -843,11 +892,11 @@ export function createAppServer(opts = {}) {
       ws.on("error", () => {});
       if (authInfo.pathname === "/ws/acp") {
         const initSid = authInfo.urlObj.searchParams.get("sessionId") || null;
-        const initCwd = authInfo.urlObj.searchParams.get("cwd") || currentConfig.defaultCwd;
+        const initCwd = authInfo.urlObj.searchParams.get("cwd") || "";
         const client = { ws, sid: authInfo.sid, sessionId: null };
         acpClients.add(client);
         updateClientSubscription(client, initSid, initCwd);
-        ws.sendJson({ type: "acp_status", status: acp.getStatus() });
+        ws.sendJson({ type: "acp_status", status: acp.getStatus(), server: serverInfo });
 
         ws.on("message", async (raw) => {
           let msg;

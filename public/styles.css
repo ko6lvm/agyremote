@@ -142,8 +142,9 @@ textarea:focus-visible {
 .app-shell {
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--inspector-width);
+  height: 100vh;
   height: 100dvh;
-  width: 100vw;
+  width: 100%;
   overflow: hidden;
 }
 
@@ -223,6 +224,7 @@ body.in-settings .inspector {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  height: 100vh;
   height: 100dvh;
   background: var(--bg-sidebar);
   border-inline-end: 1px solid var(--border);
@@ -589,6 +591,12 @@ body.in-settings .inspector {
   gap: 8px;
 }
 
+.sidebar-meta-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .sidebar-meta {
   display: flex;
   align-items: center;
@@ -596,6 +604,16 @@ body.in-settings .inspector {
   padding: 2px 4px;
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.sidebar-server-meta {
+  padding: 0 4px 0 18px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.sidebar-server-meta[hidden] {
+  display: none;
 }
 
 .status-dot {
@@ -645,6 +663,7 @@ body.in-settings .inspector {
 /* Main Area */
 .main-area {
   min-width: 0;
+  height: 100vh;
   height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -671,19 +690,18 @@ body.in-settings .inspector {
   flex: none;
 }
 
-.topbar-swarm-btn {
-  gap: 6px;
-}
-
-.topbar-swarm-btn.is-working {
-  border-color: var(--green);
-}
-
 .topbar-left {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
 }
 
 .topbar-title-group {
@@ -752,6 +770,7 @@ body.in-settings .inspector {
 .message-stage {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -760,6 +779,8 @@ body.in-settings .inspector {
 
 .message-scroll {
   flex: 1;
+  min-width: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: none;
   padding: 24px 18px 24px;
@@ -840,6 +861,8 @@ body.in-settings .inspector {
 }
 
 .message-list {
+  width: 100%;
+  min-width: 0;
   max-width: 760px;
   margin: 0 auto;
   display: flex;
@@ -853,6 +876,7 @@ body.density-compact .message-list {
 
 .msg-user {
   align-self: flex-end;
+  min-width: 0;
   max-width: min(84%, 620px);
   background: var(--bg-user-bubble);
   border: 1px solid var(--border-subtle);
@@ -862,6 +886,11 @@ body.density-compact .message-list {
   line-height: 1.55;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.msg-user-prose {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .msg-user-prose > :first-child {
@@ -932,6 +961,8 @@ body.density-compact .message-list {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
   font-size: 15px;
   line-height: 1.65;
 }
@@ -954,6 +985,12 @@ body.density-compact .msg-assistant {
   font-size: 12px;
   font-weight: 400;
   color: var(--text-muted);
+}
+
+.prose {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
 }
 
 .prose p {
@@ -1027,6 +1064,7 @@ body.density-compact .msg-assistant {
   background: var(--bg-code);
   border: 1px solid var(--border-subtle);
   vertical-align: baseline;
+  overflow-wrap: anywhere;
 }
 
 .code-block pre code,
@@ -1043,6 +1081,8 @@ body.density-compact .msg-assistant {
 
 /* Thinking & Tool Disclosure Cards */
 .thinking-card {
+  min-width: 0;
+  max-width: 100%;
   border: 0;
   background: transparent;
   font-size: 13px;
@@ -1075,15 +1115,20 @@ body.density-compact .msg-assistant {
 }
 
 .thinking-body {
+  min-width: 0;
+  max-width: 100%;
   margin: 4px 0 2px 4px;
   padding: 2px 0 2px 12px;
   border-inline-start: 2px solid var(--border);
   color: var(--text-secondary);
   line-height: 1.55;
   white-space: pre-wrap;
+  overflow-wrap: break-word;
 }
 
 .tool-card {
+  min-width: 0;
+  max-width: 100%;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1173,6 +1218,8 @@ body.density-compact .msg-assistant {
 }
 
 .tool-body {
+  min-width: 0;
+  max-width: 100%;
   margin: 4px 0 2px 4px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
@@ -1195,6 +1242,8 @@ body.density-compact .msg-assistant {
 
 /* Code Block */
 .code-block {
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--border);
   border-radius: 11px;
   background: var(--bg-code);
@@ -1226,6 +1275,7 @@ body.density-compact .msg-assistant {
 }
 
 .code-block pre {
+  max-width: 100%;
   margin: 0;
   padding: 12px;
   overflow-x: auto;
@@ -1405,6 +1455,8 @@ body.density-compact .msg-assistant {
 
 /* Line-Numbered Inline File Edits */
 .inline-edit-card {
+  min-width: 0;
+  max-width: 100%;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1491,6 +1543,8 @@ body.density-compact .msg-assistant {
 }
 
 .diff-table-wrap {
+  min-width: 0;
+  max-width: 100%;
   margin: 4px 0 2px 4px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
@@ -1558,6 +1612,8 @@ body.density-compact .msg-assistant {
 
 /* Low-Verbosity Collapsed Activity Group */
 .activity-group {
+  min-width: 0;
+  max-width: 100%;
   border: 0;
   background: transparent;
   font-size: 13px;
@@ -1608,6 +1664,8 @@ body.density-compact .msg-assistant {
 }
 
 .activity-group-body {
+  min-width: 0;
+  max-width: 100%;
   margin: 6px 0 2px 4px;
   padding: 2px 0 2px 12px;
   border-inline-start: 2px solid var(--border);
@@ -1618,16 +1676,14 @@ body.density-compact .msg-assistant {
 
 /* Plan Mode Transition Banner (Separated from Activity Stack) */
 .plan-mode-banner {
+  min-width: 0;
+  max-width: 100%;
   margin: 6px 0;
   border: 1px solid var(--border);
   border-inline-start: 3px solid var(--green);
   border-radius: 10px;
   background: var(--bg-surface);
   overflow: hidden;
-}
-
-.plan-mode-banner.is-enter {
-  border-inline-start-color: var(--accent);
 }
 
 .plan-mode-head {
@@ -1662,10 +1718,6 @@ details.plan-mode-banner > summary.plan-mode-head::-webkit-details-marker {
   border-radius: 50%;
   flex: none;
   background: var(--green);
-}
-
-.plan-mode-banner.is-enter .plan-mode-dot {
-  background: var(--accent);
 }
 
 .plan-mode-dot.is-pending {
@@ -1706,6 +1758,8 @@ details.plan-mode-banner > summary.plan-mode-head::-webkit-details-marker {
 }
 
 .plan-mode-body {
+  min-width: 0;
+  max-width: 100%;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   padding: 12px 14px;
@@ -1716,6 +1770,8 @@ details.plan-mode-banner > summary.plan-mode-head::-webkit-details-marker {
 
 /* Consolidated Command & File-Read Groups */
 .tool-group {
+  min-width: 0;
+  max-width: 100%;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1766,6 +1822,8 @@ details.plan-mode-banner > summary.plan-mode-head::-webkit-details-marker {
 }
 
 .tool-group-list {
+  min-width: 0;
+  max-width: 100%;
   border-top: 0;
   margin: 4px 0 2px 4px;
   padding: 2px 0 2px 12px;
@@ -1787,6 +1845,8 @@ details.plan-mode-banner > summary.plan-mode-head::-webkit-details-marker {
 }
 
 .cmd-item {
+  min-width: 0;
+  max-width: 100%;
   border: 0;
   background: transparent;
   overflow: hidden;
@@ -1845,6 +1905,8 @@ details.plan-mode-banner > summary.plan-mode-head::-webkit-details-marker {
 }
 
 .cmd-output {
+  min-width: 0;
+  max-width: 100%;
   margin: 4px 0 6px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
@@ -2005,6 +2067,8 @@ details.plan-mode-banner > summary.plan-mode-head::-webkit-details-marker {
 
 /* GFM Table & Callouts */
 .md-table-wrap {
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--border);
   border-radius: 11px;
   overflow-x: auto;
@@ -2595,7 +2659,7 @@ details.plan-mode-banner > summary.plan-mode-head::-webkit-details-marker {
   color: var(--text-primary);
 }
 
-[focusgroup~="menu"] button::before {
+[focusgroup~="menu"] button:is([role="menuitemradio"], [role="menuitemcheckbox"], [aria-checked])::before {
   content: "";
   flex: none;
   inline-size: var(--menu-icon-size);
@@ -2606,6 +2670,18 @@ details.plan-mode-banner > summary.plan-mode-head::-webkit-details-marker {
 
 [focusgroup~="menu"] button[aria-checked="true"]::before {
   content: "✓";
+}
+
+[focusgroup~="menu"] button .menu-item-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--text-secondary);
+}
+
+[focusgroup~="menu"] button:hover .menu-item-icon,
+[focusgroup~="menu"] button:focus-visible .menu-item-icon {
+  color: var(--text-primary);
 }
 
 [focusgroup~="menu"] button:hover,
@@ -4459,8 +4535,36 @@ body.is-resizing .inspector-resizer::after {
   .app-shell,
   body.sidebar-collapsed .app-shell,
   body.inspector-collapsed .app-shell,
-  body.in-settings .app-shell {
+  body.sidebar-collapsed.inspector-collapsed .app-shell,
+  body.in-settings .app-shell,
+  body.in-settings.sidebar-collapsed .app-shell,
+  body.in-settings.inspector-collapsed .app-shell,
+  body.in-settings.sidebar-collapsed.inspector-collapsed .app-shell {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .main-area {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+  .inspector {
+    width: min(var(--inspector-width), 100vw);
+  }
+  .topbar {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+  .message-scroll {
+    padding: 16px 12px 20px;
+  }
+  .composer-region {
+    padding: 6px 10px calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+  .composer-bar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .composer-controls-right {
+    margin-inline-start: auto;
   }
   .sidebar-inner {
     width: 100%;
@@ -4890,6 +4994,10 @@ body.is-resizing .inspector-resizer::after {
   color: var(--accent);
   font-weight: 500;
   flex: none;
+}
+
+.orch-pill-phase.is-plan {
+  color: var(--green);
 }
 
 .orch-pill-pair {
@@ -5601,25 +5709,6 @@ progress.working-spinner:indeterminate {
   font-size: 11.5px;
   color: var(--text-muted);
   flex: none;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .msg-assistant.is-streaming .prose:last-of-type > :last-child::after {
-    content: "";
-    display: inline-block;
-    width: 2px;
-    height: 1em;
-    margin-inline-start: 3px;
-    vertical-align: -0.15em;
-    border-radius: 1px;
-    background: var(--accent);
-    animation: caret-blink 1s ease-in-out infinite;
-  }
-}
-
-@keyframes caret-blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.25; }
 }
 
 /* Live Swarm Board UI */

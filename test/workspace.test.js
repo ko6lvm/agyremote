@@ -9,6 +9,7 @@ import {
   parseActiveContextBreakdown,
   parseSessionTranscriptUsage,
   parseUnifiedDiff,
+  pickModelRates,
   readWorkspaceFile,
   resolveContained,
 } from "../lib/workspace.js";
@@ -337,8 +338,129 @@ test("getFileTree lists workspace files without ReferenceError and includes sess
       artTree.nodes[0]?.children?.some((c) => c.path === "artifacts/plan.md" && c.source === "artifacts"),
     );
     assert.ok(artTree.nodes.some((n) => n.name === "hello.txt" && n.type === "file"));
+
+    const emptyWsTree = await getFileTree("", sid, "", { geminiRoot });
+    assert.equal(emptyWsTree.noWorkspace, true);
+    assert.equal(emptyWsTree.path, "");
+    assert.equal(emptyWsTree.nodes.length, 1);
+    assert.equal(emptyWsTree.nodes[0]?.name, "artifacts");
+    const artFile = readWorkspaceFile("", sid, "artifacts/plan.md", "artifacts", { geminiRoot });
+    assert.equal(artFile.content, "# Plan\n");
+
+    const unassignedEnv = await getEnvironmentInfo({
+      sessionId: sid,
+      cwd: "",
+      noWorkspace: true,
+      projectLabel: "Unassigned",
+      acpStatus: { connected: true, name: "agy", version: "1.5.19" },
+      session: { usage: { used: 12000, size: 1048576 } },
+      cfg: { defaultCwd: cwd, sandbox: false },
+      geminiRoot,
+    });
+    assert.deepEqual(
+      unassignedEnv.environment.find((r) => r[0] === "Project"),
+      ["Project", "Unassigned"],
+    );
+    assert.deepEqual(
+      unassignedEnv.environment.find((r) => r[0] === "Workspace"),
+      ["Workspace", "None"],
+    );
+    assert.equal(unassignedEnv.environment.some((r) => r[0] === "Git branch"), false);
+    assert.equal(unassignedEnv.context.used, 12000);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
     fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});
+
+test("pickModelRates and parseSessionTranscriptUsage align with QuotaTracker per-model and date-aware rates", () => {
+  const preDec = Date.parse("2026-11-28T20:00:00Z");
+  const postDec = Date.parse("2026-12-01T00:00:00Z");
+  const postJan = Date.parse("2027-01-01T00:00:00Z");
+
+  assert.deepEqual(pickModelRates("gemini-4-neon-xhigh", preDec), { input: 3.0, cacheRead: 0.15, output: 15.0 });
+  assert.deepEqual(pickModelRates("gemini-pro-orchestrator-neon", preDec), { input: 3.0, cacheRead: 0.15, output: 15.0 });
+  assert.deepEqual(pickModelRates("gemini-4-hydrogen-xhigh", preDec), { input: 1.5, cacheRead: 0.075, output: 7.5 });
+  assert.deepEqual(pickModelRates("gemini-flash-worker-agy", preDec), { input: 1.5, cacheRead: 0.075, output: 7.5 });
+  assert.deepEqual(pickModelRates("gemini-4-carbon", preDec), { input: 2.0, cacheRead: 0.1, output: 10.0 });
+  assert.deepEqual(pickModelRates("gemini-4-carbon", postDec), { input: 4.0, cacheRead: 0.2, output: 20.0 });
+  assert.deepEqual(pickModelRates("gemini-3.8-flash", postDec), { input: 0.75, cacheRead: 0.075, output: 3.75 });
+  assert.deepEqual(pickModelRates("gemini-3.8-flash", postJan), { input: 1.5, cacheRead: 0.15, output: 7.5 });
+  assert.deepEqual(pickModelRates("claude-opus-5-5", preDec), { input: 4.0, cacheRead: 0.2, output: 20.0 });
+  assert.deepEqual(pickModelRates("claude-sonnet-5-5", preDec), { input: 2.0, cacheRead: 0.1, output: 10.0 });
+  assert.equal(pickModelRates("gpt-oss-120b-medium", preDec), null);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-pricing-test-"));
+  try {
+    const sid = "pricing-sess-1";
+    const logDir = path.join(root, "brain", sid, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    const rows = [
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-11-28T20:00:00Z",
+        model: "gemini-4-neon-xhigh",
+        input_tokens: 1_000_000,
+        cache_read_tokens: 10_000_000,
+        output_tokens: 100_000,
+      },
+      // Duplicate step_index should be deduplicated
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-11-28T20:00:00Z",
+        model: "gemini-4-neon-xhigh",
+        input_tokens: 1_000_000,
+        cache_read_tokens: 10_000_000,
+        output_tokens: 100_000,
+      },
+      // Checkpoint inherits last model (gemini-4-neon-xhigh)
+      {
+        step_index: 2,
+        type: "CHECKPOINT",
+        created_at: "2026-11-28T20:01:00Z",
+        input_tokens: 0,
+        cache_read_tokens: 2_000_000,
+        output_tokens: 20_000,
+      },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-11-28T20:02:00Z",
+        model: "gemini-flash-worker-agy",
+        input_tokens: 1_000_000,
+        cache_read_tokens: 10_000_000,
+        output_tokens: 100_000,
+      },
+      {
+        step_index: 4,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-11-30T23:00:00Z",
+        model: "gemini-4-carbon",
+        input_tokens: 1_000_000,
+        cache_read_tokens: 10_000_000,
+        output_tokens: 100_000,
+      },
+      {
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-01T01:00:00Z",
+        model: "gemini-4-carbon",
+        input_tokens: 1_000_000,
+        cache_read_tokens: 10_000_000,
+        output_tokens: 100_000,
+      },
+    ];
+    fs.writeFileSync(
+      path.join(logDir, "transcript.jsonl"),
+      rows.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    );
+    const usage = parseSessionTranscriptUsage(sid, { geminiRoot: root });
+    assert.equal(usage.calls, 5);
+    assert.equal(usage.checkpoints, 1);
+    assert.equal(usage.estCostUsd, 21.6);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

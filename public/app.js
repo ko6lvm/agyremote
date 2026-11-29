@@ -41,7 +41,7 @@ const FALLBACK_CONFIG_OPTIONS = [
     name: "Mode",
     currentValue: "default",
     options: [
-      { value: "default", name: "Default", description: "Ask before edits and commands" },
+      { value: "default", name: "Default", description: "Ask before edits and commands, per your permission settings." },
       { value: "accept-edits", name: "Accept edits", description: "Approve workspace file edits" },
       { value: "plan", name: "Plan", description: "Plan carefully before executing" },
     ],
@@ -124,6 +124,7 @@ function saveCollapsedProjects() {
 
 const state = {
   acpStatus: { connected: false, version: null, lastError: null },
+  serverInfo: null,
   sessions: [],
   workspaces: [],
   projects: [],
@@ -340,10 +341,10 @@ const chatContextAnchorEl = document.getElementById("chat-context-anchor");
 const chatItemMenuEl = document.getElementById("chat-item-menu");
 const chatMenuRenameEl = document.getElementById("chat-menu-rename");
 const chatMenuArchiveEl = document.getElementById("chat-menu-archive");
+const chatMenuArchiveIconEl = document.getElementById("chat-menu-archive-icon");
+const chatMenuRestoreIconEl = document.getElementById("chat-menu-restore-icon");
+const chatMenuArchiveLabelEl = document.getElementById("chat-menu-archive-label");
 const tabChangesCountEl = document.getElementById("tab-changes-count");
-const btnTopbarSwarmEl = document.getElementById("btn-topbar-swarm");
-const topbarSwarmDotEl = document.getElementById("topbar-swarm-dot");
-const topbarSwarmCountEl = document.getElementById("topbar-swarm-count");
 const tabSwarmDotEl = document.getElementById("tab-swarm-dot");
 const tabSwarmCountEl = document.getElementById("tab-swarm-count");
 const dockedChecklistEl = document.getElementById("docked-checklist");
@@ -359,6 +360,8 @@ const composerFootnoteEl = document.getElementById("composer-footnote");
 
 const acpStatusDotEl = document.getElementById("acp-status-dot");
 const acpStatusTextEl = document.getElementById("acp-status-text");
+const serverVersionMetaEl = document.getElementById("server-version-meta");
+const serverVersionTextEl = document.getElementById("server-version-text");
 const workspaceTriggerLabel = document.getElementById("workspace-trigger-label");
 const workspaceMenuGroup = document.getElementById("workspace-menu-group");
 const modeTriggerLabel = document.getElementById("mode-trigger-label");
@@ -415,6 +418,18 @@ async function apiFetch(url, { method = "GET", body, headers = {}, signal, redir
   return data;
 }
 
+function syncBusyStartedAt(target, busy, serverStartedAt) {
+  if (!target) return;
+  if (busy) {
+    target.busyStartedAt =
+      typeof serverStartedAt === "number" && serverStartedAt > 0
+        ? serverStartedAt
+        : target.busyStartedAt || Date.now();
+  } else {
+    target.busyStartedAt = null;
+  }
+}
+
 function mergeSessionMeta(target, meta) {
   if (!target || !meta) return;
   if (Array.isArray(meta.configOptions)) target.configOptions = meta.configOptions;
@@ -438,7 +453,12 @@ function mergeSessionMeta(target, meta) {
   if (typeof meta.hasCustomTitle === "boolean") target.hasCustomTitle = meta.hasCustomTitle;
   if (typeof meta.archived === "boolean") target.archived = meta.archived;
   if (meta.archivedAt !== undefined) target.archivedAt = meta.archivedAt;
-  if (typeof meta.cwd === "string" && meta.cwd) target.cwd = meta.cwd;
+  if (
+    typeof meta.cwd === "string" &&
+    (meta.cwd || meta.projectCwd === "" || meta.projectKey === "__unassigned__")
+  ) {
+    target.cwd = meta.cwd;
+  }
   if (typeof meta.projectId === "string") target.projectId = meta.projectId;
   if (typeof meta.projectName === "string") target.projectName = meta.projectName;
   if (typeof meta.projectKey === "string" && meta.projectKey) target.projectKey = meta.projectKey;
@@ -447,8 +467,7 @@ function mergeSessionMeta(target, meta) {
     target.projectWorkspacePaths = meta.projectWorkspacePaths;
   }
   if (typeof meta.busy === "boolean") {
-    if (meta.busy && !target.busyStartedAt) target.busyStartedAt = Date.now();
-    else if (!meta.busy) target.busyStartedAt = null;
+    syncBusyStartedAt(target, meta.busy, meta.busyStartedAt);
     target.busy = meta.busy;
   }
   if (typeof meta.compacting === "boolean") target.compacting = meta.compacting;
@@ -524,22 +543,39 @@ function truncatePathTail(rawPath, maxChars = 42) {
 }
 
 function getActiveCwd() {
+  if (state.activeSession) {
+    return state.activeSession.cwd || "";
+  }
+  return state.settings.defaultCwd || "";
+}
+
+function getActiveTerminalCwd() {
   return state.activeSession?.cwd || state.settings.defaultCwd || "";
 }
 
 function formatActiveChatSubtitle(sess) {
-  if (!sess) return contractPath(getActiveCwd());
-  if (sess.projectName && !sess.projectCwd) {
-    return sess.projectName;
+  if (!sess) return "";
+  if (sess.projectName) return sess.projectName;
+  if (sess.projectKey === "__unassigned__" || !sess.cwd) return "Unassigned";
+  return contractPath(sess.cwd);
+}
+
+function formatActiveChatSubtitleTitle(sess) {
+  if (!sess) return "";
+  const proj = formatActiveChatSubtitle(sess);
+  const pathLabel = sess.cwd ? contractPath(sess.cwd) : "";
+  if (proj && pathLabel && pathLabel !== proj) {
+    return `${proj} · ${pathLabel}`;
   }
-  if (sess.projectName && sess.cwd) {
-    const c = contractPath(sess.cwd);
-    if (c.endsWith(`/${sess.projectName}`) || c === sess.projectName) {
-      return c;
-    }
-    return `${sess.projectName} · ${c}`;
-  }
-  return contractPath(sess.cwd || getActiveCwd());
+  return pathLabel || proj;
+}
+
+function formatServerBootTime(isoStr) {
+  if (!isoStr) return "";
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 function renderAcpStatus() {
@@ -555,6 +591,24 @@ function renderAcpStatus() {
       acpStatusTextEl.textContent = `ACP error: ${st.lastError}`;
     } else {
       acpStatusTextEl.textContent = "Connecting to agy acp...";
+    }
+  }
+  if (serverVersionMetaEl && serverVersionTextEl) {
+    const srv = state.serverInfo;
+    if (srv?.version) {
+      const bootTime = formatServerBootTime(srv.startedAt);
+      serverVersionTextEl.textContent = bootTime
+        ? `server v${srv.version} · up ${bootTime}`
+        : `server v${srv.version}`;
+      const tipParts = [`AgyRemote server v${srv.version}`];
+      if (srv.pid) tipParts.push(`PID ${srv.pid}`);
+      if (srv.startedAt) tipParts.push(`started ${srv.startedAt}`);
+      serverVersionMetaEl.title = tipParts.join(" · ");
+      serverVersionMetaEl.hidden = false;
+    } else {
+      serverVersionTextEl.textContent = "";
+      serverVersionMetaEl.title = "";
+      serverVersionMetaEl.hidden = true;
     }
   }
   if (composerFootnoteEl) {
@@ -838,7 +892,8 @@ function setupMenuPopovers() {
 }
 
 function isNativePresetModel(id) {
-  return NATIVE_PRESET_IDS.has(String(id || "").trim());
+  const clean = String(id || "").trim();
+  return NATIVE_PRESET_IDS.has(clean) || /^gemini-pro-orchestrator(?:$|-)/.test(clean);
 }
 
 function clampEffortClient(modelId, effort) {
@@ -1200,11 +1255,11 @@ function renderOrchestratorComposerBars(sess, ms, modelOpt) {
     orchConfigLabelEl.appendChild(singleSpan);
   } else {
     const phaseSpan = document.createElement("span");
-    phaseSpan.className = "orch-pill-phase";
+    phaseSpan.className = phase === "execute" ? "orch-pill-phase is-execute" : "orch-pill-phase is-plan";
     phaseSpan.textContent = phase === "execute" ? "Exec" : "Plan";
     const pairSpan = document.createElement("span");
     pairSpan.className = "orch-pill-pair";
-    pairSpan.textContent = `${formatCompactRole(planner, modelOpt)} → ${formatCompactRole(executor, modelOpt)}`;
+    pairSpan.textContent = `${formatCompactRole(planner, modelOpt)} > ${formatCompactRole(executor, modelOpt)}`;
     orchConfigLabelEl.append(phaseSpan, pairSpan);
   }
 
@@ -1451,17 +1506,17 @@ function syncComposerControls() {
   }
   modeMenuContainer.replaceChildren(modeGrp);
 
-  // Build Model menu: Orchestrator (Neon, Carbon, Argon, Custom) | Gemini | Third-party
+  // Build Model menu: Orchestrator (Neon, Carbon, Argon, Custom) | Gemini | Third Party
   const orchGrp = document.createElement("div");
   orchGrp.setAttribute("role", "group");
   orchGrp.setAttribute("aria-label", "Orchestrator");
 
   const gemGrp = document.createElement("div");
   gemGrp.setAttribute("role", "group");
-  gemGrp.setAttribute("aria-label", "Gemini models");
+  gemGrp.setAttribute("aria-label", "Gemini");
   const thirdGrp = document.createElement("div");
   thirdGrp.setAttribute("role", "group");
-  thirdGrp.setAttribute("aria-label", "Third-party models");
+  thirdGrp.setAttribute("aria-label", "Third Party");
 
   for (const o of modelOpt.options || []) {
     const b = document.createElement("button");
@@ -1477,7 +1532,7 @@ function syncComposerControls() {
       t.textContent = o.name;
       const d = document.createElement("span");
       d.className = "menu-item-desc";
-      d.textContent = "Native plan-execute preset";
+      d.textContent = "native";
       col.append(t, d);
       b.appendChild(col);
       orchGrp.appendChild(b);
@@ -1505,18 +1560,24 @@ function syncComposerControls() {
   const cDesc = document.createElement("span");
   cDesc.className = "menu-item-desc";
   const showOrch = ms.orchestrator || defOrch;
-  cDesc.textContent = `Two-phase · ${formatCompactRole(showOrch.planner, modelOpt)} → ${formatCompactRole(showOrch.executor, modelOpt)}`;
+  cDesc.textContent = `${formatCompactRole(showOrch.planner, modelOpt)} > ${formatCompactRole(showOrch.executor, modelOpt)}`;
   cCol.append(cTitle, cDesc);
   customBtn.appendChild(cCol);
   orchGrp.appendChild(customBtn);
 
-  const orchHdr = document.createElement("div");
-  orchHdr.className = "menu-group-label";
-  orchHdr.textContent = "Orchestrator";
+  const makeGroupHdr = (label) => {
+    const hdr = document.createElement("div");
+    hdr.className = "menu-group-label";
+    hdr.textContent = label;
+    return hdr;
+  };
 
-  const menuParts = [orchHdr, orchGrp, document.createElement("hr"), gemGrp];
-  if (thirdGrp.childElementCount) {
-    menuParts.push(document.createElement("hr"), thirdGrp);
+  const menuParts = [makeGroupHdr("Orchestrator"), orchGrp];
+  if (gemGrp.childNodes.length) {
+    menuParts.push(document.createElement("hr"), makeGroupHdr("Gemini"), gemGrp);
+  }
+  if (thirdGrp.childNodes.length) {
+    menuParts.push(document.createElement("hr"), makeGroupHdr("Third Party"), thirdGrp);
   }
   modelMenuContainer.replaceChildren(...menuParts);
 
@@ -1557,13 +1618,7 @@ function syncComposerControls() {
 
 function syncSendButtonState() {
   const isBusy = Boolean(state.activeSession?.busy);
-  if (state.activeSession) {
-    if (isBusy && !state.activeSession.busyStartedAt) {
-      state.activeSession.busyStartedAt = Date.now();
-    } else if (!isBusy) {
-      state.activeSession.busyStartedAt = null;
-    }
-  }
+  syncBusyStartedAt(state.activeSession, isBusy, state.activeSession?.busyStartedAt);
   btnSendEl.classList.toggle("is-stop", isBusy);
   btnSendEl.setAttribute("aria-label", isBusy ? "Cancel current turn" : "Send message");
   if (isBusy) {
@@ -1858,9 +1913,14 @@ function positionFixedContextPopover(popover, anchorRect) {
 function openChatContextMenu(session, triggerBtn = null, pointerEvent = null) {
   if (!chatItemMenuEl || !session?.sessionId) return;
   state.activeChatMenuSessionId = session.sessionId;
-  if (chatMenuArchiveEl) {
-    chatMenuArchiveEl.textContent = session.archived ? "Restore" : "Archive";
+  const isArchived = Boolean(session.archived);
+  if (chatMenuArchiveLabelEl) {
+    chatMenuArchiveLabelEl.textContent = isArchived ? "Restore" : "Archive";
+  } else if (chatMenuArchiveEl) {
+    chatMenuArchiveEl.textContent = isArchived ? "Restore" : "Archive";
   }
+  if (chatMenuArchiveIconEl) chatMenuArchiveIconEl.hidden = isArchived;
+  if (chatMenuRestoreIconEl) chatMenuRestoreIconEl.hidden = !isArchived;
   if (triggerBtn) {
     triggerBtn.setAttribute("aria-expanded", "true");
   }
@@ -2388,7 +2448,7 @@ function renderActivityBlockNode(blk, { verbosity = "low", detailKey = "" } = {}
       hydrated = true;
       const body = document.createElement("div");
       body.className = "thinking-body";
-      body.textContent = blk.text;
+      body.textContent = String(blk.text || "").trim();
       det.appendChild(body);
     };
     det._hydrate = hydrate;
@@ -3413,10 +3473,12 @@ function renderMessages({ preserveScroll = true } = {}) {
       activeChatCwdEl.textContent = state.creatingNewChat
         ? `Starting worker for ${state.creatingNewChat.name || "project"}...`
         : "Choose a project to start a worker";
+      activeChatCwdEl.title = activeChatCwdEl.textContent;
       messageListEl.replaceChildren(renderNewChatDraftStage());
     } else {
       activeChatTitleEl.textContent = "AgyRemote";
       activeChatCwdEl.textContent = contractPath(getActiveCwd());
+      activeChatCwdEl.title = activeChatCwdEl.textContent;
       messageListEl.replaceChildren(renderWelcomeEmptyState());
     }
     requestAnimationFrame(updateScrollBottomButton);
@@ -3429,6 +3491,7 @@ function renderMessages({ preserveScroll = true } = {}) {
 
   activeChatTitleEl.textContent = sess.title || "Conversation";
   activeChatCwdEl.textContent = formatActiveChatSubtitle(sess);
+  activeChatCwdEl.title = formatActiveChatSubtitleTitle(sess);
 
   const frag = document.createDocumentFragment();
   if (sess.hasMore) {
@@ -3452,8 +3515,14 @@ function renderMessages({ preserveScroll = true } = {}) {
   if (!sess.messages.length) {
     const empty = document.createElement("div");
     empty.className = "chat-welcome";
-    empty.innerHTML = `<h2>New conversation</h2><p>Workspace: <span class="mono"></span></p>`;
-    empty.querySelector(".mono").textContent = contractPath(sess.cwd);
+    const h2 = document.createElement("h2");
+    h2.textContent = "New conversation";
+    const p = document.createElement("p");
+    const mono = document.createElement("span");
+    mono.className = "mono";
+    mono.textContent = sess.cwd ? contractPath(sess.cwd) : formatActiveChatSubtitle(sess);
+    p.append(document.createTextNode(sess.cwd ? "Workspace: " : "Project: "), mono);
+    empty.append(h2, p);
     frag.appendChild(empty);
   }
 
@@ -4996,6 +5065,7 @@ async function refreshEnvironment({ force = false } = {}) {
 
   state.envState.loading = true;
   state.envState.key = key;
+  let stale = false;
   try {
     const [envData, quotaData] = await Promise.all([
       apiFetch(`/api/workspace/environment?sessionId=${encodeURIComponent(sid)}&cwd=${encodeURIComponent(cwd)}`),
@@ -5003,16 +5073,26 @@ async function refreshEnvironment({ force = false } = {}) {
         ? apiFetch("/api/quota")
         : Promise.resolve(state.quotaState.data),
     ]);
+    if ((state.activeChatId || "") !== sid || getActiveCwd() !== cwd) {
+      stale = true;
+      return;
+    }
     state.envState.data = envData;
     state.envState.error = null;
     if (!state.quotaState.syncing && quotaData !== undefined) {
       state.quotaState.data = quotaData;
     }
   } catch (err) {
+    if ((state.activeChatId || "") !== sid || getActiveCwd() !== cwd) {
+      stale = true;
+      return;
+    }
     state.envState.error = err.message;
   } finally {
-    state.envState.loading = false;
-    if (state.activeInspectorTab === "environment") renderEnvironmentPane();
+    if (!stale && (state.activeChatId || "") === sid && getActiveCwd() === cwd) {
+      state.envState.loading = false;
+      if (state.activeInspectorTab === "environment") renderEnvironmentPane();
+    }
   }
 }
 
@@ -5026,7 +5106,7 @@ function renderEnvironmentPane() {
   const ms = getEffectiveModelState();
   let activeModelDisplay = "Not set";
   if (ms.kind === "orchestrator" && ms.orchestrator) {
-    activeModelDisplay = `Orchestrator (Custom) · ${formatCompactRole(ms.orchestrator.planner, modelOpt)} → ${formatCompactRole(ms.orchestrator.executor, modelOpt)}`;
+    activeModelDisplay = `Orchestrator (Custom) · ${formatCompactRole(ms.orchestrator.planner, modelOpt)} > ${formatCompactRole(ms.orchestrator.executor, modelOpt)}`;
   } else {
     activeModelDisplay = formatRoleLabel({ model: ms.model, effort: ms.effort }, modelOpt);
   }
@@ -5039,8 +5119,15 @@ function renderEnvironmentPane() {
   const envRows = document.createElement("div");
   envRows.className = "context-rows";
 
+  const activeCwd = getActiveCwd();
+  const fallbackEnvRows = state.activeSession
+    ? [
+        ["Project", formatActiveChatSubtitle(state.activeSession)],
+        ["Workspace", activeCwd ? contractPath(activeCwd) : "None"],
+      ]
+    : [["Workspace", contractPath(activeCwd)]];
   const rows = [
-    ...(envData?.environment || [["Workspace", contractPath(getActiveCwd())]]),
+    ...(envData?.environment || fallbackEnvRows),
     ["Active model", activeModelDisplay],
   ];
   for (const [k, v] of rows) {
@@ -5190,7 +5277,7 @@ function renderEnvironmentPane() {
     [
       "Est. API equiv.",
       `$${Number(ctx.estCostUsd || 0).toFixed(2)}`,
-      "Cumulative session estimate from transcript tokens using illustrative API list rates",
+      "Cumulative session API-equivalent cost using QuotaTracker per-model rates (all turns)",
     ],
   ];
   for (const [k, v, tip] of tokenRows) {
@@ -5393,13 +5480,29 @@ function scheduleDiskQuotaSync() {
 // 2. Live Changes Pane (git status & diff)
 async function refreshChanges({ force = false } = {}) {
   const cwd = getActiveCwd();
+  if (state.activeSession && !cwd) {
+    state.changesState = {
+      cwd: "",
+      noWorkspace: true,
+      isGitRepo: false,
+      branch: null,
+      files: [],
+      loading: false,
+      error: null,
+    };
+    if (tabChangesCountEl) tabChangesCountEl.textContent = "0";
+    if (state.activeInspectorTab === "changes") renderChangesPane();
+    return;
+  }
   if (!force && state.changesState.cwd === cwd && !state.changesState.loading) return;
   state.changesState.cwd = cwd;
   state.changesState.loading = true;
   try {
     const res = await apiFetch(`/api/workspace/changes?cwd=${encodeURIComponent(cwd)}`);
+    if (getActiveCwd() !== cwd) return;
     state.changesState = {
       cwd,
+      noWorkspace: Boolean(res.noWorkspace),
       isGitRepo: Boolean(res.isGitRepo),
       branch: res.branch || null,
       files: Array.isArray(res.files) ? res.files : [],
@@ -5407,8 +5510,10 @@ async function refreshChanges({ force = false } = {}) {
       error: null,
     };
   } catch (err) {
+    if (getActiveCwd() !== cwd) return;
     state.changesState = {
       cwd,
+      noWorkspace: false,
       isGitRepo: true,
       branch: null,
       files: [],
@@ -5428,11 +5533,6 @@ function openInspectorToTab(tabName, { animate = true } = {}) {
   updateBackdrop();
   switchInspectorTab(tabName, { animate: animate && !wasCollapsed });
 }
-
-btnTopbarSwarmEl?.addEventListener("click", () => {
-  openInspectorToTab("swarm");
-  refreshSwarm({ force: true });
-});
 
 function buildChangeStatusMeta(ch) {
   const st = String(ch?.status || "modified").toLowerCase();
@@ -5506,7 +5606,10 @@ function renderChangesPane() {
   if (!st.isGitRepo) {
     const wrap = document.createElement("div");
     wrap.className = "pane-empty";
-    wrap.textContent = `${contractPath(st.cwd || getActiveCwd())} is not a git repository.`;
+    wrap.textContent =
+      st.noWorkspace || !st.cwd
+        ? "No workspace folder assigned to this chat."
+        : `${contractPath(st.cwd)} is not a git repository.`;
     inspectorContentEl.replaceChildren(wrap);
     return;
   }
@@ -6076,9 +6179,13 @@ function renderFilesPane() {
   const cwd = getActiveCwd();
   const sid = state.activeChatId || "";
   const treeEntry = state.treeCache.get(cwd);
-  if (!treeEntry) {
+  if (!treeEntry || treeEntry.sessionId !== sid) {
     inspectorContentEl.innerHTML = `<div class="pane-empty">Loading workspace files...</div>`;
     refreshFileTree();
+    return;
+  }
+  if (!cwd && !treeEntry.nodes.length) {
+    inspectorContentEl.innerHTML = `<div class="pane-empty">No workspace folder assigned to this chat.</div>`;
     return;
   }
 
@@ -6232,7 +6339,7 @@ function unmountOtherTerminals(activeCwd) {
 }
 
 function ensureTerminalSession(cwd) {
-  const key = cwd || getActiveCwd();
+  const key = cwd || getActiveTerminalCwd();
   let term = state.terminalsByCwd.get(key);
   if (term && term.ws && term.ws.readyState <= WebSocket.OPEN) {
     return term;
@@ -6316,7 +6423,7 @@ function ensureTerminalSession(cwd) {
       if (msg.scrollback) {
         term.view.write(msg.scrollback);
       }
-      if (state.activeInspectorTab === "terminal" && getActiveCwd() === key) {
+      if (state.activeInspectorTab === "terminal" && getActiveTerminalCwd() === key) {
         term.view.fit();
         term.view.scrollToBottom();
       }
@@ -6337,7 +6444,7 @@ function ensureTerminalSession(cwd) {
 }
 
 function renderTerminalPane() {
-  const cwd = getActiveCwd();
+  const cwd = getActiveTerminalCwd();
   unmountOtherTerminals(cwd);
   const term = ensureTerminalSession(cwd);
 
@@ -6501,16 +6608,6 @@ function syncSwarmBadges() {
   const workingCount = Number(data?.workingCount || 0);
   const msgCount = Array.isArray(data?.messages) ? data.messages.length : 0;
 
-  if (btnTopbarSwarmEl) {
-    btnTopbarSwarmEl.hidden = !available;
-    btnTopbarSwarmEl.classList.toggle("is-working", workingCount > 0);
-  }
-  if (topbarSwarmDotEl) {
-    topbarSwarmDotEl.classList.toggle("is-working", workingCount > 0);
-  }
-  if (topbarSwarmCountEl) {
-    topbarSwarmCountEl.textContent = workingCount > 0 ? `${workingCount} active` : String(msgCount);
-  }
   if (tabSwarmDotEl) {
     tabSwarmDotEl.hidden = !available;
     tabSwarmDotEl.classList.toggle("is-working", workingCount > 0);
@@ -6612,7 +6709,7 @@ function renderSwarmPane() {
       parentBtn.textContent = "← Back to parent Swarm Board";
       parentBtn.addEventListener("click", async () => {
         const matchSess = state.sessions.find((s) => s.sessionId === parentCoordSid);
-        await selectSession(parentCoordSid, matchSess?.cwd || getActiveCwd(), { animate: true });
+        await selectSession(parentCoordSid, matchSess ? (matchSess.cwd || "") : "", { animate: true });
         openInspectorToTab("swarm");
       });
       empty.appendChild(parentBtn);
@@ -6723,7 +6820,7 @@ function renderSwarmPane() {
       jumpBtn.addEventListener("click", () => {
         state.swarmParentMap.set(m.conversationId, sid);
         const matchSess = state.sessions.find((s) => s.sessionId === m.conversationId);
-        selectSession(m.conversationId, matchSess?.cwd || getActiveCwd(), { animate: true });
+        selectSession(m.conversationId, matchSess ? (matchSess.cwd || "") : "", { animate: true });
       });
       top.appendChild(jumpBtn);
     }
@@ -7383,7 +7480,8 @@ async function openFilePickerDialog() {
 
   const cwd = getActiveCwd();
   const sid = state.activeChatId || "";
-  if (!state.treeCache.has(cwd)) {
+  const cachedTree = state.treeCache.get(cwd);
+  if (!cachedTree || cachedTree.sessionId !== sid) {
     await refreshFileTree();
   }
   const flatFiles = [];
@@ -7414,7 +7512,7 @@ async function openFilePickerDialog() {
           state.attachments.push({
             kind: "file",
             name: f.path,
-            path: `${cwd}/${f.path}`.replace(/\/+/g, "/"),
+            path: f.source === "artifacts" || !cwd ? f.path : `${cwd}/${f.path}`.replace(/\/+/g, "/"),
             mimeType: "text/plain",
             text: data.content || "",
           });
@@ -7429,7 +7527,9 @@ async function openFilePickerDialog() {
     if (!matches.length) {
       const div = document.createElement("div");
       div.className = "pane-empty";
-      div.textContent = "No matching files loaded in workspace tree";
+      div.textContent = flatFiles.length
+        ? "No matching files loaded in workspace tree"
+        : "No workspace folder or artifacts in this chat";
       frag.appendChild(div);
     }
     listEl.replaceChildren(frag);
@@ -9877,11 +9977,11 @@ function connectAcpWebSocket() {
     if (isReconnect) {
       const toReconcile = new Map();
       if (state.activeSession?.sessionId && state.loadedCache.has(state.activeSession.sessionId)) {
-        toReconcile.set(state.activeSession.sessionId, state.activeSession.cwd || getActiveCwd());
+        toReconcile.set(state.activeSession.sessionId, state.activeSession.cwd || "");
       }
       for (const [sid, s] of state.loadedCache.entries()) {
         if (s?.busy && !toReconcile.has(sid)) {
-          toReconcile.set(sid, s.cwd || getActiveCwd());
+          toReconcile.set(sid, s.cwd || "");
         }
       }
       for (const [sid, sCwd] of toReconcile.entries()) {
@@ -9900,6 +10000,9 @@ function connectAcpWebSocket() {
     if (evt.type === "acp_status") {
       const prevConnected = Boolean(state.acpStatus?.connected);
       state.acpStatus = evt.status;
+      if (evt.server && typeof evt.server === "object") {
+        state.serverInfo = evt.server;
+      }
       if (evt.status && !evt.status.connected) {
         let clearedBusy = false;
         for (const s of state.loadedCache.values()) {
@@ -9997,8 +10100,7 @@ function connectAcpWebSocket() {
 
     if (cachedSess) {
       if (typeof evt.busy === "boolean") {
-        if (evt.busy && !cachedSess.busyStartedAt) cachedSess.busyStartedAt = Date.now();
-        else if (!evt.busy) cachedSess.busyStartedAt = null;
+        syncBusyStartedAt(cachedSess, evt.busy, evt.busyStartedAt);
         cachedSess.busy = evt.busy;
       }
       if (typeof evt.compacting === "boolean") cachedSess.compacting = evt.compacting;
@@ -10200,7 +10302,7 @@ async function ensureSessionAttached(sess) {
 async function reconcileCachedSession(sessionId, cwd, { signal } = {}) {
   const cached = state.loadedCache.get(sessionId);
   if (!cached) return;
-  const targetCwd = cwd || cached.cwd || getActiveCwd();
+  const targetCwd = typeof cwd === "string" ? cwd : cached.cwd || "";
   try {
     const hist = await apiFetch(
       `/api/sessions/${encodeURIComponent(sessionId)}/history?cwd=${encodeURIComponent(targetCwd)}&limit=${PAGE_LIMIT}`,
@@ -10217,8 +10319,7 @@ async function reconcileCachedSession(sessionId, cwd, { signal } = {}) {
     let changed = false;
     if (hist.source === "memory") {
       mergeSessionMeta(cached, hist);
-      if (hist.busy && !cached.busyStartedAt) cached.busyStartedAt = Date.now();
-      else if (!hist.busy) cached.busyStartedAt = null;
+      syncBusyStartedAt(cached, Boolean(hist.busy), hist.busyStartedAt);
       cached.busy = Boolean(hist.busy);
       cached.compacting = Boolean(hist.compacting);
       cached.acpAttached = Boolean(hist.acpAttached);
@@ -10304,13 +10405,14 @@ async function reconcileCachedSession(sessionId, cwd, { signal } = {}) {
 
 async function selectSession(sessionId, cwd, { animate = false } = {}) {
   const prevId = state.activeChatId;
-  const prevCwd = state.activeSession?.cwd;
+  const prevCwd = state.activeSession?.cwd || "";
+  const nextCwd = typeof cwd === "string" ? cwd : "";
   const listItem = state.sessions.find((x) => x.sessionId === sessionId);
   state.draftNewChat = false;
   state.creatingNewChat = null;
   state.activeChatId = sessionId;
   state.unreadChats.delete(sessionId);
-  const projKey = getSessionProjectInfo(listItem || { cwd }).key;
+  const projKey = getSessionProjectInfo(listItem || { cwd: nextCwd }).key;
   if (state.collapsedProjects.delete(projKey)) {
     saveCollapsedProjects();
   }
@@ -10323,24 +10425,26 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
 
   const cached = state.loadedCache.get(sessionId);
   if (cached) {
+    if (listItem) mergeSessionMeta(cached, listItem);
     state.activeSession = cached;
     state.activeFilePath = null;
     state.activeChangeId = null;
     subscribeWsToActive();
     renderAllChatViews({ preserveScroll: false });
-    if (prevCwd !== (cached.cwd || cwd)) {
+    const targetCwd = cached.cwd || "";
+    if (prevCwd !== targetCwd || !targetCwd || !state.changesState.cwd) {
       refreshChanges({ force: true });
-      refreshFileTree({ force: true });
     }
+    refreshFileTree({ force: prevCwd !== targetCwd || !targetCwd });
     refreshEnvironment({ force: true });
     refreshSwarm({ force: true });
-    reconcileCachedSession(sessionId, cached.cwd || cwd, { signal: ac.signal });
+    reconcileCachedSession(sessionId, targetCwd, { signal: ac.signal });
     return;
   }
 
   state.activeSession = {
     sessionId,
-    cwd,
+    cwd: nextCwd,
     projectId: listItem?.projectId || "",
     projectName: listItem?.projectName || "",
     projectKey: listItem?.projectKey || "",
@@ -10366,11 +10470,12 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
   renderChatList();
   activeChatTitleEl.textContent = state.activeSession.title;
   activeChatCwdEl.textContent = formatActiveChatSubtitle(state.activeSession);
+  activeChatCwdEl.title = formatActiveChatSubtitleTitle(state.activeSession);
   messageListEl.innerHTML = `<div class="pane-empty">Loading session history...</div>`;
 
   try {
     const hist = await apiFetch(
-      `/api/sessions/${encodeURIComponent(sessionId)}/history?cwd=${encodeURIComponent(cwd)}&limit=${PAGE_LIMIT}`,
+      `/api/sessions/${encodeURIComponent(sessionId)}/history?cwd=${encodeURIComponent(nextCwd)}&limit=${PAGE_LIMIT}`,
       { signal: ac.signal },
     );
     if (state.activeChatId !== sessionId) return;
@@ -10388,10 +10493,11 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
       state.activeChangeId = null;
       renderAllChatViews({ preserveScroll: false });
 
-      if (prevCwd !== sessObj.cwd || !state.changesState.cwd) {
+      const resolvedCwd = sessObj.cwd || "";
+      if (prevCwd !== resolvedCwd || !resolvedCwd || !state.changesState.cwd) {
         refreshChanges({ force: true });
-        refreshFileTree({ force: true });
       }
+      refreshFileTree({ force: true });
       refreshEnvironment({ force: true });
       refreshSwarm({ force: true });
       return;
@@ -10400,7 +10506,7 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
     // Fallback: no transcript on disk, run paginated session/load
     const loaded = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/load`, {
       method: "POST",
-      body: { cwd, limit: PAGE_LIMIT },
+      body: { cwd: nextCwd, limit: PAGE_LIMIT },
       signal: ac.signal,
     });
     if (state.activeChatId !== sessionId) return;
@@ -10625,16 +10731,25 @@ function syncSettingsModelAndEffortOptions() {
   customOrchOpt.textContent = "Orchestrator (Custom)";
   orchGrp.appendChild(customOrchOpt);
 
-  const singleGrp = document.createElement("optgroup");
-  singleGrp.label = "Individual models";
+  const gemGrp = document.createElement("optgroup");
+  gemGrp.label = "Gemini";
+  const thirdGrp = document.createElement("optgroup");
+  thirdGrp.label = "Third Party";
   for (const o of singleModels) {
     const el = document.createElement("option");
     el.value = o.value;
     el.textContent = o.name;
-    singleGrp.appendChild(el);
+    if (String(o.value).startsWith("gemini")) {
+      gemGrp.appendChild(el);
+    } else {
+      thirdGrp.appendChild(el);
+    }
   }
 
-  modelSel.replaceChildren(orchGrp, singleGrp);
+  const selGroups = [orchGrp];
+  if (gemGrp.childNodes.length) selGroups.push(gemGrp);
+  if (thirdGrp.childNodes.length) selGroups.push(thirdGrp);
+  modelSel.replaceChildren(...selGroups);
   modelSel.value = state.settings.defaultModel;
 
   const isOrch = state.settings.defaultModel === "orchestrator";
@@ -11103,6 +11218,12 @@ async function initApp() {
   try {
     const boot = await apiFetch("/api/bootstrap");
     state.acpStatus = boot.acp || state.acpStatus;
+    state.serverInfo =
+      boot.server && typeof boot.server === "object"
+        ? boot.server
+        : boot.version
+          ? { version: boot.version, startedAt: null, pid: null }
+          : state.serverInfo;
     state.sessions = Array.isArray(boot.sessions) ? boot.sessions : [];
     state.workspaces = Array.isArray(boot.workspaces) ? boot.workspaces : [];
     state.projects = Array.isArray(boot.projects) ? boot.projects : [];

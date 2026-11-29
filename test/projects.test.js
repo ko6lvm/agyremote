@@ -164,18 +164,21 @@ test("AntigravityProjectStore separates folderless projects, unassigned chats, m
 
     // 1. Folderless projects must NOT lump into fallback processCwd (agyremote)
     const rCi = store.resolveForSession({ sessionId: "c-ci", cwd: dirAgy }, { processCwd: dirAgy });
+    assert.equal(rCi.cwd, "");
     assert.equal(rCi.projectId, "proj-ci");
     assert.equal(rCi.projectName, "gclc-ci-auto");
     assert.equal(rCi.projectKey, "proj-ci");
     assert.equal(rCi.projectCwd, "");
 
     const rGen = store.resolveForSession({ sessionId: "c-gen", cwd: dirAgy }, { processCwd: dirAgy });
+    assert.equal(rGen.cwd, "");
     assert.equal(rGen.projectName, "general");
     assert.equal(rGen.projectKey, "proj-gen");
     assert.equal(rGen.projectCwd, "");
 
-    // 2. outside-of-project with no workspace URIs -> __unassigned__
+    // 2. outside-of-project with no workspace URIs -> __unassigned__ and no daemon cwd leak
     const rUnassigned = store.resolveForSession({ sessionId: "c-unassigned", cwd: dirAgy }, { processCwd: dirAgy });
+    assert.equal(rUnassigned.cwd, "");
     assert.equal(rUnassigned.projectId, "");
     assert.equal(rUnassigned.projectName, "");
     assert.equal(rUnassigned.projectKey, "__unassigned__");
@@ -363,13 +366,45 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
     assert.ok(boot.projects.some((p) => p.key === "__unassigned__" && p.name === "Unassigned"));
 
     const byId = Object.fromEntries(boot.sessions.map((s) => [s.sessionId, s]));
+    assert.equal(byId["s-gen"].cwd, "");
     assert.equal(byId["s-gen"].projectKey, "proj-gen");
     assert.equal(byId["s-gen"].projectName, "general");
     assert.equal(byId["s-gen"].projectCwd, "");
+    assert.equal(byId["s-un"].cwd, "");
     assert.equal(byId["s-un"].projectKey, "__unassigned__");
     assert.equal(byId["s-ioniq"].projectName, "ioniq5");
     assert.equal(byId["s-ioniq"].cwd, dirEv);
     assert.deepEqual(byId["s-ioniq"].projectWorkspacePaths, [dirPhone, dirEv]);
+
+    const histUnRes = await fetch(`${base}/api/sessions/s-un/history?cwd=`, { headers });
+    assert.equal(histUnRes.status, 200);
+    const histUn = await histUnRes.json();
+    assert.equal(histUn.cwd, "");
+    assert.equal(histUn.projectKey, "__unassigned__");
+
+    const chUnRes = await fetch(`${base}/api/workspace/changes?cwd=`, { headers });
+    assert.equal(chUnRes.status, 200);
+    const chUn = await chUnRes.json();
+    assert.equal(chUn.noWorkspace, true);
+    assert.equal(chUn.isGitRepo, false);
+    assert.deepEqual(chUn.files, []);
+
+    const envUnRes = await fetch(`${base}/api/workspace/environment?sessionId=s-un&cwd=`, { headers });
+    assert.equal(envUnRes.status, 200);
+    const envUn = await envUnRes.json();
+    assert.deepEqual(
+      envUn.environment.find((r) => r[0] === "Project"),
+      ["Project", "Unassigned"],
+    );
+    assert.deepEqual(
+      envUn.environment.find((r) => r[0] === "Workspace"),
+      ["Workspace", "None"],
+    );
+    assert.equal(envUn.environment.some((r) => r[0] === "Git branch"), false);
+    assert.equal(
+      envUn.environment.some((r) => String(r[1] || "").includes(dirAgy)),
+      false,
+    );
 
     const sessRes = await fetch(`${base}/api/sessions`, { headers });
     assert.equal(sessRes.status, 200);

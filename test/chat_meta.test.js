@@ -125,15 +125,21 @@ test("createAppServer merges chat_meta into /api/bootstrap and /api/sessions and
     assert.equal(s1.hasCustomTitle, true);
     assert.equal(s1.archived, true);
 
-    // GET /api/bootstrap merges identically
+    // GET /api/bootstrap merges identically and includes live server version & boot metadata
+    const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     const bootRes = await fetch(`${base}/api/bootstrap`, { headers });
     assert.equal(bootRes.status, 200);
     const bootJson = await bootRes.json();
+    assert.equal(bootJson.version, pkg.version);
+    assert.equal(bootJson.server?.version, pkg.version);
+    assert.ok(typeof bootJson.server?.startedAt === "string" && !Number.isNaN(Date.parse(bootJson.server.startedAt)));
+    assert.equal(typeof bootJson.server?.pid, "number");
     const bs1 = bootJson.sessions.find((s) => s.sessionId === "s-1");
     assert.equal(bs1.title, "Renamed Feature Thread");
     assert.equal(bs1.archived, true);
 
-    // /ws/acp delivers session_event for background session s-2 even while subscribed to s-1
+    // /ws/acp delivers initial server info on acp_status and session_event for background session s-2 even while subscribed to s-1
+    let initAcpStatusMsg = null;
     const bgEvent = await new Promise((resolve, reject) => {
       const sock = net.connect(port, "127.0.0.1", () => {
         const key = crypto.randomBytes(16).toString("base64");
@@ -172,6 +178,7 @@ test("createAppServer merges chat_meta into /api/bootstrap and /api/sessions and
           if (opcode === 0x1) {
             const msg = JSON.parse(payload.toString("utf8"));
             if (msg.type === "acp_status" && !emitted) {
+              initAcpStatusMsg = msg;
               emitted = true;
               fakeAcp.emit("session_event", {
                 sessionId: "s-2",
@@ -190,6 +197,8 @@ test("createAppServer merges chat_meta into /api/bootstrap and /api/sessions and
       sock.on("error", reject);
       setTimeout(() => reject(new Error("Timed out waiting for background s-2 turn_done")), 3000).unref();
     });
+    assert.equal(initAcpStatusMsg?.server?.version, pkg.version);
+    assert.ok(typeof initAcpStatusMsg?.server?.startedAt === "string" && !Number.isNaN(Date.parse(initAcpStatusMsg.server.startedAt)));
     assert.equal(bgEvent.sessionId, "s-2");
     assert.equal(bgEvent.type, "turn_done");
     assert.equal(bgEvent.busy, false);

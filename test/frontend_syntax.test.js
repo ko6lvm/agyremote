@@ -603,6 +603,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       const metaMatch = /^\/api\/sessions\/([^/]+)\/meta$/.exec(url);
       if (url === "/api/bootstrap") {
         payload = {
+          version: "0.2.1",
+          server: { version: "0.2.1", startedAt: "2026-11-29T06:38:02.000Z", pid: 42424 },
           acp: { connected: true, version: "1.5.19", name: "Mock ACP" },
           sessions: [
             { sessionId: "s-active", cwd: "/home/u/Projects/agyremote", title: "Active Chat", updatedAt: "2026-11-28T22:00:00Z", archived: false },
@@ -654,6 +656,74 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
           ],
           totalMessages: 2,
         };
+      } else if (url.startsWith("/api/sessions/s-20-agy/history")) {
+        payload = {
+          source: "disk",
+          hasDiskHistory: true,
+          acpAttached: false,
+          sessionId: "s-20-agy",
+          cwd: "/home/u/Projects/agyremote",
+          projectId: "proj-agy",
+          projectName: "agyremote",
+          projectKey: "proj-agy",
+          projectCwd: "/home/u/Projects/agyremote",
+          messages: [],
+        };
+      } else if (url.startsWith("/api/sessions/s-20-ioniq/history")) {
+        payload = {
+          source: "disk",
+          hasDiskHistory: true,
+          acpAttached: false,
+          sessionId: "s-20-ioniq",
+          cwd: "/home/u/Projects/hmg-phone-profiles",
+          projectId: "proj-ioniq5",
+          projectName: "ioniq5",
+          projectKey: "proj-ioniq5",
+          projectCwd: "/home/u/Projects/hmg-phone-profiles",
+          messages: [],
+        };
+      } else if (url.startsWith("/api/sessions/s-20-un/history")) {
+        payload = {
+          source: "disk",
+          hasDiskHistory: true,
+          acpAttached: false,
+          sessionId: "s-20-un",
+          cwd: "",
+          projectId: "",
+          projectName: "",
+          projectKey: "__unassigned__",
+          projectCwd: "",
+          messages: [],
+        };
+      } else if (url.startsWith("/api/sessions/s-20-gen/history")) {
+        payload = {
+          source: "disk",
+          hasDiskHistory: true,
+          acpAttached: false,
+          sessionId: "s-20-gen",
+          cwd: "",
+          projectId: "proj-gen",
+          projectName: "general",
+          projectKey: "proj-gen",
+          projectCwd: "",
+          messages: [],
+        };
+      } else if (url.startsWith("/api/workspace/changes")) {
+        const uObj = new URL(url, "http://127.0.0.1");
+        const chCwd = uObj.searchParams.get("cwd") || "";
+        payload = chCwd
+          ? {
+              isGitRepo: true,
+              branch: "beta",
+              files: [{ id: "app.js", name: "app.js", status: "modified", addCount: 2, delCount: 1, lines: [] }],
+            }
+          : { isGitRepo: false, noWorkspace: true, branch: null, files: [] };
+      } else if (url.startsWith("/api/workspace/tree")) {
+        const uObj = new URL(url, "http://127.0.0.1");
+        const trCwd = uObj.searchParams.get("cwd") || "";
+        payload = trCwd
+          ? { path: "", nodes: [{ type: "file", name: "server.js", path: "server.js", source: "workspace" }] }
+          : { path: "", nodes: [], noWorkspace: true };
       } else if (url.endsWith("/swarm")) {
         payload = { available: false, members: [], messages: [] };
       } else {
@@ -676,7 +746,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.structuredClone = structuredClone;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, buildMessageEl, renderMarkdownToFragment, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, renderChangesPane, renderSwarmPane, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, sendPromptText, startDraftChatInProject, renderMessages, selectSession };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, buildMessageEl, renderMarkdownToFragment, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, renderChangesPane, renderFilesPane, renderSwarmPane, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, sendPromptText, startDraftChatInProject, renderMessages, selectSession };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
 
@@ -1387,7 +1457,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.ok(swarmEmptyEl && swarmEmptyEl.classList.contains("pane-empty"));
     assert.equal(swarmEmptyEl.querySelectorAll("h3").length, 0);
     assert.equal(swarmEmptyEl.querySelectorAll("button").length, 0);
-    assert.equal(getEl("btn-topbar-swarm").hidden, true);
+    assert.equal(getEl("btn-topbar-swarm"), null);
 
     ex.state.activeInspectorTab = "swarm";
     fakeWs.emitMessage({
@@ -1431,8 +1501,9 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         ],
       },
     });
-    assert.equal(getEl("btn-topbar-swarm").hidden, false);
-    assert.equal(getEl("topbar-swarm-count").textContent, "1 active");
+    assert.equal(getEl("btn-topbar-swarm"), null);
+    assert.equal(getEl("tab-swarm-dot").hidden, false);
+    assert.equal(getEl("tab-swarm-dot").classList.contains("is-working"), true);
     assert.equal(getEl("tab-swarm-count").hidden, false);
     assert.equal(getEl("tab-swarm-count").textContent, "2");
     assert.equal(inspectorContent.querySelectorAll(".swarm-member-card").length, 2);
@@ -1583,7 +1654,9 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(openedEdit.querySelectorAll(".edit-open-btn")[0].textContent, "Changes");
 
     // CSS restraint + flat styling audit
-    assert.match(stylesCss, /\.plan-mode-banner\s*\{/);
+    assert.match(stylesCss, /\.plan-mode-banner\s*\{[^}]*var\(--green\)/);
+    assert.equal(/\.plan-mode-banner\.is-enter\b/.test(stylesCss), false);
+    assert.match(stylesCss, /\.orch-pill-phase\.is-plan\s*\{[^}]*color:\s*var\(--green\)/);
     assert.match(stylesCss, /\.swarm-agent-pill\s*\{[^}]*background:\s*transparent/);
     assert.match(stylesCss, /\.tool-card\s*\{[^}]*border:\s*0/);
     assert.match(stylesCss, /\.inline-edit-card\s*\{[^}]*border:\s*0/);
@@ -1597,6 +1670,293 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(/transition:[^\n;]*allow-discrete/i.test(stylesCss), false);
     assert.equal(/(topbar-activity-bar|topbar-sweep|text-shimmer)/.test(stylesCss), false);
     assert.equal(/\.msg-(?:user|assistant)[^{]*\{[^}]*view-rise-in/.test(stylesCss), false);
+    assert.equal(/caret-blink/.test(stylesCss), false);
+    assert.equal(/\.msg-assistant\.is-streaming\s+\.prose:last-of-type/.test(stylesCss), false);
+
+    // Mobile @media (max-width: 780px) overrides specificity of collapsed grid states and pins .main-area
+    const mobileIdx = stylesCss.indexOf("@media (max-width: 780px)");
+    assert.ok(mobileIdx >= 0);
+    let depth = 0;
+    let mobileEnd = stylesCss.length;
+    for (let pos = stylesCss.indexOf("{", mobileIdx); pos >= 0 && pos < stylesCss.length; pos++) {
+      if (stylesCss[pos] === "{") depth++;
+      else if (stylesCss[pos] === "}") {
+        depth--;
+        if (depth === 0) {
+          mobileEnd = pos + 1;
+          break;
+        }
+      }
+    }
+    const mobileBlock = stylesCss.slice(mobileIdx, mobileEnd);
+    assert.ok(mobileBlock.includes("body.sidebar-collapsed.inspector-collapsed .app-shell"));
+    assert.ok(mobileBlock.includes("body.in-settings.sidebar-collapsed .app-shell"));
+    assert.match(mobileBlock, /\.main-area\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
+
+    // 17. Model menu & Settings group labels ("Orchestrator", "Gemini", "Third Party"),
+    // Orchestrator sub-labels ("native", "<Planner> > <Executor>"), and no topbar Swarm button.
+    assert.equal(indexHtml.includes("btn-topbar-swarm"), false);
+    assert.equal(stylesCss.includes(".topbar-swarm-btn"), false);
+
+    ex.state.settings.defaultOrchestrator = {
+      planner: { model: "gemini-4-neon", effort: "xhigh" },
+      executor: { model: "gemini-4-hydrogen", effort: "xhigh" },
+    };
+    ex.syncComposerControls();
+    const modelMenuEl = getEl("model-menu-container");
+    assert.deepEqual(
+      Array.from(modelMenuEl.querySelectorAll(".menu-group-label")).map((el) => el.textContent),
+      ["Orchestrator", "Gemini", "Third Party"],
+    );
+    const modelBtns = Array.from(modelMenuEl.querySelectorAll("button"));
+    for (const presetId of ["gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon"]) {
+      const btn = modelBtns.find((b) => b.dataset.value === presetId);
+      assert.ok(btn);
+      assert.equal(btn.querySelectorAll(".menu-item-desc")[0]?.textContent, "native");
+    }
+    const customOrchBtn = modelBtns.find((b) => b.dataset.value === "orchestrator");
+    assert.ok(customOrchBtn);
+    assert.equal(customOrchBtn.querySelectorAll(".menu-item-desc")[0]?.textContent, "Neon XH > Hydrogen XH");
+
+    ex.syncSettingsModelAndEffortOptions();
+    const defaultModelSel = getEl("set-default-model");
+    assert.deepEqual(
+      Array.from(defaultModelSel.querySelectorAll("optgroup")).map((g) => g.label),
+      ["Orchestrator", "Gemini", "Third Party"],
+    );
+
+    const prevActiveSess = ex.state.activeSession;
+    const prevPendingMs = ex.state.pendingNewChatModelState;
+    const prevDefModel = ex.state.settings.defaultModel;
+    ex.state.activeSession = null;
+    ex.state.pendingNewChatModelState = {
+      kind: "orchestrator",
+      model: "orchestrator",
+      effort: null,
+      userMode: "default",
+      orchestrator: {
+        planner: { model: "gemini-4-neon", effort: "xhigh" },
+        executor: { model: "gemini-4-hydrogen", effort: "xhigh" },
+        phase: "plan",
+      },
+    };
+    ex.syncComposerControls();
+    const orchPhaseEl = getEl("orch-config-label").querySelectorAll(".orch-pill-phase")[0];
+    assert.ok(orchPhaseEl);
+    assert.equal(orchPhaseEl.textContent, "Plan");
+    assert.equal(orchPhaseEl.classList.contains("is-plan"), true);
+
+    ex.state.pendingNewChatModelState.orchestrator.phase = "execute";
+    ex.syncComposerControls();
+    const orchExecEl = getEl("orch-config-label").querySelectorAll(".orch-pill-phase")[0];
+    assert.ok(orchExecEl);
+    assert.equal(orchExecEl.textContent, "Exec");
+    assert.equal(orchExecEl.classList.contains("is-execute"), true);
+
+    ex.state.activeSession = prevActiveSess;
+    ex.state.pendingNewChatModelState = prevPendingMs;
+    ex.state.settings.defaultModel = prevDefModel;
+    ex.syncComposerControls();
+
+    // 18. Thinking body trims trailing blank lines, mobile codeblock CSS containment, and server-anchored busyStartedAt
+    const thinkMsgEl = ex.buildMessageEl({
+      id: "m-think-trim",
+      role: "assistant",
+      blocks: [{ type: "thinking", text: "Line one\n\nLine two\n\n" }],
+    });
+    const thinkCard = thinkMsgEl.querySelectorAll(".thinking-card")[0];
+    assert.ok(thinkCard);
+    thinkCard.open = true;
+    thinkCard.dispatchEvent({ type: "toggle" });
+    assert.equal(thinkCard.querySelectorAll(".thinking-body")[0]?.textContent, "Line one\n\nLine two");
+
+    assert.match(stylesCss, /\.message-scroll\s*\{[^}]*overflow-x:\s*hidden/);
+    assert.match(stylesCss, /\.msg-assistant\s*\{[^}]*min-width:\s*0/);
+    assert.match(stylesCss, /\.prose\s*\{[^}]*min-width:\s*0/);
+    assert.match(stylesCss, /\.code-block\s*\{[^}]*min-width:\s*0/);
+    assert.match(stylesCss, /\.code-block\s*\{[^}]*max-width:\s*100%/);
+
+    const timerSess = { sessionId: "s-timer", cwd: "/home/u/Projects/agyremote", busy: false, busyStartedAt: null, messages: [] };
+    ex.mergeSessionMeta(timerSess, { busy: true, busyStartedAt: 1700000123456 });
+    assert.equal(timerSess.busyStartedAt, 1700000123456);
+    timerSess.busyStartedAt = null;
+    timerSess.busy = false;
+    ex.state.loadedCache.set("s-timer", timerSess);
+    fakeWs.emitMessage({
+      type: "session_update",
+      sessionId: "s-timer",
+      updateKind: "thinking",
+      busy: true,
+      busyStartedAt: 1700000123456,
+    });
+    assert.equal(timerSess.busyStartedAt, 1700000123456);
+    fakeWs.emitMessage({
+      type: "turn_done",
+      sessionId: "s-timer",
+      busy: false,
+      busyStartedAt: null,
+    });
+    assert.equal(timerSess.busyStartedAt, null);
+
+    // 19. Sidebar footer shows backend-provided server version + boot time and updates live on WS acp_status
+    const srvMetaEl = getEl("server-version-meta");
+    const srvTextEl = getEl("server-version-text");
+    assert.equal(srvMetaEl.hidden, false);
+    assert.ok(srvTextEl.textContent.startsWith("server v0.2.1 · up "));
+    fakeWs.emitMessage({
+      type: "acp_status",
+      status: { connected: true, version: "1.5.20", name: "Mock ACP" },
+      server: { version: "0.2.2", startedAt: "2026-11-29T07:05:09.000Z", pid: 55555 },
+    });
+    assert.ok(srvTextEl.textContent.startsWith("server v0.2.2 · up "));
+    assert.ok(srvMetaEl.title.includes("PID 55555"));
+
+    // 20. Topbar subtitle shows project name (path in tooltip) and Unassigned/folderless chats never retain old cwd or inspector files/changes
+    ex.state.sessions.push(
+      {
+        sessionId: "s-20-agy",
+        cwd: "/home/u/Projects/agyremote",
+        projectId: "proj-agy",
+        projectName: "agyremote",
+        projectKey: "proj-agy",
+        projectCwd: "/home/u/Projects/agyremote",
+        projectWorkspacePaths: ["/home/u/Projects/agyremote"],
+        title: "Agy 20",
+        updatedAt: "2026-11-28T23:10:00Z",
+        archived: false,
+      },
+      {
+        sessionId: "s-20-ioniq",
+        cwd: "/home/u/Projects/hmg-phone-profiles",
+        projectId: "proj-ioniq5",
+        projectName: "ioniq5",
+        projectKey: "proj-ioniq5",
+        projectCwd: "/home/u/Projects/hmg-phone-profiles",
+        projectWorkspacePaths: ["/home/u/Projects/hmg-phone-profiles", "/home/u/Projects/hmg-aa-ev"],
+        title: "Ioniq 20",
+        updatedAt: "2026-11-28T23:09:00Z",
+        archived: false,
+      },
+      {
+        sessionId: "s-20-un",
+        cwd: "",
+        projectId: "",
+        projectName: "",
+        projectKey: "__unassigned__",
+        projectCwd: "",
+        projectWorkspacePaths: [],
+        title: "Unassigned 20",
+        updatedAt: "2026-11-28T23:08:00Z",
+        archived: false,
+      },
+      {
+        sessionId: "s-20-gen",
+        cwd: "",
+        projectId: "proj-gen",
+        projectName: "general",
+        projectKey: "proj-gen",
+        projectCwd: "",
+        projectWorkspacePaths: [],
+        title: "General 20",
+        updatedAt: "2026-11-28T23:07:00Z",
+        archived: false,
+      },
+    );
+    const topCwdEl = getEl("active-chat-cwd");
+    ex.state.activeSession = null;
+    ex.state.changesState = { cwd: "", noWorkspace: false, isGitRepo: false, branch: null, files: [], loading: false, error: null };
+
+    await ex.selectSession("s-20-agy", "/home/u/Projects/agyremote");
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(topCwdEl.textContent, "agyremote");
+    assert.ok(topCwdEl.title.includes("~/Projects/agyremote"));
+    assert.equal(ex.state.changesState.files.length, 1);
+    assert.equal(getEl("tab-changes-count").textContent, "1");
+
+    await ex.selectSession("s-20-ioniq", "/home/u/Projects/hmg-phone-profiles");
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(topCwdEl.textContent, "ioniq5");
+    assert.ok(topCwdEl.title.includes("~/Projects/hmg-phone-profiles"));
+
+    await ex.selectSession("s-20-agy", "/home/u/Projects/agyremote");
+    await ex.selectSession("s-20-un", "");
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(topCwdEl.textContent, "Unassigned");
+    assert.equal(ex.state.changesState.files.length, 0);
+    assert.equal(ex.state.changesState.noWorkspace, true);
+    assert.equal(getEl("tab-changes-count").textContent, "0");
+    ex.renderChangesPane();
+    assert.equal(getEl("inspector-content").textContent.includes("No workspace folder assigned to this chat."), true);
+    ex.renderFilesPane();
+    assert.equal(getEl("inspector-content").innerHTML.includes("No workspace folder assigned to this chat."), true);
+
+    await ex.selectSession("s-20-gen", "");
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(topCwdEl.textContent, "general");
+    assert.equal(ex.state.changesState.files.length, 0);
+
+    // 21. Action popover menus (#attach-menu, #chat-item-menu) include SVG icons, scope checkmark gutter to checkable items,
+    //     and toggle Archive/Restore labels without clobbering SVG icons
+    assert.equal(/\[focusgroup~="menu"\]\s+button::before\b/.test(stylesCss), false);
+    assert.match(
+      stylesCss,
+      /\[focusgroup~="menu"\]\s+button:is\(\[role="menuitemradio"\],\s*\[role="menuitemcheckbox"\],\s*\[aria-checked\]\)::before/,
+    );
+    assert.match(stylesCss, /\[focusgroup~="menu"\]\s+button\s+\.menu-item-icon\s*\{/);
+
+    const attachMenuMatch = /id="attach-menu"[\s\S]*?<\/div>\s*<\/div>/.exec(indexHtml);
+    assert.ok(attachMenuMatch);
+    assert.equal(attachMenuMatch[0].match(/class="menu-item-icon"/g)?.length, 3);
+    assert.ok(attachMenuMatch[0].includes('data-attach-action="image"'));
+    assert.ok(attachMenuMatch[0].includes('data-attach-action="file"'));
+    assert.ok(attachMenuMatch[0].includes('data-attach-action="folder"'));
+
+    const chatMenuMatch = /id="chat-item-menu"[\s\S]*?<\/div>\s*<\/div>/.exec(indexHtml);
+    assert.ok(chatMenuMatch);
+    assert.ok(chatMenuMatch[0].includes('id="chat-menu-rename"'));
+    assert.ok(chatMenuMatch[0].includes('id="chat-menu-archive-icon"'));
+    assert.ok(chatMenuMatch[0].includes('id="chat-menu-restore-icon"'));
+    assert.ok(chatMenuMatch[0].includes('id="chat-menu-archive-label"'));
+    assert.equal(chatMenuMatch[0].match(/class="menu-item-icon"/g)?.length, 3);
+
+    const chatArchBtn = getEl("chat-menu-archive");
+    const chatArchIcon = getEl("chat-menu-archive-icon");
+    const chatRestIcon = getEl("chat-menu-restore-icon");
+    const chatArchLabel = getEl("chat-menu-archive-label");
+    chatArchBtn.replaceChildren(chatArchIcon, chatRestIcon, chatArchLabel);
+
+    ex.state.sessions.push({
+      sessionId: "s-21-arch",
+      cwd: "/home/u/Projects/agyremote",
+      projectId: "proj-agy",
+      projectName: "agyremote",
+      projectKey: "proj-agy",
+      projectCwd: "/home/u/Projects/agyremote",
+      projectWorkspacePaths: ["/home/u/Projects/agyremote"],
+      title: "Archived 21",
+      updatedAt: "2026-11-28T23:05:00Z",
+      archived: true,
+    });
+    ex.state.workspaceFilter = "all";
+    ex.state.searchQuery = "";
+    ex.state.archivedExpanded = true;
+    ex.renderChatList();
+
+    const activeMoreBtn = chatList.querySelectorAll(".project-folder")[0].querySelectorAll(".chat-item-more-btn")[0];
+    assert.ok(activeMoreBtn);
+    activeMoreBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(chatArchLabel.textContent, "Archive");
+    assert.equal(chatArchIcon.hidden, false);
+    assert.equal(chatRestIcon.hidden, true);
+    assert.equal(chatArchBtn.childNodes.length, 3);
+
+    const archivedMoreBtn = chatList.querySelectorAll(".archived-section")[0].querySelectorAll(".chat-item-more-btn")[0];
+    assert.ok(archivedMoreBtn);
+    archivedMoreBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(chatArchLabel.textContent, "Restore");
+    assert.equal(chatArchIcon.hidden, true);
+    assert.equal(chatRestIcon.hidden, false);
+    assert.equal(chatArchBtn.childNodes.length, 3);
   } finally {
     for (const id of timers) clearTimeout(id);
   }

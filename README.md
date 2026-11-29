@@ -4,16 +4,17 @@ Local Claude-inspired web workspace and `agy acp` bridge for Google Antigravity 
 
 ## Key Capabilities
 
-- **Streaming Chat & Plan Mode Lifecycle**: Connects to `agy acp --stdio` over JSON-RPC with incremental in-place block patching (`patchAssistantMessageEl()`), coalesced 65 ms tail updates (`TAIL_PATCH_MIN_INTERVAL_MS`), and standalone `.plan-mode-banner` cards separating `enter_plan_mode` / `exit_plan_mode` transitions (plus lazy-hydrated plan/handoff markdown) from compact `"Explored N files"` style activity rows.
-- **Orchestrator & Model Routing**: Supports single models, effort tiers (`Low` / `Medium` / `High` / `Extra`), native Orchestrator presets, and two-phase Planner → Executor switching via ACP `session/set_config_option`.
-- **Project-Grouped Conversations & Draft Workspace Launch**: Resolves Antigravity workspace assignments (read-only SQLite + project JSON catalogs), maintains stable project folder order when archiving, and creates sessions on first prompt inside a chosen project folder.
+- **Streaming Chat & Plan Mode Lifecycle**: Connects to `agy acp --stdio` over JSON-RPC with incremental in-place block patching (`patchAssistantMessageEl()`), coalesced 65 ms tail updates (`TAIL_PATCH_MIN_INTERVAL_MS`), backend-anchored turn elapsed timers (`busyStartedAt`), green `.plan-mode-banner` transitions (`enter_plan_mode` / `exit_plan_mode`, amber while pending, red on failure, with lazy-hydrated plan/handoff markdown) separated from compact `"Explored N files"` activity rows, trimmed `.thinking-body` blocks, and mobile-safe (`<= 780px`) viewport/codeblock overflow containment.
+- **Orchestrator & Model Routing**: Dynamically surfaces models from `agy acp` `configOptions` into **Orchestrator**, **Gemini**, and **Third Party** sections, uses compact Orchestrator labels (`"native"` presets and `"<Planner> > <Executor>"` custom routing), supports two-phase Planner → Executor switching via ACP `session/set_config_option`, execution modes (**Default** — shown as `"Default (per settings)"` in Settings, **Accept edits**, **Plan**), and effort tiers (`Low` / `Medium` / `High` / `Extra`).
+- **Project-Grouped Conversations, Unassigned Chats & Client-Side Metadata**: Resolves Antigravity workspace assignments (read-only SQLite + project JSON catalogs), preserves stable project folder order when archiving, and creates sessions on first prompt inside a chosen project folder. Because `~/.gemini/` is strictly read-only, custom chat titles and archive flags are persisted client/AgyRemote-side in `~/.config/agyremote/chat_meta.json`. The chat topbar displays the project name (e.g., `agyremote`, `general`, or `Unassigned`) with the full workspace path in its hover tooltip, Unassigned / folderless chats never leak `defaultCwd` into the topbar or inspector panes, and popover action menus (`#attach-menu`, `#chat-item-menu`) pair inline SVG icons with text while radio dropdowns reserve a checkmark column.
 - **6-Tab Workspace Inspector**:
-  - **Environment**: ACP connection status, active model/sandbox/policy info, context window token/dollar breakdown, and QuotaTracker quota buckets.
-  - **Changes**: Responsive Git status/diff panel with narrow-pane General Diff Summary List (`+N -M`), Unified All-Diffs (`all`), and Single-File (`file`) views.
-  - **Swarm**: Live read-only Swarm Board roster, state dots (`working`, `waiting`, `stopped`, `killed`), `@mention` highlighting, and message filters over `board.jsonl`.
-  - **Terminal**: Interactive VT100/xterm emulator (`public/terminal_emulator.js`) backed by persistent `python3 lib/pty_helper.py` pseudo-terminals over `/ws/terminal`.
-  - **Files**: Workspace & session artifact tree browser and read-only source previewer.
+  - **Environment**: ACP connection status, live backend server version & PID (`AgyRemote v<version> (pid <pid>)`), `Project` & `Workspace` rows (`None` for Unassigned/folderless chats), active model/sandbox/policy info, context window token breakdown, QuotaTracker-aligned date-aware per-model API-equivalent cost estimation (`MODEL_RATE_SPECS` / `pickModelRates()` + `step_index` dedup), and QuotaTracker quota buckets.
+  - **Changes**: Responsive Git status/diff panel with narrow-pane General Diff Summary List (`+N -M`), Unified All-Diffs (`all`), and Single-File (`file`) views, or `"No workspace folder assigned to this chat."` for Unassigned/folderless chats without scanning `defaultCwd`.
+  - **Swarm**: Live read-only Swarm Board roster, state dots (`working`, `waiting`, `stopped`, `killed`), `@mention` highlighting, and message filters over `board.jsonl` (accessed from the Workspace inspector tab without a separate topbar Swarm button).
+  - **Terminal**: Interactive VT100/xterm emulator (`public/terminal_emulator.js`) backed by persistent `python3 lib/pty_helper.py` pseudo-terminals over `/ws/terminal` (falling back to `defaultCwd` via `getActiveTerminalCwd()` when an unassigned chat has no workspace folder).
+  - **Files**: Workspace & session artifact tree browser and read-only source previewer; session artifacts remain browsable even when an unassigned/folderless chat has no workspace folder.
   - **Browser**: Loopback dev-server discovery (`/proc/net/tcp*`) and authenticated iframe proxy (`/api/proxy/:port/`).
+- **Live Backend Version & Restart Indicator**: The sidebar footer renders `#server-version-text` (`server v<version> · up <HH:MM:SS>`) directly beneath `#acp-status-text` using `version` from [package.json](package.json) and `startedAt` / `pid` reported by `server.js`, making `systemctl --user restart agyremote.service` reloads verifiable at a glance.
 
 ## Architecture Overview
 
@@ -100,5 +101,6 @@ WantedBy=default.target
 ## Tests
 
 ```bash
+# Runs 14 zero-dependency test files (46 test cases across syntax, backend modules, HTTP/WS APIs, and mock-DOM UI behavior)
 npm test
 ```

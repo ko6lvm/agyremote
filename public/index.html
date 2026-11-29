@@ -86,9 +86,14 @@
         <nav id="chat-list" class="chat-list" aria-label="Recent sessions"></nav>
 
         <div class="sidebar-footer">
-          <div class="sidebar-meta">
-            <span id="acp-status-dot" class="status-dot is-connecting" aria-hidden="true"></span>
-            <span id="acp-status-text" class="truncate">Connecting to agy acp...</span>
+          <div class="sidebar-meta-stack">
+            <div class="sidebar-meta">
+              <span id="acp-status-dot" class="status-dot is-connecting" aria-hidden="true"></span>
+              <span id="acp-status-text" class="truncate">Connecting to agy acp...</span>
+            </div>
+            <div id="server-version-meta" class="sidebar-meta sidebar-server-meta" hidden>
+              <span id="server-version-text" class="truncate tabular"></span>
+            </div>
           </div>
           <div class="footer-btns">
             <button id="btn-open-settings" class="footer-btn" type="button">
@@ -155,11 +160,6 @@
           </div>
 
           <div class="topbar-right">
-            <button id="btn-topbar-swarm" class="topbar-btn topbar-swarm-btn" type="button" hidden aria-label="Open Swarm Board">
-              <span id="topbar-swarm-dot" class="swarm-live-dot" aria-hidden="true"></span>
-              <span>Swarm</span>
-              <span id="topbar-swarm-count" class="count-text tabular">0</span>
-            </button>
             <button id="btn-inspector-toggle" class="topbar-btn" type="button" aria-expanded="true" aria-label="Toggle Workspace panel">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>
@@ -229,9 +229,24 @@
                   </button>
                   <div id="attach-menu" class="menu-popover menu-up" popover="auto">
                     <div focusgroup="menu nomemory" aria-labelledby="attach-trigger" data-menu-kind="attach">
-                      <button type="button" data-attach-action="image">Attach image</button>
-                      <button type="button" data-attach-action="file">Attach workspace file</button>
-                      <button type="button" data-attach-action="folder">Add extra folder</button>
+                      <button type="button" data-attach-action="image">
+                        <svg class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
+                        </svg>
+                        <span>Attach image</span>
+                      </button>
+                      <button type="button" data-attach-action="file">
+                        <svg class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>
+                        </svg>
+                        <span>Attach workspace file</span>
+                      </button>
+                      <button type="button" data-attach-action="folder">
+                        <svg class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10.5v5"/><path d="M9.5 13h5"/>
+                        </svg>
+                        <span>Add extra folder</span>
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -473,7 +488,7 @@
                   <span class="setting-desc">Controls approval behavior for edits and shell tools.</span>
                 </div>
                 <select id="set-default-mode" class="ui-select">
-                  <option value="default">Default (ask)</option>
+                  <option value="default">Default (per settings)</option>
                   <option value="accept-edits">Accept edits</option>
                   <option value="plan">Plan</option>
                 </select>
@@ -724,8 +739,21 @@
   <span id="chat-context-anchor" class="menu-anchor" aria-hidden="true"></span>
   <div id="chat-item-menu" class="menu-popover chat-context-menu" popover="auto">
     <div id="chat-item-menu-group" focusgroup="menu nomemory" aria-label="Conversation actions">
-      <button id="chat-menu-rename" type="button">Rename</button>
-      <button id="chat-menu-archive" type="button">Archive</button>
+      <button id="chat-menu-rename" type="button">
+        <svg class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/>
+        </svg>
+        <span>Rename</span>
+      </button>
+      <button id="chat-menu-archive" type="button">
+        <svg id="chat-menu-archive-icon" class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/>
+        </svg>
+        <svg id="chat-menu-restore-icon" class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+          <polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><path d="M12 17v-5"/><path d="m9.5 14.5 2.5-2.5 2.5 2.5"/>
+        </svg>
+        <span id="chat-menu-archive-label">Archive</span>
+      </button>
     </div>
   </div>
 
