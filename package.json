@@ -1,6 +1,6 @@
 {
   "name": "agyremote",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "description": "Local Claude-inspired web UI and agy acp bridge for Google Antigravity CLI",

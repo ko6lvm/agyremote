@@ -150,6 +150,13 @@ test("AntigravityProjectStore separates folderless projects, unassigned chats, m
         { cid: "c-ksf", title: "Workspace root", projectId: "proj-ksf", workspaceUris: pathToFileURL(wsRoot).href },
         { cid: "c-fts", title: "Deleted project JSON", projectId: "proj-removed", workspaceUris: "" },
         { cid: "c-child", title: "Subtask", parentId: "c-gen", agentName: "sub", workspaceUris: "", projectId: "" },
+        { cid: "c-cli-agy", title: "CLI agy", projectId: "default-cli-project", workspaceUris: pathToFileURL(dirAgy).href },
+        { cid: "c-cli-nested-parent", title: "CLI parent+child", projectId: "default-cli-project", workspaceUris: JSON.stringify([pathToFileURL(wsRoot).href, pathToFileURL(dirAgy).href]) },
+        { cid: "c-cli-nested-child", title: "CLI child+parent", projectId: "default-cli-project", workspaceUris: JSON.stringify([pathToFileURL(dirAgy).href, pathToFileURL(wsRoot).href]) },
+        { cid: "c-cli-siblings", title: "CLI siblings", projectId: "default-cli-project", workspaceUris: JSON.stringify([pathToFileURL(dirAgy).href, pathToFileURL(dirEv).href]) },
+        { cid: "c-cli-other", title: "CLI unreg", projectId: "default-cli-project", workspaceUris: pathToFileURL(dirOther).href },
+        { cid: "c-cli-empty", title: "CLI empty", projectId: "default-cli-project", workspaceUris: "" },
+        { cid: "c-cli-child", title: "CLI sub", parentId: "c-agy", agentName: "sub", workspaceUris: "", projectId: "default-cli-project" },
         // Cycle guard check
         { cid: "c-cyc-a", title: "Cycle A", parentId: "c-cyc-b", workspaceUris: "", projectId: "" },
         { cid: "c-cyc-b", title: "Cycle B", parentId: "c-cyc-a", workspaceUris: "", projectId: "" },
@@ -246,9 +253,47 @@ test("AntigravityProjectStore separates folderless projects, unassigned chats, m
 
     // 8. default-cli-project excluded from listProjects unless a session actually uses it
     const rAgy = store.resolveForSession({ sessionId: "c-agy", cwd: dirAgy }, { processCwd: dirAgy });
+    const rCliAgy = store.resolveForSession({ sessionId: "c-cli-agy", cwd: dirAgy }, { processCwd: dirAgy });
+    assert.equal(rCliAgy.projectId, "proj-agy");
+    assert.equal(rCliAgy.projectName, "agyremote");
+    assert.equal(rCliAgy.cwd, dirAgy);
+
+    const rCliNestedParent = store.resolveForSession({ sessionId: "c-cli-nested-parent", cwd: wsRoot }, { processCwd: dirAgy });
+    assert.equal(rCliNestedParent.projectId, "proj-agy");
+    assert.equal(rCliNestedParent.projectName, "agyremote");
+    assert.equal(rCliNestedParent.cwd, dirAgy);
+
+    const rCliNestedChild = store.resolveForSession({ sessionId: "c-cli-nested-child", cwd: wsRoot }, { processCwd: dirAgy });
+    assert.equal(rCliNestedChild.projectId, "proj-agy");
+    assert.equal(rCliNestedChild.projectName, "agyremote");
+    assert.equal(rCliNestedChild.cwd, dirAgy);
+
+    const rCliSiblings = store.resolveForSession({ sessionId: "c-cli-siblings", cwd: dirAgy }, { processCwd: dirAgy });
+    assert.equal(rCliSiblings.projectId, "proj-agy");
+    assert.equal(rCliSiblings.projectName, "agyremote");
+
+    const rCliOther = store.resolveForSession({ sessionId: "c-cli-other", cwd: dirOther }, { processCwd: dirAgy });
+    assert.equal(rCliOther.projectId, "default-cli-project");
+    assert.equal(rCliOther.projectName, "CLI Project");
+    assert.equal(rCliOther.cwd, dirOther);
+
+    const rCliEmpty = store.resolveForSession({ sessionId: "c-cli-empty", cwd: dirAgy }, { processCwd: dirAgy });
+    assert.equal(rCliEmpty.projectId, "default-cli-project");
+    assert.equal(rCliEmpty.projectName, "CLI Project");
+    assert.equal(rCliEmpty.cwd, "");
+
+    const rCliChild = store.resolveForSession({ sessionId: "c-cli-child", cwd: dirAgy }, { processCwd: dirAgy });
+    assert.equal(rCliChild.projectId, "proj-agy");
+    assert.equal(rCliChild.projectName, "agyremote");
+
     const enriched = [
       { ...rCi, sessionId: "c-ci", updatedAt: "2026-11-28T10:00:00Z" },
       { ...rAgy, sessionId: "c-agy", updatedAt: "2026-11-28T12:00:00Z" },
+      { ...rCliAgy, sessionId: "c-cli-agy", updatedAt: "2026-11-28T11:30:00Z" },
+      { ...rCliNestedParent, sessionId: "c-cli-nested-parent", updatedAt: "2026-11-28T11:20:00Z" },
+      { ...rCliNestedChild, sessionId: "c-cli-nested-child", updatedAt: "2026-11-28T11:10:00Z" },
+      { ...rCliSiblings, sessionId: "c-cli-siblings", updatedAt: "2026-11-28T11:05:00Z" },
+      { ...rCliChild, sessionId: "c-cli-child", updatedAt: "2026-11-28T11:00:00Z" },
       { ...rUnassigned, sessionId: "c-unassigned", updatedAt: "2026-11-28T09:00:00Z" },
     ];
     const catalog = store.listProjects(enriched);
@@ -300,6 +345,7 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
 
     createSyntheticSummaryDb(geminiRoot, [
       { cid: "s-agy", title: "Fix server", projectId: "proj-agy", workspaceUris: pathToFileURL(dirAgy).href },
+      { cid: "s-cli-agy", title: "CLI wrapper", projectId: "default-cli-project", workspaceUris: pathToFileURL(dirAgy).href },
       { cid: "s-gen", title: "Quick note", projectId: "proj-gen", workspaceUris: "" },
       { cid: "s-ioniq", title: "CAN check", projectId: "proj-ioniq5", workspaceUris: pathToFileURL(dirEv).href },
       { cid: "s-un", title: "Random", projectId: "outside-of-project", workspaceUris: "" },
@@ -313,6 +359,7 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
     fakeAcp.getStatus = () => ({ connected: true, version: "1.5.19", name: "Mock ACP" });
     fakeAcp.listSessions = async () => [
       { sessionId: "s-agy", cwd: dirAgy, title: "Fix server", updatedAt: "2026-11-28T22:00:00Z" },
+      { sessionId: "s-cli-agy", cwd: dirAgy, title: "CLI wrapper", updatedAt: "2026-11-28T21:30:00Z" },
       // Simulate agy acp fallback returning dirAgy for folderless/unassigned/wrongly-seeded sessions
       { sessionId: "s-gen", cwd: dirAgy, title: "Quick note", updatedAt: "2026-11-28T21:00:00Z" },
       { sessionId: "s-ioniq", cwd: dirEv, title: "CAN check", updatedAt: "2026-11-28T20:00:00Z" },
@@ -366,6 +413,9 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
     assert.ok(boot.projects.some((p) => p.key === "__unassigned__" && p.name === "Unassigned"));
 
     const byId = Object.fromEntries(boot.sessions.map((s) => [s.sessionId, s]));
+    assert.equal(byId["s-cli-agy"].projectId, "proj-agy");
+    assert.equal(byId["s-cli-agy"].projectName, "agyremote");
+    assert.equal(byId["s-cli-agy"].cwd, dirAgy);
     assert.equal(byId["s-gen"].cwd, "");
     assert.equal(byId["s-gen"].projectKey, "proj-gen");
     assert.equal(byId["s-gen"].projectName, "general");
@@ -375,6 +425,17 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
     assert.equal(byId["s-ioniq"].projectName, "ioniq5");
     assert.equal(byId["s-ioniq"].cwd, dirEv);
     assert.deepEqual(byId["s-ioniq"].projectWorkspacePaths, [dirPhone, dirEv]);
+
+    const envCliAgyRes = await fetch(
+      `${base}/api/workspace/environment?sessionId=s-cli-agy&cwd=${encodeURIComponent(dirAgy)}`,
+      { headers },
+    );
+    assert.equal(envCliAgyRes.status, 200);
+    const envCliAgy = await envCliAgyRes.json();
+    assert.deepEqual(
+      envCliAgy.environment.find((r) => r[0] === "Project"),
+      ["Project", "agyremote"],
+    );
 
     const histUnRes = await fetch(`${base}/api/sessions/s-un/history?cwd=`, { headers });
     assert.equal(histUnRes.status, 200);
