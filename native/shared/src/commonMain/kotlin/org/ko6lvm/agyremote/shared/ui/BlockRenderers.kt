@@ -1045,9 +1045,41 @@ fun QuestionElicitationBanner(
     onSubmit: (requestId: String, answers: List<String>, content: Map<String, JsonElement>?, cancelled: Boolean) -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val questions = pending.questions
+    var activeIdx by remember(pending.requestId) { mutableStateOf(0) }
     val singleSelections = remember(pending.requestId) { mutableStateMapOf<Int, String>() }
     val multiSelections = remember(pending.requestId) { mutableStateMapOf<Int, Set<String>>() }
+    val boolSelections = remember(pending.requestId) { mutableStateMapOf<Int, Boolean>() }
     val customInputs = remember(pending.requestId) { mutableStateMapOf<Int, String>() }
+    val useCustomMap = remember(pending.requestId) { mutableStateMapOf<Int, Boolean>() }
+
+    fun isQuestionAnswered(idx: Int): Boolean {
+        val q = questions.getOrNull(idx) ?: return false
+        val custom = customInputs[idx]?.trim().orEmpty()
+        return when {
+            q.multiSelect || q.fieldType == "multi" -> {
+                (multiSelections[idx]?.isNotEmpty() == true) ||
+                    ((q.allowOther || q.effectiveOtherKey != null || q.options.isEmpty()) && custom.isNotEmpty())
+            }
+            q.options.isNotEmpty() -> {
+                if (useCustomMap[idx] == true) custom.isNotEmpty()
+                else !singleSelections[idx].isNullOrBlank()
+            }
+            q.fieldType == "boolean" -> boolSelections[idx] != null
+            q.fieldType == "number" -> custom.toDoubleOrNull() != null
+            else -> custom.isNotEmpty()
+        }
+    }
+
+    val safeIdx = activeIdx.coerceIn(0, (questions.size - 1).coerceAtLeast(0))
+    val currentQ = questions.getOrNull(safeIdx)
+    val isMultiStep = questions.size > 1
+    val isLastStep = safeIdx >= questions.lastIndex
+    val canAdvance = questions.isEmpty() || isQuestionAnswered(safeIdx)
+    val canSubmit = questions.isEmpty() || questions.indices.all { idx ->
+        val q = questions[idx]
+        !q.required || isQuestionAnswered(idx)
+    } && questions.indices.any { isQuestionAnswered(it) }
 
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
@@ -1056,102 +1088,266 @@ fun QuestionElicitationBanner(
         border = BorderStroke(1.dp, palette.accent),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                text = pending.message.ifBlank { "Agent needs your input" },
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.textPrimary,
-            )
-
-            pending.questions.forEachIndexed { idx, q ->
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = pending.message.ifBlank { "Agent needs your input" },
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isMultiStep) {
                     Text(
-                        text = q.displayPrompt.ifBlank { "Question ${idx + 1}" },
-                        fontSize = 13.sp,
-                        color = palette.textPrimary,
-                    )
-                    if (q.options.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            q.options.forEach { opt ->
-                                val selected = if (q.multiSelect) {
-                                    opt in (multiSelections[idx] ?: emptySet())
-                                } else {
-                                    singleSelections[idx] == opt
-                                }
-                                Surface(
-                                    color = if (selected) palette.accent else palette.bgCanvas,
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
-                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
-                                        if (q.multiSelect) {
-                                            val cur = multiSelections[idx] ?: emptySet()
-                                            multiSelections[idx] = if (opt in cur) cur - opt else cur + opt
-                                        } else {
-                                            singleSelections[idx] = opt
-                                        }
-                                    },
-                                ) {
-                                    Text(
-                                        text = opt,
-                                        fontSize = 12.5.sp,
-                                        color = if (selected) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    AgyFlatInput(
-                        value = customInputs[idx] ?: "",
-                        onValueChange = { customInputs[idx] = it },
-                        placeholder = q.otherPlaceholder.ifBlank { "Or type a custom answer..." },
+                        text = "${safeIdx + 1} / ${questions.size}",
+                        fontSize = 11.5.sp,
+                        fontFamily = LocalAgyFonts.current.mono,
+                        color = palette.textMuted,
                     )
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AgySurfaceButton(
-                    text = "Submit",
-                    accentFill = true,
-                    onClick = {
-                        val answers = pending.questions.mapIndexed { idx, q ->
-                            val custom = customInputs[idx]?.trim().orEmpty()
-                            if (q.multiSelect) {
-                                val chosen = (multiSelections[idx] ?: emptySet()).toMutableList()
-                                if (custom.isNotBlank()) chosen.add(custom)
-                                chosen.joinToString(", ")
-                            } else {
-                                custom.ifBlank { singleSelections[idx] ?: q.options.firstOrNull().orEmpty() }
-                            }
+            if (isMultiStep) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    questions.forEachIndexed { idx, _ ->
+                        val answered = isQuestionAnswered(idx)
+                        val active = idx == safeIdx
+                        Surface(
+                            color = when {
+                                active -> palette.accent
+                                answered -> palette.bgSurfaceHover
+                                else -> palette.bgCanvas
+                            },
+                            shape = RoundedCornerShape(7.dp),
+                            border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
+                            modifier = Modifier.clip(RoundedCornerShape(7.dp)).clickable { activeIdx = idx },
+                        ) {
+                            Text(
+                                text = if (answered && !active) "Q${idx + 1} ✓" else "Q${idx + 1}",
+                                fontSize = 11.5.sp,
+                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                color = if (active) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
                         }
-                        val contentMap = if (pending.isElicitation) {
-                            buildMap<String, JsonElement> {
-                                pending.questions.forEachIndexed { idx, q ->
-                                    val field = q.fieldName.ifBlank { "q${idx + 1}" }
-                                    val custom = customInputs[idx]?.trim().orEmpty()
-                                    if (q.multiSelect) {
-                                        val chosen = (multiSelections[idx] ?: emptySet()).toList()
-                                        put(field, JsonArray(chosen.map { JsonPrimitive(it) }))
+                    }
+                }
+            }
+
+            if (currentQ != null) {
+                val idx = safeIdx
+                val q = currentQ
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = q.displayPrompt.ifBlank { "Question ${idx + 1}" },
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
+                    )
+                    if (q.description.isNotBlank() && q.description != q.displayPrompt) {
+                        Text(
+                            text = q.description,
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                        )
+                    }
+
+                    when {
+                        q.options.isNotEmpty() -> {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                q.options.forEach { opt ->
+                                    val selected = if (q.multiSelect || q.fieldType == "multi") {
+                                        opt.value in (multiSelections[idx] ?: emptySet())
                                     } else {
-                                        val chosen = singleSelections[idx] ?: if (custom.isBlank()) q.options.firstOrNull().orEmpty() else ""
-                                        if (chosen.isNotBlank()) put(field, JsonPrimitive(chosen))
+                                        useCustomMap[idx] != true && singleSelections[idx] == opt.value
                                     }
-                                    if (q.otherFieldName.isNotBlank() && custom.isNotBlank()) {
-                                        put(q.otherFieldName, JsonPrimitive(custom))
+                                    Surface(
+                                        color = if (selected) palette.accent else palette.bgCanvas,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
+                                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                            if (q.multiSelect || q.fieldType == "multi") {
+                                                val cur = multiSelections[idx] ?: emptySet()
+                                                multiSelections[idx] = if (opt.value in cur) cur - opt.value else cur + opt.value
+                                            } else {
+                                                useCustomMap[idx] = false
+                                                singleSelections[idx] = opt.value
+                                            }
+                                        },
+                                    ) {
+                                        Text(
+                                            text = opt.displayLabel,
+                                            fontSize = 12.5.sp,
+                                            color = if (selected) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
                                     }
                                 }
                             }
-                        } else null
-                        onSubmit(pending.requestId, answers, contentMap, false)
-                    },
-                )
+                            if (q.allowOther || q.effectiveOtherKey != null) {
+                                AgyFlatInput(
+                                    value = customInputs[idx] ?: "",
+                                    onValueChange = { next ->
+                                        customInputs[idx] = next
+                                        if (!q.multiSelect && q.fieldType != "multi") {
+                                            useCustomMap[idx] = next.isNotBlank()
+                                            if (next.isNotBlank()) singleSelections.remove(idx)
+                                        }
+                                    },
+                                    placeholder = q.otherPlaceholder.ifBlank { "Or type your own answer..." },
+                                )
+                            }
+                        }
+
+                        q.fieldType == "boolean" -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(true to "Yes", false to "No").forEach { (bVal, label) ->
+                                    val selected = boolSelections[idx] == bVal
+                                    Surface(
+                                        color = if (selected) palette.accent else palette.bgCanvas,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
+                                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                            boolSelections[idx] = bVal
+                                        },
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.5.sp,
+                                            color = if (selected) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        else -> {
+                            AgyFlatInput(
+                                value = customInputs[idx] ?: "",
+                                onValueChange = { customInputs[idx] = it },
+                                placeholder = if (q.fieldType == "number") "Enter a number..."
+                                else q.otherPlaceholder.ifBlank { "Type your answer..." },
+                                mono = q.fieldType == "number",
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 AgySurfaceButton(
                     text = "Skip",
                     onClick = { onSubmit(pending.requestId, emptyList(), null, true) },
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (isMultiStep && safeIdx > 0) {
+                        AgySurfaceButton(
+                            text = "Back",
+                            onClick = { activeIdx = (safeIdx - 1).coerceAtLeast(0) },
+                        )
+                    }
+                    if (isMultiStep && !isLastStep) {
+                        AgySurfaceButton(
+                            text = "Next",
+                            accentFill = true,
+                            enabled = canAdvance,
+                            onClick = { activeIdx = (safeIdx + 1).coerceAtMost(questions.lastIndex) },
+                        )
+                    } else {
+                        AgySurfaceButton(
+                            text = "Submit",
+                            accentFill = true,
+                            enabled = canSubmit,
+                            onClick = {
+                                val answers = questions.mapIndexed { idx, q ->
+                                    val custom = customInputs[idx]?.trim().orEmpty()
+                                    val valToLabel = q.options.associate { it.value to it.displayLabel }
+                                    when {
+                                        q.multiSelect || q.fieldType == "multi" -> {
+                                            val chosen = (multiSelections[idx] ?: emptySet())
+                                                .map { valToLabel[it] ?: it }
+                                                .toMutableList()
+                                            if (custom.isNotBlank()) chosen.add(custom)
+                                            chosen.joinToString(", ")
+                                        }
+                                        q.options.isNotEmpty() -> {
+                                            if (useCustomMap[idx] == true && custom.isNotBlank()) custom
+                                            else singleSelections[idx]?.let { valToLabel[it] ?: it } ?: custom
+                                        }
+                                        q.fieldType == "boolean" -> {
+                                            when (boolSelections[idx]) {
+                                                true -> "Yes"
+                                                false -> "No"
+                                                null -> ""
+                                            }
+                                        }
+                                        else -> custom
+                                    }
+                                }
+                                val contentMap = if (pending.isElicitation || questions.any { it.effectiveKey.isNotBlank() }) {
+                                    buildMap<String, JsonElement> {
+                                        questions.forEachIndexed { idx, q ->
+                                            val field = q.effectiveKey.ifBlank { "q${idx + 1}" }
+                                            val otherField = q.effectiveOtherKey
+                                            val custom = customInputs[idx]?.trim().orEmpty()
+                                            when {
+                                                q.multiSelect || q.fieldType == "multi" -> {
+                                                    val chosen = (multiSelections[idx] ?: emptySet()).toList()
+                                                    if (chosen.isNotEmpty()) {
+                                                        put(field, JsonArray(chosen.map { JsonPrimitive(it) }))
+                                                    }
+                                                    if (!otherField.isNullOrBlank() && custom.isNotBlank()) {
+                                                        put(otherField, JsonPrimitive(custom))
+                                                    }
+                                                }
+                                                q.options.isNotEmpty() -> {
+                                                    if (useCustomMap[idx] == true && custom.isNotBlank() && !otherField.isNullOrBlank()) {
+                                                        put(otherField, JsonPrimitive(custom))
+                                                    } else {
+                                                        val chosen = singleSelections[idx]
+                                                        if (!chosen.isNullOrBlank()) {
+                                                            put(field, JsonPrimitive(chosen))
+                                                        } else if (custom.isNotBlank() && !otherField.isNullOrBlank()) {
+                                                            put(otherField, JsonPrimitive(custom))
+                                                        }
+                                                    }
+                                                }
+                                                q.fieldType == "boolean" -> {
+                                                    boolSelections[idx]?.let { put(field, JsonPrimitive(it)) }
+                                                }
+                                                q.fieldType == "number" -> {
+                                                    val num = custom.toDoubleOrNull()
+                                                    if (num != null) {
+                                                        if (num % 1.0 == 0.0) put(field, JsonPrimitive(num.toLong()))
+                                                        else put(field, JsonPrimitive(num))
+                                                    }
+                                                }
+                                                else -> {
+                                                    if (custom.isNotBlank()) put(field, JsonPrimitive(custom))
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else null
+                                onSubmit(pending.requestId, answers, contentMap, false)
+                            },
+                        )
+                    }
+                }
             }
         }
     }

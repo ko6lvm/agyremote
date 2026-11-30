@@ -8,10 +8,20 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.ko6lvm.agyremote.shared.model.HandoffPreviewRequest
+import org.ko6lvm.agyremote.shared.model.ModelState
+import org.ko6lvm.agyremote.shared.model.OrchestratorSpec
+import org.ko6lvm.agyremote.shared.model.OrchestratorState
+import org.ko6lvm.agyremote.shared.model.PendingSwitchPayload
+import org.ko6lvm.agyremote.shared.model.PromptAttachment
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -212,5 +222,121 @@ class AgyApiClientTest {
         assertEquals(null, hist.totalTurns)
         assertEquals("", hist.cwd)
         assertEquals("OK", hist.messages.first().blocks.first().proseContent)
+    }
+
+    @Test
+    fun passA_serializesExactServerContractsForAttachmentsModelStateAndPendingSwitch() = runTest {
+        val capturedBodies = mutableMapOf<String, JsonObject>()
+        val http = createMockClient { req ->
+            val rawBody = (req.body as? TextContent)?.text
+            if (!rawBody.isNullOrBlank()) {
+                capturedBodies[req.url.encodedPath] = AgyJson.decodeFromString<JsonObject>(rawBody)
+            }
+            when (req.url.encodedPath) {
+                "/api/sessions/s1/prompt" -> Pair(HttpStatusCode.Accepted, """{"ok":true}""")
+                "/api/sessions/s1/model-state" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"modelState":{"kind":"orchestrator","model":"orchestrator","effort":null,"userMode":"normal","orchestrator":{"planner":{"model":"gemini-4-neon","effort":"xhigh"},"executor":{"model":"gemini-4-hydrogen","effort":"high"},"phase":"plan"}},"configOptions":[]}""",
+                )
+                "/api/sessions/s1/resume", "/api/sessions/s1/load" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"sessionId":"s1","provider":"agy","messages":[]}""",
+                )
+                else -> Pair(HttpStatusCode.NotFound, """{"error":"unexpected ${req.url.encodedPath}"}""")
+            }
+        }
+
+        val client = AgyApiClient(baseUrl = "https://agy.ko6lvm.org", bearerToken = "tok", httpClient = http)
+
+        client.sendPrompt(
+            sessionId = "s1",
+            text = "Check this",
+            attachments = listOf(
+                PromptAttachment(kind = "image", name = "shot.png", mimeType = "image/png", data = "iVBORw==", size = 4),
+                PromptAttachment(kind = "file", name = "note.md", mimeType = "text/plain", path = "file:///upload/note.md", text = "hello", size = 5),
+            ),
+            pendingSwitch = PendingSwitchPayload(
+                targetProvider = "opencode",
+                model = "anthropic/claude-sonnet-4",
+                effort = "high",
+                toModelLabel = "Claude Sonnet 4",
+                mode = "deep",
+                artifactNames = listOf("implementation_plan.md"),
+                handoffMarkdown = "# Custom Handoff Brief",
+            ),
+        )
+
+        val promptBody = capturedBodies["/api/sessions/s1/prompt"]!!
+        val atts = promptBody["attachments"]!!.jsonArray
+        assertEquals("image", atts[0].jsonObject["kind"]!!.jsonPrimitive.content)
+        assertEquals("iVBORw==", atts[0].jsonObject["data"]!!.jsonPrimitive.content)
+        assertEquals("file", atts[1].jsonObject["kind"]!!.jsonPrimitive.content)
+        assertEquals("file:///upload/note.md", atts[1].jsonObject["path"]!!.jsonPrimitive.content)
+        assertEquals("hello", atts[1].jsonObject["text"]!!.jsonPrimitive.content)
+
+        val sw = promptBody["pendingSwitch"]!!.jsonObject
+        assertEquals("opencode", sw["targetProvider"]!!.jsonPrimitive.content)
+        assertEquals("anthropic/claude-sonnet-4", sw["model"]!!.jsonPrimitive.content)
+        assertEquals("high", sw["effort"]!!.jsonPrimitive.content)
+        assertEquals("deep", sw["mode"]!!.jsonPrimitive.content)
+        assertEquals("# Custom Handoff Brief", sw["handoffMarkdown"]!!.jsonPrimitive.content)
+
+        val msResp = client.setModelState(
+            sessionId = "s1",
+            modelState = ModelState(
+                kind = "orchestrator",
+                model = "orchestrator",
+                userMode = "normal",
+                orchestrator = OrchestratorState(
+                    planner = OrchestratorSpec("gemini-4-neon", "xhigh"),
+                    executor = OrchestratorSpec("gemini-4-hydrogen", "high"),
+                    phase = "plan",
+                ),
+            ),
+            provider = "agy",
+        )
+        val msBody = capturedBodies["/api/sessions/s1/model-state"]!!
+        assertEquals("orchestrator", msBody["kind"]!!.jsonPrimitive.content)
+        assertEquals("orchestrator", msBody["model"]!!.jsonPrimitive.content)
+        assertEquals("normal", msBody["userMode"]!!.jsonPrimitive.content)
+        assertEquals("gemini-4-neon", msBody["orchestrator"]!!.jsonObject["planner"]!!.jsonObject["model"]!!.jsonPrimitive.content)
+        assertTrue(msResp.modelState?.isOrchestrator == true)
+        assertEquals("plan", msResp.modelState.effectivePhase)
+
+        assertEquals("s1", client.resumeSession("s1", cwd = "/tmp").sessionId)
+        assertEquals("s1", client.loadSession("s1", cwd = "/tmp", provider = "opencode").sessionId)
+    }
+
+    @Test
+    fun passA_parsesRealAskQuestionSchemaAndStitchedNullArraysAndHandoffCost() = runTest {
+        val http = createMockClient { req ->
+            when (req.url.encodedPath) {
+                "/api/sessions/s1/history" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"sessionId":"s1","provider":"agy","pendingPermissions":[null],"pendingQuestions":[null,{"requestId":"q-9","sessionId":"s1","isElicitation":true,"message":"Confirm deploy","questions":[{"key":"env","otherKey":"env_other","prompt":"Target env?","multiSelect":false,"allowOther":true,"fieldType":"single","options":[{"value":"prod","label":"Production"},{"value":"stage","label":"Staging"}]},{"key":"dry_run","prompt":"Dry run?","fieldType":"boolean","options":[]}]}],"messages":[]}""",
+                )
+                "/api/sessions/s1/handoff/preview" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"markdown":"# Brief","stats":{"estTokens":1200,"includedTurns":3},"costEstimate":{"estCostUsd":0.0042,"costKind":"estimated_api"},"artifacts":[{"name":"implementation_plan.md","bytes":2048,"defaultSelected":true}],"selectedArtifactNames":["implementation_plan.md"]}""",
+                )
+                else -> Pair(HttpStatusCode.NotFound, """{"error":"unexpected"}""")
+            }
+        }
+        val client = AgyApiClient(baseUrl = "https://agy.ko6lvm.org", bearerToken = "tok", httpClient = http)
+
+        val hist = client.getHistory("s1")
+        assertEquals(0, hist.pendingPermissions.size)
+        assertEquals(1, hist.pendingQuestions.size)
+        val q0 = hist.pendingQuestions.first().questions[0]
+        assertEquals("env", q0.effectiveKey)
+        assertEquals("env_other", q0.effectiveOtherKey)
+        assertTrue(q0.allowOther)
+        assertEquals("prod", q0.options[0].value)
+        assertEquals("Production", q0.options[0].displayLabel)
+        assertEquals("boolean", hist.pendingQuestions.first().questions[1].fieldType)
+
+        val prev = client.handoffPreview("s1", HandoffPreviewRequest(targetProvider = "agy", mode = "deep"))
+        assertEquals(2048, prev.artifacts.first().bytes)
+        assertEquals("~\$0.0042 est.", prev.costEstimate?.displayLabel)
     }
 }

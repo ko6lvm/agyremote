@@ -1,9 +1,27 @@
 package org.ko6lvm.agyremote.shared.model
 
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.descriptors.element
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNames
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 @Serializable
 data class AcpStatus(
@@ -34,6 +52,7 @@ data class WorkspaceEntry(
 @Serializable
 data class SessionSummary(
     val sessionId: String = "",
+    val activeSessionId: String? = null,
     val title: String = "",
     val customTitle: String? = null,
     val hasCustomTitle: Boolean = false,
@@ -103,14 +122,41 @@ data class OrchestratorSpec(
 )
 
 @Serializable
+data class OrchestratorState(
+    val planner: OrchestratorSpec = OrchestratorSpec("gemini-4-neon", "high"),
+    val executor: OrchestratorSpec = OrchestratorSpec("gemini-4-hydrogen", "high"),
+    val phase: String = "plan",
+)
+
+/**
+ * Mirrors server ModelState schema in lib/acp_bridge.js (`setSessionModelState`):
+ * `{ kind: "single"|"orchestrator"|"preset", model, effort, userMode, orchestrator: { planner, executor, phase } }`.
+ */
+@Serializable
 data class ModelState(
-    val mode: String = "single",
+    val kind: String = "single",
     val model: String = "",
     val effort: String? = null,
-    val phase: String = "plan",
-    val planner: OrchestratorSpec? = null,
-    val executor: OrchestratorSpec? = null,
-    val presetId: String? = null,
+    val userMode: String? = null,
+    val orchestrator: OrchestratorState? = null,
+) {
+    val isOrchestrator: Boolean
+        get() = kind == "orchestrator" || model == "orchestrator"
+
+    val effectivePhase: String
+        get() = orchestrator?.phase?.takeIf { it.isNotBlank() } ?: "plan"
+
+    val effectivePlanner: OrchestratorSpec
+        get() = orchestrator?.planner ?: OrchestratorSpec("gemini-4-neon", "high")
+
+    val effectiveExecutor: OrchestratorSpec
+        get() = orchestrator?.executor ?: OrchestratorSpec("gemini-4-hydrogen", "high")
+}
+
+@Serializable
+data class ModelStateUpdateResponse(
+    val modelState: ModelState? = null,
+    val configOptions: List<ConfigOption>? = null,
 )
 
 @Serializable
@@ -161,20 +207,77 @@ data class LiveChecklist(
     val steps: List<ChecklistStep> = emptyList(),
 )
 
+object QuestionOptionSerializer : KSerializer<QuestionOption> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("QuestionOption") {
+        element<String>("value", isOptional = true)
+        element<String>("label", isOptional = true)
+    }
+
+    override fun deserialize(decoder: Decoder): QuestionOption {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: return QuestionOption(value = decoder.decodeString(), label = decoder.decodeString())
+        return when (val el = jsonDecoder.decodeJsonElement()) {
+            is JsonPrimitive -> {
+                val str = el.contentOrNull.orEmpty()
+                QuestionOption(value = str, label = str)
+            }
+            is JsonObject -> {
+                val value = (el["value"] ?: el["const"] ?: el["title"] ?: el["label"])
+                    ?.jsonPrimitive?.contentOrNull.orEmpty()
+                val label = (el["label"] ?: el["title"] ?: el["value"] ?: el["const"])
+                    ?.jsonPrimitive?.contentOrNull.orEmpty()
+                QuestionOption(value = value, label = label.ifBlank { value })
+            }
+            else -> QuestionOption()
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: QuestionOption) {
+        val jsonEncoder = encoder as? JsonEncoder
+        if (jsonEncoder != null) {
+            jsonEncoder.encodeJsonElement(
+                buildJsonObject {
+                    put("value", value.value)
+                    put("label", value.label.ifBlank { value.value })
+                },
+            )
+        } else {
+            encoder.encodeString(value.value)
+        }
+    }
+}
+
+@Serializable(with = QuestionOptionSerializer::class)
+data class QuestionOption(
+    val value: String = "",
+    val label: String = "",
+) {
+    val displayLabel: String get() = label.ifBlank { value }
+}
+
 @Serializable
 data class QuestionBlockItem(
     val id: String = "",
+    val key: String = "",
+    val otherKey: String? = null,
     val prompt: String = "",
     val question: String = "",
+    val description: String = "",
     val multiSelect: Boolean = false,
-    val options: List<String> = emptyList(),
+    val options: List<QuestionOption> = emptyList(),
+    val allowOther: Boolean = false,
+    val otherPlaceholder: String = "",
+    val required: Boolean = false,
+    val fieldType: String = "single",
     val resolved: Boolean = false,
     val answerText: String = "",
+    // Backward-compat aliases
     val fieldName: String = "",
     val otherFieldName: String = "",
-    val otherPlaceholder: String = "",
-    val fieldType: String = "single",
 ) {
+    val effectiveKey: String get() = key.ifBlank { fieldName }
+    val effectiveOtherKey: String?
+        get() = otherKey?.takeIf { it.isNotBlank() } ?: otherFieldName.takeIf { it.isNotBlank() }
     val displayPrompt: String get() = prompt.ifBlank { question }
 }
 
@@ -218,7 +321,7 @@ data class NormalizedBlock(
     val summaryTokens: Int = 0,
     val steps: List<ChecklistStep> = emptyList(),
     val prompt: String = "",
-    val options: List<String> = emptyList(),
+    val options: List<QuestionOption> = emptyList(),
     val questions: List<QuestionBlockItem> = emptyList(),
     val resolved: Boolean = false,
     val answerText: String = "",
@@ -277,15 +380,34 @@ data class QueuedMessage(
     val createdAt: Long = 0L,
 )
 
+object NonNullPendingPermissionListSerializer :
+    JsonTransformingSerializer<List<PendingPermission>>(ListSerializer(PendingPermission.serializer())) {
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        if (element !is JsonArray) return JsonArray(emptyList())
+        return JsonArray(element.filterNot { it is JsonNull })
+    }
+}
+
+object NonNullPendingQuestionListSerializer :
+    JsonTransformingSerializer<List<PendingQuestion>>(ListSerializer(PendingQuestion.serializer())) {
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        if (element !is JsonArray) return JsonArray(emptyList())
+        return JsonArray(element.filterNot { it is JsonNull })
+    }
+}
+
 @Serializable
 data class SessionHistoryResponse(
     val sessionId: String = "",
+    val activeSessionId: String? = null,
     val cwd: String = "",
     val title: String = "",
     val provider: String = "agy",
     val source: String = "",
+    val segmentPrefix: String? = null,
     val busy: Boolean = false,
     val busyStartedAt: Long? = null,
+    val compacting: Boolean = false,
     val hasMore: Boolean = false,
     val totalMessages: Int = 0,
     val totalTurns: Int? = null,
@@ -299,31 +421,46 @@ data class SessionHistoryResponse(
     val availableCommands: List<SlashCommandItem> = emptyList(),
     val usage: UsageSnapshot? = null,
     val liveChecklist: LiveChecklist? = null,
+    @Serializable(with = NonNullPendingPermissionListSerializer::class)
     val pendingPermissions: List<PendingPermission> = emptyList(),
+    @Serializable(with = NonNullPendingQuestionListSerializer::class)
     val pendingQuestions: List<PendingQuestion> = emptyList(),
     val queuedMessages: List<QueuedMessage> = emptyList(),
     val messages: List<TurnMessage> = emptyList(),
 )
 
+/**
+ * Mirrors server attachment contract in lib/acp_bridge.js (`sendPrompt`):
+ * - Image: `{ kind: "image", name, mimeType, data: "<base64>" }`
+ * - File:  `{ kind: "file", name, path, mimeType, text: "<utf8>" }`
+ */
 @Serializable
 data class PromptAttachment(
-    val type: String = "file",
+    val kind: String = "file",
     val name: String,
     val mimeType: String = "application/octet-stream",
-    val data: String, // base64 encoded
+    val data: String? = null,
+    val path: String? = null,
+    val text: String? = null,
     val size: Int = 0,
 )
 
+/**
+ * Mirrors server `pendingSwitch` contract in server.js (`POST /api/sessions/:id/prompt`):
+ * `{ targetProvider, model, effort, userMode, modelState, toModelLabel, mode, cwd, artifactNames, handoffMarkdown }`.
+ */
 @Serializable
 data class PendingSwitchPayload(
     val targetProvider: String,
-    val targetModel: String? = null,
-    val targetEffort: String? = null,
+    val model: String? = null,
+    val effort: String? = null,
+    val userMode: String? = null,
+    val modelState: ModelState? = null,
     val toModelLabel: String? = null,
     val mode: String = "balanced",
     val cwd: String? = null,
     val artifactNames: List<String>? = null,
-    val customBriefMarkdown: String? = null,
+    val handoffMarkdown: String? = null,
 )
 
 @Serializable
@@ -380,10 +517,12 @@ data class HandoffPreviewRequest(
     val artifactNames: List<String>? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class HandoffArtifact(
     val name: String = "",
-    val sizeBytes: Int = 0,
+    @JsonNames("sizeBytes")
+    val bytes: Int = 0,
     val defaultSelected: Boolean = false,
 )
 
@@ -399,7 +538,21 @@ data class HandoffCostEstimate(
     val estCostUsd: Double? = null,
     val costKind: String = "pending_live",
     val label: String = "",
-)
+) {
+    val displayLabel: String
+        get() = when {
+            label.isNotBlank() -> label
+            costKind == "free" -> "Free"
+            estCostUsd != null && estCostUsd > 0.0 -> {
+                val scaled = kotlin.math.round(estCostUsd * 10_000.0).toLong()
+                val whole = scaled / 10_000L
+                val frac = kotlin.math.abs(scaled % 10_000L).toString().padStart(4, '0')
+                "~\$$whole.$frac est."
+            }
+            estCostUsd == 0.0 -> "\$0.00"
+            else -> "Live rate"
+        }
+}
 
 @Serializable
 data class HandoffPreviewResponse(
@@ -471,13 +624,20 @@ data class SessionMetaUpdate(
 @Serializable
 data class WsEnvelope(
     val type: String = "",
+    val updateKind: String? = null,
     val sessionId: String? = null,
     val activeSessionId: String? = null,
     val provider: String? = null,
     val activeProvider: String? = null,
     val busy: Boolean? = null,
     val busyStartedAt: Long? = null,
+    val compacting: Boolean? = null,
     val awaitingProceed: Boolean? = null,
+    val durationMs: Long? = null,
+    val stopReason: String? = null,
+    val reason: String? = null,
+    val rule: String? = null,
+    val toolCallId: String? = null,
     val error: String? = null,
     val requestId: String? = null,
     val server: ServerInfo? = null,
@@ -486,8 +646,12 @@ data class WsEnvelope(
     val tailMessage: TurnMessage? = null,
     val message: TurnMessage? = null,
     val messages: List<TurnMessage>? = null,
+    val messageCount: Int? = null,
+    val messagesReconciled: Boolean? = null,
+    val reconciledMessages: List<TurnMessage>? = null,
     val page: SessionHistoryResponse? = null,
     val banner: TurnMessage? = null,
+    val thread: JsonObject? = null,
     val request: JsonObject? = null,
     val options: List<PermissionOption>? = null,
     val title: String? = null,

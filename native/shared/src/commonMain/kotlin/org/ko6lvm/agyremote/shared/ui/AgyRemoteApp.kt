@@ -697,7 +697,13 @@ private fun WorkspaceShell(
         state.stagedHandoff?.let { staged ->
             HandoffPreviewDialog(
                 staged = staged,
+                targetCatalog = state.providerCatalogs[staged.targetProvider],
+                onRequestTargetCatalog = store::loadProviderCatalog,
                 onChangeMode = store::updateHandoffMode,
+                onChangeTarget = { model, effort, label, ms ->
+                    store.updateHandoffTarget(model = model, effort = effort, toModelLabel = label, modelState = ms)
+                },
+                onToggleArtifact = store::toggleHandoffArtifact,
                 onSaveBrief = store::updateHandoffBriefMarkdown,
                 onDismiss = { showHandoffPreview = false },
             )

@@ -11,6 +11,7 @@ import org.ko6lvm.agyremote.shared.model.PermissionOption
 import org.ko6lvm.agyremote.shared.model.PersistedAppPreferences
 import org.ko6lvm.agyremote.shared.model.PersistedHostState
 import org.ko6lvm.agyremote.shared.model.SessionSummary
+import org.ko6lvm.agyremote.shared.model.TurnMessage
 import org.ko6lvm.agyremote.shared.model.WsEnvelope
 import org.ko6lvm.agyremote.shared.net.AcpSocketClient
 import org.ko6lvm.agyremote.shared.net.TerminalSocketClient
@@ -83,15 +84,69 @@ class AgyAppStoreTest {
         assertEquals(0, store.state.value.pendingPermissions.size)
         assertTrue("req-1" in notifier.cancelled)
 
-        // Question elicitation event
-        val qRaw = """{"type":"question_request","sessionId":"s-1","request":{"requestId":"q-1","sessionId":"s-1","isElicitation":true,"message":"Choose target","questions":[{"id":"f1","prompt":"Platform?","options":["Android","Desktop"],"fieldName":"platform"}]}}"""
+        // Question elicitation event matching real lib/acp_bridge.js parseElicitationForm schema
+        val qRaw = """{"type":"question_request","sessionId":"s-1","request":{"requestId":"q-1","sessionId":"s-1","isElicitation":true,"message":"Choose target","questions":[{"key":"platform","otherKey":"platform_other","prompt":"Platform?","allowOther":true,"fieldType":"single","options":[{"value":"android","label":"Android"},{"value":"desktop","label":"Desktop"}]}]}}"""
         store.applyWsEvent(AcpSocketClient.parseWsEnvelope(qRaw)!!)
         assertEquals(1, store.state.value.pendingQuestions.size)
-        assertEquals("Platform?", store.state.value.pendingQuestions.first().questions.first().displayPrompt)
+        val parsedQ = store.state.value.pendingQuestions.first().questions.first()
+        assertEquals("Platform?", parsedQ.displayPrompt)
+        assertEquals("platform", parsedQ.effectiveKey)
+        assertEquals("android", parsedQ.options.first().value)
+        assertEquals("Android", parsedQ.options.first().displayLabel)
         assertIs<NativeNotificationEvent.QuestionRequired>(notifier.events.last())
 
         store.applyWsEvent(WsEnvelope(type = "question_resolved", requestId = "q-1"))
         assertEquals(0, store.state.value.pendingQuestions.size)
+    }
+
+    @Test
+    fun passA_reconcilesTurnDoneDiskUpdateAndLifecycleEvents() {
+        val scope = TestScope(StandardTestDispatcher())
+        val notifier = RecordingNotifier()
+        val keepAlive = RecordingKeepAlive()
+        val store = AgyAppStore(
+            storage = MemoryStorage(),
+            scope = scope,
+            socketClient = AcpSocketClient(scope),
+            terminalSocketClient = TerminalSocketClient(scope),
+            notifier = notifier,
+            keepAlive = keepAlive,
+        )
+
+        // Seed earlier paginated turns + live turn merge check
+        val existing = listOf(
+            TurnMessage(id = "turn-0-m-0", role = "user", text = "Earlier"),
+            TurnMessage(id = "turn-1-m-0", role = "assistant", durationMs = 4200L, text = "Old reply"),
+        )
+        val incomingDisk = listOf(
+            TurnMessage(id = "turn-1-m-0", role = "assistant", durationMs = null, text = "Updated reply"),
+            TurnMessage(id = "turn-2-m-0", role = "user", text = "New prompt"),
+        )
+        val merged = store.mergeReconciledMessages(existing, incomingDisk)
+        assertEquals(3, merged.size)
+        assertEquals("turn-0-m-0", merged[0].id)
+        assertEquals(4200L, merged[1].durationMs) // Preserves live durationMs
+        assertEquals("Updated reply", merged[1].text)
+
+        // Verify permission_auto_approved clears matching pending permission by toolCallId
+        val permRaw = """{"type":"permission_request","sessionId":"s-1","request":{"requestId":"req-auto","sessionId":"s-1","toolCallId":"tc-99","title":"Run tests","options":[]}}"""
+        store.applyWsEvent(AcpSocketClient.parseWsEnvelope(permRaw)!!)
+        assertEquals(1, store.state.value.pendingPermissions.size)
+        store.applyWsEvent(WsEnvelope(type = "permission_auto_approved", sessionId = "s-1", toolCallId = "tc-99"))
+        assertEquals(0, store.state.value.pendingPermissions.size)
+        assertTrue("req-auto" in notifier.cancelled)
+
+        // Verify session_detached clears pending questions & permissions and cancels notifications
+        val qRaw = """{"type":"question_request","sessionId":"s-1","request":{"requestId":"q-det","sessionId":"s-1","message":"Wait","questions":[]}}"""
+        store.applyWsEvent(AcpSocketClient.parseWsEnvelope(qRaw)!!)
+        assertEquals(1, store.state.value.pendingQuestions.size)
+        store.applyWsEvent(WsEnvelope(type = "session_detached", sessionId = "s-1", reason = "acp_exited"))
+        assertEquals(0, store.state.value.pendingQuestions.size)
+        assertTrue("q-det" in notifier.cancelled)
+
+        // Verify session_deleted cleans up cleanly
+        store.applyWsEvent(WsEnvelope(type = "session_deleted", sessionId = "s-1"))
+        assertEquals(0, store.state.value.pendingPermissions.size)
     }
 
     @Test

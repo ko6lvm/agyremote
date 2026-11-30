@@ -18,9 +18,13 @@ import android.os.CancellationSignal
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.net.HttpURLConnection
+import java.net.URL
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -62,7 +66,7 @@ actual fun createPlatformHttpClient(block: HttpClientConfig<*>.() -> Unit): Http
     HttpClient(CIO, block)
 
 actual fun platformUserAgent(): String =
-    "AgyRemote-Android/0.3.0 (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
+    "AgyRemote-Android/0.3.3 (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
 
 actual fun defaultDeviceName(): String {
     val model = Build.MODEL?.trim().orEmpty()
@@ -384,6 +388,27 @@ actual fun PlatformBrowserView(
         putAll(extraHeaders)
         if (bearerToken.isNotBlank()) put("Authorization", "Bearer $bearerToken")
     }
+    val targetOrigin = runCatching {
+        val parsed = Uri.parse(url)
+        val scheme = parsed.scheme ?: "https"
+        val host = parsed.host ?: return@runCatching null
+        val portPart = if (parsed.port > 0) ":${parsed.port}" else ""
+        "$scheme://$host$portPart"
+    }.getOrNull()
+
+    fun syncSessionCookie(webView: WebView) {
+        if (bearerToken.isBlank() || targetOrigin.isNullOrBlank()) return
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(webView, true)
+            val secureAttr = if (targetOrigin.startsWith("https://", ignoreCase = true)) "; Secure" else ""
+            // Matches lib/auth.js COOKIE_NAME = "agyremote_session" so subresources authenticate cleanly
+            cm.setCookie(targetOrigin, "agyremote_session=$bearerToken; Path=/; SameSite=Lax$secureAttr")
+            cm.flush()
+        }
+    }
+
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -392,17 +417,63 @@ actual fun PlatformBrowserView(
                 settings.domStorageEnabled = true
                 settings.useWideViewPort = true
                 settings.loadWithOverviewMode = true
+                syncSessionCookie(this)
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val target = request?.url?.toString() ?: return false
+                        view?.let { syncSessionCookie(it) }
                         view?.loadUrl(target, authHeaders)
                         return true
+                    }
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                        // When custom proxy/extra headers are configured, attach them + Bearer auth to
+                        // same-origin GET subresources; otherwise CookieManager handles all subresources natively.
+                        if (extraHeaders.isEmpty() || request == null) return null
+                        if (!request.method.equals("GET", ignoreCase = true)) return null
+                        val reqUrl = request.url?.toString() ?: return null
+                        if (targetOrigin.isNullOrBlank() || !reqUrl.startsWith(targetOrigin, ignoreCase = true)) {
+                            return null
+                        }
+                        return runCatching {
+                            val conn = (URL(reqUrl).openConnection() as HttpURLConnection).apply {
+                                requestMethod = "GET"
+                                connectTimeout = 10_000
+                                readTimeout = 15_000
+                                instanceFollowRedirects = true
+                                request.requestHeaders?.forEach { (k, v) ->
+                                    if (!k.equals("Authorization", ignoreCase = true)) setRequestProperty(k, v)
+                                }
+                                authHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+                                if (bearerToken.isNotBlank()) {
+                                    setRequestProperty("Cookie", "agyremote_session=$bearerToken")
+                                }
+                            }
+                            val statusCode = conn.responseCode
+                            val reason = conn.responseMessage?.takeIf { it.isNotBlank() } ?: "OK"
+                            val rawCt = conn.contentType ?: "application/octet-stream"
+                            val mimeType = rawCt.substringBefore(';').trim().ifBlank { "application/octet-stream" }
+                            val charset = rawCt.substringAfter("charset=", "").substringBefore(';').trim().ifBlank { "utf-8" }
+                            val respHeaders: Map<String, String> = buildMap {
+                                conn.headerFields.forEach { (k, v) ->
+                                    if (!k.isNullOrBlank() && v != null) {
+                                        put(k, v.joinToString(", "))
+                                    }
+                                }
+                            }
+                            val stream = if (statusCode in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+                            WebResourceResponse(mimeType, charset, statusCode, reason, respHeaders, stream)
+                        }.getOrNull()
                     }
                 }
                 loadUrl(url, authHeaders)
             }
         },
         update = { webView ->
+            syncSessionCookie(webView)
             if (webView.url != url) {
                 webView.loadUrl(url, authHeaders)
             }

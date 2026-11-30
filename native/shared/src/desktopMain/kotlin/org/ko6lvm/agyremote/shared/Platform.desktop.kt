@@ -44,7 +44,7 @@ actual fun createPlatformHttpClient(block: HttpClientConfig<*>.() -> Unit): Http
 
 actual fun platformUserAgent(): String {
     val os = System.getProperty("os.name") ?: "Desktop"
-    return "AgyRemote-Desktop/0.3.0 ($os)"
+    return "AgyRemote-Desktop/0.3.3 ($os)"
 }
 
 actual fun defaultDeviceName(): String {
@@ -138,14 +138,28 @@ actual fun pickAttachmentFile(onPicked: (PromptAttachment?) -> Unit) {
             val bytes = file.readBytes()
             val mime = runCatching { Files.probeContentType(file.toPath()) }.getOrNull()
                 ?: guessMimeFromName(file.name)
-            val kind = if (mime.startsWith("image/")) "image" else "file"
-            PromptAttachment(
-                type = kind,
-                name = file.name,
-                mimeType = mime,
-                data = Base64.getEncoder().encodeToString(bytes),
-                size = bytes.size,
-            )
+            if (mime.startsWith("image/")) {
+                PromptAttachment(
+                    kind = "image",
+                    name = file.name,
+                    mimeType = mime,
+                    data = Base64.getEncoder().encodeToString(bytes),
+                    size = bytes.size,
+                )
+            } else {
+                // Reject binary non-image files (matching web app.js:10366)
+                val probeLen = minOf(bytes.size, 4096)
+                val hasNul = (0 until probeLen).any { bytes[it] == 0.toByte() }
+                if (hasNul) return@runCatching null
+                PromptAttachment(
+                    kind = "file",
+                    name = file.name,
+                    mimeType = if (mime == "application/octet-stream") "text/plain" else mime,
+                    path = file.absolutePath,
+                    text = bytes.toString(Charsets.UTF_8),
+                    size = bytes.size,
+                )
+            }
         }.getOrNull()
         onPicked(result)
     }

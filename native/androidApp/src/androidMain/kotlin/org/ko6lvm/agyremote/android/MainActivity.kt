@@ -168,13 +168,28 @@ class MainActivity : ComponentActivity() {
             }
             val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
             if (bytes.size > 10 * 1024 * 1024) return@runCatching null
-            PromptAttachment(
-                type = if (mime.startsWith("image/")) "image" else "file",
-                name = displayName,
-                mimeType = mime,
-                data = Base64.encodeToString(bytes, Base64.NO_WRAP),
-                size = bytes.size,
-            )
+            if (mime.startsWith("image/")) {
+                PromptAttachment(
+                    kind = "image",
+                    name = displayName,
+                    mimeType = mime,
+                    data = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                    size = bytes.size,
+                )
+            } else {
+                val probeLen = minOf(bytes.size, 4096)
+                val hasNul = (0 until probeLen).any { bytes[it] == 0.toByte() }
+                if (hasNul) return@runCatching null
+                val safeName = displayName.replace("/", "_").replace("\\", "_")
+                PromptAttachment(
+                    kind = "file",
+                    name = displayName,
+                    mimeType = if (mime == "application/octet-stream") "text/plain" else mime,
+                    path = "file:///upload/$safeName",
+                    text = bytes.toString(Charsets.UTF_8),
+                    size = bytes.size,
+                )
+            }
         }.getOrNull()
     }
 }

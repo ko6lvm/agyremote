@@ -42,6 +42,7 @@ import org.ko6lvm.agyremote.shared.model.HealthResponse
 import org.ko6lvm.agyremote.shared.model.LoginRequest
 import org.ko6lvm.agyremote.shared.model.LoginResponse
 import org.ko6lvm.agyremote.shared.model.ModelState
+import org.ko6lvm.agyremote.shared.model.ModelStateUpdateResponse
 import org.ko6lvm.agyremote.shared.model.PendingSwitchPayload
 import org.ko6lvm.agyremote.shared.model.PermissionDecisionRequest
 import org.ko6lvm.agyremote.shared.model.PromptAttachment
@@ -267,31 +268,81 @@ class AgyApiClient(
         return decodeOrThrow(resp)
     }
 
+    suspend fun resumeSession(
+        sessionId: String,
+        cwd: String? = null,
+        provider: String? = null,
+        limit: Int = 20,
+    ): SessionHistoryResponse {
+        val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/resume") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    if (cwd != null) put("cwd", cwd)
+                    if (!provider.isNullOrBlank()) put("provider", provider)
+                    put("limit", limit)
+                },
+            )
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun loadSession(
+        sessionId: String,
+        cwd: String? = null,
+        provider: String? = null,
+        limit: Int = 20,
+    ): SessionHistoryResponse {
+        val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/load") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    if (cwd != null) put("cwd", cwd)
+                    if (!provider.isNullOrBlank()) put("provider", provider)
+                    put("limit", limit)
+                },
+            )
+        }
+        return decodeOrThrow(resp)
+    }
+
     suspend fun setModelState(
         sessionId: String,
         modelState: ModelState,
         provider: String? = null,
-    ): JsonObject {
+    ): ModelStateUpdateResponse {
         val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/model-state") {
             applyCommonHeaders(authenticated = true)
             contentType(ContentType.Application.Json)
             val payload = buildJsonObject {
-                put("mode", modelState.mode)
+                put("kind", modelState.kind)
                 if (modelState.model.isNotBlank()) put("model", modelState.model)
                 if (!modelState.effort.isNullOrBlank()) put("effort", modelState.effort)
-                if (modelState.phase.isNotBlank()) put("phase", modelState.phase)
+                if (!modelState.userMode.isNullOrBlank()) put("userMode", modelState.userMode)
                 if (!provider.isNullOrBlank()) put("provider", provider)
-                modelState.planner?.let { p ->
-                    put("planner", buildJsonObject {
-                        put("model", p.model)
-                        if (!p.effort.isNullOrBlank()) put("effort", p.effort)
-                    })
-                }
-                modelState.executor?.let { e ->
-                    put("executor", buildJsonObject {
-                        put("model", e.model)
-                        if (!e.effort.isNullOrBlank()) put("effort", e.effort)
-                    })
+                modelState.orchestrator?.let { orch ->
+                    put(
+                        "orchestrator",
+                        buildJsonObject {
+                            put(
+                                "planner",
+                                buildJsonObject {
+                                    put("model", orch.planner.model)
+                                    if (!orch.planner.effort.isNullOrBlank()) put("effort", orch.planner.effort)
+                                },
+                            )
+                            put(
+                                "executor",
+                                buildJsonObject {
+                                    put("model", orch.executor.model)
+                                    if (!orch.executor.effort.isNullOrBlank()) put("effort", orch.executor.effort)
+                                },
+                            )
+                            if (orch.phase.isNotBlank()) put("phase", orch.phase)
+                        },
+                    )
                 }
             }
             setBody(payload)

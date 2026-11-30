@@ -65,10 +65,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import org.ko6lvm.agyremote.shared.currentEpochMillis
+import org.ko6lvm.agyremote.shared.model.AgyModelCatalog
 import org.ko6lvm.agyremote.shared.model.ConfigOption
 import org.ko6lvm.agyremote.shared.model.LiveChecklist
 import org.ko6lvm.agyremote.shared.model.ModelState
 import org.ko6lvm.agyremote.shared.model.OrchestratorSpec
+import org.ko6lvm.agyremote.shared.model.OrchestratorState
 import org.ko6lvm.agyremote.shared.model.ProjectInfo
 import org.ko6lvm.agyremote.shared.model.PromptAttachment
 import org.ko6lvm.agyremote.shared.model.ProviderCatalogResponse
@@ -364,7 +366,7 @@ fun ComposerArea(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         Icon(
-                                            imageVector = if (att.type == "image") AgyIcons.Image else AgyIcons.FileText,
+                                            imageVector = if (att.kind == "image") AgyIcons.Image else AgyIcons.FileText,
                                             contentDescription = null,
                                             tint = palette.textSecondary,
                                             modifier = Modifier.size(13.dp),
@@ -616,12 +618,12 @@ private fun resolveActiveModelPill(state: AgyAppState, compact: Boolean): String
     val active = state.activeSession ?: return "Model"
     val ms = state.activeModelState
     if (ms != null && active.provider == "agy") {
-        if (ms.mode == "orchestrator") {
-            val phase = if (ms.phase == "execute") "Exec" else "Plan"
+        if (ms.isOrchestrator) {
+            val phase = if (ms.effectivePhase == "execute") "Exec" else "Plan"
             return if (compact) "Orch · $phase" else "Orchestrator · $phase"
         }
         if (ms.model.isNotBlank()) {
-            val shortName = formatShortModelLabel(ms.model, compact)
+            val shortName = AgyModelCatalog.displayName(ms.model, compact)
             val eff = ms.effort?.takeIf { it.isNotBlank() }?.let { " · ${it.replaceFirstChar { c -> c.uppercase() }}" } ?: ""
             return "$shortName$eff"
         }
@@ -630,27 +632,12 @@ private fun resolveActiveModelPill(state: AgyAppState, compact: Boolean): String
     val rawName = modelOpt?.options?.firstOrNull { it.value == modelOpt.currentValue }?.name
         ?: modelOpt?.currentValue?.takeIf { it.isNotBlank() }
         ?: if (active.provider == "opencode") "OpenCode" else "Model"
-    val display = formatShortModelLabel(rawName, compact)
+    val display = AgyModelCatalog.displayName(rawName, compact)
     val effortOpt = state.activeConfigOptions.firstOrNull {
         it.category == "thought_level" || it.id == "thought_level" || it.id == "effort"
     }
     val effortVal = effortOpt?.currentValue?.takeIf { it.isNotBlank() && !it.equals("default", ignoreCase = true) }
     return if (!effortVal.isNullOrBlank()) "$display · ${effortVal.replaceFirstChar { it.uppercase() }}" else display
-}
-
-private fun formatShortModelLabel(raw: String, compact: Boolean): String {
-    val clean = raw.trim()
-    val pretty = when (clean) {
-        "gemini-4-neon" -> "Gemini 4 Neon"
-        "gemini-4-carbon" -> "Gemini 4 Carbon"
-        "gemini-4-argon" -> "Gemini 4 Argon"
-        "gemini-4-hydrogen" -> "Gemini 4 Hydrogen"
-        "gemini-3.8-flash" -> "Gemini 3.8 Flash"
-        "claude-opus-5-5" -> "Claude Opus 5.5"
-        "claude-sonnet-5-5" -> "Claude Sonnet 5.5"
-        else -> clean.substringAfterLast('/')
-    }
-    return if (compact) pretty.removePrefix("Gemini ").removePrefix("Claude ") else pretty
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -670,11 +657,12 @@ fun ModelPickerDialog(
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
     var search by remember { mutableStateOf("") }
-    var orchestratorMode by remember(modelState) { mutableStateOf(modelState?.mode == "orchestrator") }
-    var plannerModel by remember(modelState) { mutableStateOf(modelState?.planner?.model ?: "gemini-4-neon") }
-    var plannerEffort by remember(modelState) { mutableStateOf(modelState?.planner?.effort ?: "high") }
-    var executorModel by remember(modelState) { mutableStateOf(modelState?.executor?.model ?: "gemini-4-hydrogen") }
-    var executorEffort by remember(modelState) { mutableStateOf(modelState?.executor?.effort ?: "high") }
+    var orchestratorMode by remember(modelState) { mutableStateOf(modelState?.isOrchestrator == true) }
+    var plannerModel by remember(modelState) { mutableStateOf(modelState?.effectivePlanner?.model?.ifBlank { "gemini-4-neon" } ?: "gemini-4-neon") }
+    var plannerEffort by remember(modelState) { mutableStateOf(modelState?.effectivePlanner?.effort ?: "high") }
+    var executorModel by remember(modelState) { mutableStateOf(modelState?.effectiveExecutor?.model?.ifBlank { "gemini-4-hydrogen" } ?: "gemini-4-hydrogen") }
+    var executorEffort by remember(modelState) { mutableStateOf(modelState?.effectiveExecutor?.effort ?: "high") }
+    var orchPhase by remember(modelState) { mutableStateOf(modelState?.effectivePhase ?: "plan") }
 
     LaunchedEffect(provider) {
         onRequestCatalog(provider)
@@ -692,7 +680,7 @@ fun ModelPickerDialog(
                 .padding(horizontal = 16.dp, vertical = 24.dp)
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
-                .heightIn(max = 560.dp)
+                .heightIn(max = 580.dp)
                 .shadow(10.dp, RoundedCornerShape(16.dp)),
         ) {
             Box(modifier = Modifier.fillMaxWidth()) {
@@ -768,6 +756,7 @@ fun ModelPickerDialog(
                             }
                         }
                     } else {
+                        val catModels = catalog?.models.orEmpty()
                         AgySegmentedControl(
                             options = listOf(false to "Single model", true to "Orchestrator"),
                             selected = orchestratorMode,
@@ -775,37 +764,93 @@ fun ModelPickerDialog(
                         )
 
                         if (orchestratorMode) {
+                            val plannerEfforts = AgyModelCatalog.getValidEffortsForModel(plannerModel, catModels)
+                            val executorEfforts = AgyModelCatalog.getValidEffortsForModel(executorModel, catModels)
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .verticalScroll(rememberScrollState())
-                                    .padding(bottom = 64.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    .padding(bottom = 68.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text("Planner model", fontSize = 12.sp, color = palette.textSecondary)
-                                AgyFlatInput(value = plannerModel, onValueChange = { plannerModel = it }, placeholder = "gemini-4-neon", mono = true)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf("low", "medium", "high", "xhigh").forEach { eff ->
-                                        EffortChip(eff, plannerEffort == eff) { plannerEffort = eff }
+                                Text("Phase", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                                AgySegmentedControl(
+                                    options = listOf("plan" to "Plan", "execute" to "Execute"),
+                                    selected = orchPhase,
+                                    onSelect = { orchPhase = it },
+                                )
+
+                                Text("Planner model", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    AgyModelCatalog.agyModels.forEach { m ->
+                                        ModelChoiceChip(
+                                            label = m.label,
+                                            selected = plannerModel == m.id,
+                                            onClick = {
+                                                plannerModel = m.id
+                                                plannerEffort = AgyModelCatalog.clampEffortForModel(m.id, plannerEffort, catModels).orEmpty()
+                                            },
+                                        )
                                     }
                                 }
-                                Text("Executor model", fontSize = 12.sp, color = palette.textSecondary)
-                                AgyFlatInput(value = executorModel, onValueChange = { executorModel = it }, placeholder = "gemini-4-hydrogen", mono = true)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf("low", "medium", "high", "xhigh").forEach { eff ->
-                                        EffortChip(eff, executorEffort == eff) { executorEffort = eff }
+                                if (plannerEfforts.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        plannerEfforts.forEach { eff ->
+                                            EffortChip(eff, plannerEffort == eff) { plannerEffort = eff }
+                                        }
                                     }
                                 }
+
+                                Text("Executor model", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    AgyModelCatalog.agyModels.forEach { m ->
+                                        ModelChoiceChip(
+                                            label = m.label,
+                                            selected = executorModel == m.id,
+                                            onClick = {
+                                                executorModel = m.id
+                                                executorEffort = AgyModelCatalog.clampEffortForModel(m.id, executorEffort, catModels).orEmpty()
+                                            },
+                                        )
+                                    }
+                                }
+                                if (executorEfforts.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        executorEfforts.forEach { eff ->
+                                            EffortChip(eff, executorEffort == eff) { executorEffort = eff }
+                                        }
+                                    }
+                                }
+
                                 AgySurfaceButton(
                                     text = "Apply Orchestrator",
                                     accentFill = true,
                                     onClick = {
+                                        val cleanPlannerEffort = AgyModelCatalog.clampEffortForModel(plannerModel, plannerEffort, catModels)
+                                        val cleanExecEffort = AgyModelCatalog.clampEffortForModel(executorModel, executorEffort, catModels)
                                         onSaveModelState(
                                             ModelState(
-                                                mode = "orchestrator",
-                                                phase = modelState?.phase ?: "plan",
-                                                planner = OrchestratorSpec(plannerModel.trim(), plannerEffort),
-                                                executor = OrchestratorSpec(executorModel.trim(), executorEffort),
+                                                kind = "orchestrator",
+                                                model = "orchestrator",
+                                                effort = null,
+                                                userMode = modelState?.userMode,
+                                                orchestrator = OrchestratorState(
+                                                    planner = OrchestratorSpec(plannerModel.trim(), cleanPlannerEffort),
+                                                    executor = OrchestratorSpec(executorModel.trim(), cleanExecEffort),
+                                                    phase = orchPhase,
+                                                ),
                                             ),
                                         )
                                         onDismiss()
@@ -814,39 +859,71 @@ fun ModelPickerDialog(
                             }
                         } else {
                             val effectiveOptions = configOptions.ifEmpty { catalog?.configOptions.orEmpty() }
+                            val currentModel = modelState?.takeIf { !it.isOrchestrator && it.model.isNotBlank() }?.model
+                                ?: effectiveOptions.firstOrNull { it.category == "model" || it.id == "model" }?.currentValue.orEmpty()
+                            val currentEffort = modelState?.takeIf { !it.isOrchestrator }?.effort
+                                ?: effectiveOptions.firstOrNull { it.category == "thought_level" || it.id == "thought_level" }?.currentValue.orEmpty()
+                            val validEfforts = AgyModelCatalog.getValidEffortsForModel(currentModel, catModels)
+                            val modeOpt = effectiveOptions.firstOrNull { it.category == "mode" || it.id == "mode" }
+
                             LazyColumn(
                                 modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                                 contentPadding = PaddingValues(bottom = 64.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                items(effectiveOptions, key = { it.id }) { opt ->
+                                item(key = "agy-models") {
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(
-                                            text = opt.name.ifBlank { opt.id },
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = palette.textSecondary,
-                                        )
+                                        Text("Model", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            opt.options.forEach { ch ->
-                                                val sel = ch.value == opt.currentValue
-                                                Surface(
-                                                    color = if (sel) palette.accent else palette.bgCanvas,
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    border = BorderStroke(1.dp, if (sel) palette.accent else palette.border),
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .clickable { onSelectConfigOption(opt.id, ch.value) },
-                                                ) {
-                                                    Text(
-                                                        text = ch.name.ifBlank { ch.value },
-                                                        fontSize = 12.sp,
-                                                        fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal,
-                                                        color = if (sel) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            AgyModelCatalog.agyModels.forEach { m ->
+                                                ModelChoiceChip(
+                                                    label = m.label,
+                                                    selected = currentModel == m.id,
+                                                    onClick = { onSelectConfigOption("model", m.id) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (validEfforts.isNotEmpty()) {
+                                    item(key = "agy-efforts") {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text("Effort", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                validEfforts.forEach { eff ->
+                                                    EffortChip(eff, currentEffort == eff) {
+                                                        onSelectConfigOption("thought_level", eff)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (modeOpt != null && modeOpt.options.isNotEmpty()) {
+                                    item(key = "agy-mode") {
+                                        val activeMode = modelState?.userMode?.takeIf { it.isNotBlank() } ?: modeOpt.currentValue
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                text = modeOpt.name.ifBlank { "Mode" },
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = palette.textSecondary,
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                modeOpt.options.forEach { ch ->
+                                                    ModelChoiceChip(
+                                                        label = ch.name.ifBlank { ch.value },
+                                                        selected = ch.value == activeMode,
+                                                        onClick = { onSelectConfigOption("mode", ch.value) },
                                                     )
                                                 }
                                             }
@@ -891,6 +968,27 @@ fun ModelPickerDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ModelChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val palette = LocalAgyPalette.current
+    Surface(
+        color = if (selected) palette.accent else palette.bgCanvas,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = if (selected) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
     }
 }
 
@@ -962,10 +1060,15 @@ private fun OpenCodeModelRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HandoffPreviewDialog(
     staged: StagedHandoffState,
+    targetCatalog: ProviderCatalogResponse?,
+    onRequestTargetCatalog: (String) -> Unit,
     onChangeMode: (String) -> Unit,
+    onChangeTarget: (model: String, effort: String, label: String, modelState: ModelState?) -> Unit,
+    onToggleArtifact: (String) -> Unit,
     onSaveBrief: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -974,30 +1077,139 @@ fun HandoffPreviewDialog(
     val initialMd = staged.customBriefMarkdown ?: staged.preview?.markdown.orEmpty()
     var briefText by remember(initialMd) { mutableStateOf(initialMd) }
 
+    LaunchedEffect(staged.targetProvider) {
+        onRequestTargetCatalog(staged.targetProvider)
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.bgPopover,
         title = {
-            Text("Handoff Context Preview", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            Text(
+                text = "Handoff to ${if (staged.targetProvider == "opencode") "OpenCode" else "Antigravity"}",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textPrimary,
+            )
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 AgySegmentedControl(
-                    options = listOf("compact" to "Compact", "balanced" to "Balanced", "full" to "Full"),
-                    selected = staged.mode,
+                    options = listOf("compact" to "Compact", "balanced" to "Balanced", "deep" to "Deep"),
+                    selected = if (staged.mode == "full") "deep" else staged.mode,
                     onSelect = onChangeMode,
                 )
+
+                // Target model & effort picker
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Target model", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                    if (staged.targetProvider == "agy") {
+                        val activeModel = staged.targetModel.ifBlank { "gemini-4-neon" }
+                        val validEfforts = AgyModelCatalog.getValidEffortsForModel(activeModel, targetCatalog?.models.orEmpty())
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            AgyModelCatalog.agyModels.forEach { m ->
+                                ModelChoiceChip(
+                                    label = m.label,
+                                    selected = staged.targetModel == m.id,
+                                    onClick = {
+                                        val eff = AgyModelCatalog.clampEffortForModel(m.id, staged.targetEffort.ifBlank { "high" })
+                                        onChangeTarget(
+                                            m.id,
+                                            eff.orEmpty(),
+                                            m.label,
+                                            ModelState(kind = "single", model = m.id, effort = eff),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                        if (staged.targetModel.isNotBlank() && validEfforts.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                validEfforts.forEach { eff ->
+                                    EffortChip(eff, staged.targetEffort == eff) {
+                                        onChangeTarget(
+                                            staged.targetModel,
+                                            eff,
+                                            AgyModelCatalog.displayName(staged.targetModel),
+                                            ModelState(kind = "single", model = staged.targetModel, effort = eff),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val ocModels = remember(targetCatalog) {
+                            val fromOpt = targetCatalog?.configOptions
+                                ?.firstOrNull { it.category == "model" || it.id == "model" }
+                                ?.options.orEmpty()
+                                .map { it.value to it.name.ifBlank { it.value } }
+                            val fromCat = targetCatalog?.models.orEmpty().map { it.effectiveId to it.effectiveLabel }
+                            (fromOpt + fromCat).distinctBy { it.first }.take(12)
+                        }
+                        if (ocModels.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                ocModels.forEach { (id, label) ->
+                                    ModelChoiceChip(
+                                        label = label,
+                                        selected = staged.targetModel == id,
+                                        onClick = { onChangeTarget(id, "", label, null) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Artifacts selection
+                val availableArtifacts = staged.preview?.artifacts.orEmpty()
+                if (availableArtifacts.isNotEmpty()) {
+                    val selectedNames = (staged.artifactNames ?: staged.preview?.selectedArtifactNames.orEmpty()).toSet()
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Artifacts", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            availableArtifacts.forEach { art ->
+                                val picked = art.name in selectedNames
+                                val kb = if (art.bytes >= 1024) "${(art.bytes + 512) / 1024}KB" else "${art.bytes}B"
+                                ModelChoiceChip(
+                                    label = "${if (picked) "✓ " else ""}${art.name} ($kb)",
+                                    selected = picked,
+                                    onClick = { onToggleArtifact(art.name) },
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (staged.loadingPreview) {
                     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = palette.accent)
                     }
                 } else {
                     staged.preview?.stats?.let { st ->
+                        val costText = staged.preview.costEstimate?.displayLabel.orEmpty()
                         Text(
-                            text = "${st.includedTurns} turns · ~${formatTokensCompact(st.estTokens.toLong())} tokens · ${staged.preview.costEstimate?.label.orEmpty()}",
+                            text = buildString {
+                                append("${st.includedTurns} turns · ~${formatTokensCompact(st.estTokens.toLong())} tokens")
+                                if (costText.isNotBlank()) append(" · $costText")
+                            },
                             fontSize = 11.5.sp,
                             fontFamily = fonts.mono,
                             color = palette.textMuted,
@@ -1009,7 +1221,7 @@ fun HandoffPreviewDialog(
                         placeholder = "Handoff brief...",
                         singleLine = false,
                         mono = true,
-                        modifier = Modifier.fillMaxWidth().height(250.dp),
+                        modifier = Modifier.fillMaxWidth().height(210.dp),
                     )
                 }
             }
