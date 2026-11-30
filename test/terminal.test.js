@@ -13,12 +13,20 @@ async function waitFor(predicate, timeoutMs = 5000, label = "condition") {
   throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`);
 }
 
+function stripAnsi(text) {
+  return String(text || "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+}
+
 function collectOutput(events, fromIndex = 0) {
-  return events
-    .slice(fromIndex)
-    .filter((e) => e.type === "output")
-    .map((e) => e.data)
-    .join("");
+  return stripAnsi(
+    events
+      .slice(fromIndex)
+      .filter((e) => e.type === "output")
+      .map((e) => e.data)
+      .join(""),
+  );
 }
 
 test("PtySession.restart() ignores delayed exit from killed helper and keeps restarted shell alive", async () => {

@@ -19,6 +19,9 @@ kotlin {
             dependencies {
                 implementation(projects.shared)
                 implementation(libs.androidx.activity.compose)
+                implementation(compose.runtime)
+                implementation(compose.foundation)
+                implementation(compose.ui)
                 implementation(compose.material3)
             }
         }
@@ -28,6 +31,8 @@ kotlin {
 android {
     namespace = "org.ko6lvm.agyremote.android"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
+
+    sourceSets["main"].manifest.srcFile("src/androidMain/AndroidManifest.xml")
 
     defaultConfig {
         applicationId = "org.ko6lvm.agyremote"
