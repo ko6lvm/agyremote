@@ -40,12 +40,19 @@
         </div>
 
         <div class="sidebar-actions">
-          <button id="btn-new-chat" class="new-chat-btn" type="button">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 5v14M5 12h14"/>
-            </svg>
-            <span>New chat</span>
-          </button>
+          <div class="sidebar-primary-actions">
+            <button id="btn-new-chat" class="new-chat-btn" type="button">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 5v14M5 12h14"/>
+              </svg>
+              <span>New chat</span>
+            </button>
+            <button id="btn-new-folder" class="new-folder-btn" type="button" aria-label="New project folder" title="Create new project folder">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+              </svg>
+            </button>
+          </div>
 
           <!-- Workspace Filter Dropdown -->
           <div class="dropdown-wrap">
@@ -81,6 +88,12 @@
             </svg>
             <input id="chat-search" type="search" placeholder="Filter conversations...">
           </label>
+
+          <div id="sidebar-provider-filter" class="sidebar-provider-filter" role="tablist" aria-label="Filter by backend" hidden>
+            <button id="filter-provider-all" class="provider-filter-btn" type="button" role="tab" aria-selected="true" data-provider-filter="all">All</button>
+            <button id="filter-provider-agy" class="provider-filter-btn" type="button" role="tab" aria-selected="false" data-provider-filter="agy">Agy</button>
+            <button id="filter-provider-opencode" class="provider-filter-btn" type="button" role="tab" aria-selected="false" data-provider-filter="opencode">OpenCode</button>
+          </div>
         </div>
 
         <nav id="chat-list" class="chat-list" aria-label="Recent sessions"></nav>
@@ -91,10 +104,20 @@
               <span id="acp-status-dot" class="status-dot is-connecting" aria-hidden="true"></span>
               <span id="acp-status-text" class="truncate">Connecting to agy acp...</span>
             </div>
+            <div id="opencode-status-meta" class="sidebar-meta sidebar-secondary-status" hidden>
+              <span id="opencode-status-dot" class="status-dot is-connecting" aria-hidden="true"></span>
+              <span id="opencode-status-text" class="truncate">OpenCode ACP</span>
+            </div>
             <div id="server-version-meta" class="sidebar-meta sidebar-server-meta" hidden>
               <span id="server-version-text" class="truncate tabular"></span>
             </div>
           </div>
+          <button id="btn-open-usage" class="footer-btn footer-usage-btn" type="button" aria-current="false">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>
+            </svg>
+            <span>Usage &amp; Quota</span>
+          </button>
           <div class="footer-btns">
             <button id="btn-open-settings" class="footer-btn" type="button">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -191,6 +214,8 @@
         <div class="composer-region">
           <div id="docked-checklist" class="docked-checklist" hidden></div>
           <div id="orchestrator-proceed-bar" class="orch-proceed-bar" hidden></div>
+          <div id="handoff-stage-bar" class="handoff-stage-bar" hidden></div>
+          <div id="queued-messages-bar" class="queued-messages-bar" hidden></div>
           <div id="composer-card" class="composer-card">
             <div id="slash-menu" class="slash-menu" role="listbox" aria-label="Slash commands" hidden></div>
             <div id="attachment-chips" class="attachment-chips" hidden></div>
@@ -248,6 +273,27 @@
                         <span>Add extra folder</span>
                       </button>
                     </div>
+                  </div>
+                </div>
+
+                <!-- Backend Provider Dropdown -->
+                <div id="provider-dropdown-wrap" class="dropdown-wrap" hidden>
+                  <button
+                    id="provider-trigger"
+                    class="composer-pill-btn"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    commandfor="provider-menu"
+                    command="toggle-popover"
+                  >
+                    <span id="provider-trigger-label">Antigravity</span>
+                    <svg class="chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m6 9 6 6 6-6"/>
+                    </svg>
+                  </button>
+                  <div id="provider-menu" class="menu-popover menu-up" popover="auto">
+                    <div id="provider-menu-group" focusgroup="menu nomemory" aria-labelledby="provider-trigger" data-menu-kind="provider"></div>
                   </div>
                 </div>
 
@@ -334,6 +380,11 @@
                   <div id="orch-config-menu" class="menu-popover menu-up menu-end orch-popover" popover="auto"></div>
                 </div>
 
+                <button id="btn-stop" class="stop-btn" type="button" aria-label="Cancel current turn" title="Cancel current turn" hidden>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <rect x="6" y="6" width="12" height="12" rx="2"/>
+                  </svg>
+                </button>
                 <button id="btn-send" class="send-btn" type="button" aria-label="Send message">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M12 19V5M5 12l7-7 7 7"/>
@@ -344,6 +395,110 @@
           </div>
           <p id="composer-footnote" class="composer-footnote">Connected to Antigravity ACP</p>
         </div>
+      </section>
+
+      <!-- Usage & Quota Analytics View -->
+      <section id="view-usage" class="view-usage" aria-label="Usage and Quota Analytics" hidden>
+        <header class="usage-header">
+          <div class="usage-header-left">
+            <button id="btn-usage-sidebar-toggle" class="icon-btn mobile-only" type="button" aria-label="Toggle conversations sidebar">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>
+              </svg>
+            </button>
+            <button id="btn-usage-back" class="back-btn" type="button">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m15 18-6-6 6-6"/>
+              </svg>
+              <span>Back to chat</span>
+            </button>
+            <div class="usage-title-stack">
+              <h1 tabindex="-1">Usage &amp; Quota</h1>
+              <span id="usage-scan-status" class="usage-scan-status mono tabular truncate">Scanning transcripts...</span>
+            </div>
+          </div>
+          <div class="usage-header-actions">
+            <button id="btn-usage-sync-quota" class="secondary-btn btn-xs" type="button">
+              <svg class="sync-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+              </svg>
+              <span id="label-usage-sync-quota">Sync /quota</span>
+            </button>
+            <button id="btn-usage-calibrate" class="secondary-btn btn-xs" type="button">Config &amp; Collapse</button>
+            <button id="btn-usage-refresh" class="secondary-btn btn-xs" type="button">Refresh</button>
+            <label class="usage-auto-label">
+              <input id="usage-auto-refresh" class="ui-switch usage-switch-sm" type="checkbox">
+              <span>Auto 30s</span>
+            </label>
+          </div>
+        </header>
+
+        <div class="usage-controls">
+          <div class="usage-controls-row">
+            <div class="usage-btn-group" role="group" aria-label="Rolling time window presets">
+              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="30m" aria-pressed="false">30m</button>
+              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="1h" aria-pressed="false">1h</button>
+              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="5h" aria-pressed="false">5h</button>
+              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="24h" aria-pressed="true">24h</button>
+              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="7d" aria-pressed="false">7d</button>
+            </div>
+
+            <div class="usage-btn-group" role="group" aria-label="Live quota window filters">
+              <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="gemini-5h" aria-pressed="false" disabled>G 5h</button>
+              <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="gemini-weekly" aria-pressed="false" disabled>G Wk</button>
+              <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="3p-5h" aria-pressed="false" disabled>C 5h</button>
+              <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="3p-weekly" aria-pressed="false" disabled>C Wk</button>
+            </div>
+
+            <form id="usage-custom-since-form" class="usage-since-form">
+              <input id="usage-custom-since" class="ui-input mono usage-since-input" type="text" placeholder="Since (e.g. 2h, 2026-11-28)" aria-label="Custom since timestamp or relative duration">
+              <input id="usage-datetime-picker" class="ui-input usage-dt-input" type="datetime-local" aria-label="Pick local start time">
+              <button type="submit" class="secondary-btn btn-xs">Apply</button>
+            </form>
+          </div>
+
+          <div class="usage-controls-row">
+            <div class="usage-tabbar" role="tablist" aria-label="Usage analytics sections">
+              <button type="button" class="usage-tab-btn" role="tab" aria-selected="true" data-usage-tab="overview">Overview</button>
+              <button type="button" class="usage-tab-btn" role="tab" aria-selected="false" data-usage-tab="models">Models &amp; Rates</button>
+              <button type="button" class="usage-tab-btn" role="tab" aria-selected="false" data-usage-tab="export">API &amp; Export</button>
+            </div>
+
+            <div class="usage-filters-right">
+              <label class="usage-search-box" aria-label="Search chats by title, project, or ID">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+                </svg>
+                <input id="usage-search" type="search" placeholder="Filter chats... (/)">
+              </label>
+
+              <select id="usage-project-select" class="ui-select usage-filter-select" aria-label="Filter by project">
+                <option value="all">Project: All</option>
+              </select>
+
+              <select id="usage-pool-select" class="ui-select usage-filter-select" aria-label="Filter by model pool">
+                <option value="all">Pool: All</option>
+                <option value="gemini">Pool: Gemini</option>
+                <option value="claude">Pool: Claude</option>
+                <option value="untagged">Pool: Untagged</option>
+              </select>
+
+              <div class="usage-btn-group" role="group" aria-label="Subagent grouping mode">
+                <button type="button" class="usage-seg-btn usage-group-btn" data-usage-group="grouped" aria-pressed="true">Grouped</button>
+                <button type="button" class="usage-seg-btn usage-group-btn" data-usage-group="flat" aria-pressed="false">Flat</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="usage-meta-bar">
+            <span id="usage-cutoff-label" class="usage-muted-sm mono"></span>
+            <span class="usage-muted-xs mono usage-shortcuts-hint">Keys: / search · r refresh · 1–5 windows</span>
+          </div>
+          <div id="usage-error-banner" class="callout danger" hidden></div>
+          <div id="usage-live-announcer" class="sr-only" role="status" aria-live="polite"></div>
+        </div>
+
+        <div id="usage-tab-content" class="usage-body"></div>
       </section>
 
       <!-- Settings View -->
@@ -558,7 +713,7 @@
             <!-- ACP & Quota -->
             <div class="settings-panel" data-panel="acp" hidden>
               <h2>ACP &amp; Quota</h2>
-              <p class="panel-lead">Antigravity ACP daemon process flags and QuotaTracker HTTP API configuration.</p>
+              <p class="panel-lead">Antigravity ACP daemon flags, native <code>agy /quota</code> polling, and cost calculation defaults.</p>
 
               <div class="setting-row">
                 <div class="setting-info">
@@ -578,27 +733,8 @@
 
               <div class="setting-row">
                 <div class="setting-info">
-                  <label class="setting-label" for="set-quotatracker-url">QuotaTracker endpoint</label>
-                  <span class="setting-desc">Local QuotaTracker HTTP API used for passive reads and Sync <code>/quota</code>.</span>
-                </div>
-                <input id="set-quotatracker-url" class="ui-input mono" type="url" value="http://127.0.0.1:5001">
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-quotatracker-password">QuotaTracker password</label>
-                  <span id="qt-pw-status" class="setting-desc">Sent as Bearer token to QuotaTracker (leave blank to keep unchanged).</span>
-                </div>
-                <div class="inline-input-pair">
-                  <input id="set-quotatracker-password" class="ui-input" type="password" placeholder="Enter QuotaTracker password">
-                  <button id="btn-clear-qt-pw" type="button" class="secondary-btn" hidden>Clear</button>
-                </div>
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
                   <label class="setting-label" for="set-quota-ttl">Background poll interval</label>
-                  <span class="setting-desc">How often the UI passively refreshes QuotaTracker status.</span>
+                  <span class="setting-desc">How often AgyRemote passively refreshes native quota status.</span>
                 </div>
                 <select id="set-quota-ttl" class="ui-select">
                   <option value="300">5 minutes</option>
@@ -606,6 +742,53 @@
                   <option value="1800">30 minutes</option>
                   <option value="0">Manual only</option>
                 </select>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-pricing-mode">Pricing schedule</label>
+                  <span class="setting-desc">Auto applies historical intro/standard cutoffs; Standard forces list prices.</span>
+                </div>
+                <select id="set-pricing-mode" class="ui-select">
+                  <option value="auto">Auto (date-aware intro/standard)</option>
+                  <option value="intro">Force intro pricing</option>
+                  <option value="standard">Force standard pricing</option>
+                </select>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <span class="setting-label">Usage &amp; collapse rules</span>
+                  <span class="setting-desc">Configure fallback quota caps, collapsed project rows, and custom match rules.</span>
+                </div>
+                <button id="btn-settings-open-usage-config" type="button" class="secondary-btn">Configure collapsed projects &amp; caps</button>
+              </div>
+
+              <div class="setting-divider" aria-hidden="true"></div>
+              <h3 class="settings-subheading">OpenCode ACP</h3>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-opencode-enabled">Enable OpenCode ACP</label>
+                  <span class="setting-desc">Run <code>opencode acp</code> alongside Antigravity for OpenRouter, xAI, and OpenCode models.</span>
+                </div>
+                <input id="set-opencode-enabled" class="ui-switch" type="checkbox">
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-opencode-bin"><code>opencode</code> binary path</label>
+                  <span class="setting-desc">Auto-detected from <code>$PATH</code> or <code>~/.opencode/bin/opencode</code>.</span>
+                </div>
+                <input id="set-opencode-bin" class="ui-input mono" type="text" value="opencode">
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-opencode-default-model">Default OpenCode model</label>
+                  <span class="setting-desc">Optional provider/model ID for new OpenCode chats (blank remembers last used).</span>
+                </div>
+                <input id="set-opencode-default-model" class="ui-input mono" type="text" placeholder="Auto (remember last used)">
               </div>
             </div>
 
@@ -735,6 +918,52 @@
     </form>
   </dialog>
 
+  <!-- Create Project Folder Dialog -->
+  <dialog id="create-folder-dialog" class="ui-dialog" closedby="any" aria-labelledby="create-folder-title">
+    <form id="create-folder-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="create-folder-title">Create project folder</h2>
+        <button type="button" class="icon-btn" data-dialog-close="create-folder-dialog" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <p class="dialog-hint">Create a new project directory on disk inside your home folder.</p>
+        <div class="dialog-field">
+          <label class="dialog-field-label" for="create-folder-parent">Parent directory</label>
+          <input id="create-folder-parent" class="ui-input mono" type="text" list="parent-dir-datalist" value="~/Projects" placeholder="~/Projects" autocomplete="off" spellcheck="false" required>
+          <datalist id="parent-dir-datalist"></datalist>
+        </div>
+        <div class="dialog-field">
+          <label class="dialog-field-label" for="create-folder-name">Folder name</label>
+          <input id="create-folder-name" class="ui-input mono" type="text" placeholder="my-new-project" maxlength="120" autocomplete="off" spellcheck="false" autofocus required>
+        </div>
+        <p id="create-folder-preview" class="dialog-path-preview mono truncate"></p>
+        <label class="dialog-switch-row" for="create-folder-init-git">
+          <span class="dialog-switch-copy">
+            <span class="dialog-switch-label">Initialize Git repository</span>
+            <span class="dialog-switch-desc">Run <code>git init</code> inside the new folder</span>
+          </span>
+          <input id="create-folder-init-git" class="ui-switch" type="checkbox">
+        </label>
+        <label class="dialog-switch-row" for="create-folder-start-chat">
+          <span class="dialog-switch-copy">
+            <span class="dialog-switch-label">Start a new chat</span>
+            <span class="dialog-switch-desc">Open a fresh conversation in this folder right away</span>
+          </span>
+          <input id="create-folder-start-chat" class="ui-switch" type="checkbox" checked>
+        </label>
+        <p id="create-folder-error" class="dialog-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="secondary-btn" data-dialog-close="create-folder-dialog">Cancel</button>
+        <button id="create-folder-submit" type="submit" class="primary-btn">Create &amp; start chat</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Chat Row Context / Action Menu -->
   <span id="chat-context-anchor" class="menu-anchor" aria-hidden="true"></span>
   <div id="chat-item-menu" class="menu-popover chat-context-menu" popover="auto">
@@ -753,6 +982,12 @@
           <polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><path d="M12 17v-5"/><path d="m9.5 14.5 2.5-2.5 2.5 2.5"/>
         </svg>
         <span id="chat-menu-archive-label">Archive</span>
+      </button>
+      <button id="chat-menu-delete" class="menu-item-danger" type="button" hidden>
+        <svg class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+        </svg>
+        <span>Delete</span>
       </button>
     </div>
   </div>
@@ -780,9 +1015,135 @@
     </form>
   </dialog>
 
+  <!-- Usage Chat Step Timeline Dialog -->
+  <dialog id="usage-chat-dialog" class="ui-dialog ui-dialog-wide" closedby="any" aria-labelledby="usage-chat-dialog-title">
+    <div class="dialog-header">
+      <div class="usage-dialog-title-wrap">
+        <h2 id="usage-chat-dialog-title">Chat Usage Details</h2>
+        <p id="usage-chat-dialog-subtitle" class="usage-dialog-subtitle mono truncate"></p>
+      </div>
+      <div class="usage-dialog-header-actions">
+        <button id="btn-usage-chat-open" type="button" class="secondary-btn btn-xs" hidden>Open in chat</button>
+        <button id="btn-close-usage-chat-dialog" type="button" class="icon-btn" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div id="usage-chat-dialog-body" class="dialog-body dialog-body-scroll"></div>
+  </dialog>
+
+  <!-- Usage & Collapse Rules Configuration Dialog -->
+  <dialog id="usage-calibrate-dialog" class="ui-dialog ui-dialog-medium" closedby="any" aria-labelledby="usage-cal-dialog-title">
+    <form id="usage-calibrate-form" class="usage-cal-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="usage-cal-dialog-title">Usage &amp; Quota Configuration</h2>
+        <button id="btn-close-usage-calibrate" type="button" class="icon-btn" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body dialog-body-scroll">
+        <div class="usage-cal-field">
+          <label class="setting-label" for="usage-cfg-pricing-mode">Pricing schedule</label>
+          <select id="usage-cfg-pricing-mode" class="ui-select">
+            <option value="auto">Auto (date-aware intro/standard)</option>
+            <option value="intro">Force intro pricing</option>
+            <option value="standard">Force standard pricing</option>
+          </select>
+        </div>
+
+        <div class="usage-cal-caps-grid">
+          <div class="usage-cal-field">
+            <label class="setting-label" for="usage-cfg-g5h">Gemini 5h fallback cap ($)</label>
+            <input id="usage-cfg-g5h" class="ui-input mono" type="number" step="0.01" min="0.01" placeholder="100">
+          </div>
+          <div class="usage-cal-field">
+            <label class="setting-label" for="usage-cfg-gwk">Gemini weekly fallback cap ($)</label>
+            <input id="usage-cfg-gwk" class="ui-input mono" type="number" step="0.01" min="0.01" placeholder="160">
+          </div>
+          <div class="usage-cal-field">
+            <label class="setting-label" for="usage-cfg-cwk">Claude weekly fallback cap ($)</label>
+            <input id="usage-cfg-cwk" class="ui-input mono" type="number" step="0.01" min="0.01" placeholder="Optional">
+          </div>
+        </div>
+
+        <div class="usage-cal-section">
+          <span class="setting-label">Collapse detected Antigravity projects</span>
+          <span class="setting-desc">Checked projects roll all matching chats into one summary row in Per-Chat Usage.</span>
+          <div id="usage-cfg-collapsed-projects-list" class="usage-cal-list"></div>
+        </div>
+
+        <div class="usage-cal-section">
+          <div class="usage-cal-section-head">
+            <span class="setting-label">Custom match rules (project ID, name, or chat title substring)</span>
+            <button id="btn-usage-add-collapse-rule" type="button" class="secondary-btn btn-xs">+ Add rule</button>
+          </div>
+          <div id="usage-cfg-custom-rules-list" class="usage-cal-list"></div>
+        </div>
+
+        <p id="usage-cfg-error" class="setting-desc text-danger" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer">
+        <button id="btn-cancel-usage-calibrate" type="button" class="secondary-btn">Cancel</button>
+        <button type="submit" class="primary-btn">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Handoff Context Dialog -->
+  <dialog id="handoff-context-dialog" class="ui-dialog ui-dialog-medium" closedby="any" aria-labelledby="handoff-dialog-title">
+    <form id="handoff-context-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="handoff-dialog-title">Handoff Context</h2>
+        <button type="button" class="icon-btn" data-dialog-close="handoff-context-dialog" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body dialog-body-scroll">
+        <div class="handoff-dialog-controls">
+          <span class="setting-label">Context depth</span>
+          <div class="segmented handoff-dialog-depth" role="group" aria-label="Handoff depth">
+            <button id="handoff-depth-compact" class="seg-btn" type="button" data-handoff-depth="compact" aria-checked="false">Compact (~3K)</button>
+            <button id="handoff-depth-balanced" class="seg-btn" type="button" data-handoff-depth="balanced" aria-checked="true">Balanced (~8K)</button>
+            <button id="handoff-depth-deep" class="seg-btn" type="button" data-handoff-depth="deep" aria-checked="false">Deep (~20K)</button>
+          </div>
+        </div>
+
+        <div id="handoff-cwd-row" class="handoff-dialog-row" hidden>
+          <label class="setting-label" for="handoff-cwd-select">Target workspace folder</label>
+          <select id="handoff-cwd-select" class="ui-select"></select>
+        </div>
+
+        <div id="handoff-artifacts-section" class="handoff-dialog-section" hidden>
+          <span class="setting-label">Brain artifacts</span>
+          <div id="handoff-artifacts-list" class="handoff-artifacts-list"></div>
+        </div>
+
+        <div class="handoff-dialog-section">
+          <div class="handoff-dialog-head-row">
+            <span class="setting-label">Handoff brief</span>
+            <span id="handoff-dialog-stats" class="setting-desc mono"></span>
+          </div>
+          <textarea id="handoff-context-textarea" class="ui-textarea mono" rows="12" spellcheck="false"></textarea>
+        </div>
+      </div>
+      <div class="dialog-footer">
+        <button id="btn-handoff-reset" type="button" class="secondary-btn">Regenerate</button>
+        <button id="btn-handoff-cancel" type="button" class="secondary-btn">Cancel switch</button>
+        <button id="btn-handoff-apply" type="submit" class="primary-btn">Keep staged</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
   <script type="module" src="/terminal_emulator.js"></script>
+  <script type="module" src="/usage_ui.js"></script>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

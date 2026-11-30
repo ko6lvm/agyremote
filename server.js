@@ -12,28 +12,51 @@ import {
   getClientIp,
   isOriginAllowed,
 } from "./lib/auth.js";
-import { AcpBridge } from "./lib/acp_bridge.js";
 import { handleProxyRequest, listLocalListeners } from "./lib/browser_proxy.js";
 import { ChatMetaStore } from "./lib/chat_meta.js";
 import {
   expandHome,
+  extractUsageQuotaConfig,
   loadConfig,
   resetConfig,
   saveConfig,
   toPublicConfig,
 } from "./lib/config.js";
-import { getQuotaSnapshot, syncQuotaSnapshot } from "./lib/quota.js";
+import { LiveQuotaStore, normalizeQuotaPayload } from "./lib/quota.js";
 import { AntigravityProjectStore } from "./lib/projects.js";
-import { DEFAULT_PAGE_LIMIT } from "./lib/model_state.js";
+import { createDefaultProviderRegistry } from "./lib/provider_registry.js";
+import { DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT } from "./lib/model_state.js";
+import { pickModelRates } from "./lib/pricing.js";
+import {
+  buildHandoffBrief,
+  discoverSessionArtifacts,
+  estimateHandoffCost,
+  estimateHandoffTokens,
+  readSessionArtifactsContent,
+  wrapHandoffEnvelope,
+} from "./lib/handoff.js";
+import { ThreadStore, computeSessionBoundary } from "./lib/threads.js";
 import { readSwarmState, SwarmWatcher } from "./lib/swarm.js";
 import { readTranscriptPageFromDisk } from "./lib/transcript_reader.js";
 import { TranscriptWatcher } from "./lib/transcript_watcher.js";
 import { TerminalManager } from "./lib/terminal.js";
 import {
+  TranscriptUsageStore,
+  formatUsageCsv,
+  getChatDetail,
+  getSessionEnvUsageSummary,
+  queryOverview,
+  queryUsage,
+} from "./lib/usage.js";
+import {
+  createWorkspaceFolder,
+  discoverSkillCommands,
   getEnvironmentInfo,
   getFileTree,
   getGitChanges,
+  getGitSummary,
   listWorkspaces,
+  parseSessionTranscriptUsage,
   readWorkspaceFile,
 } from "./lib/workspace.js";
 import { attachWebSocketServer } from "./lib/ws.js";
@@ -197,30 +220,93 @@ export function createAppServer(opts = {}) {
   let currentConfig = loadConfig(configOpts);
   const auth = opts.auth || new AuthStore({ ...configOpts, authPath: opts.authPath });
   const chatMetaStore = opts.chatMetaStore || new ChatMetaStore({ ...configOpts, metaPath: opts.metaPath });
+  const threadStore = opts.threadStore || new ThreadStore(configOpts);
   const projectStore =
     opts.projectStore ||
     new AntigravityProjectStore({
       geminiRoot: opts.geminiRoot,
       projectsDir: opts.projectsDir,
     });
+  const usageStore =
+    opts.usageStore ||
+    new TranscriptUsageStore({
+      geminiRoot: opts.geminiRoot,
+      projectsDir: opts.projectsDir,
+      chatMetaStore,
+    });
+  const liveQuotaStore =
+    opts.liveQuotaStore ||
+    new LiveQuotaStore({
+      configDir: configOpts.configDir,
+      getAgyBin: () => currentConfig.agyBin,
+      getTtlSeconds: () => {
+        const n = Number(currentConfig.quotaTtl);
+        return Number.isFinite(n) && n > 0 ? n : 600;
+      },
+    });
   const rateLimiter = new LoginRateLimiter();
-  const acp = opts.acpBridge || new AcpBridge(() => currentConfig);
+  const registry = opts.providerRegistry || createDefaultProviderRegistry(() => currentConfig, opts);
+  const acp = registry.getPrimary();
   const terminals = opts.terminalManager || new TerminalManager();
   const transcriptWatcher = opts.transcriptWatcher || new TranscriptWatcher();
   const swarmWatcher = opts.swarmWatcher || new SwarmWatcher({ geminiRoot: opts.geminiRoot });
   const acpClients = new Set();
+  const createdWorkspaces = new Set();
+  const workspaceListOpts = () => ({
+    homeDir: opts.homeDir,
+    extraPaths: [...createdWorkspaces],
+  });
   const serverInfo = {
     version: APP_VERSION,
     startedAt: new Date().toISOString(),
     pid: process.pid,
   };
 
+  function recordOpenCodeModelSelection(modelId) {
+    const clean = typeof modelId === "string" ? modelId.trim() : "";
+    if (!clean) return;
+    const prevRecent = Array.isArray(currentConfig.opencodeRecentModels)
+      ? currentConfig.opencodeRecentModels
+      : [];
+    const nextRecent = [clean, ...prevRecent.filter((m) => m !== clean)].slice(0, 8);
+    try {
+      currentConfig = saveConfig(
+        { opencodeLastModel: clean, opencodeRecentModels: nextRecent },
+        configOpts,
+      );
+    } catch {
+      // Never block session creation or config update on preference save failure
+    }
+  }
+
   function applyChatMetaToSession(s) {
     if (!s || !s.sessionId) return s;
-    const meta = chatMetaStore.get(s.sessionId);
-    const proj = projectStore.resolveForSession(s);
+    const thread = threadStore.getThread(s.sessionId);
+    const rootId = thread ? thread.threadId : s.sessionId;
+    const activeSeg = thread ? threadStore.getActiveSegment(rootId) : null;
+    const provider = activeSeg?.provider || s.provider || registry.resolveProviderId(rootId);
+    const rootProvider = thread ? thread.segments[0]?.provider || "agy" : provider;
+    const meta = chatMetaStore.get(rootId);
+    const proj = projectStore.resolveForSession({
+      ...s,
+      sessionId: rootId,
+      cwd: s.cwd || thread?.cwd || "",
+      provider: rootProvider,
+    });
     return {
       ...s,
+      sessionId: rootId,
+      provider,
+      ...(thread
+        ? {
+            activeSessionId: activeSeg?.sessionId || rootId,
+            providers: threadStore.serializePublicThread(thread)?.providers || [provider],
+            segmentCount: thread.segments.length,
+            isStitched: true,
+            canDelete: thread.segments.every((seg) => seg.provider === "opencode"),
+            thread: threadStore.serializePublicThread(thread),
+          }
+        : {}),
       cwd: proj.cwd,
       projectId: proj.projectId,
       projectName: proj.projectName,
@@ -235,15 +321,474 @@ export function createAppServer(opts = {}) {
     };
   }
 
-  acp.on("session_event", (evt) => {
+  async function listCollapsedSessions() {
+    const raw = await registry.listSessions();
+    return threadStore.collapseSessionList(raw).map(applyChatMetaToSession);
+  }
+
+  function resolveSessionModelDisplay({ loaded, provider, modelState } = {}) {
+    const optsList = loaded?.transcript?.configOptions || [];
+    const modelOpt = optsList.find((o) => o.category === "model" || o.id === "model");
+    const thoughtOpt = optsList.find(
+      (o) => o.category === "thought_level" || o.id === "thought_level" || o.id === "effort",
+    );
+    const baseName =
+      modelOpt?.options?.find((x) => x.value === modelOpt.currentValue)?.name ||
+      modelOpt?.currentValue ||
+      modelState?.model ||
+      (provider === "opencode" ? "OpenCode" : "Antigravity");
+    const effVal = String(thoughtOpt?.currentValue || modelState?.effort || "").trim();
+    const effName =
+      effVal && effVal.toLowerCase() !== "default"
+        ? thoughtOpt?.options?.find((x) => x.value === effVal)?.name || effVal
+        : "";
+    return effName ? `${baseName} · ${effName}` : baseName;
+  }
+
+  async function collectSegmentMessages(seg, { limit = MAX_PAGE_LIMIT, loadIfMissing = false, before = null } = {}) {
+    if (!seg?.sessionId) return { messages: [], page: null, loaded: null };
+    const loaded = registry.getLoadedSession(seg.sessionId, seg.provider);
+    if (seg.provider === "agy") {
+      const memPage =
+        before === null || before === undefined
+          ? registry.getSessionPage(seg.sessionId, { limit, before: null, provider: "agy" })
+          : null;
+      const diskPage = readTranscriptPageFromDisk(seg.sessionId, {
+        cwd: seg.cwd || "",
+        limit,
+        before,
+        geminiRoot: opts.geminiRoot,
+      });
+      if (memPage && (!diskPage || memPage.messages.length >= diskPage.messages.length)) {
+        return { messages: memPage.messages || [], page: memPage, loaded };
+      }
+      if (diskPage) {
+        const diskMessages =
+          acp.applyLiveTurnDurations?.(seg.sessionId, diskPage.messages || []) ||
+          diskPage.messages ||
+          [];
+        return {
+          messages: diskMessages,
+          page: diskMessages === diskPage.messages ? diskPage : { ...diskPage, messages: diskMessages },
+          loaded,
+        };
+      }
+      return { messages: memPage?.messages || [], page: memPage || null, loaded };
+    }
+
+    const fullLoadedMsgs = Array.isArray(loaded?.transcript?.messages)
+      ? loaded.transcript.messages
+      : Array.isArray(loaded?.messages)
+        ? loaded.messages
+        : null;
+    if (fullLoadedMsgs && fullLoadedMsgs.length) {
+      threadStore.saveSegmentSnapshot(seg.sessionId, fullLoadedMsgs);
+      return {
+        messages: fullLoadedMsgs,
+        page: { messages: fullLoadedMsgs, totalMessages: fullLoadedMsgs.length, startIndex: 0 },
+        loaded,
+      };
+    }
+
+    const memPage = registry.getSessionPage(seg.sessionId, { limit, before: null, provider: seg.provider });
+    if (memPage && Array.isArray(memPage.messages) && memPage.messages.length) {
+      threadStore.saveSegmentSnapshot(seg.sessionId, memPage.messages);
+      return { messages: memPage.messages, page: memPage, loaded };
+    }
+    const snap = threadStore.loadSegmentSnapshot(seg.sessionId);
+    if (snap) {
+      return { messages: snap, page: { messages: snap, totalMessages: snap.length, startIndex: 0 }, loaded };
+    }
+    if (loadIfMissing) {
+      try {
+        const loadedPage = await registry.loadSession({
+          sessionId: seg.sessionId,
+          cwd: seg.cwd || currentConfig.defaultCwd,
+          provider: seg.provider,
+          limit,
+        });
+        const afterLoaded = registry.getLoadedSession(seg.sessionId, seg.provider);
+        const bestMsgs =
+          Array.isArray(afterLoaded?.transcript?.messages) && afterLoaded.transcript.messages.length
+            ? afterLoaded.transcript.messages
+            : loadedPage?.messages || [];
+        if (bestMsgs.length) {
+          threadStore.saveSegmentSnapshot(seg.sessionId, bestMsgs);
+        }
+        return {
+          messages: bestMsgs,
+          page: loadedPage,
+          loaded: afterLoaded,
+        };
+      } catch {
+        return { messages: [], page: null, loaded };
+      }
+    }
+    return { messages: memPage?.messages || [], page: memPage || null, loaded };
+  }
+
+  async function fetchSlicedSegment(seg, { limit = MAX_PAGE_LIMIT, loadIfMissing = false, rawCache = null } = {}) {
+    const cacheKey = `${seg.provider}:${seg.sessionId}`;
+    let fetched = rawCache?.get(cacheKey) || null;
+    if (!fetched) {
+      fetched = await collectSegmentMessages(seg, { limit, loadIfMissing });
+      if (rawCache) rawCache.set(cacheKey, fetched);
+    }
+    // If a closed Antigravity disk segment sits before the tail page window, fetch directly up to seg.endTurnIndex
+    if (
+      seg.provider === "agy" &&
+      seg.endTurnIndex !== null &&
+      seg.endTurnIndex !== undefined &&
+      fetched?.page?.source === "disk" &&
+      Number(fetched.page.startIndex || 0) > Number(seg.startTurnIndex || 0)
+    ) {
+      fetched = await collectSegmentMessages(seg, {
+        limit,
+        loadIfMissing: false,
+        before: seg.endTurnIndex,
+      });
+    }
+    const sliced = threadStore.sliceSegmentMessages(fetched.messages, seg, { page: fetched.page });
+    return { ...fetched, messages: sliced };
+  }
+
+  async function resumeOrCreateTargetSession({
+    priorTargetSeg = null,
+    targetProv,
+    switchCwd,
+    extraDirs = [],
+    targetModel = "",
+    targetEffort = "",
+    targetMode = "",
+    targetModelState = undefined,
+  }) {
+    if (priorTargetSeg?.sessionId) {
+      try {
+        const sid = priorTargetSeg.sessionId;
+        if (targetProv === "agy") {
+          let meta = await registry.resumeSession({ sessionId: sid, cwd: switchCwd, provider: "agy" });
+          if (targetModelState && typeof targetModelState === "object") {
+            const msRes = await registry.setSessionModelState(sid, targetModelState, "agy").catch(() => null);
+            if (msRes) {
+              meta = {
+                ...meta,
+                ...(msRes.meta || {}),
+                configOptions: msRes.configOptions || meta.configOptions || [],
+                modelState: msRes.modelState || meta.modelState || null,
+              };
+            }
+          } else if (targetModel || targetEffort || targetMode) {
+            const patch = {};
+            if (targetModel) patch.model = targetModel;
+            if (targetEffort) patch.effort = targetEffort;
+            if (targetMode) patch.userMode = targetMode;
+            const msRes = await registry.setSessionModelState(sid, patch, "agy").catch(() => null);
+            if (msRes) {
+              meta = {
+                ...meta,
+                ...(msRes.meta || {}),
+                configOptions: msRes.configOptions || meta.configOptions || [],
+                modelState: msRes.modelState || meta.modelState || null,
+              };
+            } else {
+              const optsList = meta.configOptions || [];
+              if (targetModel) {
+                const mOpt = optsList.find((o) => o.category === "model" || o.id === "model");
+                if (mOpt && mOpt.currentValue !== targetModel) {
+                  await registry.setConfigOption(sid, mOpt.id, targetModel, "agy").catch(() => {});
+                }
+              }
+              if (targetEffort) {
+                const eOpt = optsList.find((o) => o.category === "thought_level" || o.id === "thought_level" || o.id === "effort");
+                if (eOpt && eOpt.currentValue !== targetEffort) {
+                  await registry.setConfigOption(sid, eOpt.id, targetEffort, "agy").catch(() => {});
+                }
+              }
+              if (targetMode) {
+                const modeOpt = optsList.find((o) => o.category === "mode" || o.id === "mode");
+                if (modeOpt && modeOpt.currentValue !== targetMode) {
+                  await registry.setConfigOption(sid, modeOpt.id, targetMode, "agy").catch(() => {});
+                }
+              }
+            }
+          }
+          const targetLoaded = registry.getLoadedSession(sid, "agy");
+          const { messages: curTargetMsgs, page: curTargetPage } = await collectSegmentMessages(
+            { sessionId: sid, provider: "agy", cwd: switchCwd },
+            { limit: MAX_PAGE_LIMIT, loadIfMissing: false },
+          );
+          const boundary = computeSessionBoundary(curTargetMsgs, curTargetPage);
+          const refreshedMeta = {
+            ...meta,
+            sessionId: sid,
+            configOptions: targetLoaded?.transcript?.configOptions || meta.configOptions || [],
+            availableCommands: targetLoaded?.transcript?.availableCommands || meta.availableCommands || [],
+            modelState: targetLoaded?.modelState || meta.modelState || null,
+          };
+          return {
+            session: refreshedMeta,
+            reusedSession: true,
+            startMessageIndex: boundary.messageCount,
+            startTurnIndex: boundary.turnCount,
+          };
+        }
+
+        // OpenCode reuse: ensure session is loaded via loadSession and apply requested model/effort/mode
+        const loadedPage = await registry.loadSession({
+          sessionId: sid,
+          cwd: switchCwd,
+          provider: targetProv,
+          limit: MAX_PAGE_LIMIT,
+        });
+        let targetLoaded = registry.getLoadedSession(sid, targetProv);
+        let optsList = targetLoaded?.transcript?.configOptions || loadedPage?.configOptions || [];
+        const applyOpt = async (cat, altId, val) => {
+          if (!val) return;
+          const opt = optsList.find((o) => o.category === cat || o.id === cat || (altId && o.id === altId));
+          const cfgId = opt?.id || cat;
+          if (!opt || opt.currentValue !== val) {
+            const res = await registry.setConfigOption(sid, cfgId, val, targetProv).catch(() => null);
+            if (Array.isArray(res?.configOptions)) {
+              optsList = res.configOptions;
+            }
+          }
+        };
+        await applyOpt("model", null, targetModel);
+        await applyOpt("thought_level", "effort", targetEffort);
+        await applyOpt("mode", null, targetMode);
+        targetLoaded = registry.getLoadedSession(sid, targetProv) || targetLoaded;
+        const curTargetMsgs =
+          Array.isArray(targetLoaded?.transcript?.messages) && targetLoaded.transcript.messages.length
+            ? targetLoaded.transcript.messages
+            : Array.isArray(loadedPage?.messages)
+              ? loadedPage.messages
+              : threadStore.loadSegmentSnapshot(sid) || [];
+        if (curTargetMsgs.length) {
+          threadStore.saveSegmentSnapshot(sid, curTargetMsgs);
+        }
+        const boundary = computeSessionBoundary(curTargetMsgs, loadedPage);
+        const refreshedMeta = {
+          ...(loadedPage || {}),
+          sessionId: sid,
+          configOptions: targetLoaded?.transcript?.configOptions || optsList || [],
+          availableCommands: targetLoaded?.transcript?.availableCommands || loadedPage?.availableCommands || [],
+          modelState: null,
+        };
+        return {
+          session: refreshedMeta,
+          reusedSession: true,
+          startMessageIndex: boundary.messageCount,
+          startTurnIndex: boundary.turnCount,
+        };
+      } catch {
+        // Prior session could not be resumed (e.g., deleted externally); fall back to creating a fresh session
+      }
+    }
+
+    const created = await registry.createSession({
+      provider: targetProv,
+      cwd: switchCwd,
+      additionalDirectories: extraDirs,
+      model: targetModel || undefined,
+      effort: targetEffort || undefined,
+      mode: targetMode || undefined,
+      modelState: targetModelState,
+    });
+    return {
+      session: created,
+      reusedSession: false,
+      startMessageIndex: 0,
+      startTurnIndex: null,
+    };
+  }
+
+  async function buildUnifiedHistoryPage(thread, { rawCwd = "", limit = DEFAULT_PAGE_LIMIT } = {}) {
+    const activeSeg = threadStore.getActiveSegment(thread.threadId);
+    const stitchedMessages = [];
+    const rawCache = new Map();
+    for (let i = 0; i < thread.segments.length; i++) {
+      const seg = thread.segments[i];
+      if (i > 0) {
+        const banner = threadStore.buildSwitchBannerMessage(seg, i);
+        if (banner) stitchedMessages.push(banner);
+      }
+      const { messages: segMsgs } = await fetchSlicedSegment(seg, {
+        limit: Math.max(limit, MAX_PAGE_LIMIT),
+        loadIfMissing: seg.sessionId === activeSeg.sessionId,
+        rawCache,
+      });
+      stitchedMessages.push(...threadStore.prefixSegmentMessages(segMsgs, i));
+    }
+
+    const activeLoaded = registry.getLoadedSession(activeSeg.sessionId, activeSeg.provider);
+    const rootProvider = thread.segments[0]?.provider || "agy";
+    const proj = projectStore.resolveForSession({
+      sessionId: thread.threadId,
+      cwd: rawCwd || thread.cwd || "",
+      provider: rootProvider,
+    });
+    const activeModelState =
+      activeSeg.provider === "agy"
+        ? activeLoaded?.modelState ||
+          acp.chatModelStore?.resolve?.(activeSeg.sessionId, null, { defaultCfg: currentConfig }) ||
+          null
+        : null;
+
+    const pendingPermissions = activeLoaded?.pendingPermissions
+      ? [...activeLoaded.pendingPermissions.values()].map((p) => p.payload)
+      : [];
+    const pendingQuestions = activeLoaded?.pendingQuestions
+      ? [...activeLoaded.pendingQuestions.values()].map((q) => q.payload)
+      : [];
+    const queuedMessages = Array.isArray(activeLoaded?.messageQueue)
+      ? activeLoaded.messageQueue.map((item) => ({
+          id: item.id,
+          text: item.text || "",
+          displayAttachments: Array.isArray(item.displayAttachments) ? item.displayAttachments : [],
+          attachmentCount: Array.isArray(item.attachments) ? item.attachments.length : 0,
+        }))
+      : [];
+
+    return applyChatMetaToSession({
+      source: activeLoaded ? "memory" : "stitched",
+      hasDiskHistory: true,
+      acpAttached: Boolean(activeLoaded),
+      sessionId: thread.threadId,
+      activeSessionId: activeSeg.sessionId,
+      provider: activeSeg.provider,
+      activeProvider: activeSeg.provider,
+      activeModelId: activeSeg.modelId || null,
+      cwd: proj.cwd,
+      title: activeLoaded?.transcript?.title || "Conversation",
+      messages: stitchedMessages,
+      totalMessages: stitchedMessages.length,
+      startIndex: 0,
+      endIndex: stitchedMessages.length,
+      nextBefore: 0,
+      hasMore: false,
+      configOptions: activeLoaded?.transcript?.configOptions || [],
+      availableCommands: activeLoaded?.transcript?.availableCommands || [],
+      usage: activeLoaded?.transcript?.usage || null,
+      modelState: activeModelState,
+      awaitingProceed: Boolean(activeLoaded?.awaitingProceed),
+      busy: Boolean(activeLoaded?.busy),
+      busyStartedAt: activeLoaded?.busy ? activeLoaded.busyStartedAt : null,
+      pendingPermissions,
+      pendingQuestions,
+      queuedMessages,
+      thread: threadStore.serializePublicThread(thread),
+    });
+  }
+
+  function computeAgyStepCostForHandoff(sessionId, evt, seg, loaded) {
+    const tu = parseSessionTranscriptUsage(sessionId, { geminiRoot: opts.geminiRoot });
+    if (tu?.available && Number.isFinite(tu.estCostUsd) && tu.estCostUsd > 0) {
+      return { actualCostUsd: tu.estCostUsd, actualTokens: tu.totalPromptTokens || null };
+    }
+    const modelId = seg?.modelId || loaded?.modelState?.model || evt?.modelState?.model || "gemini-4-neon";
+    const rates = pickModelRates(modelId);
+    const inTok = Number(evt?.usage?.inputTokens || 0);
+    const cacheTok = Number(evt?.usage?.cachedReadTokens || 0);
+    const outTok = Number(evt?.usage?.outputTokens || 0);
+    if (rates && (inTok > 0 || cacheTok > 0 || outTok > 0)) {
+      const usd =
+        (inTok * rates.input + cacheTok * rates.cacheRead + outTok * rates.output) / 1_000_000;
+      return { actualCostUsd: usd, actualTokens: Number(evt?.usage?.totalTokens || inTok + cacheTok + outTok) || null };
+    }
+    return {
+      actualCostUsd: seg?.handoff?.estCostUsd ?? null,
+      actualTokens: seg?.handoff?.estTokens ?? null,
+    };
+  }
+
+  registry.on("session_event", (evt) => {
+    const thread = evt?.sessionId ? threadStore.getThread(evt.sessionId) : null;
+    if (!thread) {
+      for (const client of acpClients) {
+        if (client.ws.closed) continue;
+        client.ws.sendJson(evt);
+      }
+      return;
+    }
+
+    const segIdx = threadStore.getSegmentIndex(evt.sessionId);
+    const seg = thread.segments[segIdx];
+    const segProvider = evt.provider || seg?.provider || "agy";
+    let updatedBanner = null;
+    let updatedThreadPublic = null;
+
+    if (evt.type === "turn_done") {
+      const loaded = registry.getLoadedSession(evt.sessionId, segProvider);
+      if (segProvider === "opencode" && Array.isArray(loaded?.transcript?.messages)) {
+        threadStore.saveSegmentSnapshot(evt.sessionId, loaded.transcript.messages);
+      }
+      if (seg?.handoff && !seg.handoff.costRecorded) {
+        let actualCostUsd = null;
+        let actualTokens = Number(evt?.usage?.totalTokens || evt?.usage?.used || 0) || null;
+        if (segProvider === "opencode") {
+          const liveUsd = Number(evt?.usage?.cost?.amount);
+          if (Number.isFinite(liveUsd)) {
+            actualCostUsd = liveUsd;
+          } else if (seg.handoff.costKind === "free") {
+            actualCostUsd = 0;
+          }
+        } else {
+          const agyRes = computeAgyStepCostForHandoff(evt.sessionId, evt, seg, loaded);
+          actualCostUsd = agyRes.actualCostUsd;
+          if (!actualTokens && agyRes.actualTokens) actualTokens = agyRes.actualTokens;
+        }
+        if (actualCostUsd !== null) {
+          const updatedThread = threadStore.updateSegmentHandoffCost(evt.sessionId, {
+            actualCostUsd,
+            actualTokens,
+            segmentIndex: segIdx,
+          });
+          const updatedSeg = updatedThread?.segments?.[segIdx];
+          updatedBanner = updatedSeg ? threadStore.buildSwitchBannerMessage(updatedSeg, segIdx) : null;
+          updatedThreadPublic = updatedThread ? threadStore.serializePublicThread(updatedThread) : null;
+        }
+      }
+    }
+
+    const outEvt = {
+      ...evt,
+      sessionId: thread.threadId,
+      segmentSessionId: evt.sessionId,
+      activeProvider: segProvider,
+    };
+    if (segIdx > 0 && evt.tailMessage && typeof evt.tailMessage === "object") {
+      const rawTailId = String(evt.tailMessage.id || "tail");
+      const pref = `seg${segIdx}:`;
+      outEvt.tailMessage = {
+        ...evt.tailMessage,
+        id: rawTailId.startsWith(pref) ? rawTailId : `${pref}${rawTailId}`,
+        segmentIndex: segIdx,
+      };
+    }
+
     for (const client of acpClients) {
       if (client.ws.closed) continue;
-      client.ws.sendJson(evt);
+      client.ws.sendJson(outEvt);
+      if (updatedBanner) {
+        client.ws.sendJson({
+          type: "thread_updated",
+          sessionId: thread.threadId,
+          banner: updatedBanner,
+          thread: updatedThreadPublic,
+        });
+      }
     }
   });
 
   transcriptWatcher.on("disk_update", ({ sessionId, page }) => {
     // Live streaming ACP turn owns main text/tool stream, but sync mid-turn compactions & usage from disk
+    const thread = threadStore.getThread(sessionId);
+    const activeSeg = thread ? threadStore.getActiveSegment(thread.threadId) : null;
+    if (thread && activeSeg && activeSeg.sessionId !== sessionId) {
+      return;
+    }
+    const segIdx = activeSeg ? activeSeg.segmentIndex : 0;
+    const outSessionId = thread ? thread.threadId : sessionId;
     const liveSess = acp.getLoadedSession(sessionId);
     if (liveSess?.busy) {
       acp.syncLiveDiskProgress(sessionId, page);
@@ -255,11 +800,20 @@ export function createAppServer(opts = {}) {
       acp.chatModelStore.resolve(sessionId, page?.modelHints || null, {
         defaultCfg: currentConfig,
       });
-    const meta = chatMetaStore.get(sessionId);
-    const proj = projectStore.resolveForSession({ sessionId, cwd: page?.cwd || "" });
+    const meta = chatMetaStore.get(outSessionId);
+    const proj = projectStore.resolveForSession({ sessionId: outSessionId, cwd: page?.cwd || thread?.cwd || "", provider: "agy" });
+    const rawPageMessages =
+      acp.applyLiveTurnDurations?.(sessionId, Array.isArray(page?.messages) ? page.messages : []) ||
+      (Array.isArray(page?.messages) ? page.messages : []);
+    const slicedPageMessages = activeSeg ? threadStore.sliceSegmentMessages(rawPageMessages, activeSeg, { page }) : rawPageMessages;
+    const prefixedMessages = segIdx > 0 ? threadStore.prefixSegmentMessages(slicedPageMessages, segIdx) : slicedPageMessages;
     const enrichedPage = page
       ? {
           ...page,
+          sessionId: outSessionId,
+          segmentPrefix: segIdx > 0 ? `seg${segIdx}:` : "",
+          messages: prefixedMessages,
+          provider: "agy",
           cwd: proj.cwd,
           projectId: proj.projectId,
           projectName: proj.projectName,
@@ -276,15 +830,15 @@ export function createAppServer(opts = {}) {
     for (const client of acpClients) {
       if (client.ws.closed) continue;
       if (client.sessionId === sessionId) {
-        client.ws.sendJson({ type: "disk_update", sessionId, page: enrichedPage });
+        client.ws.sendJson({ type: "disk_update", sessionId: outSessionId, page: enrichedPage });
       }
     }
   });
 
-  acp.on("status", (status) => {
+  registry.on("status", ({ primary, providers }) => {
     for (const client of acpClients) {
       if (!client.ws.closed) {
-        client.ws.sendJson({ type: "acp_status", status, server: serverInfo });
+        client.ws.sendJson({ type: "acp_status", status: primary, providers, server: serverInfo });
       }
     }
   });
@@ -317,7 +871,8 @@ export function createAppServer(opts = {}) {
         version: APP_VERSION,
         server: serverInfo,
         bind: `${host}:${effectivePort}`,
-        acp: acp.getStatus(),
+        acp: registry.getPrimaryStatus(),
+        providers: registry.getProvidersStatusMap(),
       });
       return;
     }
@@ -439,12 +994,17 @@ export function createAppServer(opts = {}) {
       if (method === "GET" && pathname === "/api/bootstrap") {
         let sessions = [];
         try {
-          sessions = (await acp.listSessions()).map(applyChatMetaToSession);
+          sessions = await listCollapsedSessions();
         } catch {
           sessions = [];
         }
-        const workspaces = listWorkspaces(currentConfig, sessions);
+        const workspaces = listWorkspaces(currentConfig, sessions, workspaceListOpts());
         const projects = projectStore.listProjects(sessions);
+        const skillCommands = discoverSkillCommands({
+          cwd: "",
+          homeDir: opts.homeDir,
+          geminiRoot: opts.geminiRoot,
+        });
         sendJson(
           res,
           200,
@@ -452,12 +1012,14 @@ export function createAppServer(opts = {}) {
             version: APP_VERSION,
             server: serverInfo,
             bindAddr: `${host}:${effectivePort}`,
-            acp: acp.getStatus(),
+            acp: registry.getPrimaryStatus(),
+            providers: registry.getProvidersStatusMap(),
             usingDefaultPassword: auth.usingDefaultPassword(),
             currentSessionSid: authRes.sid,
             settings: toPublicConfig(currentConfig),
             workspaces,
             projects,
+            skillCommands,
             sessions,
           },
           {},
@@ -466,10 +1028,50 @@ export function createAppServer(opts = {}) {
         return;
       }
 
+      const providerCatalogMatch = /^\/api\/providers\/([^/]+)\/catalog$/.exec(pathname);
+      if (providerCatalogMatch && method === "GET") {
+        const providerId = decodeURIComponent(providerCatalogMatch[1]);
+        const rawCwd = urlObj.searchParams.get("cwd") || "";
+        const cwd = rawCwd && fs.existsSync(rawCwd) ? rawCwd : currentConfig.defaultCwd;
+        const catalog = await registry.getProviderCatalog(providerId, cwd);
+        sendJson(res, 200, catalog, {}, req);
+        return;
+      }
+
       if (method === "GET" && pathname === "/api/sessions") {
-        const sessions = (await acp.listSessions()).map(applyChatMetaToSession);
+        const sessions = await listCollapsedSessions();
         const projects = projectStore.listProjects(sessions);
         sendJson(res, 200, { sessions, projects });
+        return;
+      }
+
+      const sessDeleteMatch = /^\/api\/sessions\/([^/]+)$/.exec(pathname);
+      if (sessDeleteMatch && method === "DELETE") {
+        const sessionId = decodeURIComponent(sessDeleteMatch[1]);
+        const hintProvider = urlObj.searchParams.get("provider") || null;
+        const thread = threadStore.getThread(sessionId);
+        let result;
+        if (thread) {
+          if (thread.segments.some((seg) => seg.provider !== "opencode")) {
+            const err = new Error("Mixed threads containing Antigravity chats cannot be deleted; archive instead");
+            err.statusCode = 400;
+            throw err;
+          }
+          const uniqueSegIds = [...new Set(thread.segments.map((seg) => seg.sessionId))].reverse();
+          for (const sid of uniqueSegIds) {
+            await registry.deleteSession(sid, "opencode");
+          }
+          threadStore.deleteThread(thread.threadId);
+          result = { ok: true, sessionId: thread.threadId, provider: "opencode" };
+        } else {
+          result = await registry.deleteSession(sessionId, hintProvider);
+        }
+        try {
+          chatMetaStore.update(thread?.threadId || sessionId, { title: null, archived: false });
+        } catch {
+          // Ignore if no AgyRemote metadata entry or ID format differs
+        }
+        sendJson(res, 200, result);
         return;
       }
 
@@ -479,7 +1081,7 @@ export function createAppServer(opts = {}) {
         const body = await readJsonBody(req);
         const meta = chatMetaStore.update(sessionId, body);
         if (meta.customTitle) {
-          acp.setSessionLocalTitle(sessionId, meta.customTitle);
+          registry.setSessionLocalTitle(sessionId, meta.customTitle);
         }
         for (const client of acpClients) {
           if (!client.ws.closed) {
@@ -492,13 +1094,17 @@ export function createAppServer(opts = {}) {
 
       if (method === "POST" && pathname === "/api/sessions") {
         const body = await readJsonBody(req);
+        const provider = typeof body.provider === "string" && body.provider.trim()
+          ? body.provider.trim()
+          : "agy";
         const rawCwd = typeof body.cwd === "string" && body.cwd.trim() ? expandHome(body.cwd) : undefined;
         const rawExtraDirs = Array.isArray(body.additionalDirectories)
           ? body.additionalDirectories
               .filter((d) => typeof d === "string" && d.trim())
               .map((d) => expandHome(d))
           : undefined;
-        const session = await acp.createSession({
+        const session = await registry.createSession({
+          provider,
           cwd: rawCwd,
           additionalDirectories: rawExtraDirs,
           model: body.model,
@@ -506,6 +1112,9 @@ export function createAppServer(opts = {}) {
           mode: body.mode,
           modelState: body.modelState,
         });
+        if (provider === "opencode" && typeof body.model === "string" && body.model.trim()) {
+          recordOpenCodeModelSelection(body.model);
+        }
         sendJson(res, 201, applyChatMetaToSession(session));
         return;
       }
@@ -514,14 +1123,26 @@ export function createAppServer(opts = {}) {
       if (sessHistoryMatch && method === "GET") {
         const sessionId = decodeURIComponent(sessHistoryMatch[1]);
         const rawCwd = urlObj.searchParams.get("cwd") || "";
-        const proj = projectStore.resolveForSession({ sessionId, cwd: rawCwd });
-        const cwd = proj.cwd;
+        const hintProvider = urlObj.searchParams.get("provider") || null;
         const limit = Number(urlObj.searchParams.get("limit") || DEFAULT_PAGE_LIMIT);
         const before = urlObj.searchParams.get("before");
         const hasBefore = before !== null && before !== "";
+        const thread = threadStore.getThread(sessionId);
+        if (thread) {
+          const unifiedPage = await buildUnifiedHistoryPage(thread, { rawCwd, limit });
+          sendJson(res, 200, unifiedPage, {}, req);
+          return;
+        }
+        const provider = registry.resolveProviderId(sessionId, hintProvider);
+        const proj = projectStore.resolveForSession({ sessionId, cwd: rawCwd, provider });
+        const cwd = proj.cwd;
 
-        if (!hasBefore) {
-          const memPage = acp.getSessionPage(sessionId, { limit });
+        if (!hasBefore || provider !== "agy") {
+          const memPage = registry.getSessionPage(sessionId, {
+            limit,
+            before: hasBefore ? Number(before) : null,
+            provider,
+          });
           if (memPage) {
             sendJson(
               res,
@@ -529,6 +1150,7 @@ export function createAppServer(opts = {}) {
               applyChatMetaToSession({
                 source: "memory",
                 hasDiskHistory: true,
+                provider,
                 ...memPage,
               }),
               {},
@@ -536,6 +1158,33 @@ export function createAppServer(opts = {}) {
             );
             return;
           }
+        }
+
+        if (provider !== "agy") {
+          const loadedOther = registry.getLoadedSession(sessionId, provider);
+          sendJson(
+            res,
+            200,
+            applyChatMetaToSession({
+              source: "missing",
+              provider,
+              acpAttached: Boolean(loadedOther),
+              hasDiskHistory: false,
+              sessionId,
+              cwd,
+              messages: [],
+              totalMessages: 0,
+              startIndex: 0,
+              endIndex: 0,
+              nextBefore: 0,
+              hasMore: false,
+              modelState: null,
+              awaitingProceed: false,
+            }),
+            {},
+            req,
+          );
+          return;
         }
 
         const diskPage = readTranscriptPageFromDisk(sessionId, { cwd, limit, before });
@@ -546,11 +1195,17 @@ export function createAppServer(opts = {}) {
             acp.chatModelStore.resolve(sessionId, diskPage.modelHints || null, {
               defaultCfg: currentConfig,
             });
+          const diskMessages =
+            acp.applyLiveTurnDurations?.(sessionId, diskPage.messages || []) ||
+            diskPage.messages ||
+            [];
           sendJson(
             res,
             200,
             applyChatMetaToSession({
               ...diskPage,
+              messages: diskMessages,
+              provider: "agy",
               acpAttached: Boolean(loaded),
               modelState,
               awaitingProceed: Boolean(loaded?.awaitingProceed),
@@ -570,6 +1225,7 @@ export function createAppServer(opts = {}) {
           200,
           applyChatMetaToSession({
             source: "missing",
+            provider: "agy",
             acpAttached: Boolean(loadedMissing),
             hasDiskHistory: false,
             sessionId,
@@ -587,9 +1243,139 @@ export function createAppServer(opts = {}) {
         return;
       }
 
+      const handoffPreviewMatch = /^\/api\/sessions\/([^/]+)\/handoff\/preview$/.exec(pathname);
+      if (handoffPreviewMatch && method === "POST") {
+        const reqSessionId = decodeURIComponent(handoffPreviewMatch[1]);
+        const body = await readJsonBody(req);
+        const target = threadStore.resolveTarget(reqSessionId, body.fromProvider || null);
+        const existingThread = target.thread;
+        const activeSeg = existingThread ? threadStore.getActiveSegment(existingThread.threadId) : null;
+        const fromProvider = activeSeg?.provider || registry.resolveProviderId(target.activeSessionId, body.fromProvider || null);
+        const targetProvider = body.targetProvider === "opencode" ? "opencode" : "agy";
+        const mode = typeof body.mode === "string" && body.mode.trim() ? body.mode.trim() : "balanced";
+        const rawCwd = typeof body.cwd === "string" && body.cwd.trim() ? expandHome(body.cwd) : "";
+        const proj = projectStore.resolveForSession({
+          sessionId: target.threadId,
+          cwd: rawCwd || existingThread?.cwd || "",
+          provider: existingThread ? existingThread.segments[0]?.provider || "agy" : fromProvider,
+        });
+        const effCwd = rawCwd || proj.cwd || existingThread?.cwd || "";
+
+        const priorTargetSeg = existingThread
+          ? threadStore.getLatestSegmentForProvider(existingThread.threadId, targetProvider)
+          : null;
+        const willReuseSession = Boolean(priorTargetSeg);
+
+        let messages = [];
+        if (existingThread) {
+          const sourceSegments = willReuseSession
+            ? existingThread.segments.slice(priorTargetSeg.segmentIndex + 1)
+            : existingThread.segments;
+          const rawCache = new Map();
+          for (const seg of sourceSegments) {
+            const { messages: segMsgs } = await fetchSlicedSegment(seg, {
+              limit: MAX_PAGE_LIMIT,
+              loadIfMissing: true,
+              rawCache,
+            });
+            messages.push(...segMsgs);
+          }
+        } else {
+          const { messages: segMsgs } = await collectSegmentMessages(
+            { sessionId: target.activeSessionId, provider: fromProvider, cwd: effCwd },
+            { limit: MAX_PAGE_LIMIT, loadIfMissing: true },
+          );
+          messages = segMsgs;
+        }
+
+        const activeLoaded = registry.getLoadedSession(target.activeSessionId, fromProvider);
+        const activeModelState =
+          fromProvider === "agy"
+            ? activeLoaded?.modelState ||
+              acp.chatModelStore?.resolve?.(target.activeSessionId, null, { defaultCfg: currentConfig }) ||
+              null
+            : null;
+        const fromModelLabel = resolveSessionModelDisplay({
+          loaded: activeLoaded,
+          provider: fromProvider,
+          modelState: activeModelState,
+        });
+
+        const latestAgySeg = existingThread
+          ? threadStore.getLatestSegmentForProvider(existingThread.threadId, "agy")
+          : fromProvider === "agy"
+            ? { sessionId: target.activeSessionId }
+            : null;
+        const artifacts = latestAgySeg
+          ? discoverSessionArtifacts(latestAgySeg.sessionId, { geminiRoot: opts.geminiRoot })
+          : [];
+        const selectedNames = Array.isArray(body.artifactNames)
+          ? body.artifactNames
+          : willReuseSession && targetProvider === "agy"
+            ? []
+            : artifacts.filter((a) => a.defaultSelected).map((a) => a.name);
+        const selectedArtifactsContent = latestAgySeg
+          ? readSessionArtifactsContent(latestAgySeg.sessionId, selectedNames, { geminiRoot: opts.geminiRoot })
+          : [];
+        const gitSummary = effCwd ? await getGitSummary(effCwd) : null;
+        const targetModel = typeof body.targetModel === "string" ? body.targetModel.trim() : "";
+        const targetEffort = typeof body.targetEffort === "string" ? body.targetEffort.trim() : "";
+        const toModelLabel =
+          typeof body.toModelLabel === "string" && body.toModelLabel.trim()
+            ? body.toModelLabel.trim()
+            : targetModel && targetEffort && targetEffort.toLowerCase() !== "default"
+              ? `${targetModel} · ${targetEffort}`
+              : targetModel || (targetProvider === "opencode" ? "OpenCode" : "Antigravity");
+
+        const brief = buildHandoffBrief({
+          fromProvider,
+          toProvider: targetProvider,
+          fromModelLabel,
+          toModelLabel,
+          cwd: effCwd,
+          additionalDirectories: existingThread?.additionalDirectories || [],
+          gitSummary,
+          messages,
+          artifacts: selectedArtifactsContent,
+          mode,
+          isDelta: willReuseSession,
+        });
+        const costEstimate = estimateHandoffCost({
+          targetProvider,
+          targetModel,
+          estTokens: brief.stats.estTokens,
+        });
+        sendJson(res, 200, {
+          ...brief,
+          costEstimate,
+          artifacts,
+          selectedArtifactNames: selectedNames,
+          fromProvider,
+          fromModelLabel,
+          toProvider: targetProvider,
+          toModelLabel,
+          cwd: effCwd,
+          willReuseSession,
+          isDelta: willReuseSession,
+          needsWorkspacePick: !effCwd && targetProvider === "opencode",
+        });
+        return;
+      }
+
       const swarmMatch = /^\/api\/sessions\/([^/]+)\/swarm$/.exec(pathname);
       if (swarmMatch && method === "GET") {
         const sessionId = decodeURIComponent(swarmMatch[1]);
+        const hintProvider = urlObj.searchParams.get("provider") || null;
+        const latestAgy = threadStore.getLatestSegmentForProvider(sessionId, "agy");
+        if (latestAgy) {
+          const swarm = readSwarmState(latestAgy.sessionId, { geminiRoot: opts.geminiRoot });
+          sendJson(res, 200, swarm, {}, req);
+          return;
+        }
+        if (registry.resolveProviderId(sessionId, hintProvider) !== "agy") {
+          sendJson(res, 200, { active: false, sessionId, members: [], messages: [] }, {}, req);
+          return;
+        }
         const swarm = readSwarmState(sessionId, { geminiRoot: opts.geminiRoot });
         sendJson(res, 200, swarm, {}, req);
         return;
@@ -597,72 +1383,404 @@ export function createAppServer(opts = {}) {
 
       const sessMatch = /^\/api\/sessions\/([^/]+)\/(resume|load|config|model-state|proceed|prompt|cancel|close)$/.exec(pathname);
       if (sessMatch && method === "POST") {
-        const sessionId = decodeURIComponent(sessMatch[1]);
+        const reqSessionId = decodeURIComponent(sessMatch[1]);
         const action = sessMatch[2];
+        const target = threadStore.resolveTarget(reqSessionId, null);
+        const sessionId = target.activeSessionId;
         if (action === "resume") {
           const body = await readJsonBody(req);
-          const meta = await acp.resumeSession({
+          const resolvedProv = target.activeProvider || body.provider || registry.resolveProviderId(sessionId, null);
+          const resumeCwd = body.cwd || target.thread?.cwd;
+          if (resolvedProv !== "agy" && !registry.getLoadedSession(sessionId, resolvedProv)) {
+            await registry.loadSession({
+              sessionId,
+              cwd: resumeCwd,
+              limit: MAX_PAGE_LIMIT,
+              provider: resolvedProv,
+            });
+          }
+          const meta = await registry.resumeSession({
             sessionId,
-            cwd: body.cwd,
+            cwd: resumeCwd,
+            provider: resolvedProv,
           });
-          sendJson(res, 200, applyChatMetaToSession(meta));
+          const outMeta = applyChatMetaToSession({
+            ...meta,
+            sessionId: target.threadId,
+            activeSessionId: sessionId,
+          });
+          sendJson(res, 200, outMeta);
           return;
         }
         if (action === "load") {
           const body = await readJsonBody(req);
-          const session = await acp.loadSession({
+          const resolvedProv = target.activeProvider || body.provider || null;
+          const session = await registry.loadSession({
             sessionId,
-            cwd: body.cwd,
+            cwd: body.cwd || target.thread?.cwd,
             force: Boolean(body.force),
             limit: Number(body.limit || DEFAULT_PAGE_LIMIT),
+            provider: resolvedProv,
           });
+          if (target.thread) {
+            const unifiedPage = await buildUnifiedHistoryPage(target.thread, {
+              rawCwd: body.cwd || target.thread.cwd || "",
+              limit: Number(body.limit || DEFAULT_PAGE_LIMIT),
+            });
+            sendJson(res, 200, unifiedPage, {}, req);
+            return;
+          }
           sendJson(res, 200, applyChatMetaToSession(session), {}, req);
           return;
         }
         if (action === "config") {
           const body = await readJsonBody(req);
-          const result = await acp.setConfigOption(sessionId, body.configId, body.value);
+          const resolvedProv = target.activeProvider || body.provider || registry.resolveProviderId(sessionId, null);
+          if (resolvedProv !== "agy" && !registry.getLoadedSession(sessionId, resolvedProv)) {
+            await registry.loadSession({
+              sessionId,
+              cwd: body.cwd || target.thread?.cwd,
+              limit: MAX_PAGE_LIMIT,
+              provider: resolvedProv,
+            });
+          }
+          const result = await registry.setConfigOption(
+            sessionId,
+            body.configId,
+            body.value,
+            resolvedProv,
+          );
+          if (
+            result?.provider === "opencode" &&
+            body.configId === "model" &&
+            typeof body.value === "string" &&
+            body.value.trim()
+          ) {
+            recordOpenCodeModelSelection(body.value);
+          }
           sendJson(res, 200, result);
           return;
         }
         if (action === "model-state") {
           const body = await readJsonBody(req);
-          const result = await acp.setSessionModelState(sessionId, body);
+          const result = await registry.setSessionModelState(
+            sessionId,
+            body,
+            target.activeProvider || body.provider || null,
+          );
           sendJson(res, 200, result);
           return;
         }
         if (action === "proceed") {
           const body = await readJsonBody(req);
-          const result = await acp.proceedWithExecutor(sessionId, { cwd: body.cwd });
+          const result = await registry.proceedWithExecutor(
+            sessionId,
+            { cwd: body.cwd || target.thread?.cwd },
+            target.activeProvider || body.provider || null,
+          );
           sendJson(res, 202, result);
           return;
         }
         if (action === "prompt") {
           const body = await readJsonBody(req, PROMPT_BODY_LIMIT);
-          const result = await acp.sendPrompt(sessionId, {
-            text: body.text || "",
-            attachments: Array.isArray(body.attachments) ? body.attachments : [],
-            forcePhase: body.forcePhase || null,
-          });
+          const pendingSwitch = body.pendingSwitch && typeof body.pendingSwitch === "object" ? body.pendingSwitch : null;
+          if (pendingSwitch) {
+            const curProv = target.activeProvider || registry.resolveProviderId(sessionId, body.provider || null);
+            const targetProv = pendingSwitch.targetProvider === "opencode" ? "opencode" : "agy";
+            const curLoaded = registry.getLoadedSession(sessionId, curProv);
+            if (curLoaded?.busy) {
+              const err = new Error("Wait for the active turn to finish before switching backends");
+              err.statusCode = 409;
+              throw err;
+            }
+
+            const existingThread = target.thread;
+            const rootProj = projectStore.resolveForSession({
+              sessionId: target.threadId,
+              cwd: pendingSwitch.cwd || existingThread?.cwd || "",
+              provider: existingThread ? existingThread.segments[0]?.provider || "agy" : curProv,
+            });
+            const switchCwd =
+              (typeof pendingSwitch.cwd === "string" && pendingSwitch.cwd.trim() ? expandHome(pendingSwitch.cwd) : "") ||
+              existingThread?.cwd ||
+              rootProj.cwd ||
+              currentConfig.defaultCwd;
+            const extraDirs = existingThread?.additionalDirectories?.length
+              ? existingThread.additionalDirectories
+              : rootProj.projectWorkspacePaths?.slice(1) || [];
+
+            const curModelState =
+              curProv === "agy"
+                ? curLoaded?.modelState ||
+                  acp.chatModelStore?.resolve?.(sessionId, null, { defaultCfg: currentConfig }) ||
+                  null
+                : null;
+            const fromModelLabel = resolveSessionModelDisplay({
+              loaded: curLoaded,
+              provider: curProv,
+              modelState: curModelState,
+            });
+            const curModelOpt = curLoaded?.transcript?.configOptions?.find((o) => o.category === "model" || o.id === "model");
+            const curModelId = curModelOpt?.currentValue || curModelState?.model || null;
+
+            if (curProv === "opencode" && Array.isArray(curLoaded?.transcript?.messages)) {
+              threadStore.saveSegmentSnapshot(sessionId, curLoaded.transcript.messages);
+            }
+
+            // Capture outgoing session boundary BEFORE switching so reusing this session later slices cleanly
+            const { messages: outgoingMsgs, page: outgoingPage } = await collectSegmentMessages(
+              { sessionId, provider: curProv, cwd: switchCwd },
+              { limit: MAX_PAGE_LIMIT, loadIfMissing: false },
+            );
+            const outgoingBoundary = computeSessionBoundary(outgoingMsgs, outgoingPage);
+
+            let handoffMarkdown =
+              typeof pendingSwitch.handoffMarkdown === "string" ? pendingSwitch.handoffMarkdown.trim() : "";
+            const mode = typeof pendingSwitch.mode === "string" && pendingSwitch.mode.trim() ? pendingSwitch.mode.trim() : "balanced";
+            const targetModel = typeof pendingSwitch.model === "string" ? pendingSwitch.model.trim() : "";
+            const targetEffort = typeof pendingSwitch.effort === "string" ? pendingSwitch.effort.trim() : "";
+            const targetMode = typeof pendingSwitch.userMode === "string" ? pendingSwitch.userMode.trim() : "";
+            const targetModelState = pendingSwitch.modelState && typeof pendingSwitch.modelState === "object" ? pendingSwitch.modelState : undefined;
+            const toModelLabel =
+              typeof pendingSwitch.toModelLabel === "string" && pendingSwitch.toModelLabel.trim()
+                ? pendingSwitch.toModelLabel.trim()
+                : targetModel || targetModelState?.model || (targetProv === "opencode" ? "OpenCode" : "Antigravity");
+
+            const priorTargetSeg = existingThread
+              ? threadStore.getLatestSegmentForProvider(existingThread.threadId, targetProv)
+              : null;
+
+            const {
+              session: targetSession,
+              reusedSession,
+              startMessageIndex: newStartMessageIndex,
+              startTurnIndex: newStartTurnIndex,
+            } = await resumeOrCreateTargetSession({
+              priorTargetSeg,
+              targetProv,
+              switchCwd,
+              extraDirs,
+              targetModel,
+              targetEffort,
+              targetMode,
+              targetModelState,
+            });
+            if (targetProv === "opencode" && targetModel) {
+              recordOpenCodeModelSelection(targetModel);
+            }
+
+            // If preview generated a delta brief expecting reuse, but resume fell back to a fresh session, regenerate full brief
+            const fallbackRequiredFullBrief = Boolean(priorTargetSeg) && !reusedSession;
+            if (!handoffMarkdown || fallbackRequiredFullBrief) {
+              const collected = [];
+              if (existingThread) {
+                const sourceSegments =
+                  reusedSession && priorTargetSeg
+                    ? existingThread.segments.slice(priorTargetSeg.segmentIndex + 1)
+                    : existingThread.segments;
+                const rawCache = new Map();
+                for (const seg of sourceSegments) {
+                  const { messages: segMsgs } = await fetchSlicedSegment(seg, {
+                    limit: MAX_PAGE_LIMIT,
+                    loadIfMissing: true,
+                    rawCache,
+                  });
+                  collected.push(...segMsgs);
+                }
+              } else {
+                collected.push(...outgoingMsgs);
+              }
+              const latestAgySeg = existingThread
+                ? threadStore.getLatestSegmentForProvider(existingThread.threadId, "agy")
+                : curProv === "agy"
+                  ? { sessionId }
+                  : null;
+              const artifacts = latestAgySeg
+                ? discoverSessionArtifacts(latestAgySeg.sessionId, { geminiRoot: opts.geminiRoot })
+                : [];
+              const artNames = Array.isArray(pendingSwitch.artifactNames)
+                ? pendingSwitch.artifactNames
+                : reusedSession && targetProv === "agy"
+                  ? []
+                  : artifacts.filter((a) => a.defaultSelected).map((a) => a.name);
+              const artContents = latestAgySeg
+                ? readSessionArtifactsContent(latestAgySeg.sessionId, artNames, { geminiRoot: opts.geminiRoot })
+                : [];
+              const gitSummary = switchCwd ? await getGitSummary(switchCwd) : null;
+              const built = buildHandoffBrief({
+                fromProvider: curProv,
+                toProvider: targetProv,
+                fromModelLabel,
+                toModelLabel,
+                cwd: switchCwd,
+                additionalDirectories: extraDirs,
+                gitSummary,
+                messages: collected,
+                artifacts: artContents,
+                mode,
+                isDelta: reusedSession,
+              });
+              handoffMarkdown = built.markdown;
+            }
+
+            const estTokens = estimateHandoffTokens(handoffMarkdown);
+            const costEstimate = estimateHandoffCost({
+              targetProvider: targetProv,
+              targetModel: targetModel || targetModelState?.model || "",
+              estTokens,
+            });
+
+            const targetLoaded = registry.getLoadedSession(targetSession.sessionId, targetProv);
+            const resolvedToModelLabel = resolveSessionModelDisplay({
+              loaded: targetLoaded,
+              provider: targetProv,
+              modelState: targetSession.modelState,
+            }) || toModelLabel;
+
+            const updatedThread = threadStore.appendSegment({
+              rootSessionId: existingThread ? existingThread.threadId : sessionId,
+              rootProvider: curProv,
+              rootModelId: curModelId,
+              rootModelLabel: fromModelLabel,
+              cwd: switchCwd,
+              additionalDirectories: extraDirs,
+              newSessionId: targetSession.sessionId,
+              newProvider: targetProv,
+              newModelId: targetModel || targetSession.modelState?.model || null,
+              newModelLabel: resolvedToModelLabel,
+              prevEndMessageIndex: outgoingBoundary.messageCount,
+              prevEndTurnIndex: outgoingBoundary.turnCount,
+              newStartMessageIndex,
+              newStartTurnIndex,
+              reusedSession,
+              handoffMarkdown,
+              handoff: {
+                mode,
+                fromProvider: curProv,
+                fromModelLabel,
+                toProvider: targetProv,
+                toModelLabel: resolvedToModelLabel,
+                estTokens,
+                estCostUsd: costEstimate.estCostUsd,
+                actualCostUsd: null,
+                costKind: costEstimate.costKind,
+                costRecorded: false,
+              },
+            });
+
+            const newSegIdx = updatedThread.segments.length - 1;
+            const newSeg = updatedThread.segments[newSegIdx];
+            const banner = threadStore.buildSwitchBannerMessage(newSeg, newSegIdx);
+            const publicThread = threadStore.serializePublicThread(updatedThread);
+
+            for (const client of acpClients) {
+              if (client.ws.closed) continue;
+              if (client.threadId === updatedThread.threadId || client.sessionId === sessionId) {
+                updateClientSubscription(client, updatedThread.threadId, switchCwd, targetProv);
+              }
+              client.ws.sendJson({
+                type: "thread_switched",
+                sessionId: updatedThread.threadId,
+                activeSessionId: targetSession.sessionId,
+                provider: targetProv,
+                reusedSession,
+                banner,
+                thread: publicThread,
+                configOptions: targetSession.configOptions || [],
+                availableCommands: targetSession.availableCommands || [],
+                modelState: targetSession.modelState || null,
+              });
+            }
+
+            const envelope = wrapHandoffEnvelope(handoffMarkdown, {
+              fromProvider: curProv,
+              toProvider: targetProv,
+            });
+            const promptRes = await registry.sendPrompt(
+              targetSession.sessionId,
+              {
+                text: body.text || "",
+                attachments: Array.isArray(body.attachments) ? body.attachments : [],
+                forcePhase: body.forcePhase || null,
+                queueIfBusy: false,
+                handoffEnvelope: envelope,
+              },
+              targetProv,
+            );
+            sendJson(res, 202, {
+              ...promptRes,
+              switched: true,
+              reusedSession,
+              sessionId: updatedThread.threadId,
+              activeSessionId: targetSession.sessionId,
+              provider: targetProv,
+              banner,
+              configOptions: targetSession.configOptions || [],
+              availableCommands: targetSession.availableCommands || [],
+              modelState: targetSession.modelState || null,
+              thread: publicThread,
+            });
+            return;
+          }
+
+          const result = await registry.sendPrompt(
+            sessionId,
+            {
+              text: body.text || "",
+              attachments: Array.isArray(body.attachments) ? body.attachments : [],
+              forcePhase: body.forcePhase || null,
+              queueIfBusy: Boolean(body.queueIfBusy),
+            },
+            target.activeProvider || body.provider || null,
+          );
           sendJson(res, 202, result);
           return;
         }
         if (action === "cancel") {
-          const result = await acp.cancelTurn(sessionId);
+          const result = await registry.cancelTurn(sessionId, target.activeProvider || null);
           sendJson(res, 200, result);
           return;
         }
         if (action === "close") {
-          const result = await acp.closeSession(sessionId);
+          const result = await registry.closeSession(sessionId, target.activeProvider || null);
           sendJson(res, 200, result);
           return;
         }
       }
 
+      const queueItemSendMatch = /^\/api\/sessions\/([^/]+)\/queue\/([^/]+)\/send$/.exec(pathname);
+      if (queueItemSendMatch && method === "POST") {
+        const reqSessionId = decodeURIComponent(queueItemSendMatch[1]);
+        const itemId = decodeURIComponent(queueItemSendMatch[2]);
+        const target = threadStore.resolveTarget(reqSessionId, null);
+        const result = await registry.sendQueuedMessageNow(target.activeSessionId, itemId, target.activeProvider);
+        sendJson(res, 202, result);
+        return;
+      }
+
+      const queueItemMatch = /^\/api\/sessions\/([^/]+)\/queue\/([^/]+)$/.exec(pathname);
+      if (queueItemMatch && method === "DELETE") {
+        const reqSessionId = decodeURIComponent(queueItemMatch[1]);
+        const itemId = decodeURIComponent(queueItemMatch[2]);
+        const target = threadStore.resolveTarget(reqSessionId, null);
+        const result = registry.removeQueuedMessage(target.activeSessionId, itemId, target.activeProvider);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const queueMatch = /^\/api\/sessions\/([^/]+)\/queue$/.exec(pathname);
+      if (queueMatch && method === "DELETE") {
+        const reqSessionId = decodeURIComponent(queueMatch[1]);
+        const target = threadStore.resolveTarget(reqSessionId, null);
+        const result = registry.clearQueuedMessages(target.activeSessionId, target.activeProvider);
+        sendJson(res, 200, result);
+        return;
+      }
+
       const permMatch = /^\/api\/permissions\/([^/]+)$/.exec(pathname);
       if (permMatch && method === "POST") {
         const body = await readJsonBody(req);
-        const result = acp.resolvePermission(decodeURIComponent(permMatch[1]), {
+        const result = registry.resolvePermission(decodeURIComponent(permMatch[1]), {
           optionId: body.optionId,
           cancelled: Boolean(body.cancelled),
         });
@@ -673,7 +1791,9 @@ export function createAppServer(opts = {}) {
       const qMatch = /^\/api\/questions\/([^/]+)$/.exec(pathname);
       if (qMatch && method === "POST") {
         const body = await readJsonBody(req);
-        const result = acp.resolveQuestion(decodeURIComponent(qMatch[1]), {
+        const result = registry.resolveQuestion(decodeURIComponent(qMatch[1]), {
+          action: body.action,
+          content: body.content,
           answers: body.answers,
           cancelled: Boolean(body.cancelled),
         });
@@ -681,42 +1801,245 @@ export function createAppServer(opts = {}) {
         return;
       }
 
-      // Quota (QuotaTracker HTTP API only)
+      // Native Live Quota & Usage Analytics API
+      const runUsageOp = (fn) => {
+        try {
+          return fn();
+        } catch (err) {
+          if (!err.statusCode) err.statusCode = 400;
+          throw err;
+        }
+      };
+
       if (method === "GET" && pathname === "/api/quota") {
-        const snap = await getQuotaSnapshot(currentConfig);
-        sendJson(res, 200, snap);
+        const refreshIfStale = urlObj.searchParams.get("refresh") === "1";
+        const usageCfg = extractUsageQuotaConfig(currentConfig);
+        const raw = liveQuotaStore.getSnapshot(usageStore, usageCfg, { refreshIfStale });
+        sendJson(res, 200, { ...normalizeQuotaPayload(raw), raw });
         return;
       }
       if (method === "POST" && pathname === "/api/quota/sync") {
-        const snap = await syncQuotaSnapshot(currentConfig);
-        sendJson(res, 200, snap);
+        const usageCfg = extractUsageQuotaConfig(currentConfig);
+        let raw;
+        try {
+          raw = await liveQuotaStore.refreshNow(usageStore, usageCfg);
+        } catch (err) {
+          if (!err.statusCode) err.statusCode = 503;
+          throw err;
+        }
+        sendJson(res, 200, {
+          ...normalizeQuotaPayload(raw),
+          error: raw.refresh_error || raw.last_error || null,
+          raw,
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/usage/overview") {
+        const group = urlObj.searchParams.get("group") || "grouped";
+        const usageCfg = extractUsageQuotaConfig(currentConfig);
+        const overview = runUsageOp(() => queryOverview(usageStore, { group, config: usageCfg }));
+        sendJson(res, 200, overview, {}, req);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/usage") {
+        const usageCfg = extractUsageQuotaConfig(currentConfig);
+        const data = runUsageOp(() =>
+          queryUsage(usageStore, {
+            since: urlObj.searchParams.get("since") || "24h",
+            until: urlObj.searchParams.get("until") || null,
+            group: urlObj.searchParams.get("group") || "grouped",
+            pool: urlObj.searchParams.get("pool") || "all",
+            project: urlObj.searchParams.get("project") || "all",
+            query: urlObj.searchParams.get("q") || "",
+            sortBy: urlObj.searchParams.get("sort") || "cost",
+            sortDir: urlObj.searchParams.get("dir") || "desc",
+            config: usageCfg,
+          }),
+        );
+        sendJson(res, 200, data, {}, req);
+        return;
+      }
+
+      const usageChatMatch = /^\/api\/usage\/chats\/([^/]+)$/.exec(pathname);
+      if (usageChatMatch && method === "GET") {
+        let cid;
+        try {
+          cid = decodeURIComponent(usageChatMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: "Invalid chat ID encoding" });
+          return;
+        }
+        const usageCfg = extractUsageQuotaConfig(currentConfig);
+        const group = urlObj.searchParams.get("group") || "grouped";
+        if (group !== "grouped" && group !== "flat") {
+          sendJson(res, 400, { error: "group must be 'grouped' or 'flat'" });
+          return;
+        }
+        const detail = runUsageOp(() =>
+          getChatDetail(usageStore, cid, {
+            since: urlObj.searchParams.get("since") || "24h",
+            until: urlObj.searchParams.get("until") || null,
+            includeSubagents: group !== "flat",
+            pool: urlObj.searchParams.get("pool") || "all",
+            config: usageCfg,
+          }),
+        );
+        if (!detail) {
+          sendJson(res, 404, { error: `Chat not found: ${cid}` });
+          return;
+        }
+        sendJson(res, 200, detail, {}, req);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/usage/export") {
+        const fmt = (urlObj.searchParams.get("format") || "json").toLowerCase();
+        if (fmt !== "csv" && fmt !== "json") {
+          sendJson(res, 400, { error: "format must be 'json' or 'csv'" });
+          return;
+        }
+        const since = urlObj.searchParams.get("since") || "24h";
+        const usageCfg = extractUsageQuotaConfig(currentConfig);
+        const data = runUsageOp(() =>
+          queryUsage(usageStore, {
+            since,
+            until: urlObj.searchParams.get("until") || null,
+            group: urlObj.searchParams.get("group") || "grouped",
+            pool: urlObj.searchParams.get("pool") || "all",
+            project: urlObj.searchParams.get("project") || "all",
+            query: urlObj.searchParams.get("q") || "",
+            sortBy: urlObj.searchParams.get("sort") || "cost",
+            sortDir: urlObj.searchParams.get("dir") || "desc",
+            config: usageCfg,
+          }),
+        );
+        const safeTag = since.replace(/[^A-Za-z0-9._-]+/g, "_");
+        if (fmt === "csv") {
+          const rawBuf = Buffer.from(formatUsageCsv(data), "utf8");
+          res.writeHead(200, {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Length": rawBuf.length,
+            "Cache-Control": "no-store",
+            "Content-Disposition": `attachment; filename="agyremote-usage-${safeTag}.csv"`,
+          });
+          res.end(rawBuf);
+          return;
+        }
+        const rawBuf = Buffer.from(JSON.stringify(data, null, 2), "utf8");
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Length": rawBuf.length,
+          "Cache-Control": "no-store",
+          "Content-Disposition": `attachment; filename="agyremote-usage-${safeTag}.json"`,
+        });
+        res.end(rawBuf);
+        return;
+      }
+
+      if (pathname === "/api/usage/config") {
+        if (method === "GET") {
+          sendJson(res, 200, extractUsageQuotaConfig(currentConfig));
+          return;
+        }
+        if (method === "PUT" || method === "POST") {
+          const body = await readJsonBody(req);
+          currentConfig = saveConfig(body, { ...configOpts, strictUsage: true });
+          sendJson(res, 200, extractUsageQuotaConfig(currentConfig));
+          return;
+        }
+      }
+
+      if (method === "GET" && pathname === "/api/workspaces") {
+        let sessions = [];
+        try {
+          sessions = await listCollapsedSessions();
+        } catch {
+          sessions = [];
+        }
+        sendJson(
+          res,
+          200,
+          {
+            workspaces: listWorkspaces(currentConfig, sessions, workspaceListOpts()),
+            defaultParentDir: "~/Projects",
+          },
+          {},
+          req,
+        );
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/workspaces") {
+        const body = await readJsonBody(req);
+        const created = await createWorkspaceFolder(
+          {
+            parentDir: body.parentDir,
+            name: body.name,
+            initGit: Boolean(body.initGit),
+          },
+          { homeDir: opts.homeDir },
+        );
+        createdWorkspaces.add(created.path);
+        let sessions = [];
+        try {
+          sessions = await listCollapsedSessions();
+        } catch {
+          sessions = [];
+        }
+        const workspaces = listWorkspaces(currentConfig, sessions, workspaceListOpts());
+        sendJson(res, 201, { ok: true, workspace: created, workspaces });
         return;
       }
 
       // Workspace inspection routes
       if (method === "GET" && pathname === "/api/workspace/environment") {
-        const sessionId = urlObj.searchParams.get("sessionId") || "";
+        const reqSessionId = urlObj.searchParams.get("sessionId") || "";
+        const hintProvider = urlObj.searchParams.get("provider") || null;
+        const target = reqSessionId
+          ? threadStore.resolveTarget(reqSessionId, hintProvider)
+          : { thread: null, threadId: "", activeSessionId: "", activeProvider: hintProvider || "agy" };
+        const sessionId = target.activeSessionId;
+        const provider = sessionId
+          ? target.activeProvider || registry.resolveProviderId(sessionId, hintProvider)
+          : (hintProvider || "agy");
         const hasCwdParam = urlObj.searchParams.has("cwd");
         const rawCwd = urlObj.searchParams.get("cwd") || "";
         let effectiveCwd = hasCwdParam ? rawCwd : currentConfig.defaultCwd;
         let projectLabel = "";
         let noWorkspace = hasCwdParam && !rawCwd;
-        if (sessionId) {
-          const proj = projectStore.resolveForSession({ sessionId, cwd: rawCwd });
-          effectiveCwd = hasCwdParam ? rawCwd : proj.cwd;
+        if (target.threadId) {
+          const proj = projectStore.resolveForSession({
+            sessionId: target.threadId,
+            cwd: rawCwd || target.thread?.cwd || "",
+            provider: target.thread ? target.thread.segments[0]?.provider || "agy" : provider,
+          });
+          effectiveCwd = proj.cwd;
           projectLabel = proj.projectName || (proj.projectKey === "__unassigned__" ? "Unassigned" : "");
           noWorkspace = !effectiveCwd;
         }
+        const providerBridge = registry.getProvider(provider);
         const env = await getEnvironmentInfo({
           sessionId,
           cwd: effectiveCwd,
           noWorkspace,
           projectLabel,
-          acpStatus: acp.getStatus(),
-          session: acp.getLoadedSession(sessionId),
+          acpStatus: providerBridge?.getStatus?.() || registry.getPrimaryStatus(),
+          session: registry.getLoadedSession(sessionId, provider),
           cfg: currentConfig,
+          geminiRoot: opts.geminiRoot,
+          homeDir: opts.homeDir,
           serverInfo,
+          provider,
+          threadSummary: target.thread ? threadStore.serializePublicThread(target.thread) : null,
         });
+        env.usageSummary =
+          sessionId && provider === "agy"
+            ? getSessionEnvUsageSummary(usageStore, sessionId, {
+                config: extractUsageQuotaConfig(currentConfig),
+              })
+            : null;
         sendJson(res, 200, env);
         return;
       }
@@ -773,24 +2096,26 @@ export function createAppServer(opts = {}) {
       if (method === "PUT" && pathname === "/api/settings") {
         const body = await readJsonBody(req);
         currentConfig = saveConfig(body, configOpts);
-        await acp.restartIfNeeded(currentConfig).catch(() => {});
+        await registry.restartIfNeeded(currentConfig).catch(() => {});
         sendJson(res, 200, {
           ...toPublicConfig(currentConfig),
           usingDefaultPassword: auth.usingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
-          acp: acp.getStatus(),
+          acp: registry.getPrimaryStatus(),
+          providers: registry.getProvidersStatusMap(),
         });
         return;
       }
 
       if (method === "POST" && pathname === "/api/settings/reset") {
         currentConfig = resetConfig(configOpts);
-        await acp.restartIfNeeded(currentConfig).catch(() => {});
+        await registry.restartIfNeeded(currentConfig).catch(() => {});
         sendJson(res, 200, {
           ...toPublicConfig(currentConfig),
           usingDefaultPassword: auth.usingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
-          acp: acp.getStatus(),
+          acp: registry.getPrimaryStatus(),
+          providers: registry.getProvidersStatusMap(),
         });
         return;
       }
@@ -857,16 +2182,36 @@ export function createAppServer(opts = {}) {
     servePublicFile(res, pathname);
   });
 
-  function updateClientSubscription(client, nextSessionId, nextCwd) {
-    const cleanNext = nextSessionId || null;
-    if (client.sessionId === cleanNext) return;
+  function updateClientSubscription(client, nextSessionId, nextCwd, nextProvider = null) {
+    const cleanInput = nextSessionId || null;
+    const target = cleanInput
+      ? threadStore.resolveTarget(cleanInput, nextProvider)
+      : { threadId: null, activeSessionId: null, activeProvider: null, segmentIndex: 0 };
+    const cleanNext = target.activeSessionId;
+    const resolvedProvider = cleanNext
+      ? target.activeProvider || registry.resolveProviderId(cleanNext, nextProvider)
+      : null;
+    if (
+      client.threadId === target.threadId &&
+      client.sessionId === cleanNext &&
+      client.provider === resolvedProvider
+    ) {
+      return;
+    }
     if (client.sessionId) {
       transcriptWatcher.unsubscribe(client.sessionId);
       swarmWatcher.unsubscribe(client.sessionId);
     }
+    client.threadId = target.threadId;
     client.sessionId = cleanNext;
-    if (cleanNext) {
-      const proj = projectStore.resolveForSession({ sessionId: cleanNext, cwd: nextCwd || "" });
+    client.provider = resolvedProvider;
+    client.segmentIndex = target.segmentIndex || 0;
+    if (cleanNext && resolvedProvider === "agy") {
+      const proj = projectStore.resolveForSession({
+        sessionId: target.threadId || cleanNext,
+        cwd: nextCwd || target.thread?.cwd || "",
+        provider: resolvedProvider,
+      });
       transcriptWatcher.subscribe(cleanNext, proj.cwd);
       swarmWatcher.subscribe(cleanNext);
     }
@@ -893,10 +2238,16 @@ export function createAppServer(opts = {}) {
       if (authInfo.pathname === "/ws/acp") {
         const initSid = authInfo.urlObj.searchParams.get("sessionId") || null;
         const initCwd = authInfo.urlObj.searchParams.get("cwd") || "";
-        const client = { ws, sid: authInfo.sid, sessionId: null };
+        const initProvider = authInfo.urlObj.searchParams.get("provider") || null;
+        const client = { ws, sid: authInfo.sid, threadId: null, sessionId: null, provider: null, segmentIndex: 0 };
         acpClients.add(client);
-        updateClientSubscription(client, initSid, initCwd);
-        ws.sendJson({ type: "acp_status", status: acp.getStatus(), server: serverInfo });
+        updateClientSubscription(client, initSid, initCwd, initProvider);
+        ws.sendJson({
+          type: "acp_status",
+          status: registry.getPrimaryStatus(),
+          providers: registry.getProvidersStatusMap(),
+          server: serverInfo,
+        });
 
         ws.on("message", async (raw) => {
           let msg;
@@ -907,12 +2258,18 @@ export function createAppServer(opts = {}) {
           }
           if (!msg || typeof msg !== "object") return;
           if (msg.type === "subscribe") {
-            updateClientSubscription(client, msg.sessionId || null, msg.cwd || "");
+            updateClientSubscription(
+              client,
+              msg.sessionId || null,
+              msg.cwd || "",
+              msg.provider || null,
+            );
           } else if (msg.type === "cancel" && msg.sessionId) {
-            acp.cancelTurn(msg.sessionId).catch(() => {});
+            const target = threadStore.resolveTarget(msg.sessionId, msg.provider || null);
+            registry.cancelTurn(target.activeSessionId, target.activeProvider || msg.provider || null).catch(() => {});
           } else if (msg.type === "permission" && msg.requestId) {
             try {
-              acp.resolvePermission(msg.requestId, {
+              registry.resolvePermission(msg.requestId, {
                 optionId: msg.optionId,
                 cancelled: Boolean(msg.cancelled),
               });
@@ -923,7 +2280,7 @@ export function createAppServer(opts = {}) {
         });
 
         ws.on("close", () => {
-          updateClientSubscription(client, null, "");
+          updateClientSubscription(client, null, "", null);
           acpClients.delete(client);
         });
         return;
@@ -963,11 +2320,11 @@ export function createAppServer(opts = {}) {
     swarmWatcher.closeAll();
     wsHub.closeAll();
     terminals.shutdownAll();
-    await acp.shutdown();
+    await registry.shutdownAll();
     await new Promise((resolve) => server.close(() => resolve()));
   }
 
-  return { server, acp, auth, terminals, shutdown };
+  return { server, acp, registry, auth, terminals, usageStore, liveQuotaStore, threadStore, shutdown };
 }
 
 async function runSetPasswordCli() {
@@ -996,10 +2353,16 @@ async function main() {
 
   const host = process.env.HOST || "127.0.0.1";
   const port = Number(process.env.PORT || 5003);
-  const { server, acp, shutdown } = createAppServer({ host, port });
+  const { server, registry, shutdown } = createAppServer({ host, port });
 
-  // Warm up ACP in background so HTTP binds immediately
-  acp.ensureStarted().catch((err) => {
+  // Warm up enabled ACP providers in background so HTTP binds immediately
+  registry.ensureStartedAll().then((results) => {
+    for (const r of results) {
+      if (r.status === "rejected") {
+        console.error(`ACP startup warning: ${r.reason?.message || r.reason}`);
+      }
+    }
+  }).catch((err) => {
     console.error(`ACP startup warning: ${err.message}`);
   });
 

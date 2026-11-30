@@ -24,8 +24,9 @@ test("all backend and frontend JS files pass individual node --check syntax vali
   }
 });
 
-test("public/app.js boots cleanly against index.html DOM IDs and updates ACP status", async () => {
+test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM IDs and update ACP status", async () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const usageJs = fs.readFileSync(path.join(ROOT_DIR, "public/usage_ui.js"), "utf8");
   const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
   const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
 
@@ -42,6 +43,7 @@ test("public/app.js boots cleanly against index.html DOM IDs and updates ACP sta
       value: "",
       checked: false,
       disabled: false,
+      open: false,
       scrollTop: 0,
       scrollHeight: 0,
       clientHeight: 600,
@@ -69,8 +71,8 @@ test("public/app.js boots cleanly against index.html DOM IDs and updates ACP sta
       getAnimations() { return []; },
       showPopover() {},
       hidePopover() {},
-      showModal() {},
-      close() {},
+      showModal() { el.open = true; },
+      close() { el.open = false; },
     };
     return el;
   };
@@ -83,8 +85,10 @@ test("public/app.js boots cleanly against index.html DOM IDs and updates ACP sta
   };
 
   const missingIds = [];
-  for (const m of js.matchAll(/document\.getElementById\("([^"]+)"\)/g)) {
-    if (!htmlIds.has(m[1])) missingIds.push(m[1]);
+  for (const src of [js, usageJs]) {
+    for (const m of src.matchAll(/\bgetElementById\("([^"]+)"\)/g)) {
+      if (!htmlIds.has(m[1])) missingIds.push(m[1]);
+    }
   }
   assert.deepEqual(missingIds, []);
 
@@ -101,6 +105,7 @@ test("public/app.js boots cleanly against index.html DOM IDs and updates ACP sta
       querySelector: () => makeEl(),
       querySelectorAll: () => [],
       createElement: (tag) => makeEl(String(tag || "div").toUpperCase()),
+      createElementNS: (_ns, tag) => makeEl(String(tag || "svg").toUpperCase()),
       createTextNode: (t) => ({ nodeType: 3, data: String(t), nodeValue: String(t) }),
       createDocumentFragment: () => makeEl("#FRAG"),
       addEventListener() {},
@@ -110,7 +115,17 @@ test("public/app.js boots cleanly against index.html DOM IDs and updates ACP sta
       protocol: "http:",
       host: "127.0.0.1:5003",
       pathname: "/",
+      search: "",
+      origin: "http://127.0.0.1:5003",
       replace() {},
+    },
+    history: {
+      replaceState() {},
+    },
+    navigator: {
+      clipboard: {
+        async writeText() {},
+      },
     },
     innerWidth: 1280,
     innerHeight: 800,
@@ -189,8 +204,10 @@ test("public/app.js boots cleanly against index.html DOM IDs and updates ACP sta
   win.structuredClone = structuredClone;
 
   try {
+    vm.runInNewContext(usageJs, win, { filename: "public/usage_ui.js" });
     vm.runInNewContext(js, win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
+    assert.equal(typeof win.AgyUsage?.createUsageController, "function");
     assert.ok(fetchCalls.includes("/api/bootstrap"));
     assert.equal(getEl("acp-status-text")?.textContent, "agy acp 1.5.19 · live");
   } finally {
@@ -263,6 +280,11 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         if (i >= 0) arr.splice(i, 1);
         this.parentNode = null;
       },
+      replaceWith(...nodes) {
+        if (!this.parentNode) return;
+        wireParent(this.parentNode, nodes, this);
+        this.remove();
+      },
     };
   }
 
@@ -293,6 +315,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       value: "",
       checked: false,
       disabled: false,
+      open: false,
       scrollTop: 0,
       scrollHeight: 0,
       clientHeight: 600,
@@ -367,8 +390,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       getAnimations() { return []; },
       showPopover() {},
       hidePopover() {},
-      showModal() {},
-      close() {},
+      showModal() { el.open = true; },
+      close() { el.open = false; },
     });
     Object.defineProperties(el, {
       className: {
@@ -534,7 +557,17 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   let curSelectionRange = null;
   let fakeWs = null;
   const timers = [];
+  const mockQueue = [];
+  const copiedTexts = [];
   const win = {
+    __copiedTexts: copiedTexts,
+    navigator: {
+      clipboard: {
+        async writeText(t) {
+          copiedTexts.push(String(t));
+        },
+      },
+    },
     document: {
       hidden: false,
       documentElement: makeEl("HTML", "html"),
@@ -567,15 +600,17 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     }),
     ResizeObserver: class { observe() {} disconnect() {} },
     WebSocket: class {
+      static OPEN = 1;
       constructor(url = "") {
         this.url = String(url);
         this.readyState = 1;
         this._h = {};
+        this.sent = [];
         if (!fakeWs || this.url.includes("/ws/acp")) fakeWs = this;
       }
       addEventListener(t, fn) { (this._h[t] ||= []).push(fn); }
       emitMessage(obj) { (this._h.message || []).forEach((fn) => fn({ data: JSON.stringify(obj) })); }
-      send() {}
+      send(d) { this.sent.push(String(d)); }
       close() {}
     },
     requestAnimationFrame: (fn) => { const id = setTimeout(fn, 0); timers.push(id); return id; },
@@ -600,6 +635,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       if (win.__fetchLog) win.__fetchLog.push({ url, method, body: reqBody });
 
       let payload;
+      let status = 200;
+      let ok = true;
       const metaMatch = /^\/api\/sessions\/([^/]+)\/meta$/.exec(url);
       if (url === "/api/bootstrap") {
         payload = {
@@ -612,6 +649,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
             { sessionId: "s-arch", cwd: "/home/u/Projects/agyremote", title: "Old Archived", updatedAt: "2026-11-28T18:00:00Z", archived: true },
           ],
           workspaces: [],
+          skillCommands: [{ name: "/fallen-review", desc: "Hack Club Fallen audit.", scope: "global" }],
           settings: { defaultCwd: "/home/u/Projects/agyremote", sandbox: false, allowlist: [] },
           usingDefaultPassword: false,
           bindAddr: "127.0.0.1:5003",
@@ -625,6 +663,38 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
             archivedAt: reqBody?.archived ? "2026-11-28T23:30:00Z" : null,
           },
         };
+      } else if (url === "/api/workspaces" && method === "POST") {
+        const cleanName = String(reqBody?.name || "").trim();
+        const rawParent = String(reqBody?.parentDir || "~/Projects").trim() || "~/Projects";
+        if (cleanName === "existing-app") {
+          ok = false;
+          status = 409;
+          payload = { error: `Folder already exists: ${rawParent}/${cleanName}` };
+        } else {
+          ok = true;
+          status = 201;
+          const absParent = rawParent.startsWith("~/")
+            ? `/home/u/${rawParent.slice(2)}`
+            : rawParent === "~"
+              ? "/home/u"
+              : rawParent;
+          const createdPath = `${absParent}/${cleanName}`;
+          const createdLabel = `${rawParent}/${cleanName}`;
+          const ws = {
+            path: createdPath,
+            label: createdLabel,
+            name: cleanName,
+            parentDir: absParent,
+            parentLabel: rawParent,
+            gitInitialized: Boolean(reqBody?.initGit),
+            gitError: null,
+          };
+          payload = {
+            ok: true,
+            workspace: ws,
+            workspaces: [{ path: createdPath, label: createdLabel }],
+          };
+        }
       } else if (url === "/api/sessions" && method === "POST") {
         const cwd = reqBody?.cwd || "/home/u/Projects/agyremote";
         const extra = Array.isArray(reqBody?.additionalDirectories) ? reqBody.additionalDirectories : [];
@@ -726,17 +796,226 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
           : { path: "", nodes: [], noWorkspace: true };
       } else if (url.endsWith("/swarm")) {
         payload = { available: false, members: [], messages: [] };
+      } else if (/^\/api\/questions\/([^/]+)$/.test(url) && method === "POST") {
+        const qApiM = /^\/api\/questions\/([^/]+)$/.exec(url);
+        const act = reqBody?.cancelled || reqBody?.action === "cancel" ? "cancel" : reqBody?.action || "accept";
+        payload = {
+          ok: true,
+          requestId: decodeURIComponent(qApiM[1]),
+          action: act,
+          answers: act === "cancel" ? ["Skipped"] : ["SQLite", "Auth, CLI"],
+        };
+      } else if (/^\/api\/sessions\/([^/]+)\/handoff\/preview$/.test(url) && method === "POST") {
+        const hpM = /^\/api\/sessions\/([^/]+)\/handoff\/preview$/.exec(url);
+        const hSid = decodeURIComponent(hpM[1]);
+        const targetProv = reqBody?.targetProvider === "opencode" ? "opencode" : "agy";
+        payload = {
+          markdown: `# Handoff Brief (${hSid})\n- Context from previous turns.`,
+          stats: { estTokens: 1400, charCount: 5600, omittedTurns: 0, totalMessages: 2, includedMessages: 2 },
+          costEstimate:
+            targetProv === "opencode"
+              ? { estCostUsd: null, costKind: "pending_live" }
+              : { estCostUsd: 0.0042, costKind: "estimated_api" },
+          artifacts: [{ name: "implementation_plan.md", bytes: 420, defaultSelected: true }],
+          selectedArtifactNames: ["implementation_plan.md"],
+          fromProvider: reqBody?.fromProvider || "agy",
+          fromModelLabel: "Gemini 4 Neon",
+          toProvider: targetProv,
+          toModelLabel: reqBody?.toModelLabel || (targetProv === "opencode" ? "OpenCode" : "Antigravity"),
+          cwd: reqBody?.cwd || "/home/u/Projects/agyremote",
+          needsWorkspacePick: false,
+        };
+      } else if (/^\/api\/sessions\/([^/]+)\/prompt$/.test(url) && method === "POST") {
+        const pApiM = /^\/api\/sessions\/([^/]+)\/prompt$/.exec(url);
+        const sid = decodeURIComponent(pApiM[1]);
+        if (reqBody?.pendingSwitch) {
+          const swTarget = reqBody.pendingSwitch.targetProvider === "opencode" ? "opencode" : "agy";
+          payload = {
+            ok: true,
+            switched: true,
+            sessionId: sid,
+            activeSessionId: `${swTarget}-seg-new`,
+            provider: swTarget,
+            banner: {
+              id: "switch-1",
+              role: "provider_switch",
+              segmentIndex: 1,
+              segmentSessionId: `${swTarget}-seg-new`,
+              fromProvider: swTarget === "opencode" ? "agy" : "opencode",
+              toProvider: swTarget,
+              fromModelLabel: "Gemini 4 Neon",
+              toModelLabel: reqBody.pendingSwitch.toModelLabel || "Grok 4",
+              estTokens: 1400,
+              estCostUsd: null,
+              actualCostUsd: null,
+              costKind: swTarget === "opencode" ? "pending_live" : "estimated_api",
+              costRecorded: false,
+              briefMarkdown: reqBody.pendingSwitch.handoffMarkdown || "# Handoff Brief",
+            },
+            configOptions: [
+              {
+                id: "model",
+                category: "model",
+                currentValue: reqBody.pendingSwitch.model || "openrouter/x-ai/grok-4",
+                options: [{ value: "openrouter/x-ai/grok-4", name: "Grok 4" }],
+              },
+            ],
+            availableCommands: [],
+            modelState: null,
+            thread: {
+              threadId: sid,
+              activeSessionId: `${swTarget}-seg-new`,
+              activeProvider: swTarget,
+              segmentCount: 2,
+              providers: ["agy", "opencode"],
+              canDelete: false,
+            },
+          };
+        } else if (reqBody?.queueIfBusy) {
+          const item = {
+            id: `q-item-${mockQueue.length + 1}`,
+            text: reqBody.text || "",
+            attachments: Array.isArray(reqBody.attachments) ? reqBody.attachments : [],
+            displayAttachments: [],
+            forcePhase: reqBody.forcePhase || null,
+          };
+          mockQueue.push(item);
+          const serialized = mockQueue.map((x) => ({
+            id: x.id,
+            text: x.text,
+            displayAttachments: x.displayAttachments,
+            attachmentCount: x.attachments.length,
+          }));
+          payload = {
+            ok: true,
+            sessionId: sid,
+            queued: true,
+            queueItem: serialized[serialized.length - 1],
+            queuedMessages: serialized,
+          };
+        } else {
+          payload = { ok: true, sessionId: sid };
+        }
+      } else if (/^\/api\/sessions\/([^/]+)\/queue\/([^/]+)\/send$/.test(url) && method === "POST") {
+        const sM = /^\/api\/sessions\/([^/]+)\/queue\/([^/]+)\/send$/.exec(url);
+        const iid = decodeURIComponent(sM[2]);
+        const idx = mockQueue.findIndex((x) => x.id === iid);
+        if (idx >= 0) mockQueue.splice(idx, 1);
+        payload = { ok: true, sessionId: decodeURIComponent(sM[1]) };
+      } else if (/^\/api\/sessions\/([^/]+)\/queue\/([^/]+)$/.test(url) && method === "DELETE") {
+        const dM = /^\/api\/sessions\/([^/]+)\/queue\/([^/]+)$/.exec(url);
+        const iid = decodeURIComponent(dM[2]);
+        const idx = mockQueue.findIndex((x) => x.id === iid);
+        const [removed] = idx >= 0 ? mockQueue.splice(idx, 1) : [null];
+        payload = {
+          ok: true,
+          removed,
+          queuedMessages: mockQueue.map((x) => ({
+            id: x.id,
+            text: x.text,
+            displayAttachments: x.displayAttachments,
+            attachmentCount: x.attachments.length,
+          })),
+        };
+      } else if (/^\/api\/sessions\/([^/]+)\/queue$/.test(url) && method === "DELETE") {
+        mockQueue.length = 0;
+        payload = { ok: true, queuedMessages: [] };
+      } else if (/^\/api\/sessions\/([^/]+)\/cancel$/.test(url) && method === "POST") {
+        payload = { ok: true };
+      } else if (url.startsWith("/api/providers/opencode/catalog")) {
+        if (win.__catalogFailNext) {
+          win.__catalogFailNext = false;
+          status = 503;
+          ok = false;
+          payload = { error: "Catalog timed out" };
+        } else {
+          payload = {
+            provider: "opencode",
+            enabled: true,
+            connected: true,
+            capabilities: { delete: true, loadSession: true },
+            configOptions: [
+              {
+                id: "model",
+                category: "model",
+                currentValue: "opencode/seaglass-alpha-free",
+                options: [
+                  { value: "opencode/seaglass-alpha-free", name: "Seaglass Alpha (free)" },
+                  { value: "openrouter/x-ai/grok-4", name: "Grok 4" },
+                ],
+              },
+              {
+                id: "effort",
+                category: "thought_level",
+                currentValue: "default",
+                options: [
+                  { value: "default", name: "Default" },
+                  { value: "high", name: "High" },
+                ],
+              },
+              {
+                id: "mode",
+                category: "mode",
+                currentValue: "build",
+                options: [
+                  { value: "build", name: "Build" },
+                  { value: "plan", name: "Plan" },
+                ],
+              },
+            ],
+          };
+        }
+      } else if (/^\/api\/sessions\/oc-idle-1\/resume$/.test(url) && method === "POST") {
+        payload = { sessionId: "oc-idle-1", provider: "opencode", acpAttached: true };
+      } else if (/^\/api\/sessions\/oc-idle-1\/config$/.test(url) && method === "POST") {
+        payload = {
+          provider: "opencode",
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              currentValue: reqBody?.value || "opencode/seaglass-alpha-free",
+              options: [
+                { value: "opencode/seaglass-alpha-free", name: "Seaglass Alpha (free)" },
+                { value: "openrouter/x-ai/grok-4", name: "Grok 4" },
+              ],
+            },
+          ],
+        };
+      } else if (url === "/api/settings" && method === "PUT") {
+        payload = { ok: true, ...(reqBody || {}) };
+      } else if (url.startsWith("/api/sessions/ses_oc_1/history")) {
+        payload = {
+          source: "memory",
+          hasDiskHistory: true,
+          acpAttached: true,
+          provider: "opencode",
+          sessionId: "ses_oc_1",
+          cwd: "/home/u/Projects/agyremote",
+          messages: [],
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              currentValue: "openrouter/x-ai/grok-4",
+              options: [{ value: "openrouter/x-ai/grok-4", name: "Grok 4" }],
+            },
+          ],
+        };
+      } else if (url.startsWith("/api/sessions/ses_oc_1") && method === "DELETE") {
+        payload = { ok: true, deleted: true, sessionId: "ses_oc_1", provider: "opencode" };
       } else {
         payload = { hasDiskHistory: true, source: "disk", sessionId: "s-active", cwd: "/home/u/Projects/agyremote", messages: [] };
       }
       return {
-        ok: true,
-        status: 200,
+        ok,
+        status,
         text: async () => JSON.stringify(payload),
       };
     },
   };
   win.__fetchLog = [];
+  win.confirm = () => true;
   win.window = win;
   win.globalThis = win;
   win.console = console;
@@ -746,7 +1025,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.structuredClone = structuredClone;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, buildMessageEl, renderMarkdownToFragment, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, renderChangesPane, renderFilesPane, renderSwarmPane, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, sendPromptText, startDraftChatInProject, renderMessages, selectSession };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, renderSwarmPane, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
 
@@ -1449,6 +1728,38 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(inspectorContent.querySelectorAll(".term-stage").length, 1);
     assert.equal(inspectorContent.querySelectorAll(".term-input-row").length, 0);
 
+    const termEntries = Array.from(ex.state.terminalsByCwd.values());
+    assert.equal(termEntries.length, 1);
+    const activeTerm = termEntries[0];
+    assert.ok(activeTerm && activeTerm.ws);
+    activeTerm.view.getSize = () => ({ cols: 68, rows: 30 });
+    activeTerm.ws.sent.length = 0;
+    activeTerm.ws.emitMessage({
+      type: "ready",
+      cwd: activeTerm.cwd,
+      cols: 80,
+      rows: 24,
+      scrollback: "",
+      exited: false,
+      exitCode: null,
+    });
+    assert.equal(activeTerm.cols, 68);
+    assert.equal(activeTerm.rows, 30);
+    assert.equal(activeTerm.ws.sent.length, 1);
+    assert.deepEqual(JSON.parse(activeTerm.ws.sent[0]), { type: "resize", cols: 68, rows: 30 });
+
+    activeTerm.ws.sent.length = 0;
+    activeTerm.ws.emitMessage({
+      type: "ready",
+      cwd: activeTerm.cwd,
+      cols: 68,
+      rows: 30,
+      scrollback: "",
+      exited: false,
+      exitCode: null,
+    });
+    assert.equal(activeTerm.ws.sent.length, 0);
+
     // 14. Swarm Board UI: restrained .pane-empty state, live swarm_update WS push, roster, mentions, and filtering
     ex.state.swarmState.sessionId = "s-work";
     ex.state.swarmState.data = { available: false, members: [], messages: [] };
@@ -1917,7 +2228,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.ok(chatMenuMatch[0].includes('id="chat-menu-archive-icon"'));
     assert.ok(chatMenuMatch[0].includes('id="chat-menu-restore-icon"'));
     assert.ok(chatMenuMatch[0].includes('id="chat-menu-archive-label"'));
-    assert.equal(chatMenuMatch[0].match(/class="menu-item-icon"/g)?.length, 3);
+    assert.ok(chatMenuMatch[0].includes('id="chat-menu-delete"'));
+    assert.equal(chatMenuMatch[0].match(/class="menu-item-icon"/g)?.length, 4);
 
     const chatArchBtn = getEl("chat-menu-archive");
     const chatArchIcon = getEl("chat-menu-archive-icon");
@@ -1957,6 +2269,1011 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(chatArchIcon.hidden, true);
     assert.equal(chatRestIcon.hidden, false);
     assert.equal(chatArchBtn.childNodes.length, 3);
+
+    // 22. Project / workspace folder creation dialog creates folders, handles errors, and optionally starts a chat
+    ex.state.creatingNewChat = null;
+    const createDlg = getEl("create-folder-dialog");
+    const createForm = getEl("create-folder-form");
+    const createParentInp = getEl("create-folder-parent");
+    const createNameInp = getEl("create-folder-name");
+    const createInitGit = getEl("create-folder-init-git");
+    const createStartChat = getEl("create-folder-start-chat");
+    const createErrEl = getEl("create-folder-error");
+
+    // 22a. Clicking #btn-new-folder opens #create-folder-dialog with default parent ~/Projects
+    getEl("btn-new-folder").dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(createDlg.open, true);
+    assert.equal(createParentInp.value, "~/Projects");
+
+    // 22b. Creating a folder with startChat=false updates workspaces & projects without spawning a session
+    win.__fetchLog.length = 0;
+    ex.openNewChatDraft();
+    createNameInp.value = "fresh-app";
+    createStartChat.checked = false;
+    createInitGit.checked = false;
+    createForm.dispatchEvent({ type: "submit", preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 25));
+
+    const wsCreateReqs1 = win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/workspaces");
+    assert.equal(wsCreateReqs1.length, 1);
+    assert.deepEqual(wsCreateReqs1[0].body, {
+      parentDir: "~/Projects",
+      name: "fresh-app",
+      initGit: false,
+    });
+    assert.equal(createDlg.open, false);
+    assert.equal(
+      win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"),
+      false,
+    );
+    assert.ok(ex.state.workspaces.some((w) => w.path === "/home/u/Projects/fresh-app"));
+    assert.ok(ex.state.projects.some((p) => p.cwd === "/home/u/Projects/fresh-app"));
+    const draftNamesAfterCreate = getEl("message-list")
+      .querySelectorAll(".draft-project-card")
+      .map((c) => c.querySelectorAll(".draft-project-name")[0].textContent);
+    assert.ok(draftNamesAfterCreate.includes("fresh-app"));
+
+    // 22c. Duplicate folder (409) shows inline error and keeps dialog open
+    getEl("btn-new-folder").dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(createDlg.open, true);
+    createNameInp.value = "existing-app";
+    createForm.dispatchEvent({ type: "submit", preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(createDlg.open, true);
+    assert.equal(createErrEl.hidden, false);
+    assert.match(createErrEl.textContent, /already exists/i);
+
+    // 22d. Creating with startChat=true & initGit=true calls POST /api/workspaces then POST /api/sessions
+    win.__fetchLog.length = 0;
+    createNameInp.value = "fresh-git-app";
+    createInitGit.checked = true;
+    createStartChat.checked = true;
+    createForm.dispatchEvent({ type: "submit", preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 40));
+
+    const wsCreateReqs2 = win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/workspaces");
+    assert.equal(wsCreateReqs2.length, 1);
+    assert.deepEqual(wsCreateReqs2[0].body, {
+      parentDir: "~/Projects",
+      name: "fresh-git-app",
+      initGit: true,
+    });
+    assert.equal(createDlg.open, false);
+    const sessCreateAfterFolder = win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/sessions");
+    assert.equal(sessCreateAfterFolder.length, 1);
+    assert.equal(sessCreateAfterFolder[0].body.cwd, "/home/u/Projects/fresh-git-app");
+
+    // 23. Live elicitation/create multi-question UI (no autosend), clean resolved cards, and message queueing
+    const qSess = {
+      sessionId: "s-qtest",
+      cwd: "/home/u/Projects/agyremote",
+      acpAttached: true,
+      busy: true,
+      messages: [
+        {
+          id: "m-q-1",
+          role: "assistant",
+          blocks: [
+            {
+              type: "question",
+              toolCallId: "tc-q-live",
+              status: "pending",
+              resolved: false,
+              prompt: "Choose DB",
+              options: ["SQLite (Recommended)", "Postgres"],
+            },
+          ],
+        },
+      ],
+      pendingPermissions: [],
+      pendingQuestions: [],
+      queuedMessages: [],
+    };
+    ex.state.loadedCache.set("s-qtest", qSess);
+    ex.state.activeSession = qSess;
+    ex.state.activeChatId = "s-qtest";
+    ex.state.draftNewChat = false;
+    ex.state.inSettings = false;
+    ex.state.inUsage = false;
+    ex.renderMessages({ preserveScroll: false });
+    win.__fetchLog.length = 0;
+
+    // 23a. WS question_request renders a single .question-card.is-live and suppresses duplicate inline block
+    fakeWs.emitMessage({
+      sessionId: "s-qtest",
+      type: "question_request",
+      request: {
+        requestId: "req-live-1",
+        sessionId: "s-qtest",
+        toolCallId: "tc-q-live",
+        isElicitation: true,
+        message: "Answer preferences",
+        questions: [
+          {
+            key: "q1",
+            otherKey: "q1_other",
+            prompt: "Choose DB",
+            multiSelect: false,
+            options: [
+              { value: "1", label: "(Recommended) SQLite" },
+              { value: "2", label: "Postgres" },
+            ],
+            allowOther: true,
+          },
+          {
+            key: "q2",
+            otherKey: "q2_other",
+            prompt: "Features",
+            multiSelect: true,
+            options: [
+              { value: "1", label: "Auth" },
+              { value: "2", label: "Queue" },
+            ],
+            allowOther: true,
+          },
+        ],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+
+    const msgListEl = getEl("message-list");
+    const liveQCards = msgListEl.querySelectorAll(".question-card");
+    assert.equal(liveQCards.length, 1);
+    const liveCard = liveQCards[0];
+    assert.equal(liveCard.classList.contains("is-live"), true);
+    assert.equal(liveCard.querySelectorAll(".question-rec-badge")[0].textContent, "Recommended");
+    assert.equal(liveCard.querySelectorAll(".question-opt-text")[0].textContent, "SQLite");
+
+    // 23b. Answer Q1 single-select -> Next -> Q2 multi-select + Other -> Submit sends structured RPC without chat autosend
+    const q1Radios = liveCard.querySelectorAll("input").filter((inp) => inp.type === "radio");
+    q1Radios[0].checked = true;
+    q1Radios[0].dispatchEvent({ type: "change" });
+    liveCard.querySelectorAll("button").find((b) => b.textContent === "Next").dispatchEvent({ type: "click" });
+
+    const q2Checkboxes = liveCard.querySelectorAll("input").filter((inp) => inp.type === "checkbox");
+    q2Checkboxes[0].checked = true;
+    q2Checkboxes[0].dispatchEvent({ type: "change" });
+    const q2Other = liveCard.querySelectorAll(".question-other")[0];
+    q2Other.value = "CLI";
+    q2Other.dispatchEvent({ type: "input" });
+    liveCard.querySelectorAll("button").find((b) => b.textContent === "Submit").dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 25));
+
+    const qPostReqs = win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/questions/req-live-1");
+    assert.equal(qPostReqs.length, 1);
+    assert.deepEqual(qPostReqs[0].body, {
+      action: "accept",
+      content: { q1: "1", q2: ["1"], q2_other: "CLI" },
+    });
+    assert.equal(
+      win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions/s-qtest/prompt"),
+      false,
+    );
+
+    // 23c. Skip button sends { action: "cancel", cancelled: true }
+    fakeWs.emitMessage({
+      sessionId: "s-qtest",
+      type: "question_request",
+      request: {
+        requestId: "req-live-skip",
+        sessionId: "s-qtest",
+        toolCallId: "",
+        isElicitation: true,
+        message: "Skip check",
+        questions: [{ key: "q1", otherKey: null, prompt: "Skip me?", multiSelect: false, options: [], allowOther: true }],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const skipCard = msgListEl.querySelectorAll(".question-card").find((c) => c.dataset?.requestId === "req-live-skip");
+    assert.ok(skipCard);
+    skipCard.querySelectorAll("button").find((b) => b.textContent === "Skip").dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 25));
+    const skipPostReqs = win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/questions/req-live-skip");
+    assert.equal(skipPostReqs.length, 1);
+    assert.deepEqual(skipPostReqs[0].body, { action: "cancel", cancelled: true });
+
+    // 23d. Resolved multi-question & unattached pending question cards render cleanly without raw metadata or autosend buttons
+    const resolvedQEl = ex.buildMessageEl({
+      id: "m-q-res",
+      role: "assistant",
+      blocks: [
+        {
+          type: "question",
+          resolved: true,
+          answerText: "Q1: SQLite · Q2: Auth",
+          questions: [
+            { prompt: "Choose DB", resolved: true, answerText: "SQLite" },
+            { prompt: "Features", resolved: true, answerText: "Auth" },
+          ],
+        },
+      ],
+    });
+    assert.equal(resolvedQEl.querySelectorAll(".question-summary-item").length, 2);
+    assert.equal(resolvedQEl.textContent.includes("Created At:"), false);
+    assert.equal(resolvedQEl.querySelectorAll("button").length, 0);
+
+    const unattachedPendingQEl = ex.buildMessageEl({
+      id: "m-q-wait",
+      role: "assistant",
+      blocks: [{ type: "question", resolved: false, prompt: "Choose DB", options: ["SQLite (Recommended)"] }],
+    });
+    assert.equal(unattachedPendingQEl.querySelectorAll("button").length, 0);
+    assert.match(unattachedPendingQEl.querySelectorAll(".perm-resolved")[0].textContent, /Awaiting response/);
+
+    // 23e. Busy composer queueing UI, dedicated #btn-stop, Enter safety on empty composer, and Edit/Remove queue controls
+    win.__fetchLog.length = 0;
+    qSess.busy = true;
+    qSess.queuedMessages = [];
+    pi.replaceChildren();
+    ex.renderMessages({ preserveScroll: false });
+    ex.renderQueuedMessagesBar();
+    ex.syncSendButtonState();
+
+    const btnSend = getEl("btn-send");
+    const btnStop = getEl("btn-stop");
+    const qBar = getEl("queued-messages-bar");
+    assert.equal(btnSend.classList.contains("is-stop"), true);
+    assert.equal(btnSend.classList.contains("is-queue"), false);
+    assert.equal(btnStop.hidden, true);
+    assert.equal(qBar.hidden, true);
+
+    // Enter on empty busy composer does NOT cancel active turn
+    await ex.handleSendOrCancelClick({ fromKeyboard: true });
+    assert.equal(
+      win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions/s-qtest/cancel"),
+      false,
+    );
+
+    // Typing while busy switches #btn-send to .is-queue and shows #btn-stop
+    pi.replaceChildren(makeText("First queued", pi));
+    ex.syncSendButtonState();
+    assert.equal(btnSend.classList.contains("is-queue"), true);
+    assert.equal(btnSend.classList.contains("is-stop"), false);
+    assert.equal(btnStop.hidden, false);
+
+    // Queue first message
+    await ex.handleSendOrCancelClick({ fromKeyboard: false });
+    const qPrompts1 = win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/sessions/s-qtest/prompt");
+    assert.equal(qPrompts1.length, 1);
+    assert.equal(qPrompts1[0].body.queueIfBusy, true);
+    assert.equal(qPrompts1[0].body.text, "First queued");
+    assert.equal(qBar.hidden, false);
+    assert.equal(qBar.querySelectorAll(".queued-msg-row").length, 1);
+
+    // Type second message -> click #btn-stop calls /cancel explicitly -> then queue second message
+    pi.replaceChildren(makeText("Second queued", pi));
+    ex.syncSendButtonState();
+    assert.equal(btnStop.hidden, false);
+    btnStop.dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/sessions/s-qtest/cancel").length,
+      1,
+    );
+
+    await ex.handleSendOrCancelClick({ fromKeyboard: false });
+    assert.equal(qBar.querySelectorAll(".queued-msg-row").length, 2);
+
+    // Edit first queued message -> deletes q-item-1 and restores text into composer
+    const rowsAfter2 = qBar.querySelectorAll(".queued-msg-row");
+    rowsAfter2[0].querySelectorAll("button").find((b) => b.textContent === "Edit").dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(
+      win.__fetchLog.some((r) => r.method === "DELETE" && r.url === "/api/sessions/s-qtest/queue/q-item-1"),
+      true,
+    );
+    assert.match(pi.textContent, /First queued/);
+    assert.equal(qBar.querySelectorAll(".queued-msg-row").length, 1);
+
+    // Remove remaining queued item -> hides #queued-messages-bar
+    const rowsAfterEdit = qBar.querySelectorAll(".queued-msg-row");
+    rowsAfterEdit[0].querySelectorAll("button").find((b) => b.textContent === "×").dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(
+      win.__fetchLog.some((r) => r.method === "DELETE" && r.url === "/api/sessions/s-qtest/queue/q-item-2"),
+      true,
+    );
+    assert.equal(qBar.hidden, true);
+
+    // 24. Multi-ACP OpenCode provider UI: footer status, sidebar filter + tag, unlocked/locked pill, searchable/pinnable model picker, and chat delete
+    win.__fetchLog.length = 0;
+    ex.state.settings.opencodeEnabled = true;
+    ex.state.providers = {
+      agy: { connected: true, enabled: true, version: "1.5.19", name: "Mock ACP" },
+      opencode: { connected: true, enabled: true, version: "2.4.2", name: "OpenCode", canDelete: true },
+    };
+    ex.renderAcpStatus();
+    assert.equal(getEl("opencode-status-meta").hidden, false);
+    assert.equal(getEl("opencode-status-text").textContent, "opencode 2.4.2 · live");
+
+    const agyMixed = {
+      sessionId: "s-mix-agy",
+      provider: "agy",
+      cwd: "/home/u/Projects/agyremote",
+      projectId: "proj-agy",
+      projectName: "agyremote",
+      projectKey: "proj-agy",
+      projectCwd: "/home/u/Projects/agyremote",
+      title: "Mixed Agy Chat",
+      updatedAt: "2026-11-29T09:00:00Z",
+      archived: false,
+    };
+    const ocMixed = {
+      sessionId: "ses_oc_1",
+      provider: "opencode",
+      cwd: "/home/u/Projects/agyremote",
+      projectId: "proj-agy",
+      projectName: "agyremote",
+      projectKey: "proj-agy",
+      projectCwd: "/home/u/Projects/agyremote",
+      title: "Mixed OpenCode Chat",
+      updatedAt: "2026-11-29T09:05:00Z",
+      archived: false,
+    };
+    ex.state.sessions = [ocMixed, agyMixed];
+    ex.state.workspaceFilter = "all";
+    ex.state.searchQuery = "";
+    ex.state.providerFilter = "all";
+    ex.syncProviderFilterUI();
+    assert.equal(getEl("sidebar-provider-filter").hidden, false);
+    ex.renderChatList();
+    assert.equal(chatList.querySelectorAll(".chat-item").length, 2);
+    assert.equal(chatList.querySelectorAll(".chat-provider-tag").length, 1);
+    assert.equal(chatList.querySelectorAll(".chat-provider-tag")[0].textContent, "opencode");
+
+    // Sidebar provider filter buttons filter rows
+    getEl("filter-provider-opencode").dispatchEvent({ type: "click" });
+    assert.equal(ex.state.providerFilter, "opencode");
+    assert.equal(chatList.querySelectorAll(".chat-item").length, 1);
+    assert.equal(chatList.querySelectorAll(".chat-item-title")[0].textContent, "Mixed OpenCode Chat");
+
+    getEl("filter-provider-agy").dispatchEvent({ type: "click" });
+    assert.equal(ex.state.providerFilter, "agy");
+    assert.equal(chatList.querySelectorAll(".chat-item").length, 1);
+    assert.equal(chatList.querySelectorAll(".chat-item-title")[0].textContent, "Mixed Agy Chat");
+
+    getEl("filter-provider-all").dispatchEvent({ type: "click" });
+    assert.equal(chatList.querySelectorAll(".chat-item").length, 2);
+
+    // Draft new chat leaves #provider-trigger unlocked; switching to opencode loads catalog + searchable/pinnable model picker
+    ex.openNewChatDraft();
+    const provTrigger = getEl("provider-trigger");
+    assert.equal(provTrigger.classList.contains("is-locked"), false);
+    const provMenu = getEl("provider-menu");
+    const provMenuGroup = getEl("provider-menu-group");
+    provMenuGroup.dataset.menuKind = "provider";
+    if (!provMenu.contains(provMenuGroup)) provMenu.appendChild(provMenuGroup);
+    provMenu.querySelector = (sel) => (sel === "[data-menu-kind]" ? provMenuGroup : provMenu.querySelectorAll(sel)[0] || null);
+    ex.renderProviderDropdown();
+    const ocChoiceBtn = provMenuGroup.querySelectorAll("button").find((b) => b.dataset?.value === "opencode");
+    assert.ok(ocChoiceBtn);
+    await ex.handleMenuSelection(provMenu, ocChoiceBtn);
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.equal(ex.state.draftProvider, "opencode");
+    assert.ok(win.__fetchLog.some((r) => r.method === "GET" && r.url.startsWith("/api/providers/opencode/catalog")));
+    const modelMenuBox = getEl("model-menu-container");
+    assert.equal(modelMenuBox.querySelectorAll(".model-picker-search").length, 1);
+    assert.ok(modelMenuBox.querySelectorAll(".model-chip-btn").length >= 2);
+    assert.equal(modelMenuBox.querySelectorAll(".model-row").length, 2);
+    const pinBtns = modelMenuBox.querySelectorAll(".model-pin-btn");
+    assert.equal(pinBtns.length, 2);
+    pinBtns[1].dispatchEvent({ type: "click", stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 20));
+    const putPin = win.__fetchLog.find((r) => r.method === "PUT" && r.url === "/api/settings");
+    assert.ok(putPin);
+    assert.ok(Array.isArray(putPin.body.opencodePinnedModels));
+    assert.equal(putPin.body.opencodePinnedModels.length, 1);
+
+    // Idle active session keeps #provider-trigger unlocked for handoff switching; busy turn locks it
+    await ex.selectSession("ses_oc_1", "/home/u/Projects/agyremote");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(provTrigger.classList.contains("is-locked"), false);
+    ex.state.activeSession.busy = true;
+    ex.renderProviderDropdown();
+    assert.equal(provTrigger.classList.contains("is-locked"), true);
+    ex.state.activeSession.busy = false;
+    ex.renderProviderDropdown();
+    assert.equal(provTrigger.classList.contains("is-locked"), false);
+
+    // #chat-item-menu shows Delete only for opencode, and clicking deletes via DELETE /api/sessions/:id
+    ex.openChatContextMenu(agyMixed, null, null);
+    assert.equal(getEl("chat-menu-delete").hidden, true);
+    ex.openChatContextMenu(ocMixed, null, null);
+    assert.equal(getEl("chat-menu-delete").hidden, false);
+
+    getEl("chat-menu-delete").dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(
+      win.__fetchLog.some((r) => r.method === "DELETE" && r.url === "/api/sessions/ses_oc_1?provider=opencode"),
+      true,
+    );
+    assert.equal(ex.state.sessions.some((s) => s.sessionId === "ses_oc_1"), false);
+
+    // 25. Environment pane state isolation, /api/quota decoupling, error recovery, and reconcileCachedSession cwd change
+    const origFetch = win.fetch;
+    let releaseDeferredEnv = null;
+    let deferNextEnv = false;
+    let forceFailQuota = false;
+    let forceFailEnv = false;
+    const envSessions = new Map([
+      [
+        "s-env-agy",
+        {
+          sessionId: "s-env-agy",
+          provider: "agy",
+          cwd: "/home/u/Projects/agyremote",
+          projectId: "proj-agy",
+          projectName: "agyremote",
+          projectKey: "proj-agy",
+          projectCwd: "/home/u/Projects/agyremote",
+          title: "Env Agy",
+          modelState: { kind: "single", model: "gemini-4-neon", effort: "high" },
+          updatedAt: "2026-11-29T10:00:00Z",
+          archived: false,
+        },
+      ],
+      [
+        "s-env-ioniq",
+        {
+          sessionId: "s-env-ioniq",
+          provider: "agy",
+          cwd: "/home/u/Projects/hmg-aa-ev",
+          projectId: "proj-ioniq5",
+          projectName: "ioniq5",
+          projectKey: "proj-ioniq5",
+          projectCwd: "/home/u/Projects/hmg-phone-profiles",
+          title: "Env Ioniq5",
+          modelState: { kind: "single", model: "gemini-4-hydrogen", effort: "xhigh" },
+          updatedAt: "2026-11-29T09:50:00Z",
+          archived: false,
+        },
+      ],
+      [
+        "s-env-cached",
+        {
+          sessionId: "s-env-cached",
+          provider: "agy",
+          cwd: "/home/u/Projects/old",
+          projectId: "",
+          projectName: "oldproj",
+          projectKey: "ws:/home/u/Projects/old",
+          projectCwd: "/home/u/Projects/old",
+          title: "Env Cached",
+          modelState: { kind: "single", model: "gemini-4-neon", effort: "high" },
+          updatedAt: "2026-11-29T09:40:00Z",
+          archived: false,
+        },
+      ],
+    ]);
+
+    try {
+      win.fetch = async (url, init = {}) => {
+        const method = String(init?.method || "GET").toUpperCase();
+        win.__fetchLog.push({ url, method, body: null });
+        const uObj = new URL(url, "http://127.0.0.1");
+        if (uObj.pathname === "/api/quota") {
+          if (forceFailQuota) {
+            return { ok: false, status: 500, text: async () => JSON.stringify({ error: "quota unavailable" }) };
+          }
+          return { ok: true, status: 200, text: async () => JSON.stringify({ available: true, buckets: [] }) };
+        }
+        if (uObj.pathname === "/api/workspace/environment") {
+          if (deferNextEnv) {
+            deferNextEnv = false;
+            await new Promise((resolve) => {
+              releaseDeferredEnv = resolve;
+            });
+          }
+          if (forceFailEnv) {
+            return { ok: false, status: 500, text: async () => JSON.stringify({ error: "env backend down" }) };
+          }
+          const qSid = uObj.searchParams.get("sessionId");
+          const qCwd = uObj.searchParams.get("cwd") || "";
+          const info =
+            qSid === "s-env-cached"
+              ? { proj: "hc-fallen-review", ws: "~/Projects/hc-fallen-review" }
+              : qSid === "s-env-ioniq"
+                ? { proj: "ioniq5", ws: "~/Projects/hmg-aa-ev" }
+                : { proj: "agyremote", ws: "~/Projects/agyremote" };
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                environment: [
+                  ["Project", info.proj],
+                  ["Workspace", qCwd ? info.ws : "None"],
+                ],
+                context: { used: 0, size: 1048576, usedPct: 0, freeTokens: 1048576, breakdown: [], topConsumers: [] },
+                loaded: [],
+              }),
+          };
+        }
+        if (uObj.pathname === "/api/workspace/changes") {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ isGitRepo: false, files: [] }) };
+        }
+        if (uObj.pathname === "/api/workspace/tree") {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ path: "", nodes: [] }) };
+        }
+        if (uObj.pathname.endsWith("/swarm")) {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ available: false, members: [], messages: [] }) };
+        }
+        if (uObj.pathname.endsWith("/history")) {
+          const histSid = decodeURIComponent(uObj.pathname.split("/")[3] || "");
+          if (histSid === "s-env-cached") {
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  source: "disk",
+                  hasDiskHistory: true,
+                  acpAttached: false,
+                  sessionId: "s-env-cached",
+                  cwd: "/home/u/Projects/hc-fallen-review",
+                  projectId: "",
+                  projectName: "hc-fallen-review",
+                  projectKey: "ws:/home/u/Projects/hc-fallen-review",
+                  projectCwd: "/home/u/Projects/hc-fallen-review",
+                  messages: [],
+                }),
+            };
+          }
+          const s = envSessions.get(histSid);
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ ...s, source: "disk", hasDiskHistory: true, acpAttached: false, messages: [] }),
+          };
+        }
+        return origFetch(url, init);
+      };
+
+      ex.state.loadedCache.clear();
+      ex.state.sessions = [...envSessions.values()];
+      ex.state.quotaState.data = null;
+      ex.state.quotaState.syncing = false;
+      ex.state.quotaState.loading = false;
+      ex.state.activeInspectorTab = "environment";
+
+      // 25a. Switching chats immediately invalidates stale data, shows fallback Project, and issues a single env fetch
+      await ex.selectSession("s-env-agy", "/home/u/Projects/agyremote");
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(ex.state.envState.dataKey, "s-env-agy:/home/u/Projects/agyremote:agy");
+      assert.match(getEl("inspector-content").textContent, /agyremote/);
+
+      win.__fetchLog.length = 0;
+      deferNextEnv = true;
+      const pendingSwitch = ex.selectSession("s-env-ioniq", "/home/u/Projects/hmg-aa-ev");
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(ex.state.envState.data, null);
+      assert.equal(ex.state.envState.dataKey, null);
+      assert.match(getEl("inspector-content").textContent, /ioniq5/);
+      assert.equal(getEl("inspector-content").textContent.includes("agyremote"), false);
+
+      releaseDeferredEnv?.();
+      await pendingSwitch;
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(ex.state.envState.dataKey, "s-env-ioniq:/home/u/Projects/hmg-aa-ev:agy");
+      assert.match(getEl("inspector-content").textContent, /ioniq5/);
+      assert.equal(
+        win.__fetchLog.filter((r) => r.url.startsWith("/api/workspace/environment")).length,
+        1,
+      );
+
+      // 25b. Failing /api/quota does NOT block or reject Environment project updates
+      forceFailQuota = true;
+      ex.state.quotaState.data = null;
+      await ex.selectSession("s-env-agy", "/home/u/Projects/agyremote");
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(ex.state.envState.error, null);
+      assert.equal(ex.state.envState.dataKey, "s-env-agy:/home/u/Projects/agyremote:agy");
+      assert.match(getEl("inspector-content").textContent, /agyremote/);
+      forceFailQuota = false;
+
+      // 25c. Failing /api/workspace/environment clears stale data, renders error note, and retries cleanly on tab switch
+      forceFailEnv = true;
+      await ex.selectSession("s-env-ioniq", "/home/u/Projects/hmg-aa-ev");
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(ex.state.envState.data, null);
+      assert.equal(ex.state.envState.dataKey, null);
+      assert.equal(ex.state.envState.error, "env backend down");
+      assert.match(getEl("inspector-content").textContent, /ioniq5/);
+      assert.match(getEl("inspector-content").textContent, /Environment refresh failed: env backend down/);
+
+      ex.switchInspectorTab("changes", { animate: false });
+      forceFailEnv = false;
+      ex.switchInspectorTab("environment", { animate: false });
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(ex.state.envState.error, null);
+      assert.equal(ex.state.envState.dataKey, "s-env-ioniq:/home/u/Projects/hmg-aa-ev:agy");
+      assert.equal(getEl("inspector-content").textContent.includes("Environment refresh failed"), false);
+
+      // 25d. reconcileCachedSession updating cwd invalidates envState and refreshes Environment
+      ex.state.loadedCache.set("s-env-cached", {
+        ...envSessions.get("s-env-cached"),
+        messages: [],
+        pendingPermissions: [],
+        pendingQuestions: [],
+        queuedMessages: [],
+      });
+      await ex.selectSession("s-env-cached", "/home/u/Projects/old");
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(ex.state.activeSession.cwd, "/home/u/Projects/hc-fallen-review");
+      assert.equal(ex.state.envState.dataKey, "s-env-cached:/home/u/Projects/hc-fallen-review:agy");
+      assert.match(getEl("inspector-content").textContent, /hc-fallen-review/);
+    } finally {
+      win.fetch = origFetch;
+    }
+
+    // 26. Unified single-chat staged handoff, inline switch banner + WS cost update, and sidebar + pre-targeted draft
+    win.__fetchLog.length = 0;
+    const stitchMsgList = getEl("message-list");
+    const handoffBar = getEl("handoff-stage-bar");
+    const stitchRoot = {
+      sessionId: "s-stitch-root",
+      provider: "agy",
+      cwd: "/home/u/Projects/agyremote",
+      projectId: "proj-agy",
+      projectName: "agyremote",
+      projectKey: "proj-agy",
+      projectCwd: "/home/u/Projects/agyremote",
+      title: "Unified Thread",
+      acpAttached: true,
+      busy: false,
+      messages: [
+        { id: "turn-0-m-0", role: "user", text: "Start on Gemini" },
+        { id: "turn-0-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "Initial Gemini reply" }] },
+      ],
+      configOptions: [],
+      availableCommands: [],
+      pendingPermissions: [],
+      pendingQuestions: [],
+      queuedMessages: [],
+    };
+    ex.state.sessions = [
+      {
+        sessionId: "s-stitch-root",
+        provider: "agy",
+        cwd: "/home/u/Projects/agyremote",
+        projectId: "proj-agy",
+        projectName: "agyremote",
+        projectKey: "proj-agy",
+        projectCwd: "/home/u/Projects/agyremote",
+        title: "Unified Thread",
+        updatedAt: "2026-11-29T10:00:00Z",
+        archived: false,
+      },
+    ];
+    ex.state.loadedCache.set("s-stitch-root", stitchRoot);
+    await ex.selectSession("s-stitch-root", "/home/u/Projects/agyremote");
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Switch #provider-trigger -> OpenCode on active chat with messages -> stages without spawning
+    ex.renderProviderDropdown();
+    const toOcBtn = provMenuGroup.querySelectorAll("button").find((b) => b.dataset?.value === "opencode");
+    assert.ok(toOcBtn);
+    await ex.handleMenuSelection(provMenu, toOcBtn);
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.ok(ex.state.pendingBackendSwitch);
+    assert.equal(ex.state.pendingBackendSwitch.toProvider, "opencode");
+    assert.equal(handoffBar.hidden, false);
+    assert.equal(stitchMsgList.querySelectorAll(".provider-switch-banner").length, 1);
+    assert.equal(
+      win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions/s-stitch-root/handoff/preview"),
+      true,
+    );
+    assert.equal(
+      win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"),
+      false,
+    );
+
+    // Cancelling staged switch cleans up bar & staged banner without spawning any worker
+    ex.cancelPendingBackendSwitch();
+    assert.equal(ex.state.pendingBackendSwitch, null);
+    assert.equal(handoffBar.hidden, true);
+    assert.equal(stitchMsgList.querySelectorAll(".provider-switch-banner").length, 0);
+
+    // Re-stage & send prompt -> sends pendingSwitch atomically and appends inline switch banner
+    await ex.handleMenuSelection(provMenu, toOcBtn);
+    await new Promise((r) => setTimeout(r, 25));
+    await ex.sendPromptText("Continue with Grok");
+    const promptWithSw = win.__fetchLog.find(
+      (r) => r.method === "POST" && r.url === "/api/sessions/s-stitch-root/prompt",
+    );
+    assert.ok(promptWithSw?.body?.pendingSwitch);
+    assert.equal(promptWithSw.body.pendingSwitch.targetProvider, "opencode");
+    assert.equal(ex.state.pendingBackendSwitch, null);
+    assert.equal(handoffBar.hidden, true);
+    assert.equal(stitchRoot.provider, "opencode");
+    assert.equal(stitchRoot.messages.some((m) => m.id === "switch-1" && m.role === "provider_switch"), true);
+    assert.equal(stitchMsgList.querySelectorAll(".provider-switch-banner").length, 1);
+
+    // WS thread_updated live-updates banner with added +$cost
+    fakeWs.emitMessage({
+      type: "thread_updated",
+      sessionId: "s-stitch-root",
+      thread: { threadId: "s-stitch-root", activeProvider: "opencode", segmentCount: 2 },
+      banner: {
+        id: "switch-1",
+        role: "provider_switch",
+        fromProvider: "agy",
+        toProvider: "opencode",
+        fromModelLabel: "Gemini 4 Neon",
+        toModelLabel: "Grok 4",
+        estTokens: 1400,
+        actualCostUsd: 0.014,
+        costKind: "pending_live",
+        costRecorded: true,
+        briefMarkdown: "# Handoff Brief",
+      },
+    });
+    const bannerEls = stitchMsgList.querySelectorAll(".provider-switch-banner");
+    assert.equal(bannerEls.length, 1);
+    assert.match(bannerEls[0].textContent, /added \+\$0\.01/);
+
+    // Sidebar + button opens a pre-targeted project draft without creating an agy session yet
+    win.__fetchLog.length = 0;
+    ex.renderChatList();
+    const plusBtn = chatList.querySelectorAll(".project-folder-new-btn")[0];
+    assert.ok(plusBtn);
+    plusBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(ex.state.draftNewChat, true);
+    assert.ok(ex.state.draftProject?.cwd);
+    assert.equal(getEl("provider-trigger").classList.contains("is-locked"), false);
+    assert.equal(
+      win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"),
+      false,
+    );
+
+    // 27. Idle OpenCode session with empty configOptions falls back to catalog, preserves options, and recovers from catalog errors
+    const ocIdleSess = {
+      sessionId: "oc-idle-1",
+      provider: "opencode",
+      activeModelId: "openrouter/x-ai/grok-4",
+      cwd: "/home/u/Projects/agyremote",
+      title: "Evicted OpenCode Chat",
+      acpAttached: false,
+      busy: false,
+      messages: [{ id: "m1", role: "user", text: "Hi" }],
+      configOptions: [],
+      availableCommands: [],
+      pendingPermissions: [],
+      pendingQuestions: [],
+      queuedMessages: [],
+    };
+    ex.state.draftNewChat = false;
+    ex.state.draftProject = null;
+    ex.state.pendingBackendSwitch = null;
+    ex.state.activeChatId = "oc-idle-1";
+    ex.state.activeSession = ocIdleSess;
+    ex.state.loadedCache.set("oc-idle-1", ocIdleSess);
+    await ex.ensureProviderCatalog("opencode");
+    ex.syncComposerControls();
+    assert.equal(getEl("model-trigger-label").textContent, "Grok 4");
+    const idleModelMenu = getEl("model-menu");
+    const idleModelBox = getEl("model-menu-container");
+    idleModelBox.dataset.menuKind = "model";
+    if (!idleModelMenu.contains(idleModelBox)) idleModelMenu.appendChild(idleModelBox);
+    idleModelMenu.querySelector = (sel) =>
+      sel === "[data-menu-kind]" ? idleModelBox : idleModelMenu.querySelectorAll(sel)[0] || null;
+    assert.equal(idleModelBox.querySelectorAll(".model-picker-search").length, 1);
+
+    // Clicking a model on unattached OpenCode session attaches via /resume before calling /config
+    win.__fetchLog.length = 0;
+    const modelChoiceBtn = idleModelBox
+      .querySelectorAll(".model-select-btn")
+      .find((b) => b.dataset?.value === "opencode/seaglass-alpha-free");
+    assert.ok(modelChoiceBtn);
+    await ex.handleMenuSelection(idleModelMenu, modelChoiceBtn);
+    const resumeIdx = win.__fetchLog.findIndex((r) => r.method === "POST" && r.url === "/api/sessions/oc-idle-1/resume");
+    const configIdx = win.__fetchLog.findIndex((r) => r.method === "POST" && r.url === "/api/sessions/oc-idle-1/config");
+    assert.ok(resumeIdx >= 0 && configIdx > resumeIdx);
+    assert.equal(ocIdleSess.activeModelId, "opencode/seaglass-alpha-free");
+
+    // Empty configOptions metadata on same provider does not clobber already-loaded options
+    ex.mergeSessionMeta(ocIdleSess, { provider: "opencode", configOptions: [] });
+    assert.equal(ocIdleSess.configOptions.length, 1);
+
+    // Failed catalog fetch renders error + Retry button instead of spinning forever, then Retry succeeds
+    delete ex.state.providerCatalogs.opencode;
+    ocIdleSess.configOptions = [];
+    win.__catalogFailNext = true;
+    await ex.ensureProviderCatalog("opencode", { force: true });
+    assert.equal(idleModelBox.querySelectorAll(".model-picker-search").length, 0);
+    const errMsgEl = idleModelBox.querySelectorAll(".model-picker-empty-msg")[0];
+    assert.match(errMsgEl?.textContent || "", /Catalog timed out/);
+    const retryBtn = idleModelBox.querySelectorAll(".model-picker-retry")[0];
+    assert.ok(retryBtn);
+    assert.equal(retryBtn.dataset.keepPopover, "1");
+    retryBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(ex.state.providerCatalogErrors.opencode, undefined);
+    assert.equal(idleModelBox.querySelectorAll(".model-picker-search").length, 1);
+
+    // 28. Discovered Antigravity skill commands appear in slash menu & highlighting on unattached chats, drafts, and refreshed environments (without leaking into OpenCode)
+    assert.ok(ex.state.skillCommands.some((c) => c.name === "/fallen-review"));
+    ex.state.draftNewChat = false;
+    ex.state.activeChatId = "s-unattached-skill";
+    ex.state.activeSession = {
+      sessionId: "s-unattached-skill",
+      provider: "agy",
+      cwd: "/home/u/Projects/hc-fallen-review",
+      availableCommands: [],
+      messages: [],
+    };
+    const unattachedCmds = ex.getAvailableSlashCommands();
+    assert.ok(unattachedCmds.some((c) => c.name === "/fallen-review"));
+    assert.equal(ex.getKnownSlashCommandSet().has("/fallen-review"), true);
+
+    ex.openNewChatDraft();
+    ex.state.draftProvider = "agy";
+    assert.ok(ex.getAvailableSlashCommands().some((c) => c.name === "/fallen-review"));
+    assert.equal(ex.getKnownSlashCommandSet().has("/fallen-review"), true);
+
+    const origEnvSkillFetch = win.fetch;
+    try {
+      win.fetch = async (url, init = {}) => {
+        const uObj = new URL(url, "http://127.0.0.1");
+        if (uObj.pathname === "/api/workspace/environment") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                environment: [["Project", "hc-fallen-review"], ["Workspace", "~/Projects/hc-fallen-review"]],
+                context: { used: 0, size: 1048576, usedPct: 0, freeTokens: 1048576, breakdown: [], topConsumers: [] },
+                loaded: [],
+                skillCommands: [
+                  { name: "/fallen-review", desc: "Updated Fallen audit", scope: "global" },
+                  { name: "/fresh-ws-skill", desc: "Workspace skill", scope: "workspace" },
+                ],
+              }),
+          };
+        }
+        return origEnvSkillFetch(url, init);
+      };
+      ex.state.draftNewChat = false;
+      ex.state.activeChatId = "s-attached-skill";
+      ex.state.activeSession = {
+        sessionId: "s-attached-skill",
+        provider: "agy",
+        cwd: "/home/u/Projects/hc-fallen-review",
+        availableCommands: [{ name: "/plan", desc: "Live ACP plan" }],
+        messages: [],
+      };
+      await ex.refreshEnvironment({ force: true });
+      const mergedCmds = ex.getAvailableSlashCommands();
+      assert.ok(mergedCmds.some((c) => c.name === "/plan" && c.desc === "Live ACP plan"));
+      assert.ok(mergedCmds.some((c) => c.name === "/fallen-review"));
+      assert.ok(mergedCmds.some((c) => c.name === "/fresh-ws-skill"));
+      // Global skills refresh state.skillCommands without retaining session-only workspace skills globally
+      assert.equal(ex.state.skillCommands.some((c) => c.name === "/fresh-ws-skill"), false);
+      assert.ok(ex.state.skillCommands.some((c) => c.name === "/fallen-review" && c.desc === "Updated Fallen audit"));
+
+      // OpenCode sessions do not receive Antigravity skills
+      ex.state.activeChatId = "ses_oc_skill_iso";
+      ex.state.activeSession = {
+        sessionId: "ses_oc_skill_iso",
+        provider: "opencode",
+        cwd: "/home/u/Projects/agyremote",
+        availableCommands: [{ name: "/help", desc: "OpenCode help" }],
+        messages: [],
+      };
+      const ocCmds = ex.getAvailableSlashCommands();
+      assert.deepEqual(ocCmds, [{ name: "/help", desc: "OpenCode help" }]);
+      assert.equal(ex.getKnownSlashCommandSet().has("/fallen-review"), false);
+    } finally {
+      win.fetch = origEnvSkillFetch;
+    }
+
+    // 29. Message Copy prompt / Copy response icon buttons and total execution time footer
+    assert.equal(ex.formatResponseDuration(0), "");
+    assert.equal(ex.formatResponseDuration(null), "");
+    assert.equal(ex.formatResponseDuration(450), "0.5s");
+    assert.equal(ex.formatResponseDuration(4230), "4.2s");
+    assert.equal(ex.formatResponseDuration(9000), "9s");
+    assert.equal(ex.formatResponseDuration(9960), "10s");
+    assert.equal(ex.formatResponseDuration(59600), "1m");
+    assert.equal(ex.formatResponseDuration(74000), "1m 14s");
+    assert.equal(ex.formatResponseDuration(3660000), "1h 1m");
+
+    copiedTexts.length = 0;
+    const uCopyEl = ex.buildMessageEl({ id: "u-cp", role: "user", text: "Explain /plan cleanly" });
+    assert.equal(uCopyEl.querySelectorAll(".msg-user-bubble").length, 0);
+    assert.equal(uCopyEl.childNodes[0]?.classList?.contains("msg-user-body"), true);
+    assert.equal(uCopyEl.childNodes[1]?.classList?.contains("msg-actions-user"), true);
+    const uCopyBtn = uCopyEl.querySelectorAll(".msg-actions-user")[0]?.querySelectorAll(".msg-copy-btn")[0];
+    assert.ok(uCopyBtn);
+    assert.equal(uCopyBtn.getAttribute("aria-label"), "Copy prompt");
+    uCopyBtn.dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(copiedTexts[copiedTexts.length - 1], "Explain /plan cleanly");
+    assert.equal(uCopyBtn.getAttribute("data-copied"), "true");
+    assert.equal(uCopyBtn.getAttribute("aria-label"), "Prompt copied");
+    assert.ok(uCopyBtn.innerHTML.includes("20 6 9 17 4 12"));
+
+    const asstRespMsg = {
+      id: "a-cp",
+      role: "assistant",
+      durationMs: 74000,
+      blocks: [
+        { type: "thinking", text: "Internal reasoning should not be copied." },
+        { type: "reads", items: [{ file: "server.js", status: "completed" }] },
+        { type: "prose", markdown: "First paragraph." },
+        { type: "commands", items: [{ command: "npm test", exitCode: 0, output: "pass" }] },
+        { type: "prose", markdown: "Second paragraph." },
+      ],
+    };
+    const asstRespEl = ex.buildMessageEl(asstRespMsg, { sessionId: "s-cp", isLastAssistant: true, isStreaming: false });
+    const asstFooter = asstRespEl.querySelectorAll(".msg-actions-assistant")[0];
+    assert.ok(asstFooter);
+    assert.equal(asstFooter.childNodes[0]?.classList?.contains("msg-duration"), true);
+    assert.equal(asstFooter.childNodes[1]?.classList?.contains("msg-copy-btn"), true);
+    assert.match(stylesCss, /\.msg-actions-assistant\s+\.msg-copy-btn\s*\{[^}]*margin-inline-start:\s*auto/);
+    const asstCopyBtn = asstFooter.querySelectorAll(".msg-copy-btn")[0];
+    assert.ok(asstCopyBtn);
+    assert.equal(asstCopyBtn.getAttribute("aria-label"), "Copy response");
+    assert.equal(asstFooter.querySelectorAll(".msg-duration")[0]?.textContent, "1m 14s");
+    asstCopyBtn.dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(copiedTexts[copiedTexts.length - 1], "First paragraph.\n\nSecond paragraph.");
+    assert.equal(asstCopyBtn.getAttribute("data-copied"), "true");
+
+    // Plan-only assistant response falls back to plan_mode.body
+    const planOnlyEl = ex.buildMessageEl({
+      id: "a-plan-cp",
+      role: "assistant",
+      durationMs: 4230,
+      blocks: [{ type: "plan_mode", action: "exit", status: "done", body: "## Final Plan" }],
+    });
+    const planCopyBtn = planOnlyEl.querySelectorAll(".msg-actions-assistant")[0]?.querySelectorAll(".msg-copy-btn")[0];
+    assert.ok(planCopyBtn);
+    planCopyBtn.dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(copiedTexts[copiedTexts.length - 1], "## Final Plan");
+
+    // Streaming assistant omits footer while live, then reveals it via patchAssistantMessageEl without replacing existing blocks
+    const streamMsg = {
+      id: "a-stream-cp",
+      role: "assistant",
+      blocks: [{ type: "prose", markdown: "Streaming answer." }],
+    };
+    const streamEl = ex.buildMessageEl(streamMsg, { sessionId: "s-cp", isLastAssistant: true, isStreaming: true });
+    assert.equal(streamEl.querySelectorAll(".msg-actions-assistant").length, 0);
+    const preservedProseNode = streamEl.querySelectorAll(".prose")[0];
+    ex.patchAssistantMessageEl(
+      streamEl,
+      { ...streamMsg, durationMs: 4230 },
+      { sessionId: "s-cp", isLastAssistant: true, isStreaming: false },
+    );
+    assert.equal(streamEl.querySelectorAll(".prose")[0], preservedProseNode);
+    const completedFooter = streamEl.querySelectorAll(".msg-actions-assistant")[0];
+    assert.ok(completedFooter);
+    assert.equal(completedFooter.querySelectorAll(".msg-duration")[0]?.textContent, "4.2s");
+    assert.equal(completedFooter.querySelectorAll(".msg-copy-btn").length, 1);
+
+    // mergeDiskPageIntoSession preserves live-measured durationMs across canonical disk reconciliation
+    const liveDurSess = {
+      sessionId: "s-dur-merge",
+      busy: false,
+      messages: [
+        { id: "msg-1", role: "user", text: "Live prompt" },
+        { id: "msg-2", role: "assistant", durationMs: 8400, blocks: [{ type: "prose", markdown: "Done" }] },
+      ],
+    };
+    const mergeDurRes = ex.mergeDiskPageIntoSession(liveDurSess, {
+      messages: [
+        { id: "turn-0-m-0", role: "user", text: "Live prompt" },
+        { id: "turn-0-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "Done" }] },
+      ],
+    });
+    assert.equal(mergeDurRes.changed, true);
+    assert.equal(liveDurSess.messages.length, 2);
+    assert.equal(liveDurSess.messages[1].id, "turn-0-m-1");
+    assert.equal(liveDurSess.messages[1].durationMs, 8400);
   } finally {
     for (const id of timers) clearTimeout(id);
   }

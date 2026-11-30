@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import readline from "node:readline";
-import { AcpBridge, matchesAllowlist } from "../lib/acp_bridge.js";
+import { AcpBridge, matchesAllowlist, parseElicitationForm } from "../lib/acp_bridge.js";
 import { ChatModelStore } from "../lib/model_state.js";
 import { readTranscriptPageFromDisk } from "../lib/transcript_reader.js";
 
@@ -139,6 +139,75 @@ function createFakeAcpChild() {
         );
         return;
       }
+      if (promptText.startsWith("GrillMe:")) {
+        child._activePromptRpcId = msg.id;
+        child._activeSessId = msg.params.sessionId;
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: msg.params.sessionId,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-q1",
+                name: "ask_question",
+                status: "in_progress",
+                args: {
+                  questions: [
+                    { question: "Choose DB", options: ["SQLite (Recommended)", "Postgres"], is_multi_select: false },
+                    { question: "Features", options: ["Auth", "Queue"], is_multi_select: true },
+                  ],
+                },
+              },
+            },
+          }) + "\n",
+        );
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 9100,
+            method: "elicitation/create",
+            params: {
+              sessionId: msg.params.sessionId,
+              toolCallId: "tc-q1",
+              mode: "form",
+              message: "Answer questions",
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q1: {
+                    type: "string",
+                    title: "Choose DB",
+                    oneOf: [
+                      { const: "1", title: "SQLite (Recommended)" },
+                      { const: "2", title: "Postgres" },
+                    ],
+                  },
+                  q1_other: { type: "string", title: "Other" },
+                  q2: {
+                    type: "array",
+                    title: "Features",
+                    items: {
+                      anyOf: [
+                        { const: "1", title: "Auth" },
+                        { const: "2", title: "Queue" },
+                      ],
+                    },
+                  },
+                  q2_other: { type: "string", title: "Other features" },
+                },
+              },
+            },
+          }) + "\n",
+        );
+        return;
+      }
+      if (promptText.startsWith("Slow:")) {
+        child._activePromptRpcId = msg.id;
+        child._activeSessId = msg.params.sessionId;
+        return;
+      }
       child.stdout.write(
         JSON.stringify({
           jsonrpc: "2.0",
@@ -161,6 +230,18 @@ function createFakeAcpChild() {
       );
       child._activePromptRpcId = msg.id;
       child._activeSessId = msg.params.sessionId;
+    } else if (msg.method === "session/cancel") {
+      if (child._activePromptRpcId) {
+        const rpcId = child._activePromptRpcId;
+        child._activePromptRpcId = null;
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpcId,
+            result: { stopReason: "cancelled" },
+          }) + "\n",
+        );
+      }
     } else if (msg.id === 9001) {
       child.stdout.write(
         JSON.stringify({
@@ -179,14 +260,77 @@ function createFakeAcpChild() {
           result: { stopReason: "end_turn" },
         }) + "\n",
       );
+    } else if (msg.id === 9100) {
+      child._lastElicitationResponse = msg;
+      if (child._activePromptRpcId) {
+        const rpcId = child._activePromptRpcId;
+        const sid = child._activeSessId;
+        child._activePromptRpcId = null;
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: sid,
+              update: {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "tc-q1",
+                status: "completed",
+              },
+            },
+          }) + "\n",
+        );
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: sid,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Plan ready." } },
+            },
+          }) + "\n",
+        );
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpcId,
+            result: { stopReason: "end_turn" },
+          }) + "\n",
+        );
+      }
     }
   });
+
+  const finishSlowTurn = (replyText = "Slow done.") => {
+    if (!child._activePromptRpcId) return false;
+    const rpcId = child._activePromptRpcId;
+    const sid = child._activeSessId;
+    child._activePromptRpcId = null;
+    child.stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: replyText } },
+        },
+      }) + "\n",
+    );
+    child.stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: rpcId,
+        result: { stopReason: "end_turn" },
+      }) + "\n",
+    );
+    return true;
+  };
 
   child.stdin.on("finish", () => {
     setImmediate(() => child.emit("exit", 0, null));
   });
 
-  return { child, sentToChild };
+  return { child, sentToChild, finishSlowTurn };
 }
 
 test("matchesAllowlist safely permits configured prefixes and blocks shell chaining", () => {
@@ -272,6 +416,28 @@ test("AcpBridge handles session/new, session/resume, orchestrator effort skip, a
     assert.equal(doneEv.stopReason, "end_turn");
     assert.equal(doneEv.messageCount, 2);
     assert.equal(doneEv.tailMessage.blocks[0].markdown, "Done.");
+    assert.equal(typeof doneEv.durationMs, "number");
+    assert.ok(doneEv.durationMs > 0);
+    assert.equal(doneEv.tailMessage.durationMs, doneEv.durationMs);
+
+    // applyLiveTurnDurations binds live durationMs to canonical turn-* disk messages without mutating cached inputs
+    const cachedDiskTurn = [
+      { id: "turn-0-m-0", role: "user", text: "Run echo" },
+      { id: "turn-0-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "Done." }] },
+    ];
+    const enrichedTurn = bridge.applyLiveTurnDurations(sess.sessionId, cachedDiskTurn);
+    assert.equal(enrichedTurn[1].durationMs, doneEv.durationMs);
+    assert.equal("durationMs" in cachedDiskTurn[1], false);
+
+    // Bound turn-0 duration remains preserved even after another turn appears on disk without durationMs
+    const twoTurns = [
+      ...cachedDiskTurn,
+      { id: "turn-1-m-0", role: "user", text: "Follow up" },
+      { id: "turn-1-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "Ok." }] },
+    ];
+    const enrichedTwo = bridge.applyLiveTurnDurations(sess.sessionId, twoTurns);
+    assert.equal(enrichedTwo[1].durationMs, doneEv.durationMs);
+    assert.equal(enrichedTwo[3].durationMs, undefined);
 
     await bridge.shutdown();
   } finally {
@@ -658,4 +824,467 @@ test("AcpBridge emits session_detached for loaded sessions when child process ex
   } finally {
     fs.rmSync(cfgDir, { recursive: true, force: true });
   }
+});
+
+test("parseElicitationForm parses single-select, multi-select, and paired _other fields", () => {
+  const parsed = parseElicitationForm({
+    message: "Pick preferences",
+    requestedSchema: {
+      type: "object",
+      required: ["q1"],
+      properties: {
+        q1: {
+          type: "string",
+          title: "Choose DB",
+          oneOf: [
+            { const: "1", title: "SQLite (Recommended)" },
+            { const: "2", title: "Postgres" },
+          ],
+        },
+        q1_other: { type: "string", title: "Custom DB", description: "Specify DB engine" },
+        q2: {
+          type: "array",
+          title: "Features",
+          items: {
+            anyOf: [
+              { const: "1", title: "Auth" },
+              { const: "2", title: "Queue" },
+            ],
+          },
+        },
+        q2_other: { type: "string", title: "Other features" },
+        q3: { type: "string", title: "Extra notes" },
+      },
+    },
+  });
+
+  assert.equal(parsed.message, "Pick preferences");
+  assert.equal(parsed.questions.length, 3);
+
+  assert.equal(parsed.questions[0].key, "q1");
+  assert.equal(parsed.questions[0].otherKey, "q1_other");
+  assert.equal(parsed.questions[0].multiSelect, false);
+  assert.equal(parsed.questions[0].fieldType, "single");
+  assert.equal(parsed.questions[0].required, true);
+  assert.equal(parsed.questions[0].otherPlaceholder, "Specify DB engine");
+  assert.deepEqual(parsed.questions[0].options, [
+    { value: "1", label: "SQLite (Recommended)" },
+    { value: "2", label: "Postgres" },
+  ]);
+
+  assert.equal(parsed.questions[1].key, "q2");
+  assert.equal(parsed.questions[1].otherKey, "q2_other");
+  assert.equal(parsed.questions[1].multiSelect, true);
+  assert.equal(parsed.questions[1].fieldType, "multi");
+  assert.deepEqual(parsed.questions[1].options, [
+    { value: "1", label: "Auth" },
+    { value: "2", label: "Queue" },
+  ]);
+
+  assert.equal(parsed.questions[2].key, "q3");
+  assert.equal(parsed.questions[2].otherKey, null);
+  assert.equal(parsed.questions[2].fieldType, "text");
+});
+
+test("AcpBridge negotiates elicitation capability, handles elicitation/create accept/cancel, and preserves awaitingProceed", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-elicit-"));
+  const { child, sentToChild } = createFakeAcpChild();
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: false,
+    sandbox: false,
+    defaultCwd: "/home/ryankim/Projects/agyremote",
+    defaultModel: "gemini-pro-orchestrator-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    idleSessionTtlMs: 0,
+  });
+
+  try {
+    const events = [];
+    bridge.on("session_event", (ev) => events.push(ev));
+
+    const sess = await bridge.createSession({ cwd: cfg.defaultCwd });
+    const initRpc = sentToChild.find((m) => m.method === "initialize");
+    assert.deepEqual(initRpc?.params?.clientCapabilities, { elicitation: { form: {} } });
+
+    await bridge.setSessionModelState(sess.sessionId, {
+      kind: "orchestrator",
+      orchestrator: {
+        planner: { model: "gemini-4-carbon", effort: "medium" },
+        executor: { model: "claude-opus-5-5", effort: "high" },
+        phase: "plan",
+      },
+    });
+
+    const qReqPromise = new Promise((resolve) => {
+      bridge.on("session_event", (ev) => {
+        if (ev.type === "question_request") resolve(ev.request);
+      });
+    });
+    const turnDonePromise = new Promise((resolve) => {
+      bridge.on("session_event", (ev) => {
+        if (ev.type === "turn_done") resolve(ev);
+      });
+    });
+
+    await bridge.sendPrompt(sess.sessionId, { text: "GrillMe: design", forcePhase: "plan" });
+    const qReq = await qReqPromise;
+    assert.equal(qReq.isElicitation, true);
+    assert.equal(qReq.toolCallId, "tc-q1");
+    assert.equal(qReq.questions.length, 2);
+
+    const loaded = bridge.loadedSessions.get(sess.sessionId);
+    const metaBefore = bridge._serializeSessionMeta(loaded);
+    assert.equal(metaBefore.pendingQuestions.length, 1);
+    assert.equal(metaBefore.pendingQuestions[0].requestId, qReq.requestId);
+
+    const resQ = bridge.resolveQuestion(qReq.requestId, {
+      action: "accept",
+      content: { q1: "1", q2: ["1", "2"], q2_other: "CLI" },
+    });
+    assert.equal(resQ.action, "accept");
+    assert.deepEqual(resQ.answers, ["SQLite (Recommended)", "Auth, Queue, CLI"]);
+
+    const rpcReply = sentToChild.find((m) => m.id === 9100);
+    assert.deepEqual(rpcReply?.result, {
+      action: "accept",
+      content: { q1: "1", q2: ["1", "2"], q2_other: "CLI" },
+    });
+
+    const turnDone = await turnDonePromise;
+    assert.equal(turnDone.stopReason, "end_turn");
+    assert.equal(turnDone.awaitingProceed, true);
+
+    const resolvedEv = events.find((e) => e.type === "question_resolved" && e.requestId === qReq.requestId);
+    assert.ok(resolvedEv);
+    assert.deepEqual(resolvedEv.answers, ["SQLite (Recommended)", "Auth, Queue, CLI"]);
+
+    const asstMsgs = loaded.transcript.messages.filter((m) => m.role === "assistant");
+    const qBlk = asstMsgs[0].blocks.find((b) => b.type === "question");
+    assert.equal(qBlk.resolved, true);
+    assert.equal(qBlk.answerText, "Q1: SQLite (Recommended) · Q2: Auth, Queue, CLI");
+    assert.equal(bridge._serializeSessionMeta(loaded).pendingQuestions.length, 0);
+
+    // Second turn: cancelTurn cancels pending elicitation/create with { action: "cancel" }
+    const qReq2Promise = new Promise((resolve) => {
+      bridge.on("session_event", (ev) => {
+        if (ev.type === "question_request" && ev.request.requestId !== qReq.requestId) {
+          resolve(ev.request);
+        }
+      });
+    });
+    const turnCancelPromise = new Promise((resolve) => {
+      bridge.on("session_event", (ev) => {
+        if (ev.type === "turn_done" && ev.stopReason === "cancelled") resolve(ev);
+      });
+    });
+
+    await bridge.sendPrompt(sess.sessionId, { text: "GrillMe: again", forcePhase: "plan" });
+    const qReq2 = await qReq2Promise;
+    await bridge.cancelTurn(sess.sessionId);
+    const cancelledDone = await turnCancelPromise;
+    assert.equal(cancelledDone.awaitingProceed, false);
+
+    const rpcReplies = sentToChild.filter((m) => m.id === 9100);
+    assert.equal(rpcReplies.length, 2);
+    assert.deepEqual(rpcReplies[1].result, { action: "cancel" });
+    assert.ok(qReq2.requestId);
+
+    await bridge.shutdown();
+  } finally {
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge queues follow-up prompts FIFO, drains on end_turn, pauses on cancel, and supports remove/clear/send-now", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-queue-"));
+  const { child, finishSlowTurn } = createFakeAcpChild();
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: false,
+    sandbox: false,
+    defaultCwd: "/home/ryankim/Projects/agyremote",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    idleSessionTtlMs: 0,
+  });
+
+  try {
+    const events = [];
+    bridge.on("session_event", (ev) => events.push(ev));
+
+    const sess = await bridge.createSession({ cwd: cfg.defaultCwd });
+    await bridge.sendPrompt(sess.sessionId, { text: "Slow: first" });
+
+    // Queue 3 items while busy
+    const q1 = await bridge.sendPrompt(sess.sessionId, { text: "NoPerm: second", queueIfBusy: true });
+    assert.equal(q1.queued, true);
+    assert.equal(q1.queuedMessages.length, 1);
+
+    const q2 = await bridge.sendPrompt(sess.sessionId, { text: "NoPerm: removable", queueIfBusy: true });
+    assert.equal(q2.queuedMessages.length, 2);
+
+    const q3 = await bridge.sendPrompt(sess.sessionId, { text: "NoPerm: third", queueIfBusy: true });
+    assert.equal(q3.queuedMessages.length, 3);
+
+    // Removing the middle item preserves FIFO order
+    const rmRes = bridge.removeQueuedMessage(sess.sessionId, q2.queueItem.id);
+    assert.equal(rmRes.removed.text, "NoPerm: removable");
+    assert.deepEqual(
+      rmRes.queuedMessages.map((x) => x.text),
+      ["NoPerm: second", "NoPerm: third"],
+    );
+
+    // Wait for initial Slow turn + BOTH auto-drained turns (3 turn_done events total)
+    const threeDone = new Promise((resolve) => {
+      let count = 0;
+      bridge.on("session_event", (ev) => {
+        if (ev.type === "turn_done") {
+          count += 1;
+          if (count === 3) resolve();
+        }
+      });
+    });
+
+    assert.equal(finishSlowTurn("First finished."), true);
+    await threeDone;
+
+    const loaded = bridge.loadedSessions.get(sess.sessionId);
+    assert.equal(loaded.busy, false);
+    assert.equal(loaded.messageQueue.length, 0);
+    const userTexts = loaded.transcript.messages.filter((m) => m.role === "user").map((m) => m.text);
+    assert.deepEqual(userTexts, ["Slow: first", "NoPerm: second", "NoPerm: third"]);
+
+    // Cancelling a turn pauses remaining queued messages instead of draining them automatically
+    await bridge.sendPrompt(sess.sessionId, { text: "Slow: to cancel" });
+    const paused1 = await bridge.sendPrompt(sess.sessionId, { text: "NoPerm: send-now target", queueIfBusy: true });
+    await bridge.sendPrompt(sess.sessionId, { text: "NoPerm: clear target", queueIfBusy: true });
+
+    const cancelledDoneP = new Promise((resolve) => {
+      bridge.on("session_event", (ev) => {
+        if (ev.type === "turn_done" && ev.stopReason === "cancelled") resolve(ev);
+      });
+    });
+    await bridge.cancelTurn(sess.sessionId);
+    await cancelledDoneP;
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(loaded.messageQueue.length, 2);
+
+    // sendQueuedMessageNow pops item 1 and runs it, then end_turn auto-drains or wait — clearing second first tests clearQueuedMessages!
+    const clearBeforeRes = bridge.clearQueuedMessages(sess.sessionId);
+    assert.deepEqual(clearBeforeRes.queuedMessages, []);
+
+    // Re-queue on Slow and cancel, then test sendQueuedMessageNow explicitly
+    await bridge.sendPrompt(sess.sessionId, { text: "Slow: cancel2" });
+    const singlePaused = await bridge.sendPrompt(sess.sessionId, { text: "NoPerm: manual send", queueIfBusy: true });
+    const cancelledDone2P = new Promise((resolve) => {
+      bridge.on("session_event", (ev) => {
+        if (ev.type === "turn_done" && ev.stopReason === "cancelled") {
+          resolve(ev);
+        }
+      });
+    });
+    await bridge.cancelTurn(sess.sessionId);
+    await cancelledDone2P;
+
+    const manualDoneP = new Promise((resolve) => {
+      bridge.on("session_event", (ev) => {
+        if (ev.type === "turn_done" && ev.tailMessage?.blocks?.some((b) => (b.markdown || "").includes("Reply:"))) {
+          const allUsers = loaded.transcript.messages.filter((m) => m.role === "user").map((m) => m.text);
+          if (allUsers.includes("NoPerm: manual send")) resolve(ev);
+        }
+      });
+    });
+    await bridge.sendQueuedMessageNow(sess.sessionId, singlePaused.queueItem.id);
+    await manualDoneP;
+    assert.equal(loaded.messageQueue.length, 0);
+    assert.ok(events.some((e) => e.type === "queue_updated"));
+
+    await bridge.shutdown();
+  } finally {
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge supports parameterized generic/opencode provider with getCatalog probe cleanup, category config mapping, deleteSession, and lowercase allowlist", async () => {
+  const child = new EventEmitter();
+  child.pid = 52525;
+  child.killed = false;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => {
+    child.killed = true;
+    child.emit("exit", 0, "SIGTERM");
+  };
+
+  let curModel = "opencode/seaglass-alpha-free";
+  let curEffort = "default";
+  let curMode = "build";
+  let nextNewId = 1;
+  const buildConfigOptions = () => [
+    {
+      id: "model",
+      category: "model",
+      currentValue: curModel,
+      options: [
+        { value: "opencode/seaglass-alpha-free", name: "Seaglass Alpha (free)" },
+        { value: "openrouter/x-ai/grok-4", name: "Grok 4" },
+      ],
+    },
+    {
+      id: "effort",
+      category: "thought_level",
+      currentValue: curEffort,
+      options: [
+        { value: "default", name: "Default" },
+        { value: "high", name: "High" },
+      ],
+    },
+    {
+      id: "mode",
+      category: "mode",
+      currentValue: curMode,
+      options: [
+        { value: "build", name: "Build" },
+        { value: "plan", name: "Plan" },
+      ],
+    },
+  ];
+
+  const sentToChild = [];
+  const rl = readline.createInterface({ input: child.stdin });
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    sentToChild.push(msg);
+    if (msg.method === "initialize") {
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: {
+            protocolVersion: 1,
+            agentInfo: { name: "OpenCode", version: "2.4.2" },
+            agentCapabilities: {
+              loadSession: true,
+              sessionCapabilities: { list: {}, resume: {}, delete: {} },
+            },
+          },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/new") {
+      const sid = `ses_fake_${nextNewId++}`;
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { sessionId: sid, configOptions: buildConfigOptions() },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/set_config_option") {
+      if (msg.params.configId === "model") curModel = msg.params.value;
+      if (msg.params.configId === "effort") curEffort = msg.params.value;
+      if (msg.params.configId === "mode") curMode = msg.params.value;
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { configOptions: buildConfigOptions() },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/delete") {
+      child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\n");
+    }
+  });
+
+  const cfg = {
+    defaultCwd: "/repo",
+    opencodeEnabled: true,
+    opencodeBin: "/usr/local/bin/opencode",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    providerId: "opencode",
+    displayName: "OpenCode",
+    useDiskTranscripts: false,
+    useAntigravityModelState: false,
+    isEnabledFn: (c) => Boolean(c.opencodeEnabled),
+    buildLaunchSpecFn: (c) => ({
+      bin: c.opencodeBin || "opencode",
+      args: ["acp"],
+      fingerprint: `opencode:${c.opencodeBin || "opencode"}`,
+    }),
+    idleSessionTtlMs: 0,
+  });
+
+  await bridge.ensureStarted();
+  const status = bridge.getStatus();
+  assert.equal(status.provider, "opencode");
+  assert.equal(status.canDelete, true);
+  assert.ok(status.capabilities.sessionCapabilities?.delete);
+
+  // getCatalog runs a probe session/new and cleans it up with session/delete
+  const catalog = await bridge.getCatalog("/repo");
+  assert.equal(catalog.provider, "opencode");
+  assert.equal(catalog.configOptions.find((o) => o.id === "model").options.length, 2);
+  const probeNewIdx = sentToChild.findIndex((m) => m.method === "session/new");
+  const probeDel = sentToChild.find((m, idx) => idx > probeNewIdx && m.method === "session/delete");
+  assert.equal(probeDel?.params?.sessionId, "ses_fake_1");
+
+  // createSession maps effort -> configId "effort" via category "thought_level" without ChatModelStore
+  const created = await bridge.createSession({
+    cwd: "/repo",
+    model: "openrouter/x-ai/grok-4",
+    effort: "high",
+    mode: "plan",
+  });
+  assert.equal(created.provider, "opencode");
+  assert.equal(created.sessionId, "ses_fake_2");
+  const setCalls = sentToChild.filter((m) => m.method === "session/set_config_option");
+  assert.deepEqual(
+    setCalls.map((c) => [c.params.configId, c.params.value]),
+    [
+      ["model", "openrouter/x-ai/grok-4"],
+      ["effort", "high"],
+      ["mode", "plan"],
+    ],
+  );
+
+  // deleteSession issues session/delete and removes loaded session
+  const deletedEvents = [];
+  bridge.on("session_event", (ev) => {
+    if (ev.type === "session_deleted") deletedEvents.push(ev);
+  });
+  const delRes = await bridge.deleteSession(created.sessionId);
+  assert.equal(delRes.ok, true);
+  assert.equal(bridge.loadedSessions.has(created.sessionId), false);
+  assert.ok(sentToChild.some((m) => m.method === "session/delete" && m.params.sessionId === created.sessionId));
+  assert.equal(deletedEvents.length, 1);
+
+  // matchesAllowlist supports OpenCode lowercase command/path and read/bash aliases
+  assert.equal(
+    matchesAllowlist({ name: "bash", kind: "execute", rawInput: { command: "git status" } }, ["command(git status)"], "/repo"),
+    "command(git status)",
+  );
+  assert.equal(
+    matchesAllowlist({ name: "read", kind: "read", rawInput: { path: "/repo/lib/server.js" } }, ["read_file(lib/)"], "/repo"),
+    "read_file(lib/)",
+  );
+
+  await bridge.shutdown();
 });
