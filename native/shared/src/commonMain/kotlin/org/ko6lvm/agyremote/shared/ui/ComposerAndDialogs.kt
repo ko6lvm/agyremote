@@ -2,8 +2,8 @@ package org.ko6lvm.agyremote.shared.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,20 +14,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,6 +40,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -46,14 +51,16 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import org.ko6lvm.agyremote.shared.currentEpochMillis
 import org.ko6lvm.agyremote.shared.model.ConfigOption
+import org.ko6lvm.agyremote.shared.model.LiveChecklist
 import org.ko6lvm.agyremote.shared.model.ModelState
 import org.ko6lvm.agyremote.shared.model.OrchestratorSpec
 import org.ko6lvm.agyremote.shared.model.ProjectInfo
@@ -64,12 +71,23 @@ import org.ko6lvm.agyremote.shared.model.WorkspaceEntry
 import org.ko6lvm.agyremote.shared.pickAttachmentFile
 import org.ko6lvm.agyremote.shared.state.AgyAppState
 import org.ko6lvm.agyremote.shared.state.StagedHandoffState
+import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
+import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
+import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
+import org.ko6lvm.agyremote.shared.ui.components.AgyPillTrigger
+import org.ko6lvm.agyremote.shared.ui.components.AgySearchInput
+import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
+import org.ko6lvm.agyremote.shared.ui.components.AgySendButton
+import org.ko6lvm.agyremote.shared.ui.components.AgyStopButton
+import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
+import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ComposerArea(
     state: AgyAppState,
+    isCompact: Boolean,
     onDraftChange: (String) -> Unit,
     onAddAttachment: (PromptAttachment) -> Unit,
     onRemoveAttachment: (Int) -> Unit,
@@ -85,7 +103,10 @@ fun ComposerArea(
     onClearQueued: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     val active = state.activeSession ?: return
+    var editorFocused by remember { mutableStateOf(false) }
+    var attachMenuOpen by remember { mutableStateOf(false) }
 
     // Live elapsed timer when active session is busy
     var elapsedLabel by remember(active.sessionId, active.busy, active.busyStartedAt) { mutableStateOf("") }
@@ -102,340 +123,528 @@ fun ComposerArea(
         }
     }
 
-    Column(
+    // Filter slash commands when draft starts with '/' (single token)
+    val slashMatches = remember(state.draftText, state.mergedSlashCommands) {
+        val raw = state.draftText
+        if (raw.startsWith("/") && !raw.contains(" ") && !raw.contains("\n")) {
+            val q = raw.lowercase()
+            state.mergedSlashCommands.filter { it.name.lowercase().startsWith(q) }.take(8)
+        } else {
+            emptyList()
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(palette.bgCanvas),
+            .imePadding()
+            .padding(
+                start = if (isCompact) 10.dp else 18.dp,
+                end = if (isCompact) 10.dp else 18.dp,
+                top = 4.dp,
+                bottom = if (isCompact) 8.dp else 12.dp,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        HorizontalDivider(color = palette.borderSubtle)
+        Column(
+            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            // Docked Live Checklist (matches .docked-checklist above composer)
+            state.activeChecklist?.takeIf { it.steps.isNotEmpty() }?.let { checklist ->
+                DockedChecklistCard(checklist)
+            }
 
-        // Orchestrator Proceed banner
-        if (state.awaitingProceed) {
-            Surface(
-                color = palette.bgSurface,
-                border = BorderStroke(1.dp, palette.green),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+            // Orchestrator Proceed bar
+            if (state.awaitingProceed) {
+                Surface(
+                    color = palette.bgSurface,
+                    border = BorderStroke(1.dp, palette.green),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = "Plan ready — proceed with executor?",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.green,
-                    )
-                    Button(
-                        onClick = onProceed,
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.green),
-                        shape = RoundedCornerShape(8.dp),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("Proceed", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = "Plan ready — proceed with executor?",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.green,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Surface(
+                            color = palette.green,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onProceed),
+                        ) {
+                            Text(
+                                text = "Proceed",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = androidx.compose.ui.graphics.Color.White,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // Staged Handoff bar
-        state.stagedHandoff?.let { staged ->
-            Surface(
-                color = palette.bgSurface,
-                border = BorderStroke(1.dp, palette.accent),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            // Staged Handoff bar
+            state.stagedHandoff?.let { staged ->
+                Surface(
+                    color = palette.bgSurface,
+                    border = BorderStroke(1.dp, palette.accent),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        val dest = if (staged.targetProvider == "opencode") "OpenCode" else "Antigravity"
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            val dest = if (staged.targetProvider == "opencode") "OpenCode" else "Antigravity"
+                            Text(
+                                text = "Handoff → $dest (${staged.toModelLabel.ifBlank { dest }})",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val stats = staged.preview?.stats
+                            val meta = if (staged.loadingPreview) {
+                                "Building context brief..."
+                            } else if (stats != null) {
+                                "${staged.mode} · ~${formatTokensCompact(stats.estTokens.toLong())} tok · ${staged.preview.costEstimate?.label.orEmpty()}"
+                            } else {
+                                "Mode: ${staged.mode}"
+                            }
+                            Text(meta, fontSize = 11.5.sp, color = palette.textMuted)
+                        }
                         Text(
-                            text = "Handoff staged → $dest (${staged.toModelLabel.ifBlank { dest }})",
+                            text = "Preview",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            color = palette.accent,
+                            modifier = Modifier.clickable(onClick = onOpenHandoffPreview).padding(4.dp),
                         )
-                        val stats = staged.preview?.stats
-                        val meta = if (staged.loadingPreview) {
-                            "Building brief..."
-                        } else if (stats != null) {
-                            "${staged.mode} · ~${formatTokensCompact(stats.estTokens.toLong())} tokens · ${staged.preview.costEstimate?.label.orEmpty()}"
-                        } else {
-                            "Mode: ${staged.mode}"
-                        }
-                        Text(meta, fontSize = 11.sp, color = palette.textMuted)
-                    }
-                    TextButton(onClick = onOpenHandoffPreview) {
-                        Text("Preview", fontSize = 12.sp, color = palette.accent)
-                    }
-                    TextButton(onClick = onClearHandoff) {
-                        Text("Cancel", fontSize = 12.sp, color = palette.textSecondary)
+                        AgyIconButton(
+                            icon = AgyIcons.Close,
+                            contentDescription = "Cancel handoff",
+                            size = 26.dp,
+                            iconSize = 14.dp,
+                            onClick = onClearHandoff,
+                        )
                     }
                 }
             }
-        }
 
-        // Queued follow-up messages strip
-        if (state.queuedMessages.isNotEmpty()) {
-            Surface(
-                color = palette.bgSurface,
-                border = BorderStroke(1.dp, palette.border),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            ) {
-                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Queued (${state.queuedMessages.size})",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.textSecondary,
-                        )
-                        Text(
-                            text = "Clear all",
-                            fontSize = 11.sp,
-                            color = palette.textMuted,
-                            modifier = Modifier.clickable(onClick = onClearQueued),
-                        )
-                    }
-                    state.queuedMessages.forEach { q ->
+            // Queued follow-up messages bar
+            if (state.queuedMessages.isNotEmpty()) {
+                Surface(
+                    color = palette.bgSurface,
+                    border = BorderStroke(1.dp, palette.border),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = q.text.ifBlank { "(Attachment)" },
-                                fontSize = 12.sp,
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "Send",
-                                fontSize = 11.sp,
-                                color = palette.accent,
-                                modifier = Modifier.clickable { onSendQueuedNow(q.id) },
-                            )
-                            Text(
-                                text = "×",
-                                fontSize = 13.sp,
-                                color = palette.textMuted,
-                                modifier = Modifier.clickable { onRemoveQueued(q.id) },
-                            )
+                            Text("Queued (${state.queuedMessages.size})", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                            Text("Clear", fontSize = 11.5.sp, color = palette.textMuted, modifier = Modifier.clickable(onClick = onClearQueued))
+                        }
+                        state.queuedMessages.forEach { q ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = q.text.ifBlank { "(Attachment)" },
+                                    fontSize = 12.5.sp,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text("Send now", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = palette.accent, modifier = Modifier.clickable { onSendQueuedNow(q.id) })
+                                AgyIconButton(icon = AgyIcons.Close, contentDescription = "Remove", size = 22.dp, iconSize = 12.dp, onClick = { onRemoveQueued(q.id) })
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Pending attachment chips
-        if (state.pendingAttachments.isNotEmpty()) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                state.pendingAttachments.forEachIndexed { idx, att ->
-                    Surface(
-                        color = palette.bgSurface,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, palette.border),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "${att.name} (${formatBytes(att.size)})",
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "×",
-                                fontSize = 13.sp,
-                                color = palette.textMuted,
-                                modifier = Modifier.clickable { onRemoveAttachment(idx) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Controls row: attach, provider/model pill, handoff toggle, elapsed timer
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Surface(
-                color = palette.bgSurface,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.clickable {
-                    pickAttachmentFile { picked ->
-                        if (picked != null) onAddAttachment(picked)
-                    }
-                },
-            ) {
-                Text(
-                    text = "+ Attach",
-                    fontSize = 12.sp,
-                    color = palette.textSecondary,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                )
-            }
-
-            val currentModelLabel = resolveActiveModelPill(state)
-            Surface(
-                color = palette.bgSurface,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.clickable(onClick = onOpenModelPicker),
-            ) {
-                Text(
-                    text = currentModelLabel,
-                    fontSize = 12.sp,
-                    color = palette.textPrimary,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                )
-            }
-
-            val otherProviderLabel = if (active.provider == "opencode") "Switch to Agy" else "Switch to OpenCode"
-            Surface(
-                color = palette.bgSurface,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, palette.borderSubtle),
-                modifier = Modifier.clickable(onClick = onStageSwitchProvider),
-            ) {
-                Text(
-                    text = otherProviderLabel,
-                    fontSize = 12.sp,
-                    color = palette.textSecondary,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                )
-            }
-
-            if (elapsedLabel.isNotBlank()) {
-                Text(
-                    text = "Running · $elapsedLabel",
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = palette.green,
-                )
-            }
-        }
-
-        // Input & Send / Queue / Stop row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = state.draftText,
-                onValueChange = onDraftChange,
-                placeholder = {
-                    Text(
-                        text = if (active.busy) "Queue a follow-up message..." else "Message AgyRemote...",
-                        fontSize = 14.sp,
-                    )
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .onPreviewKeyEvent { evt ->
-                        if (evt.type == KeyEventType.KeyDown &&
-                            (evt.key == Key.Enter || evt.key == Key.NumPadEnter) &&
-                            (evt.isCtrlPressed || evt.isMetaPressed)
-                        ) {
-                            onSendPrompt(active.busy)
-                            true
-                        } else {
-                            false
-                        }
-                    },
-                maxLines = 6,
-            )
-
-            if (active.busy) {
-                OutlinedButton(
-                    onClick = onCancelTurn,
-                    border = BorderStroke(1.dp, palette.red),
-                    shape = RoundedCornerShape(10.dp),
+            // Slash-command menu floating right above composer card (.slash-menu)
+            if (slashMatches.isNotEmpty()) {
+                Surface(
+                    color = palette.bgPopover,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(12.dp)),
                 ) {
-                    Text("Stop", fontSize = 12.sp, color = palette.red)
+                    Column(modifier = Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        slashMatches.forEach { cmd ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onDraftChange("${cmd.name} ") }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = cmd.name,
+                                    fontSize = 13.sp,
+                                    fontFamily = fonts.mono,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.accent,
+                                )
+                                if (cmd.desc.isNotBlank()) {
+                                    Text(
+                                        text = cmd.desc,
+                                        fontSize = 12.5.sp,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            Button(
-                onClick = { onSendPrompt(active.busy) },
-                enabled = (state.draftText.isNotBlank() || state.pendingAttachments.isNotEmpty()) && !state.sendingPrompt,
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                shape = RoundedCornerShape(10.dp),
+            // Unified 1:1 Floating Composer Card (.composer-card: 18dp radius, bgSurface, 1dp border)
+            Surface(
+                color = palette.bgSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, if (editorFocused) palette.borderStrong else palette.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .shadow(2.dp, RoundedCornerShape(18.dp)),
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, top = 11.dp, bottom = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Attachment chips inside top of composer card
+                    if (state.pendingAttachments.isNotEmpty()) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            state.pendingAttachments.forEachIndexed { idx, att ->
+                                Surface(
+                                    color = palette.bgInput,
+                                    shape = RoundedCornerShape(7.dp),
+                                    border = BorderStroke(1.dp, palette.border),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (att.type == "image") AgyIcons.Image else AgyIcons.FileText,
+                                            contentDescription = null,
+                                            tint = palette.textSecondary,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = "${att.name} (${formatBytes(att.size)})",
+                                            fontSize = 12.sp,
+                                            fontFamily = fonts.mono,
+                                            color = palette.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Icon(
+                                            imageVector = AgyIcons.Close,
+                                            contentDescription = "Remove attachment",
+                                            tint = palette.textMuted,
+                                            modifier = Modifier
+                                                .size(13.dp)
+                                                .clickable { onRemoveAttachment(idx) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Borderless prompt editor (.composer-editor)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 38.dp, max = if (isCompact) 140.dp else 220.dp)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
+                        if (state.draftText.isEmpty()) {
+                            val hint = if (active.busy) {
+                                "Queue a follow-up message..."
+                            } else if (active.provider == "opencode") {
+                                "Reply to OpenCode... (type / for commands)"
+                            } else {
+                                "Reply to Antigravity... (type / for commands)"
+                            }
+                            Text(
+                                text = hint,
+                                fontSize = 15.sp,
+                                color = palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = state.draftText,
+                            onValueChange = onDraftChange,
+                            textStyle = TextStyle(
+                                fontFamily = fonts.sans,
+                                fontSize = 15.sp,
+                                lineHeight = 22.5.sp,
+                                color = palette.textPrimary,
+                            ),
+                            cursorBrush = SolidColor(palette.accent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { editorFocused = it.isFocused }
+                                .onPreviewKeyEvent { evt ->
+                                    if (evt.type == KeyEventType.KeyDown &&
+                                        (evt.key == Key.Enter || evt.key == Key.NumPadEnter) &&
+                                        (evt.isCtrlPressed || evt.isMetaPressed)
+                                    ) {
+                                        onSendPrompt(active.busy)
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                },
+                        )
+                    }
+
+                    // Integrated Bottom Controls Row (.composer-bar)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        // Left controls: + Attach button + Provider switch pill
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box {
+                                AgyIconButton(
+                                    icon = AgyIcons.Plus,
+                                    contentDescription = "Attach context",
+                                    size = 30.dp,
+                                    iconSize = 15.dp,
+                                    bordered = true,
+                                    active = attachMenuOpen,
+                                    onClick = { attachMenuOpen = true },
+                                )
+                                DropdownMenu(
+                                    expanded = attachMenuOpen,
+                                    onDismissRequest = { attachMenuOpen = false },
+                                    containerColor = palette.bgPopover,
+                                ) {
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(AgyIcons.Image, null, tint = palette.textSecondary, modifier = Modifier.size(15.dp)) },
+                                        text = { Text("Attach image or file", fontSize = 13.sp, color = palette.textPrimary) },
+                                        onClick = {
+                                            attachMenuOpen = false
+                                            pickAttachmentFile { picked ->
+                                                if (picked != null) onAddAttachment(picked)
+                                            }
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(AgyIcons.Refresh, null, tint = palette.textSecondary, modifier = Modifier.size(15.dp)) },
+                                        text = {
+                                            Text(
+                                                text = if (active.provider == "opencode") "Switch to Antigravity" else "Switch to OpenCode",
+                                                fontSize = 13.sp,
+                                                color = palette.textPrimary,
+                                            )
+                                        },
+                                        onClick = {
+                                            attachMenuOpen = false
+                                            onStageSwitchProvider()
+                                        },
+                                    )
+                                }
+                            }
+
+                            if (!isCompact) {
+                                AgyPillTrigger(
+                                    label = if (active.provider == "opencode") "OpenCode" else "Antigravity",
+                                    onClick = onStageSwitchProvider,
+                                )
+                            }
+                        }
+
+                        // Right controls: Model/Effort pill + Stop + Terracotta Send arrow
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val modelLabel = resolveActiveModelPill(state, compact = isCompact)
+                            AgyPillTrigger(
+                                label = modelLabel,
+                                onClick = onOpenModelPicker,
+                                modifier = Modifier.widthIn(max = if (isCompact) 185.dp else 280.dp),
+                            )
+
+                            if (active.busy) {
+                                AgyStopButton(onClick = onCancelTurn)
+                            }
+
+                            AgySendButton(
+                                onClick = { onSendPrompt(active.busy) },
+                                enabled = (state.draftText.isNotBlank() || state.pendingAttachments.isNotEmpty()) && !state.sendingPrompt,
+                                isQueue = active.busy,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Footnote (.composer-footnote) — subtle status line below composer
+            if (!isCompact || elapsedLabel.isNotBlank()) {
+                val footnote = buildString {
+                    val prov = if (active.provider == "opencode") "OpenCode ACP" else "Antigravity ACP"
+                    append("Connected to $prov")
+                    if (elapsedLabel.isNotBlank()) append(" · Running $elapsedLabel")
+                }
                 Text(
-                    text = if (active.busy) "Queue" else "Send",
-                    fontWeight = FontWeight.Medium,
+                    text = footnote,
+                    fontSize = 11.5.sp,
+                    color = if (elapsedLabel.isNotBlank()) palette.green else palette.textMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
                 )
             }
         }
     }
 }
 
-private fun resolveActiveModelPill(state: AgyAppState): String {
+@Composable
+private fun DockedChecklistCard(checklist: LiveChecklist) {
+    val palette = LocalAgyPalette.current
+    var expanded by remember(checklist.title) { mutableStateOf(false) }
+    val done = checklist.steps.count { it.status == "done" }
+    val inProgress = checklist.steps.firstOrNull { it.status == "in_progress" }
+
+    Surface(
+        color = palette.bgSurface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, palette.border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = palette.textMuted,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = inProgress?.title ?: checklist.title.ifBlank { "Turn Plan" },
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "$done/${checklist.steps.size}",
+                    fontSize = 11.5.sp,
+                    fontFamily = LocalAgyFonts.current.mono,
+                    color = palette.textMuted,
+                )
+            }
+            if (expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(start = 20.dp)) {
+                    checklist.steps.forEach { st ->
+                        val (glyph, color) = when (st.status) {
+                            "done" -> "✓" to palette.green
+                            "in_progress" -> "●" to palette.accent
+                            "failed" -> "✗" to palette.red
+                            else -> "○" to palette.textMuted
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(glyph, fontSize = 11.5.sp, color = color)
+                            Text(
+                                text = st.title,
+                                fontSize = 12.sp,
+                                color = if (st.status == "done") palette.textSecondary else palette.textPrimary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun resolveActiveModelPill(state: AgyAppState, compact: Boolean): String {
     val active = state.activeSession ?: return "Model"
-    val provTag = if (active.provider == "opencode") "OpenCode" else "Agy"
     val ms = state.activeModelState
     if (ms != null && active.provider == "agy") {
         if (ms.mode == "orchestrator") {
             val phase = if (ms.phase == "execute") "Exec" else "Plan"
-            return "$provTag · Orchestrator ($phase)"
+            return if (compact) "Orch · $phase" else "Orchestrator · $phase"
         }
         if (ms.model.isNotBlank()) {
-            val eff = ms.effort?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
-            return "$provTag · ${ms.model}$eff"
+            val shortName = formatShortModelLabel(ms.model, compact)
+            val eff = ms.effort?.takeIf { it.isNotBlank() }?.let { " · ${it.replaceFirstChar { c -> c.uppercase() }}" } ?: ""
+            return "$shortName$eff"
         }
     }
     val modelOpt = state.activeConfigOptions.firstOrNull { it.category == "model" || it.id == "model" }
-    val modelName = modelOpt?.options?.firstOrNull { it.value == modelOpt.currentValue }?.name
+    val rawName = modelOpt?.options?.firstOrNull { it.value == modelOpt.currentValue }?.name
         ?: modelOpt?.currentValue?.takeIf { it.isNotBlank() }
+        ?: if (active.provider == "opencode") "OpenCode" else "Model"
+    val display = formatShortModelLabel(rawName, compact)
     val effortOpt = state.activeConfigOptions.firstOrNull {
         it.category == "thought_level" || it.id == "thought_level" || it.id == "effort"
     }
     val effortVal = effortOpt?.currentValue?.takeIf { it.isNotBlank() && !it.equals("default", ignoreCase = true) }
-    return buildString {
-        append(provTag)
-        if (!modelName.isNullOrBlank()) {
-            append(" · ")
-            append(modelName)
-        }
-        if (!effortVal.isNullOrBlank()) {
-            append(" · ")
-            append(effortVal)
-        }
+    return if (!effortVal.isNullOrBlank()) "$display · ${effortVal.replaceFirstChar { it.uppercase() }}" else display
+}
+
+private fun formatShortModelLabel(raw: String, compact: Boolean): String {
+    val clean = raw.trim()
+    val pretty = when (clean) {
+        "gemini-4-neon" -> "Gemini 4 Neon"
+        "gemini-4-carbon" -> "Gemini 4 Carbon"
+        "gemini-4-argon" -> "Gemini 4 Argon"
+        "gemini-4-hydrogen" -> "Gemini 4 Hydrogen"
+        "gemini-3.8-flash" -> "Gemini 3.8 Flash"
+        "claude-opus-5-5" -> "Claude Opus 5.5"
+        "claude-sonnet-5-5" -> "Claude Sonnet 5.5"
+        else -> clean.substringAfterLast('/')
     }
+    return if (compact) pretty.removePrefix("Gemini ").removePrefix("Claude ") else pretty
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -453,6 +662,7 @@ fun ModelPickerDialog(
     onRequestCatalog: (String) -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     var search by remember { mutableStateOf("") }
     var orchestratorMode by remember(modelState) { mutableStateOf(modelState?.mode == "orchestrator") }
     var plannerModel by remember(modelState) { mutableStateOf(modelState?.planner?.model ?: "gemini-4-neon") }
@@ -466,10 +676,10 @@ fun ModelPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgSurface,
+        containerColor = palette.bgPopover,
         title = {
             Text(
-                text = if (provider == "opencode") "OpenCode Models" else "Antigravity Model & Mode",
+                text = if (provider == "opencode") "OpenCode Models" else "Model & Effort",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.textPrimary,
@@ -481,12 +691,10 @@ fun ModelPickerDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (provider == "opencode") {
-                    OutlinedTextField(
+                    AgySearchInput(
                         value = search,
                         onValueChange = { search = it },
-                        placeholder = { Text("Search OpenCode models...", fontSize = 13.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "Search OpenCode models...",
                     )
                     val modelOpt = configOptions.firstOrNull { it.category == "model" || it.id == "model" }
                         ?: catalog?.configOptions?.firstOrNull { it.category == "model" || it.id == "model" }
@@ -509,7 +717,7 @@ fun ModelPickerDialog(
                     ) {
                         if (pinned.isNotEmpty()) {
                             item {
-                                Text("Pinned", fontSize = 11.sp, color = palette.textMuted, modifier = Modifier.padding(top = 4.dp))
+                                Text("Pinned", fontSize = 11.5.sp, color = palette.textMuted, modifier = Modifier.padding(top = 2.dp))
                             }
                             items(pinned, key = { "pin-${it.first}" }) { (id, label) ->
                                 OpenCodeModelRow(
@@ -540,52 +748,30 @@ fun ModelPickerDialog(
                         }
                     }
                 } else {
-                    // Antigravity: Single vs Orchestrator toggle + configOptions
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(false to "Single model", true to "Orchestrator").forEach { (isOrch, label) ->
-                            val active = orchestratorMode == isOrch
-                            Surface(
-                                color = if (active) palette.accent else palette.bgCanvas,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
-                                modifier = Modifier.clickable { orchestratorMode = isOrch },
-                            ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 12.sp,
-                                    color = if (active) palette.bgSurface else palette.textPrimary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-                    }
+                    AgySegmentedControl(
+                        options = listOf(false to "Single model", true to "Orchestrator"),
+                        selected = orchestratorMode,
+                        onSelect = { orchestratorMode = it },
+                    )
 
                     if (orchestratorMode) {
                         Text("Planner model", fontSize = 12.sp, color = palette.textSecondary)
-                        OutlinedTextField(
-                            value = plannerModel,
-                            onValueChange = { plannerModel = it },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        AgyFlatInput(value = plannerModel, onValueChange = { plannerModel = it }, placeholder = "gemini-4-neon", mono = true)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("low", "medium", "high", "xhigh").forEach { eff ->
                                 EffortChip(eff, plannerEffort == eff) { plannerEffort = eff }
                             }
                         }
                         Text("Executor model", fontSize = 12.sp, color = palette.textSecondary)
-                        OutlinedTextField(
-                            value = executorModel,
-                            onValueChange = { executorModel = it },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        AgyFlatInput(value = executorModel, onValueChange = { executorModel = it }, placeholder = "gemini-4-hydrogen", mono = true)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("low", "medium", "high", "xhigh").forEach { eff ->
                                 EffortChip(eff, executorEffort == eff) { executorEffort = eff }
                             }
                         }
-                        Button(
+                        AgySurfaceButton(
+                            text = "Apply Orchestrator",
+                            accentFill = true,
                             onClick = {
                                 onSaveModelState(
                                     ModelState(
@@ -597,11 +783,7 @@ fun ModelPickerDialog(
                                 )
                                 onDismiss()
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                            shape = RoundedCornerShape(8.dp),
-                        ) {
-                            Text("Apply Orchestrator", fontSize = 12.sp)
-                        }
+                        )
                     } else {
                         val effectiveOptions = configOptions.ifEmpty { catalog?.configOptions.orEmpty() }
                         LazyColumn(
@@ -626,15 +808,16 @@ fun ModelPickerDialog(
                                                 color = if (sel) palette.accent else palette.bgCanvas,
                                                 shape = RoundedCornerShape(8.dp),
                                                 border = BorderStroke(1.dp, if (sel) palette.accent else palette.border),
-                                                modifier = Modifier.clickable {
-                                                    onSelectConfigOption(opt.id, ch.value)
-                                                },
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { onSelectConfigOption(opt.id, ch.value) },
                                             ) {
                                                 Text(
                                                     text = ch.name.ifBlank { ch.value },
                                                     fontSize = 12.sp,
-                                                    color = if (sel) palette.bgSurface else palette.textPrimary,
-                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                    fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal,
+                                                    color = if (sel) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                                 )
                                             }
                                         }
@@ -659,15 +842,15 @@ private fun EffortChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val palette = LocalAgyPalette.current
     Surface(
         color = if (selected) palette.accent else palette.bgCanvas,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(7.dp),
         border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier.clip(RoundedCornerShape(7.dp)).clickable(onClick = onClick),
     ) {
         Text(
             text = label,
-            fontSize = 11.sp,
-            color = if (selected) palette.bgSurface else palette.textPrimary,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            fontSize = 12.sp,
+            color = if (selected) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
         )
     }
 }
@@ -682,10 +865,12 @@ private fun OpenCodeModelRow(
     onTogglePin: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (selected) palette.bgSurfaceHover else palette.bgSurface, RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) palette.bgSurfaceHover else palette.bgPopover)
             .clickable(onClick = onSelect)
             .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -703,17 +888,19 @@ private fun OpenCodeModelRow(
             Text(
                 text = id,
                 fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = fonts.mono,
                 color = palette.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            text = if (pinned) "★" else "☆",
-            fontSize = 14.sp,
-            color = if (pinned) palette.amber else palette.textMuted,
-            modifier = Modifier.clickable(onClick = onTogglePin).padding(4.dp),
+        AgyIconButton(
+            icon = if (pinned) AgyIcons.StarFilled else AgyIcons.Star,
+            contentDescription = if (pinned) "Unpin model" else "Pin model",
+            tint = if (pinned) palette.amber else palette.textMuted,
+            size = 28.dp,
+            iconSize = 15.dp,
+            onClick = onTogglePin,
         )
     }
 }
@@ -726,12 +913,13 @@ fun HandoffPreviewDialog(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     val initialMd = staged.customBriefMarkdown ?: staged.preview?.markdown.orEmpty()
     var briefText by remember(initialMd) { mutableStateOf(initialMd) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgSurface,
+        containerColor = palette.bgPopover,
         title = {
             Text("Handoff Context Preview", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
         },
@@ -740,24 +928,11 @@ fun HandoffPreviewDialog(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("compact", "balanced", "full").forEach { m ->
-                        val active = staged.mode == m
-                        Surface(
-                            color = if (active) palette.accent else palette.bgCanvas,
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
-                            modifier = Modifier.clickable { onChangeMode(m) },
-                        ) {
-                            Text(
-                                text = m,
-                                fontSize = 12.sp,
-                                color = if (active) palette.bgSurface else palette.textPrimary,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
+                AgySegmentedControl(
+                    options = listOf("compact" to "Compact", "balanced" to "Balanced", "full" to "Full"),
+                    selected = staged.mode,
+                    onSelect = onChangeMode,
+                )
                 if (staged.loadingPreview) {
                     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = palette.accent)
@@ -766,30 +941,31 @@ fun HandoffPreviewDialog(
                     staged.preview?.stats?.let { st ->
                         Text(
                             text = "${st.includedTurns} turns · ~${formatTokensCompact(st.estTokens.toLong())} tokens · ${staged.preview.costEstimate?.label.orEmpty()}",
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            fontFamily = fonts.mono,
                             color = palette.textMuted,
                         )
                     }
-                    OutlinedTextField(
+                    AgyFlatInput(
                         value = briefText,
                         onValueChange = { briefText = it },
-                        modifier = Modifier.fillMaxWidth().height(260.dp),
-                        textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
+                        placeholder = "Handoff brief...",
+                        singleLine = false,
+                        mono = true,
+                        modifier = Modifier.fillMaxWidth().height(250.dp),
                     )
                 }
             }
         },
         confirmButton = {
-            Button(
+            AgySurfaceButton(
+                text = "Use Brief",
+                accentFill = true,
                 onClick = {
                     onSaveBrief(briefText)
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-            ) {
-                Text("Use Brief")
-            }
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
@@ -807,6 +983,7 @@ fun NewChatDialog(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     var provider by remember { mutableStateOf("agy") }
     val choices = remember(projects, workspaces) {
         val fromProjects = projects.filter { it.cwd.isNotBlank() }.map { it.name.ifBlank { it.cwd } to it.cwd }
@@ -818,29 +995,16 @@ fun NewChatDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgSurface,
-        title = { Text("New Chat", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
+        containerColor = palette.bgPopover,
+        title = { Text("New chat", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("agy" to "Antigravity", "opencode" to "OpenCode").forEach { (id, label) ->
-                        val active = provider == id
-                        Surface(
-                            color = if (active) palette.accent else palette.bgCanvas,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
-                            modifier = Modifier.clickable { provider = id },
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 12.sp,
-                                color = if (active) palette.bgSurface else palette.textPrimary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                }
-                Text("Workspace", fontSize = 12.sp, color = palette.textSecondary)
+                AgySegmentedControl(
+                    options = listOf("agy" to "Antigravity", "opencode" to "OpenCode"),
+                    selected = provider,
+                    onSelect = { provider = it },
+                )
+                Text("Project workspace", fontSize = 12.sp, color = palette.textSecondary)
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -849,17 +1013,17 @@ fun NewChatDialog(
                         val sel = cwd == selectedCwd
                         Surface(
                             color = if (sel) palette.bgSurfaceHover else palette.bgCanvas,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(9.dp),
                             border = BorderStroke(1.dp, if (sel) palette.accent else palette.borderSubtle),
-                            modifier = Modifier.fillMaxWidth().clickable { selectedCwd = cwd },
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).clickable { selectedCwd = cwd },
                         ) {
-                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-                                Text(label, fontSize = 13.sp, color = palette.textPrimary)
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                Text(label, fontSize = 13.sp, fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal, color = palette.textPrimary)
                                 if (cwd.isNotBlank()) {
                                     Text(
                                         text = cwd,
                                         fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = fonts.mono,
                                         color = palette.textMuted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -872,15 +1036,72 @@ fun NewChatDialog(
             }
         },
         confirmButton = {
-            Button(
+            AgySurfaceButton(
+                text = "Create",
+                accentFill = true,
                 onClick = {
                     onCreate(provider, selectedCwd)
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-            ) {
-                Text("Create")
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = palette.textSecondary)
             }
+        },
+    )
+}
+
+@Composable
+fun NewFolderDialog(
+    onCreate: (parentDir: String, name: String, initGit: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    var parentDir by remember { mutableStateOf("~/Projects") }
+    var name by remember { mutableStateOf("") }
+    var initGit by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.bgPopover,
+        title = { Text("New project folder", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Parent directory", fontSize = 12.sp, color = palette.textSecondary)
+                AgyFlatInput(value = parentDir, onValueChange = { parentDir = it }, placeholder = "~/Projects", mono = true)
+                Text("Folder name", fontSize = 12.sp, color = palette.textSecondary)
+                AgyFlatInput(value = name, onValueChange = { name = it }, placeholder = "my-project", mono = true)
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { initGit = !initGit }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        color = if (initGit) palette.accent else palette.bgInput,
+                        shape = RoundedCornerShape(5.dp),
+                        border = BorderStroke(1.dp, if (initGit) palette.accent else palette.border),
+                        modifier = Modifier.size(18.dp),
+                    ) {
+                        if (initGit) {
+                            Icon(AgyIcons.Check, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.padding(2.dp))
+                        }
+                    }
+                    Text("Initialize Git repository", fontSize = 13.sp, color = palette.textPrimary)
+                }
+            }
+        },
+        confirmButton = {
+            AgySurfaceButton(
+                text = "Create folder",
+                accentFill = true,
+                enabled = name.isNotBlank(),
+                onClick = {
+                    onCreate(parentDir.trim(), name.trim(), initGit)
+                    onDismiss()
+                },
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
@@ -900,26 +1121,20 @@ fun RenameSessionDialog(
     var text by remember(session.sessionId) { mutableStateOf(session.displayTitle) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgSurface,
-        title = { Text("Rename chat", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
+        containerColor = palette.bgPopover,
+        title = { Text("Rename conversation", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
         text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            AgyFlatInput(value = text, onValueChange = { text = it }, placeholder = "Conversation title")
         },
         confirmButton = {
-            Button(
+            AgySurfaceButton(
+                text = "Save",
+                accentFill = true,
                 onClick = {
                     onRename(text)
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-            ) {
-                Text("Save")
-            }
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {

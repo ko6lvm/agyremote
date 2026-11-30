@@ -155,4 +155,46 @@ class AgyApiClientTest {
         val listeners = client.getBrowserListeners()
         assertEquals(5173, listeners.listeners.first().port)
     }
+
+    @Test
+    fun phase5UsageAndSettingsEndpointsParseCorrectly() = runTest {
+        val http = createMockClient { req ->
+            when (req.url.encodedPath) {
+                "/api/usage/overview" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"windows":{"24h":{"since":"24h","calls":12,"chats_total":3,"total_tokens":45000,"total_cost_usd":1.25,"total_cost_excl_cache_usd":1.10}}}""",
+                )
+                "/api/usage" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"summary":{"chats_total":3,"calls":12,"total_tokens":45000,"gemini_cost_usd":0.80,"claude_cost_usd":0.45,"total_cost_usd":1.25,"cache_hit_ratio":0.62},"chats":[{"cid":"c1","title":"Build KMP","project_name":"agyremote","calls_in_window":5,"total_tokens":20000,"total_cost":0.75}],"models":[{"model":"gemini-4-neon","calls":5,"total_tokens":20000,"cost_usd":0.75}],"buckets":[{"index":0,"label":"10:00","gemini_cost":0.5,"claude_cost":0.25,"calls":4}]}""",
+                )
+                "/api/settings" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"defaultCwd":"/home/user/Projects","defaultCwdDisplay":"~/Projects","sandbox":true,"opencodeEnabled":true,"allowlist":["git status","npm test"]}""",
+                )
+                "/api/workspaces" -> Pair(
+                    HttpStatusCode.Created,
+                    """{"ok":true,"workspace":{"path":"/home/user/Projects/demo","name":"demo"},"workspaces":[{"path":"/home/user/Projects/demo","name":"demo"}]}""",
+                )
+                else -> Pair(HttpStatusCode.NotFound, """{"error":"unexpected"}""")
+            }
+        }
+
+        val client = AgyApiClient(baseUrl = "https://agy.ko6lvm.org", bearerToken = "tok", httpClient = http)
+        val ov = client.getUsageOverview()
+        assertEquals(1.25, ov.windows["24h"]?.totalCostUsd)
+
+        val u = client.getUsage(since = "24h")
+        assertEquals(3, u.summary.chatsTotal)
+        assertEquals("Build KMP", u.chats.first().title)
+        assertEquals(0.75, u.buckets.first().totalCost)
+
+        val cfg = client.getSettings()
+        assertTrue(cfg.sandbox)
+        assertEquals(2, cfg.allowlist.size)
+
+        val ws = client.createWorkspace("~/Projects", "demo", true)
+        assertTrue(ws.ok)
+        assertEquals("demo", ws.workspace?.name)
+    }
 }

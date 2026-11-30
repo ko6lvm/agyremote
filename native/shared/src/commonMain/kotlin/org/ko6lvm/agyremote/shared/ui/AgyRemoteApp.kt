@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -25,17 +26,14 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,6 +41,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -63,7 +63,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,20 +76,34 @@ import org.ko6lvm.agyremote.shared.model.SessionSummary
 import org.ko6lvm.agyremote.shared.net.WsConnectionState
 import org.ko6lvm.agyremote.shared.state.AgyAppState
 import org.ko6lvm.agyremote.shared.state.AgyAppStore
+import org.ko6lvm.agyremote.shared.state.AppView
 import org.ko6lvm.agyremote.shared.state.InspectorTab
 import org.ko6lvm.agyremote.shared.state.ProviderFilter
+import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
+import org.ko6lvm.agyremote.shared.ui.components.AgyFooterButton
+import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
+import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
+import org.ko6lvm.agyremote.shared.ui.components.AgyPillTrigger
+import org.ko6lvm.agyremote.shared.ui.components.AgyScrollBottomFab
+import org.ko6lvm.agyremote.shared.ui.components.AgySearchInput
+import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
+import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
 import org.ko6lvm.agyremote.shared.ui.theme.AgyTheme
+import org.ko6lvm.agyremote.shared.ui.theme.DensityMode
+import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyDensity
+import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
 
 @Composable
 fun AgyRemoteApp(
     store: AgyAppStore = remember { AgyAppStore() },
 ) {
-    AgyTheme {
-        val state by store.state.collectAsState()
+    val state by store.state.collectAsState()
+    AgyTheme(themeMode = state.themeMode, densityMode = state.densityMode) {
         val biometricHelper = remember { createBiometricAuthHelper() }
         val searchFocusRequester = remember { FocusRequester() }
         var showNewChatDialog by remember { mutableStateOf(false) }
+        var showNewFolderDialog by remember { mutableStateOf(false) }
         var showSidebarDesktop by remember { mutableStateOf(true) }
 
         Surface(
@@ -165,6 +178,7 @@ fun AgyRemoteApp(
                         onToggleSidebarDesktop = { showSidebarDesktop = !showSidebarDesktop },
                         searchFocusRequester = searchFocusRequester,
                         onOpenNewChat = { showNewChatDialog = true },
+                        onOpenNewFolder = { showNewFolderDialog = true },
                     )
                 }
             }
@@ -173,8 +187,20 @@ fun AgyRemoteApp(
                 NewChatDialog(
                     projects = state.projects,
                     workspaces = state.workspaces,
-                    onCreate = { prov, cwd -> store.createNewSession(provider = prov, cwd = cwd) },
+                    onCreate = { prov, cwd ->
+                        store.openView(AppView.Chat)
+                        store.createNewSession(provider = prov, cwd = cwd)
+                    },
                     onDismiss = { showNewChatDialog = false },
+                )
+            }
+
+            if (showNewFolderDialog && state.authenticated) {
+                NewFolderDialog(
+                    onCreate = { parent, name, initGit ->
+                        store.createWorkspaceFolder(parentDir = parent, name = name, initGit = initGit)
+                    },
+                    onDismiss = { showNewFolderDialog = false },
                 )
             }
         }
@@ -196,23 +222,24 @@ private fun BiometricUnlockScreen(
         Surface(
             modifier = Modifier.widthIn(max = 380.dp).fillMaxWidth(),
             color = palette.bgSurface,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             border = BorderStroke(1.dp, palette.border),
         ) {
             Column(
                 modifier = Modifier.padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("AgyRemote Locked", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                Text("Saved session for $baseUrl is protected by device biometrics.", fontSize = 13.sp, color = palette.textSecondary)
-                Button(
-                    onClick = onUnlock,
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Unlock with Biometrics", fontWeight = FontWeight.Medium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(AgyIcons.BrandSparkle, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                    Text("AgyRemote Locked", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                 }
+                Text("Saved session for $baseUrl is protected by device biometrics.", fontSize = 13.sp, color = palette.textSecondary)
+                AgySurfaceButton(
+                    text = "Unlock with Biometrics",
+                    accentFill = true,
+                    onClick = onUnlock,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 TextButton(onClick = onUsePassword, modifier = Modifier.fillMaxWidth()) {
                     Text("Sign in with password instead", color = palette.textSecondary)
                 }
@@ -242,27 +269,30 @@ private fun ConnectScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.bgCanvas)
-            .padding(24.dp),
+            .padding(20.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth(),
+            modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
             color = palette.bgSurface,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             border = BorderStroke(1.dp, palette.border),
         ) {
             Column(
                 modifier = Modifier.padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(AgyIcons.BrandSparkle, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = "AgyRemote",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
+                    )
+                }
                 Text(
-                    text = "AgyRemote",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textPrimary,
-                )
-                Text(
-                    text = "Connect to your AgyRemote host (e.g. agy.ko6lvm.org)",
+                    text = "Connect to your AgyRemote server (e.g. agy.ko6lvm.org)",
                     fontSize = 13.sp,
                     color = palette.textSecondary,
                 )
@@ -273,9 +303,9 @@ private fun ConnectScreen(
                         savedProfiles.forEach { prof ->
                             Surface(
                                 color = palette.bgCanvas,
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(9.dp),
                                 border = BorderStroke(1.dp, palette.borderSubtle),
-                                modifier = Modifier.fillMaxWidth().clickable(enabled = !connecting) {
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).clickable(enabled = !connecting) {
                                     if (prof.token.isNotBlank()) onSwitchProfile(prof)
                                     else serverUrl = prof.baseUrl
                                 },
@@ -286,18 +316,19 @@ private fun ConnectScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(prof.label.ifBlank { prof.baseUrl }, fontSize = 13.sp, color = palette.textPrimary)
+                                        Text(prof.label.ifBlank { prof.baseUrl }, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                                         Text(
                                             text = if (prof.token.isNotBlank()) "Tap to reconnect" else "Password required",
-                                            fontSize = 11.sp,
+                                            fontSize = 11.5.sp,
                                             color = if (prof.token.isNotBlank()) palette.green else palette.textMuted,
                                         )
                                     }
-                                    Text(
-                                        text = "×",
-                                        fontSize = 14.sp,
-                                        color = palette.textMuted,
-                                        modifier = Modifier.clickable { onRemoveProfile(prof.baseUrl) }.padding(4.dp),
+                                    AgyIconButton(
+                                        icon = AgyIcons.Close,
+                                        contentDescription = "Remove saved host",
+                                        size = 26.dp,
+                                        iconSize = 13.dp,
+                                        onClick = { onRemoveProfile(prof.baseUrl) },
                                     )
                                 }
                             }
@@ -305,48 +336,59 @@ private fun ConnectScreen(
                     }
                 }
 
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("Server URL") },
-                    placeholder = { Text("agy.ko6lvm.org") },
-                    singleLine = true,
-                    enabled = !connecting,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("Server URL", fontSize = 12.sp, color = palette.textSecondary)
+                    AgyFlatInput(
+                        value = serverUrl,
+                        onValueChange = { serverUrl = it },
+                        placeholder = "agy.ko6lvm.org",
+                        enabled = !connecting,
+                        mono = true,
+                    )
+                }
 
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("Password") },
-                    singleLine = true,
-                    enabled = !connecting,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("Password", fontSize = 12.sp, color = palette.textSecondary)
+                    AgyFlatInput(
+                        value = password,
+                        onValueChange = { password = it },
+                        placeholder = "Access password",
+                        enabled = !connecting,
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                }
 
-                OutlinedTextField(
-                    value = deviceName,
-                    onValueChange = { deviceName = it },
-                    label = { Text("Device label") },
-                    singleLine = true,
-                    enabled = !connecting,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("Device label", fontSize = 12.sp, color = palette.textSecondary)
+                    AgyFlatInput(
+                        value = deviceName,
+                        onValueChange = { deviceName = it },
+                        placeholder = defaultDeviceName(),
+                        enabled = !connecting,
+                    )
+                }
 
-                Text(
-                    text = if (showHeaders) "▾ Hide proxy headers" else "▸ Proxy / custom headers (optional)",
-                    fontSize = 12.sp,
-                    color = palette.textMuted,
-                    modifier = Modifier.clickable { showHeaders = !showHeaders },
-                )
+                Row(
+                    modifier = Modifier.clickable { showHeaders = !showHeaders }.padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (showHeaders) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text("Proxy / custom headers (optional)", fontSize = 12.sp, color = palette.textMuted)
+                }
                 if (showHeaders) {
-                    OutlinedTextField(
+                    AgyFlatInput(
                         value = extraHeadersText,
                         onValueChange = { extraHeadersText = it },
-                        placeholder = { Text("Header-Name: value (one per line)", fontSize = 12.sp) },
-                        modifier = Modifier.fillMaxWidth(),
-                        maxLines = 4,
+                        placeholder = "Header-Name: value (one per line)",
+                        singleLine = false,
+                        mono = true,
+                        modifier = Modifier.height(78.dp),
                     )
                 }
 
@@ -354,34 +396,38 @@ private fun ConnectScreen(
                     Text(
                         text = errorMessage,
                         color = palette.red,
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
                     )
                 }
 
-                Button(
-                    onClick = {
-                        val parsedHeaders = extraHeadersText
-                            .lines()
-                            .mapNotNull { line ->
-                                val idx = line.indexOf(':')
-                                if (idx > 0) line.substring(0, idx).trim() to line.substring(idx + 1).trim() else null
-                            }
-                            .toMap()
-                        onConnect(serverUrl, password, deviceName, parsedHeaders)
-                    },
-                    enabled = !connecting && serverUrl.isNotBlank() && password.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                Surface(
+                    color = palette.accent,
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = !connecting && serverUrl.isNotBlank() && password.isNotBlank()) {
+                            val parsedHeaders = extraHeadersText
+                                .lines()
+                                .mapNotNull { line ->
+                                    val idx = line.indexOf(':')
+                                    if (idx > 0) line.substring(0, idx).trim() to line.substring(idx + 1).trim() else null
+                                }
+                                .toMap()
+                            onConnect(serverUrl, password, deviceName, parsedHeaders)
+                        },
                 ) {
-                    if (connecting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = palette.bgSurface,
-                        )
-                    } else {
-                        Text("Sign in", fontWeight = FontWeight.Medium)
+                    Box(contentAlignment = Alignment.Center) {
+                        if (connecting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White,
+                            )
+                        } else {
+                            Text("Sign in", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                        }
                     }
                 }
             }
@@ -398,14 +444,15 @@ private fun WorkspaceShell(
     onToggleSidebarDesktop: () -> Unit,
     searchFocusRequester: FocusRequester,
     onOpenNewChat: () -> Unit,
+    onOpenNewFolder: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
     var renamingSession by remember { mutableStateOf<SessionSummary?>(null) }
     var deletingSession by remember { mutableStateOf<SessionSummary?>(null) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showHandoffPreview by remember { mutableStateOf(false) }
-    var sidebarWidthDp by remember { mutableFloatStateOf(272f) }
-    var inspectorWidthDp by remember { mutableFloatStateOf(400f) }
+    var sidebarWidthDp by remember { mutableFloatStateOf(264f) }
+    var inspectorWidthDp by remember { mutableFloatStateOf(440f) }
     val density = LocalDensity.current
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -415,38 +462,51 @@ private fun WorkspaceShell(
             val scope = rememberCoroutineScope()
             ModalNavigationDrawer(
                 drawerState = drawerState,
+                gesturesEnabled = !state.inspector.visible,
                 drawerContent = {
                     ModalDrawerSheet(
-                        modifier = Modifier.width(304.dp),
+                        modifier = Modifier.width(296.dp),
                         drawerContainerColor = palette.bgSidebar,
                     ) {
                         SidebarContent(
                             state = state,
-                            biometricAvailable = biometricAvailable,
+                            isCompact = true,
                             searchFocusRequester = searchFocusRequester,
+                            onCloseMobileDrawer = { scope.launch { drawerState.close() } },
                             onSelectSession = { sid ->
+                                store.openView(AppView.Chat)
                                 store.selectSession(sid)
                                 scope.launch { drawerState.close() }
                             },
                             onSetFilter = store::setProviderFilter,
+                            onSetProjectFilter = store::setProjectFilter,
                             onSearchChange = store::setSessionSearchQuery,
                             onToggleShowArchived = { store.setShowArchived(!state.showArchived) },
-                            onRefreshSessions = store::refreshSessions,
                             onNewChat = {
                                 scope.launch { drawerState.close() }
                                 onOpenNewChat()
                             },
+                            onNewFolder = {
+                                scope.launch { drawerState.close() }
+                                onOpenNewFolder()
+                            },
                             onRenameSession = { renamingSession = it },
                             onToggleArchiveSession = { s -> store.setSessionArchived(s.sessionId, !s.archived) },
                             onDeleteSession = { deletingSession = it },
-                            onToggleBiometric = store::setBiometricLockEnabled,
-                            onToggleKeepAlive = store::setBackgroundKeepAliveEnabled,
+                            onOpenUsage = {
+                                store.openView(AppView.Usage)
+                                scope.launch { drawerState.close() }
+                            },
+                            onOpenSettings = {
+                                store.openView(AppView.Settings)
+                                scope.launch { drawerState.close() }
+                            },
                             onLogout = store::logout,
                         )
                     }
                 },
             ) {
-                if (state.inspector.visible) {
+                if (state.activeView == AppView.Chat && state.inspector.visible) {
                     InspectorPanel(
                         state = state,
                         terminalBuffer = store.terminalBuffer,
@@ -467,40 +527,21 @@ private fun WorkspaceShell(
                         onSelectBrowserPort = store::selectBrowserPort,
                     )
                 } else {
-                    ChatPane(
+                    MainCenterArea(
                         state = state,
+                        store = store,
+                        isCompact = true,
                         showMenuButton = true,
+                        biometricAvailable = biometricAvailable,
                         onOpenMenu = { scope.launch { drawerState.open() } },
-                        onToggleInspector = { store.toggleInspector() },
-                        onLoadEarlier = store::loadEarlierMessages,
-                        onOpenFileInInspector = { path ->
-                            store.selectInspectorTab(InspectorTab.Files)
-                            store.openWorkspaceFile(path, if (path.startsWith("artifacts/")) "artifacts" else "workspace")
-                        },
-                        onDraftChange = store::updateDraftText,
-                        onAddAttachment = store::addAttachment,
-                        onRemoveAttachment = store::removeAttachment,
-                        onSendPrompt = { queue -> store.sendPrompt(queueIfBusy = queue) },
-                        onCancelTurn = store::cancelActiveTurn,
-                        onProceed = store::proceedWithExecutor,
+                        onRenameActive = { state.activeSession?.let { renamingSession = it } },
+                        onArchiveActive = { state.activeSession?.let { store.setSessionArchived(it.sessionId, !it.archived) } },
                         onOpenModelPicker = { showModelPicker = true },
-                        onStageSwitchProvider = {
-                            val active = state.activeSession ?: return@ChatPane
-                            val target = if (active.provider == "opencode") "agy" else "opencode"
-                            store.stageHandoff(targetProvider = target)
-                        },
                         onOpenHandoffPreview = { showHandoffPreview = true },
-                        onClearHandoff = store::clearStagedHandoff,
-                        onSendQueuedNow = store::sendQueuedNow,
-                        onRemoveQueued = store::removeQueued,
-                        onClearQueued = store::clearQueued,
-                        onRespondPermission = store::respondPermission,
-                        onRespondQuestion = store::respondQuestion,
                     )
                 }
             }
         } else {
-            // Desktop / Tablet 3-pane resizable split layout
             Row(modifier = Modifier.fillMaxSize()) {
                 if (showSidebarDesktop) {
                     Box(
@@ -511,81 +552,66 @@ private fun WorkspaceShell(
                     ) {
                         SidebarContent(
                             state = state,
-                            biometricAvailable = biometricAvailable,
+                            isCompact = false,
                             searchFocusRequester = searchFocusRequester,
-                            onSelectSession = store::selectSession,
+                            onCloseMobileDrawer = {},
+                            onSelectSession = { sid ->
+                                store.openView(AppView.Chat)
+                                store.selectSession(sid)
+                            },
                             onSetFilter = store::setProviderFilter,
+                            onSetProjectFilter = store::setProjectFilter,
                             onSearchChange = store::setSessionSearchQuery,
                             onToggleShowArchived = { store.setShowArchived(!state.showArchived) },
-                            onRefreshSessions = store::refreshSessions,
                             onNewChat = onOpenNewChat,
+                            onNewFolder = onOpenNewFolder,
                             onRenameSession = { renamingSession = it },
                             onToggleArchiveSession = { s -> store.setSessionArchived(s.sessionId, !s.archived) },
                             onDeleteSession = { deletingSession = it },
-                            onToggleBiometric = store::setBiometricLockEnabled,
-                            onToggleKeepAlive = store::setBackgroundKeepAliveEnabled,
+                            onOpenUsage = { store.openView(AppView.Usage) },
+                            onOpenSettings = { store.openView(AppView.Settings) },
                             onLogout = store::logout,
                         )
                     }
-                    // Resizable sidebar divider
                     Box(
                         modifier = Modifier
-                            .width(4.dp)
+                            .width(1.dp)
                             .fillMaxHeight()
-                            .background(palette.borderSubtle)
+                            .background(palette.border)
                             .pointerInput(Unit) {
                                 detectHorizontalDragGestures { _, dragAmount ->
                                     val deltaDp = with(density) { dragAmount.toDp().value }
-                                    sidebarWidthDp = (sidebarWidthDp + deltaDp).coerceIn(220f, 420f)
+                                    sidebarWidthDp = (sidebarWidthDp + deltaDp).coerceIn(220f, 400f)
                                 }
                             },
                     )
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    ChatPane(
+                    MainCenterArea(
                         state = state,
-                        showMenuButton = !showSidebarDesktop,
+                        store = store,
+                        isCompact = false,
+                        showMenuButton = true,
+                        biometricAvailable = biometricAvailable,
                         onOpenMenu = onToggleSidebarDesktop,
-                        onToggleInspector = { store.toggleInspector() },
-                        onLoadEarlier = store::loadEarlierMessages,
-                        onOpenFileInInspector = { path ->
-                            store.selectInspectorTab(InspectorTab.Files)
-                            store.openWorkspaceFile(path, if (path.startsWith("artifacts/")) "artifacts" else "workspace")
-                        },
-                        onDraftChange = store::updateDraftText,
-                        onAddAttachment = store::addAttachment,
-                        onRemoveAttachment = store::removeAttachment,
-                        onSendPrompt = { queue -> store.sendPrompt(queueIfBusy = queue) },
-                        onCancelTurn = store::cancelActiveTurn,
-                        onProceed = store::proceedWithExecutor,
+                        onRenameActive = { state.activeSession?.let { renamingSession = it } },
+                        onArchiveActive = { state.activeSession?.let { store.setSessionArchived(it.sessionId, !it.archived) } },
                         onOpenModelPicker = { showModelPicker = true },
-                        onStageSwitchProvider = {
-                            val active = state.activeSession ?: return@ChatPane
-                            val target = if (active.provider == "opencode") "agy" else "opencode"
-                            store.stageHandoff(targetProvider = target)
-                        },
                         onOpenHandoffPreview = { showHandoffPreview = true },
-                        onClearHandoff = store::clearStagedHandoff,
-                        onSendQueuedNow = store::sendQueuedNow,
-                        onRemoveQueued = store::removeQueued,
-                        onClearQueued = store::clearQueued,
-                        onRespondPermission = store::respondPermission,
-                        onRespondQuestion = store::respondQuestion,
                     )
                 }
 
-                if (state.inspector.visible) {
-                    // Resizable inspector divider
+                if (state.activeView == AppView.Chat && state.inspector.visible) {
                     Box(
                         modifier = Modifier
-                            .width(4.dp)
+                            .width(1.dp)
                             .fillMaxHeight()
-                            .background(palette.borderSubtle)
+                            .background(palette.border)
                             .pointerInput(Unit) {
                                 detectHorizontalDragGestures { _, dragAmount ->
                                     val deltaDp = with(density) { dragAmount.toDp().value }
-                                    inspectorWidthDp = (inspectorWidthDp - deltaDp).coerceIn(300f, 680f)
+                                    inspectorWidthDp = (inspectorWidthDp - deltaDp).coerceIn(320f, 680f)
                                 }
                             },
                     )
@@ -619,7 +645,6 @@ private fun WorkspaceShell(
         }
     }
 
-    // Dialogs
     renamingSession?.let { target ->
         RenameSessionDialog(
             session = target,
@@ -631,17 +656,18 @@ private fun WorkspaceShell(
     deletingSession?.let { target ->
         AlertDialog(
             onDismissRequest = { deletingSession = null },
-            containerColor = palette.bgSurface,
+            containerColor = palette.bgPopover,
             title = { Text("Delete chat?", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
             text = { Text("Permanently delete \"${target.displayTitle}\"?", fontSize = 13.sp, color = palette.textSecondary) },
             confirmButton = {
-                Button(
+                AgySurfaceButton(
+                    text = "Delete",
+                    dangerOutline = true,
                     onClick = {
                         store.deleteSession(target.sessionId, target.provider)
                         deletingSession = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.red),
-                ) { Text("Delete") }
+                )
             },
             dismissButton = {
                 TextButton(onClick = { deletingSession = null }) { Text("Cancel", color = palette.textSecondary) }
@@ -680,107 +706,242 @@ private fun WorkspaceShell(
 }
 
 @Composable
+private fun MainCenterArea(
+    state: AgyAppState,
+    store: AgyAppStore,
+    isCompact: Boolean,
+    showMenuButton: Boolean,
+    biometricAvailable: Boolean,
+    onOpenMenu: () -> Unit,
+    onRenameActive: () -> Unit,
+    onArchiveActive: () -> Unit,
+    onOpenModelPicker: () -> Unit,
+    onOpenHandoffPreview: () -> Unit,
+) {
+    when (state.activeView) {
+        AppView.Usage -> UsageScreen(
+            state = state,
+            showMenuButton = showMenuButton,
+            onOpenMenu = onOpenMenu,
+            onBackToChat = { store.openView(AppView.Chat) },
+            onRefresh = { sync -> store.refreshUsageDashboard(forceQuotaSync = sync) },
+            onSelectWindow = store::setUsageWindow,
+            onSelectPool = store::setUsagePool,
+            onSelectGroup = store::setUsageGroup,
+            onSelectSort = store::setUsageSort,
+            onSearchChange = store::setUsageSearch,
+            onToggleIncludeCache = store::toggleUsageIncludeCache,
+            onOpenChatDetail = store::openUsageChatDetail,
+            onCloseChatDetail = store::closeUsageChatDetail,
+            onSaveCalibration = store::saveUsageCalibration,
+            onExport = store::exportUsageToClipboard,
+        )
+
+        AppView.Settings -> SettingsScreen(
+            state = state,
+            showMenuButton = showMenuButton,
+            biometricAvailable = biometricAvailable,
+            onOpenMenu = onOpenMenu,
+            onBackToChat = { store.openView(AppView.Chat) },
+            onSetTheme = store::setThemeMode,
+            onSetDensity = store::setDensityMode,
+            onSetBiometric = store::setBiometricLockEnabled,
+            onSetKeepAlive = store::setBackgroundKeepAliveEnabled,
+            onSaveServerSettings = store::saveServerSettings,
+            onResetServerSettings = store::resetServerSettings,
+            onRevokeAuthSession = store::revokeActiveAuthSession,
+            onRotatePassword = store::rotateServerPassword,
+            onRefresh = store::refreshSettings,
+        )
+
+        AppView.Chat -> ChatPane(
+            state = state,
+            isCompact = isCompact,
+            showMenuButton = showMenuButton,
+            onOpenMenu = onOpenMenu,
+            onRenameActive = onRenameActive,
+            onArchiveActive = onArchiveActive,
+            onToggleInspector = { store.toggleInspector() },
+            onLoadEarlier = store::loadEarlierMessages,
+            onOpenFileInInspector = { path ->
+                store.selectInspectorTab(InspectorTab.Files)
+                store.openWorkspaceFile(path, if (path.startsWith("artifacts/")) "artifacts" else "workspace")
+            },
+            onDraftChange = store::updateDraftText,
+            onAddAttachment = store::addAttachment,
+            onRemoveAttachment = store::removeAttachment,
+            onSendPrompt = { queue -> store.sendPrompt(queueIfBusy = queue) },
+            onCancelTurn = store::cancelActiveTurn,
+            onProceed = store::proceedWithExecutor,
+            onOpenModelPicker = onOpenModelPicker,
+            onStageSwitchProvider = {
+                val active = state.activeSession ?: return@ChatPane
+                val target = if (active.provider == "opencode") "agy" else "opencode"
+                store.stageHandoff(targetProvider = target)
+            },
+            onOpenHandoffPreview = onOpenHandoffPreview,
+            onClearHandoff = store::clearStagedHandoff,
+            onSendQueuedNow = store::sendQueuedNow,
+            onRemoveQueued = store::removeQueued,
+            onClearQueued = store::clearQueued,
+            onRespondPermission = store::respondPermission,
+            onRespondQuestion = store::respondQuestion,
+        )
+    }
+}
+
+@Composable
 private fun SidebarContent(
     state: AgyAppState,
-    biometricAvailable: Boolean,
+    isCompact: Boolean,
     searchFocusRequester: FocusRequester,
+    onCloseMobileDrawer: () -> Unit,
     onSelectSession: (String) -> Unit,
     onSetFilter: (ProviderFilter) -> Unit,
+    onSetProjectFilter: (String) -> Unit,
     onSearchChange: (String) -> Unit,
     onToggleShowArchived: () -> Unit,
-    onRefreshSessions: () -> Unit,
     onNewChat: () -> Unit,
+    onNewFolder: () -> Unit,
     onRenameSession: (SessionSummary) -> Unit,
     onToggleArchiveSession: (SessionSummary) -> Unit,
     onDeleteSession: (SessionSummary) -> Unit,
-    onToggleBiometric: (Boolean) -> Unit,
-    onToggleKeepAlive: (Boolean) -> Unit,
+    onOpenUsage: () -> Unit,
+    onOpenSettings: () -> Unit,
     onLogout: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val fonts = LocalAgyFonts.current
+    var projectMenuOpen by remember { mutableStateOf(false) }
+
+    val projectOptions = remember(state.projects, state.sessions) {
+        val fromProjects = state.projects.map { (it.key.ifBlank { it.name }) to it.name.ifBlank { "Unassigned" } }
+        val fromSessions = state.sessions.map { (it.projectKey.ifBlank { it.displayProject }) to it.displayProject }
+        listOf("all" to "All projects") + (fromProjects + fromSessions).distinctBy { it.first }
+    }
+    val selectedProjLabel = projectOptions.firstOrNull { it.first == state.projectFilterKey }?.second ?: "All projects"
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // .sidebar-top
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 14.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = "AgyRemote",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.textPrimary,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Surface(
-                    color = palette.accent,
-                    shape = RoundedCornerShape(7.dp),
-                    modifier = Modifier.clickable(onClick = onNewChat),
-                ) {
-                    Text(
-                        text = "+ New",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.bgSurface,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    )
-                }
-                TextButton(onClick = onRefreshSessions) {
-                    Text("↻", fontSize = 14.sp, color = palette.textSecondary)
-                }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(AgyIcons.BrandSparkle, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                Text(
+                    text = "AgyRemote",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textPrimary,
+                )
+            }
+            if (isCompact) {
+                AgyIconButton(icon = AgyIcons.Close, contentDescription = "Close sidebar", onClick = onCloseMobileDrawer)
             }
         }
 
-        // Search box
-        OutlinedTextField(
-            value = state.sessionSearchQuery,
-            onValueChange = onSearchChange,
-            placeholder = { Text("Search chats...", fontSize = 12.sp) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().focusRequester(searchFocusRequester),
-        )
-
-        // Filter row + archived toggle
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        // .sidebar-actions
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                ProviderFilter.entries.forEach { filter ->
-                    val active = state.providerFilter == filter
-                    Surface(
-                        shape = RoundedCornerShape(7.dp),
-                        color = if (active) palette.bgSurface else palette.bgSidebar,
-                        border = BorderStroke(1.dp, if (active) palette.border else palette.borderSubtle),
-                        modifier = Modifier.clickable { onSetFilter(filter) },
-                    ) {
-                        Text(
-                            text = when (filter) {
-                                ProviderFilter.All -> "All"
-                                ProviderFilter.Agy -> "Agy"
-                                ProviderFilter.OpenCode -> "OC"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AgySurfaceButton(
+                    text = "New chat",
+                    icon = AgyIcons.Plus,
+                    onClick = onNewChat,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    color = palette.bgSurface,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onNewFolder),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(AgyIcons.FolderPlus, contentDescription = "New project folder", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            // Project filter dropdown
+            Box {
+                AgyPillTrigger(
+                    label = selectedProjLabel,
+                    leadingIcon = AgyIcons.Folder,
+                    fillWidth = true,
+                    height = 34.dp,
+                    onClick = { projectMenuOpen = true },
+                )
+                DropdownMenu(
+                    expanded = projectMenuOpen,
+                    onDismissRequest = { projectMenuOpen = false },
+                    containerColor = palette.bgPopover,
+                ) {
+                    projectOptions.forEach { (key, label) ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = label,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (key == state.projectFilterKey) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (key == state.projectFilterKey) palette.accent else palette.textPrimary,
+                                )
                             },
-                            fontSize = 11.sp,
-                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                            color = if (active) palette.textPrimary else palette.textSecondary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            onClick = {
+                                onSetProjectFilter(key)
+                                projectMenuOpen = false
+                            },
                         )
                     }
                 }
             }
-            Text(
-                text = if (state.showArchived) "Hide arch" else "Archived",
-                fontSize = 11.sp,
-                color = if (state.showArchived) palette.accent else palette.textMuted,
-                modifier = Modifier.clickable(onClick = onToggleShowArchived).padding(4.dp),
+
+            AgySearchInput(
+                value = state.sessionSearchQuery,
+                onValueChange = onSearchChange,
+                placeholder = "Filter conversations...",
+                modifier = Modifier.focusRequester(searchFocusRequester),
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AgySegmentedControl(
+                    options = listOf(
+                        ProviderFilter.All to "All",
+                        ProviderFilter.Agy to "Agy",
+                        ProviderFilter.OpenCode to "OpenCode",
+                    ),
+                    selected = state.providerFilter,
+                    onSelect = onSetFilter,
+                    modifier = Modifier.weight(1f),
+                )
+                AgyIconButton(
+                    icon = AgyIcons.Archive,
+                    contentDescription = "Toggle archived chats",
+                    size = 30.dp,
+                    iconSize = 14.dp,
+                    active = state.showArchived,
+                    tint = if (state.showArchived) palette.accent else palette.textMuted,
+                    onClick = onToggleShowArchived,
+                )
+            }
         }
 
-        HorizontalDivider(color = palette.borderSubtle)
-
+        // .chat-list
         LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             state.groupedSessions.forEach { (projectName, projectSessions) ->
                 item(key = "hdr-$projectName") {
@@ -789,13 +950,13 @@ private fun SidebarContent(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.textMuted,
-                        modifier = Modifier.padding(top = 8.dp, bottom = 3.dp, start = 6.dp),
+                        modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp),
                     )
                 }
                 items(projectSessions, key = { it.sessionId }) { session ->
                     SessionRow(
                         session = session,
-                        selected = session.sessionId == state.activeSessionId,
+                        selected = state.activeView == AppView.Chat && session.sessionId == state.activeSessionId,
                         unread = session.sessionId in state.unreadSessionIds,
                         onClick = { onSelectSession(session.sessionId) },
                         onRename = { onRenameSession(session) },
@@ -806,43 +967,19 @@ private fun SidebarContent(
             }
         }
 
+        // .sidebar-footer
         HorizontalDivider(color = palette.borderSubtle)
-
-        // Native OS preference toggles (Keep-alive / Biometric lock)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                text = if (state.backgroundKeepAliveEnabled) "● Keep-alive" else "○ Keep-alive",
-                fontSize = 11.sp,
-                color = if (state.backgroundKeepAliveEnabled) palette.green else palette.textMuted,
-                modifier = Modifier.clickable { onToggleKeepAlive(!state.backgroundKeepAliveEnabled) },
-            )
-            if (biometricAvailable) {
-                Text(
-                    text = if (state.biometricLockEnabled) "● Bio lock" else "○ Bio lock",
-                    fontSize = 11.sp,
-                    color = if (state.biometricLockEnabled) palette.accent else palette.textMuted,
-                    modifier = Modifier.clickable { onToggleBiometric(!state.biometricLockEnabled) },
-                )
-            }
-        }
-
-        // Status footer
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(horizontal = 4.dp)) {
                 val wsLabel = when (state.wsState) {
-                    WsConnectionState.Connected -> "Connected"
-                    WsConnectionState.Connecting -> "Reconnecting..."
+                    WsConnectionState.Connected -> state.acpStatus?.name?.takeIf { it.isNotBlank() }?.let { "$it connected" } ?: "Connected"
+                    WsConnectionState.Connecting -> "Connecting to agy acp..."
                     WsConnectionState.Disconnected -> "Offline"
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     Box(
                         modifier = Modifier
                             .size(7.dp)
@@ -855,20 +992,40 @@ private fun SidebarContent(
                                 },
                             ),
                     )
-                    Text(wsLabel, fontSize = 12.sp, color = palette.textSecondary)
+                    Text(wsLabel, fontSize = 12.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 val ver = state.serverInfo?.version.orEmpty()
                 if (ver.isNotBlank()) {
                     Text(
                         text = "server v$ver",
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = fonts.mono,
                         color = palette.textMuted,
                     )
                 }
             }
-            TextButton(onClick = onLogout) {
-                Text("Sign out", fontSize = 12.sp, color = palette.textSecondary)
+
+            AgyFooterButton(
+                icon = AgyIcons.BarChart,
+                label = "Usage & Quota",
+                active = state.activeView == AppView.Usage,
+                onClick = onOpenUsage,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AgyFooterButton(
+                    icon = AgyIcons.Settings,
+                    label = "Settings",
+                    active = state.activeView == AppView.Settings,
+                    onClick = onOpenSettings,
+                    modifier = Modifier.weight(1f),
+                )
+                AgyFooterButton(
+                    icon = AgyIcons.LogOut,
+                    label = "Sign out",
+                    onClick = onLogout,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }
@@ -885,19 +1042,24 @@ private fun SessionRow(
     onDelete: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     var menuOpen by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) palette.bgSurfaceHover else palette.bgSidebar)
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (selected) palette.bgSurface else Color.Transparent)
+            .then(
+                if (selected) Modifier.border(1.dp, palette.border, RoundedCornerShape(9.dp))
+                else Modifier,
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 7.dp),
+            .padding(start = 9.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = session.displayTitle,
                 fontSize = 13.sp,
@@ -911,12 +1073,7 @@ private fun SessionRow(
                     if (session.provider == "opencode") add("opencode")
                     if (session.archived) add("archived")
                 }.joinToString(" · ")
-                Text(
-                    text = sub,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = palette.textMuted,
-                )
+                Text(sub, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
             }
         }
         if (session.busy) {
@@ -925,22 +1082,30 @@ private fun SessionRow(
             Box(Modifier.size(7.dp).clip(CircleShape).background(palette.accent))
         }
         Box {
-            Text(
-                text = "⋮",
-                fontSize = 14.sp,
-                color = palette.textMuted,
-                modifier = Modifier.clickable { menuOpen = true }.padding(horizontal = 4.dp),
+            AgyIconButton(
+                icon = AgyIcons.MoreHorizontal,
+                contentDescription = "Chat actions",
+                size = 24.dp,
+                iconSize = 14.dp,
+                tint = palette.textMuted,
+                onClick = { menuOpen = true },
             )
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                containerColor = palette.bgPopover,
+            ) {
                 DropdownMenuItem(
-                    text = { Text("Rename", fontSize = 13.sp) },
+                    leadingIcon = { Icon(AgyIcons.Pencil, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp)) },
+                    text = { Text("Rename", fontSize = 13.sp, color = palette.textPrimary) },
                     onClick = {
                         menuOpen = false
                         onRename()
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text(if (session.archived) "Restore" else "Archive", fontSize = 13.sp) },
+                    leadingIcon = { Icon(AgyIcons.Archive, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp)) },
+                    text = { Text(if (session.archived) "Restore" else "Archive", fontSize = 13.sp, color = palette.textPrimary) },
                     onClick = {
                         menuOpen = false
                         onToggleArchive()
@@ -948,6 +1113,7 @@ private fun SessionRow(
                 )
                 if (session.canDelete || session.provider == "opencode") {
                     DropdownMenuItem(
+                        leadingIcon = { Icon(AgyIcons.Trash, null, tint = palette.red, modifier = Modifier.size(14.dp)) },
                         text = { Text("Delete", fontSize = 13.sp, color = palette.red) },
                         onClick = {
                             menuOpen = false
@@ -963,8 +1129,11 @@ private fun SessionRow(
 @Composable
 private fun ChatPane(
     state: AgyAppState,
+    isCompact: Boolean,
     showMenuButton: Boolean,
     onOpenMenu: () -> Unit,
+    onRenameActive: () -> Unit,
+    onArchiveActive: () -> Unit,
     onToggleInspector: () -> Unit,
     onLoadEarlier: () -> Unit,
     onOpenFileInInspector: (String) -> Unit,
@@ -985,43 +1154,68 @@ private fun ChatPane(
     onRespondQuestion: (String, List<String>, Map<String, kotlinx.serialization.json.JsonElement>?, Boolean) -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val densityMode = LocalAgyDensity.current
     val active = state.activeSession
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
 
-    // Scroll to bottom when switching sessions or receiving new tail messages
-    LaunchedEffect(state.activeSessionId, state.activeMessages.size) {
+    val isNearBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total == 0 || lastVisible >= total - 2
+        }
+    }
+
+    // Track last message text length so smart sticky auto-scroll follows streaming chunks smoothly
+    val lastMsgTailLen = state.activeMessages.lastOrNull()?.let { m ->
+        m.text.length + m.blocks.sumOf { it.proseContent.length + it.text.length + it.output.length }
+    } ?: 0
+
+    LaunchedEffect(state.activeSessionId) {
         if (state.activeMessages.isNotEmpty()) {
-            listState.scrollToItem(state.activeMessages.size)
+            listState.scrollToItem(state.activeMessages.size + 1)
+        }
+    }
+
+    LaunchedEffect(state.activeMessages.size, lastMsgTailLen) {
+        if (isNearBottom && state.activeMessages.isNotEmpty()) {
+            listState.scrollToItem(state.activeMessages.size + 1)
         }
     }
 
     Column(modifier = Modifier.fillMaxSize().background(palette.bgCanvas)) {
-        // Topbar
+        // Compact 1:1 Topbar (.topbar: min-height 52dp, borderless icon controls)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = if (isCompact) 10.dp else 16.dp, vertical = if (isCompact) 8.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (showMenuButton) {
-                OutlinedButton(
+                AgyIconButton(
+                    icon = AgyIcons.SidebarPanel,
+                    contentDescription = "Toggle sidebar",
                     onClick = onOpenMenu,
-                    border = BorderStroke(1.dp, palette.border),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text("Chats", fontSize = 12.sp, color = palette.textPrimary)
-                }
+                )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = active?.displayTitle ?: "Select a conversation",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = active?.displayTitle ?: "AgyRemote",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (active != null && !isCompact) {
+                        AgyIconButton(icon = AgyIcons.Pencil, contentDescription = "Rename", size = 24.dp, iconSize = 13.dp, onClick = onRenameActive)
+                        AgyIconButton(icon = AgyIcons.Archive, contentDescription = "Archive", size = 24.dp, iconSize = 13.dp, onClick = onArchiveActive)
+                    }
+                }
                 if (active != null) {
                     Text(
                         text = active.displayProject,
@@ -1032,21 +1226,36 @@ private fun ChatPane(
                     )
                 }
             }
-            OutlinedButton(
-                onClick = onToggleInspector,
-                border = BorderStroke(1.dp, if (state.inspector.visible) palette.accent else palette.border),
-                shape = RoundedCornerShape(8.dp),
+
+            // Borderless .topbar-btn matching public/index.html (no count badge!)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (state.inspector.visible) palette.bgSurfaceHover else Color.Transparent)
+                    .clickable(onClick = onToggleInspector)
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = "Workspace",
-                    fontSize = 12.sp,
-                    color = if (state.inspector.visible) palette.accent else palette.textPrimary,
+                Icon(
+                    imageVector = AgyIcons.WorkspacePanel,
+                    contentDescription = "Toggle Workspace panel",
+                    tint = if (state.inspector.visible) palette.textPrimary else palette.textSecondary,
+                    modifier = Modifier.size(15.dp),
                 )
+                if (!isCompact) {
+                    Text(
+                        text = "Workspace",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (state.inspector.visible) palette.textPrimary else palette.textSecondary,
+                    )
+                }
             }
         }
         HorizontalDivider(color = palette.borderSubtle)
 
-        // Pending permission & question cards
+        // Pending permission & question banners
         state.activePendingPermissions.forEach { perm ->
             PermissionBannerView(perm = perm, onDecide = onRespondPermission)
         }
@@ -1058,12 +1267,12 @@ private fun ChatPane(
             Text(
                 text = state.errorMessage,
                 color = palette.red,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
         }
 
-        // Message stream
+        // Message Stage (.message-stage) + floating #btn-scroll-bottom FAB
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (state.loadingHistory) {
                 CircularProgressIndicator(
@@ -1073,33 +1282,31 @@ private fun ChatPane(
                 )
             } else if (active == null) {
                 Text(
-                    text = "Choose a chat from the sidebar or start a new one.",
-                    fontSize = 13.sp,
+                    text = "Select a conversation from the sidebar or start a new chat.",
+                    fontSize = 13.5.sp,
                     color = palette.textMuted,
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 )
             } else {
+                val msgGap = if (densityMode == DensityMode.Compact) 12.dp else 20.dp
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        horizontal = if (isCompact) 12.dp else 18.dp,
+                        vertical = if (isCompact) 16.dp else 24.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(msgGap),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    item(key = "top-spacer") {
-                        Spacer(Modifier.height(6.dp))
+                    item(key = "top-pagination") {
                         if (state.activeHasMore) {
-                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                OutlinedButton(
-                                    onClick = onLoadEarlier,
+                            Box(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                AgySurfaceButton(
+                                    text = if (state.loadingEarlier) "Loading earlier turns..." else "Load earlier turns",
                                     enabled = !state.loadingEarlier,
-                                    border = BorderStroke(1.dp, palette.border),
-                                    shape = RoundedCornerShape(8.dp),
-                                ) {
-                                    Text(
-                                        text = if (state.loadingEarlier) "Loading..." else "Load earlier turns",
-                                        fontSize = 12.sp,
-                                        color = palette.textSecondary,
-                                    )
-                                }
+                                    onClick = onLoadEarlier,
+                                )
                             }
                         }
                     }
@@ -1107,17 +1314,34 @@ private fun ChatPane(
                         items = state.activeMessages,
                         key = { it.id.ifBlank { "${it.role}-${it.hashCode()}" } },
                     ) { msg ->
-                        MessageItemView(message = msg, onOpenFile = onOpenFileInInspector)
+                        Box(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                            MessageItemView(message = msg, onOpenFile = onOpenFileInInspector)
+                        }
                     }
-                    item(key = "bottom-spacer") { Spacer(Modifier.height(10.dp)) }
+                    item(key = "bottom-anchor") { Spacer(Modifier.height(4.dp)) }
+                }
+
+                // Floating centered scroll-to-bottom button (.scroll-bottom-btn)
+                if (!isNearBottom && state.activeMessages.isNotEmpty()) {
+                    AgyScrollBottomFab(
+                        onClick = {
+                            scope.launch {
+                                listState.animateScrollToItem(state.activeMessages.size + 1)
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 14.dp),
+                    )
                 }
             }
         }
 
-        // Composer
+        // Floating Bottom Composer
         if (active != null) {
             ComposerArea(
                 state = state,
+                isCompact = isCompact,
                 onDraftChange = onDraftChange,
                 onAddAttachment = onAddAttachment,
                 onRemoveAttachment = onRemoveAttachment,

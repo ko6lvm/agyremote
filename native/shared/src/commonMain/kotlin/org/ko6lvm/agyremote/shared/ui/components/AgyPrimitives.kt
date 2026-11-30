@@ -1,0 +1,492 @@
+package org.ko6lvm.agyremote.shared.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
+import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
+
+/**
+ * Borderless 32dp icon button matching `.icon-btn` in public/styles.css.
+ */
+@Composable
+fun AgyIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 32.dp,
+    iconSize: Dp = 17.dp,
+    tint: Color = LocalAgyPalette.current.textSecondary,
+    active: Boolean = false,
+    bordered: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val palette = LocalAgyPalette.current
+    val bg = if (active) palette.bgSurfaceHover else Color.Transparent
+    val borderMod = if (bordered) Modifier.border(1.dp, palette.border, RoundedCornerShape(9.dp)) else Modifier
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .then(borderMod)
+            .clickable(enabled = enabled, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.45f),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (active) palette.textPrimary else tint,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+/**
+ * Flat rounded surface button matching `.new-chat-btn` / `.secondary-btn` in public/styles.css.
+ */
+@Composable
+fun AgySurfaceButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    accentFill: Boolean = false,
+    dangerOutline: Boolean = false,
+) {
+    val palette = LocalAgyPalette.current
+    val bg = when {
+        accentFill -> palette.accent
+        selected -> palette.bgSurfaceHover
+        else -> palette.bgSurface
+    }
+    val borderColor = when {
+        accentFill -> palette.accent
+        dangerOutline -> palette.red
+        selected -> palette.borderStrong
+        else -> palette.border
+    }
+    val fg = when {
+        accentFill -> Color.White
+        dangerOutline -> palette.red
+        else -> palette.textPrimary
+    }
+
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.48f),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+            Text(
+                text = text,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Compact pill dropdown trigger matching `.composer-pill-btn` & `.dropdown-trigger`.
+ */
+@Composable
+fun AgyPillTrigger(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+    showChevron: Boolean = true,
+    active: Boolean = false,
+    fillWidth: Boolean = false,
+    height: Dp = 30.dp,
+) {
+    val palette = LocalAgyPalette.current
+    Surface(
+        color = if (active) palette.bgSurfaceHover else Color.Transparent,
+        shape = RoundedCornerShape(9.dp),
+        border = BorderStroke(1.dp, if (active) palette.border else palette.borderSubtle),
+        modifier = modifier
+            .height(height)
+            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+            .clip(RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Text(
+                text = label,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (active) palette.textPrimary else palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+            )
+            if (showChevron) {
+                Icon(
+                    imageVector = AgyIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = palette.textMuted,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Compact flat search input matching `.search-box` in public/styles.css.
+ */
+@Composable
+fun AgySearchInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(palette.bgInput)
+            .border(1.dp, palette.borderSubtle, RoundedCornerShape(9.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = AgyIcons.Search,
+            contentDescription = null,
+            tint = palette.textMuted,
+            modifier = Modifier.size(14.dp),
+        )
+        Box(modifier = Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    fontSize = 13.sp,
+                    color = palette.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    fontFamily = fonts.sans,
+                    fontSize = 13.sp,
+                    color = palette.textPrimary,
+                ),
+                cursorBrush = SolidColor(palette.accent),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (value.isNotEmpty()) {
+            Icon(
+                imageVector = AgyIcons.Close,
+                contentDescription = "Clear search",
+                tint = palette.textMuted,
+                modifier = Modifier
+                    .size(13.dp)
+                    .clickable { onValueChange("") },
+            )
+        }
+    }
+}
+
+/**
+ * Compact borderless text field matching AgyRemote's flat inputs (forms/settings/login).
+ */
+@Composable
+fun AgyFlatInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = true,
+    enabled: Boolean = true,
+    mono: Boolean = false,
+    visualTransformation: androidx.compose.ui.text.input.VisualTransformation =
+        androidx.compose.ui.text.input.VisualTransformation.None,
+) {
+    val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(palette.bgInput)
+            .border(1.dp, palette.border, RoundedCornerShape(9.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                text = placeholder,
+                fontSize = 13.5.sp,
+                fontFamily = if (mono) fonts.mono else fonts.sans,
+                color = palette.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            singleLine = singleLine,
+            visualTransformation = visualTransformation,
+            textStyle = TextStyle(
+                fontFamily = if (mono) fonts.mono else fonts.sans,
+                fontSize = 13.5.sp,
+                color = palette.textPrimary,
+            ),
+            cursorBrush = SolidColor(palette.accent),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/**
+ * 3-option segmented control matching `.sidebar-provider-filter` in public/styles.css.
+ */
+@Composable
+fun <T> AgySegmentedControl(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalAgyPalette.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(palette.bgInput)
+            .border(1.dp, palette.borderSubtle, RoundedCornerShape(9.dp))
+            .padding(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        options.forEach { (item, label) ->
+            val active = item == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (active) palette.bgSurface else Color.Transparent)
+                    .then(
+                        if (active) Modifier.border(1.dp, palette.border, RoundedCornerShape(7.dp))
+                        else Modifier,
+                    )
+                    .clickable { onSelect(item) }
+                    .padding(vertical = 5.dp, horizontal = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (active) palette.textPrimary else palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Terracotta rounded-square Send button matching `.send-btn` in public/styles.css.
+ */
+@Composable
+fun AgySendButton(
+    onClick: () -> Unit,
+    enabled: Boolean,
+    isQueue: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalAgyPalette.current
+    val bg = if (isQueue) palette.textPrimary else palette.accent
+    Box(
+        modifier = modifier
+            .size(32.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .alpha(if (enabled) 1f else 0.42f)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = AgyIcons.ArrowUp,
+            contentDescription = if (isQueue) "Queue message" else "Send message",
+            tint = if (isQueue) palette.bgSurface else Color.White,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+/**
+ * Stop button matching `.stop-btn` in public/styles.css.
+ */
+@Composable
+fun AgyStopButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalAgyPalette.current
+    Box(
+        modifier = modifier
+            .size(32.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.bgSurface)
+            .border(1.dp, palette.red, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = AgyIcons.StopSquare,
+            contentDescription = "Cancel current turn",
+            tint = palette.red,
+            modifier = Modifier.size(14.dp),
+        )
+    }
+}
+
+/**
+ * Floating circular scroll-to-bottom button matching `.scroll-bottom-btn` (34dp circle).
+ */
+@Composable
+fun AgyScrollBottomFab(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalAgyPalette.current
+    Box(
+        modifier = modifier
+            .shadow(4.dp, CircleShape)
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(palette.bgSurface)
+            .border(1.dp, palette.border, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = AgyIcons.ArrowDown,
+            contentDescription = "Scroll to bottom",
+            tint = palette.textSecondary,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+/**
+ * Subtle sidebar footer button matching `.footer-btn` in public/styles.css.
+ */
+@Composable
+fun AgyFooterButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+) {
+    val palette = LocalAgyPalette.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) palette.bgSurface else Color.Transparent)
+            .then(
+                if (active) Modifier.border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                else Modifier,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (active) palette.textPrimary else palette.textSecondary,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (active) palette.textPrimary else palette.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}

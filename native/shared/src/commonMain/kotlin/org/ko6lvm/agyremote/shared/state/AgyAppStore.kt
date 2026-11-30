@@ -11,11 +11,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import org.ko6lvm.agyremote.shared.BackgroundKeepAliveController
 import org.ko6lvm.agyremote.shared.HostStateStorage
 import org.ko6lvm.agyremote.shared.NativeNotificationEvent
 import org.ko6lvm.agyremote.shared.PlatformNotifier
 import org.ko6lvm.agyremote.shared.SharedIncomingBridge
+import org.ko6lvm.agyremote.shared.copyToClipboard
 import org.ko6lvm.agyremote.shared.createBackgroundKeepAliveController
 import org.ko6lvm.agyremote.shared.createDefaultHostStorage
 import org.ko6lvm.agyremote.shared.createPlatformNotifier
@@ -23,6 +25,7 @@ import org.ko6lvm.agyremote.shared.currentEpochMillis
 import org.ko6lvm.agyremote.shared.currentEpochSeconds
 import org.ko6lvm.agyremote.shared.defaultDeviceName
 import org.ko6lvm.agyremote.shared.model.AcpStatus
+import org.ko6lvm.agyremote.shared.model.AuthSessionInfo
 import org.ko6lvm.agyremote.shared.model.BrowserListener
 import org.ko6lvm.agyremote.shared.model.ConfigOption
 import org.ko6lvm.agyremote.shared.model.EnvironmentResponse
@@ -44,10 +47,16 @@ import org.ko6lvm.agyremote.shared.model.ProviderCatalogResponse
 import org.ko6lvm.agyremote.shared.model.QueuedMessage
 import org.ko6lvm.agyremote.shared.model.QuotaResponse
 import org.ko6lvm.agyremote.shared.model.ServerInfo
+import org.ko6lvm.agyremote.shared.model.ServerSettings
 import org.ko6lvm.agyremote.shared.model.SessionSummary
+import org.ko6lvm.agyremote.shared.model.SlashCommandItem
 import org.ko6lvm.agyremote.shared.model.SwarmStateResponse
 import org.ko6lvm.agyremote.shared.model.TurnMessage
 import org.ko6lvm.agyremote.shared.model.UrlNormalizer
+import org.ko6lvm.agyremote.shared.model.UsageChatDetailResponse
+import org.ko6lvm.agyremote.shared.model.UsageOverviewResponse
+import org.ko6lvm.agyremote.shared.model.UsageQuotaConfig
+import org.ko6lvm.agyremote.shared.model.UsageResponse
 import org.ko6lvm.agyremote.shared.model.UsageSnapshot
 import org.ko6lvm.agyremote.shared.model.WorkspaceEntry
 import org.ko6lvm.agyremote.shared.model.WorkspaceFileResponse
@@ -58,6 +67,10 @@ import org.ko6lvm.agyremote.shared.net.AgyJson
 import org.ko6lvm.agyremote.shared.net.TerminalSocketClient
 import org.ko6lvm.agyremote.shared.net.WsConnectionState
 import org.ko6lvm.agyremote.shared.terminal.TerminalBuffer
+import org.ko6lvm.agyremote.shared.ui.theme.DensityMode
+import org.ko6lvm.agyremote.shared.ui.theme.ThemeMode
+
+enum class AppView { Chat, Usage, Settings }
 
 enum class ProviderFilter { All, Agy, OpenCode }
 
@@ -110,9 +123,39 @@ data class InspectorState(
     val selectedBrowserPort: Int? = null,
 )
 
+data class UsageUiState(
+    val window: String = "24h",
+    val group: String = "grouped",
+    val pool: String = "all",
+    val sortBy: String = "cost",
+    val sortDir: String = "desc",
+    val searchQuery: String = "",
+    val includeCache: Boolean = true,
+    val overview: UsageOverviewResponse? = null,
+    val usage: UsageResponse? = null,
+    val quota: QuotaResponse? = null,
+    val config: UsageQuotaConfig? = null,
+    val chatDetail: UsageChatDetailResponse? = null,
+    val loading: Boolean = false,
+    val loadingDetail: Boolean = false,
+    val syncingQuota: Boolean = false,
+    val statusNotice: String? = null,
+)
+
+data class SettingsUiState(
+    val settings: ServerSettings? = null,
+    val authSessions: List<AuthSessionInfo> = emptyList(),
+    val loading: Boolean = false,
+    val saving: Boolean = false,
+    val statusMessage: String? = null,
+)
+
 data class AgyAppState(
     val authenticated: Boolean = false,
     val connecting: Boolean = false,
+    val activeView: AppView = AppView.Chat,
+    val themeMode: ThemeMode = ThemeMode.System,
+    val densityMode: DensityMode = DensityMode.Comfortable,
     val biometricLocked: Boolean = false,
     val biometricLockEnabled: Boolean = false,
     val backgroundKeepAliveEnabled: Boolean = true,
@@ -126,8 +169,10 @@ data class AgyAppState(
     val acpStatus: AcpStatus? = null,
     val workspaces: List<WorkspaceEntry> = emptyList(),
     val projects: List<ProjectInfo> = emptyList(),
+    val skillCommands: List<SlashCommandItem> = emptyList(),
     val sessions: List<SessionSummary> = emptyList(),
     val providerFilter: ProviderFilter = ProviderFilter.All,
+    val projectFilterKey: String = "all",
     val sessionSearchQuery: String = "",
     val showArchived: Boolean = false,
     val unreadSessionIds: Set<String> = emptySet(),
@@ -136,6 +181,7 @@ data class AgyAppState(
     val activeHasMore: Boolean = false,
     val activeNextBefore: Int? = null,
     val activeConfigOptions: List<ConfigOption> = emptyList(),
+    val activeAvailableCommands: List<SlashCommandItem> = emptyList(),
     val activeModelState: ModelState? = null,
     val activeUsage: UsageSnapshot? = null,
     val activeChecklist: LiveChecklist? = null,
@@ -152,15 +198,33 @@ data class AgyAppState(
     val pendingPermissions: List<PendingPermission> = emptyList(),
     val pendingQuestions: List<PendingQuestion> = emptyList(),
     val inspector: InspectorState = InspectorState(),
+    val usageUi: UsageUiState = UsageUiState(),
+    val settingsUi: SettingsUiState = SettingsUiState(),
 ) {
     val activeSession: SessionSummary?
         get() = sessions.firstOrNull { it.sessionId == activeSessionId }
+
+    val mergedSlashCommands: List<SlashCommandItem>
+        get() {
+            val seen = mutableSetOf<String>()
+            val out = mutableListOf<SlashCommandItem>()
+            for (cmd in activeAvailableCommands + skillCommands) {
+                val n = cmd.name.trim()
+                if (n.isNotEmpty() && seen.add(n.lowercase())) {
+                    out.add(cmd.copy(name = if (n.startsWith("/")) n else "/$n"))
+                }
+            }
+            return out
+        }
 
     val filteredSessions: List<SessionSummary>
         get() {
             val q = sessionSearchQuery.trim().lowercase()
             return sessions.filter { s ->
                 (showArchived || !s.archived) &&
+                    (projectFilterKey == "all" ||
+                        s.projectKey == projectFilterKey ||
+                        s.displayProject == projectFilterKey) &&
                     when (providerFilter) {
                         ProviderFilter.All -> true
                         ProviderFilter.Agy -> s.provider == "agy"
@@ -216,6 +280,8 @@ class AgyAppStore(
                 pinnedOpenCodeModels = prefs.pinnedOpenCodeModels,
                 biometricLockEnabled = prefs.biometricLockEnabled,
                 backgroundKeepAliveEnabled = prefs.backgroundKeepAliveEnabled,
+                themeMode = ThemeMode.fromId(prefs.themeMode),
+                densityMode = DensityMode.fromId(prefs.densityMode),
             )
         }
 
@@ -341,6 +407,7 @@ class AgyAppStore(
                         acpStatus = boot.acp,
                         workspaces = boot.workspaces,
                         projects = boot.projects,
+                        skillCommands = boot.skillCommands,
                         sessions = boot.sessions,
                     )
                 }
@@ -413,8 +480,332 @@ class AgyAppStore(
                 pinnedOpenCodeModels = st.pinnedOpenCodeModels,
                 biometricLockEnabled = st.biometricLockEnabled,
                 backgroundKeepAliveEnabled = st.backgroundKeepAliveEnabled,
+                themeMode = st.themeMode.id,
+                densityMode = st.densityMode.id,
             ),
         )
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        _state.update { it.copy(themeMode = mode) }
+        persistPreferences()
+    }
+
+    fun setDensityMode(mode: DensityMode) {
+        _state.update { it.copy(densityMode = mode) }
+        persistPreferences()
+    }
+
+    fun setProjectFilter(projectKey: String) {
+        _state.update { it.copy(projectFilterKey = projectKey) }
+    }
+
+    fun openView(view: AppView) {
+        _state.update { it.copy(activeView = view) }
+        when (view) {
+            AppView.Usage -> refreshUsageDashboard()
+            AppView.Settings -> refreshSettings()
+            AppView.Chat -> Unit
+        }
+    }
+
+    fun createWorkspaceFolder(parentDir: String, name: String, initGit: Boolean = true) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching {
+                currentApi.createWorkspace(parentDir = parentDir, name = name, initGit = initGit)
+            }.onSuccess { resp ->
+                _state.update { st ->
+                    st.copy(
+                        workspaces = if (resp.workspaces.isNotEmpty()) resp.workspaces else st.workspaces,
+                        errorMessage = null,
+                    )
+                }
+                refreshSessions()
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = err.message ?: "Failed to create folder") }
+            }
+        }
+    }
+
+    // --- Phase 5: Usage & Quota Analytics Actions ---
+
+    fun refreshUsageDashboard(forceQuotaSync: Boolean = false) {
+        val currentApi = api ?: return
+        val u = _state.value.usageUi
+        _state.update {
+            it.copy(
+                usageUi = it.usageUi.copy(
+                    loading = true,
+                    syncingQuota = forceQuotaSync,
+                    statusNotice = null,
+                ),
+            )
+        }
+        scope.launch {
+            runCatching {
+                val overview = currentApi.getUsageOverview(group = u.group)
+                val usage = currentApi.getUsage(
+                    since = u.window,
+                    group = u.group,
+                    pool = u.pool,
+                    query = u.searchQuery,
+                    sort = u.sortBy,
+                    dir = u.sortDir,
+                )
+                val quota = runCatching {
+                    if (forceQuotaSync) currentApi.syncQuota() else currentApi.getQuota(refresh = true)
+                }.getOrNull()
+                val cfg = runCatching { currentApi.getUsageConfig() }.getOrNull()
+                Triple(Pair(overview, usage), quota, cfg)
+            }.onSuccess { (ovUs, quota, cfg) ->
+                _state.update { st ->
+                    st.copy(
+                        usageUi = st.usageUi.copy(
+                            overview = ovUs.first,
+                            usage = ovUs.second,
+                            quota = quota ?: st.usageUi.quota,
+                            config = cfg ?: st.usageUi.config,
+                            loading = false,
+                            syncingQuota = false,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(
+                        usageUi = st.usageUi.copy(
+                            loading = false,
+                            syncingQuota = false,
+                            statusNotice = err.message ?: "Failed to load usage",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun setUsageWindow(window: String) {
+        _state.update { it.copy(usageUi = it.usageUi.copy(window = window)) }
+        refreshUsageDashboard()
+    }
+
+    fun setUsagePool(pool: String) {
+        _state.update { it.copy(usageUi = it.usageUi.copy(pool = pool)) }
+        refreshUsageDashboard()
+    }
+
+    fun setUsageGroup(group: String) {
+        _state.update { it.copy(usageUi = it.usageUi.copy(group = group)) }
+        refreshUsageDashboard()
+    }
+
+    fun setUsageSort(sortBy: String) {
+        _state.update { st ->
+            val cur = st.usageUi
+            val nextDir = if (cur.sortBy == sortBy && cur.sortDir == "desc") "asc" else "desc"
+            st.copy(usageUi = cur.copy(sortBy = sortBy, sortDir = nextDir))
+        }
+        refreshUsageDashboard()
+    }
+
+    fun setUsageSearch(query: String) {
+        _state.update { it.copy(usageUi = it.usageUi.copy(searchQuery = query)) }
+        refreshUsageDashboard()
+    }
+
+    fun toggleUsageIncludeCache() {
+        _state.update { it.copy(usageUi = it.usageUi.copy(includeCache = !it.usageUi.includeCache)) }
+    }
+
+    fun openUsageChatDetail(cid: String) {
+        val currentApi = api ?: return
+        val u = _state.value.usageUi
+        _state.update { it.copy(usageUi = it.usageUi.copy(loadingDetail = true)) }
+        scope.launch {
+            runCatching {
+                currentApi.getUsageChatDetail(cid = cid, since = u.window, group = u.group, pool = u.pool)
+            }.onSuccess { detail ->
+                _state.update { it.copy(usageUi = it.usageUi.copy(chatDetail = detail, loadingDetail = false)) }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        usageUi = it.usageUi.copy(
+                            loadingDetail = false,
+                            statusNotice = err.message ?: "Failed to load chat timeline",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeUsageChatDetail() {
+        _state.update { it.copy(usageUi = it.usageUi.copy(chatDetail = null)) }
+    }
+
+    fun saveUsageCalibration(cfg: UsageQuotaConfig) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.saveUsageConfig(cfg) }
+                .onSuccess { saved ->
+                    _state.update {
+                        it.copy(usageUi = it.usageUi.copy(config = saved, statusNotice = "Calibration saved"))
+                    }
+                    refreshUsageDashboard()
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(usageUi = it.usageUi.copy(statusNotice = err.message ?: "Save failed"))
+                    }
+                }
+        }
+    }
+
+    fun exportUsageToClipboard(format: String) {
+        val currentApi = api ?: return
+        val u = _state.value.usageUi
+        scope.launch {
+            runCatching {
+                currentApi.exportUsageRaw(
+                    format = format,
+                    since = u.window,
+                    group = u.group,
+                    pool = u.pool,
+                    query = u.searchQuery,
+                )
+            }.onSuccess { payload ->
+                copyToClipboard(payload)
+                _state.update {
+                    it.copy(usageUi = it.usageUi.copy(statusNotice = "Copied ${format.uppercase()} (${payload.length} chars) to clipboard"))
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(usageUi = it.usageUi.copy(statusNotice = err.message ?: "Export failed"))
+                }
+            }
+        }
+    }
+
+    // --- Phase 5: Settings & Active Sessions Actions ---
+
+    fun refreshSettings() {
+        val currentApi = api ?: return
+        _state.update { it.copy(settingsUi = it.settingsUi.copy(loading = true, statusMessage = null)) }
+        scope.launch {
+            runCatching {
+                val settings = currentApi.getSettings()
+                val sessions = runCatching { currentApi.listAuthSessions().sessions }.getOrDefault(emptyList())
+                Pair(settings, sessions)
+            }.onSuccess { (settings, sessions) ->
+                _state.update {
+                    it.copy(settingsUi = it.settingsUi.copy(settings = settings, authSessions = sessions, loading = false))
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(settingsUi = it.settingsUi.copy(loading = false, statusMessage = err.message ?: "Failed to load settings"))
+                }
+            }
+        }
+    }
+
+    fun saveServerSettings(patch: JsonObject) {
+        val currentApi = api ?: return
+        _state.update { it.copy(settingsUi = it.settingsUi.copy(saving = true, statusMessage = null)) }
+        scope.launch {
+            runCatching { currentApi.saveSettings(patch) }
+                .onSuccess { updated ->
+                    _state.update {
+                        it.copy(
+                            settingsUi = it.settingsUi.copy(
+                                settings = updated,
+                                saving = false,
+                                statusMessage = "Settings saved",
+                            ),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            settingsUi = it.settingsUi.copy(
+                                saving = false,
+                                statusMessage = err.message ?: "Failed to save settings",
+                            ),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun resetServerSettings() {
+        val currentApi = api ?: return
+        _state.update { it.copy(settingsUi = it.settingsUi.copy(saving = true, statusMessage = null)) }
+        scope.launch {
+            runCatching { currentApi.resetSettings() }
+                .onSuccess { updated ->
+                    _state.update {
+                        it.copy(
+                            settingsUi = it.settingsUi.copy(
+                                settings = updated,
+                                saving = false,
+                                statusMessage = "Settings reset to defaults",
+                            ),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(saving = false, statusMessage = err.message))
+                    }
+                }
+        }
+    }
+
+    fun revokeActiveAuthSession(sid: String) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.revokeAuthSession(sid) }
+                .onSuccess {
+                    val refreshed = runCatching { currentApi.listAuthSessions().sessions }.getOrDefault(emptyList())
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(authSessions = refreshed, statusMessage = "Session revoked"))
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = err.message ?: "Revoke failed"))
+                    }
+                }
+        }
+    }
+
+    fun rotateServerPassword(currentPassword: String, newPassword: String) {
+        val currentApi = api ?: return
+        _state.update { it.copy(settingsUi = it.settingsUi.copy(saving = true, statusMessage = null)) }
+        scope.launch {
+            runCatching { currentApi.rotatePassword(currentPassword, newPassword) }
+                .onSuccess { res ->
+                    if (res.token.isNotBlank()) {
+                        val saved = storage.load()
+                        if (saved != null) {
+                            val updatedHost = saved.copy(token = res.token, sid = res.sid.ifBlank { saved.sid }, expiresAt = res.expiresAt)
+                            storage.save(updatedHost)
+                            upsertSavedProfile(updatedHost)
+                        }
+                        _state.update { it.copy(bearerToken = res.token) }
+                    }
+                    refreshSettings()
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(saving = false, statusMessage = "Password updated"))
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(saving = false, statusMessage = err.message ?: "Password update failed"))
+                    }
+                }
+        }
     }
 
     fun login(
@@ -462,6 +853,7 @@ class AgyAppStore(
                         acpStatus = boot.acp,
                         workspaces = boot.workspaces,
                         projects = boot.projects,
+                        skillCommands = boot.skillCommands,
                         sessions = boot.sessions,
                     )
                 }
@@ -571,6 +963,7 @@ class AgyAppStore(
                         activeHasMore = history.hasMore,
                         activeNextBefore = history.nextBefore ?: history.startIndex.takeIf { idx -> idx > 0 },
                         activeConfigOptions = history.configOptions,
+                        activeAvailableCommands = history.availableCommands,
                         activeModelState = history.modelState,
                         activeUsage = history.usage,
                         activeChecklist = history.liveChecklist,
@@ -1362,6 +1755,7 @@ class AgyAppStore(
                     st.copy(
                         sessions = updatedSessions,
                         activeConfigOptions = if (isCurrent && !event.configOptions.isNullOrEmpty()) event.configOptions else st.activeConfigOptions,
+                        activeAvailableCommands = if (isCurrent && !event.availableCommands.isNullOrEmpty()) event.availableCommands else st.activeAvailableCommands,
                         activeUsage = if (isCurrent && event.usage != null) event.usage else st.activeUsage,
                         activeChecklist = if (isCurrent && event.liveChecklist != null) event.liveChecklist else st.activeChecklist,
                     )

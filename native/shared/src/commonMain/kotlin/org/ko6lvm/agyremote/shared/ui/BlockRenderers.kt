@@ -10,21 +10,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,7 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,12 +39,83 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.ko6lvm.agyremote.shared.copyToClipboard
 import org.ko6lvm.agyremote.shared.model.DiffLine
 import org.ko6lvm.agyremote.shared.model.NormalizedBlock
 import org.ko6lvm.agyremote.shared.model.PendingPermission
 import org.ko6lvm.agyremote.shared.model.PendingQuestion
 import org.ko6lvm.agyremote.shared.model.TurnMessage
+import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
+import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
+import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
+import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
+
+/**
+ * Mirrors `isActivityBlock()` in public/app.js:
+ * Consecutive thinking/reads/commands/subagents/generic-tool blocks collapse into one
+ * low-verbosity `.activity-group`, while prose, edit, plan_mode, checklist, question,
+ * compaction, and provider_switch stay standalone outside activity runs.
+ */
+sealed class BlockCluster {
+    data class Standalone(val block: NormalizedBlock, val index: Int) : BlockCluster()
+    data class ActivityRun(val blocks: List<Pair<NormalizedBlock, Int>>) : BlockCluster()
+}
+
+fun isActivityBlock(block: NormalizedBlock): Boolean {
+    if (block.type == "tool" && (block.name == "exit_plan_mode" || block.name == "enter_plan_mode")) {
+        return false
+    }
+    return block.type in setOf("thinking", "reads", "commands", "subagents", "tool")
+}
+
+fun groupMessageBlocks(blocks: List<NormalizedBlock>): List<BlockCluster> {
+    val result = mutableListOf<BlockCluster>()
+    val run = mutableListOf<Pair<NormalizedBlock, Int>>()
+    fun flush() {
+        if (run.size >= 2) {
+            result.add(BlockCluster.ActivityRun(run.toList()))
+        } else if (run.size == 1) {
+            result.add(BlockCluster.Standalone(run[0].first, run[0].second))
+        }
+        run.clear()
+    }
+    blocks.forEachIndexed { idx, block ->
+        if (isActivityBlock(block)) {
+            run.add(block to idx)
+        } else {
+            flush()
+            result.add(BlockCluster.Standalone(block, idx))
+        }
+    }
+    flush()
+    return result
+}
+
+fun summarizeActivityRun(blocks: List<NormalizedBlock>): String {
+    var readCount = 0
+    var cmdCount = 0
+    var subCount = 0
+    var toolCount = 0
+    var thoughtCount = 0
+    for (b in blocks) {
+        when (b.type) {
+            "reads" -> readCount += b.items.size.coerceAtLeast(1)
+            "commands" -> cmdCount += b.items.size.coerceAtLeast(1)
+            "subagents" -> subCount += b.items.size.coerceAtLeast(1)
+            "thinking" -> if (b.text.isNotBlank()) thoughtCount += 1
+            "tool" -> toolCount += 1
+        }
+    }
+    val parts = buildList {
+        if (readCount > 0) add("Explored $readCount ${if (readCount == 1) "file" else "files"}")
+        if (cmdCount > 0) add("Ran $cmdCount ${if (cmdCount == 1) "command" else "commands"}")
+        if (subCount > 0) add("$subCount ${if (subCount == 1) "subagent" else "subagents"}")
+        if (toolCount > 0) add("$toolCount ${if (toolCount == 1) "tool" else "tools"}")
+        if (isEmpty() && thoughtCount > 0) add("Thought process")
+    }
+    return parts.joinToString(" · ").ifBlank { "Activity (${blocks.size})" }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -60,16 +124,18 @@ fun MessageItemView(
     onOpenFile: (String) -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     when (message.role) {
         "user" -> {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(
                     color = palette.bgUserBubble,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.widthIn(max = 640.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                    modifier = Modifier.widthIn(max = 620.dp),
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (message.attachments.isNotEmpty() || message.chips.isNotEmpty()) {
@@ -80,30 +146,30 @@ fun MessageItemView(
                                 message.attachments.forEach { att ->
                                     Surface(
                                         color = palette.bgSurface,
-                                        shape = RoundedCornerShape(6.dp),
+                                        shape = RoundedCornerShape(7.dp),
                                         border = BorderStroke(1.dp, palette.border),
                                     ) {
                                         Text(
                                             text = att,
-                                            fontSize = 11.sp,
-                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.5.sp,
+                                            fontFamily = fonts.mono,
                                             color = palette.textSecondary,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                         )
                                     }
                                 }
                                 message.chips.forEach { chip ->
                                     Surface(
                                         color = palette.bgSurface,
-                                        shape = RoundedCornerShape(6.dp),
+                                        shape = RoundedCornerShape(7.dp),
                                         border = BorderStroke(1.dp, palette.border),
                                     ) {
                                         Text(
                                             text = chip.label,
-                                            fontSize = 11.sp,
-                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.5.sp,
+                                            fontFamily = fonts.mono,
                                             color = palette.accent,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                         )
                                     }
                                 }
@@ -112,9 +178,9 @@ fun MessageItemView(
                         if (message.text.isNotBlank()) {
                             Text(
                                 text = message.text.trim(),
-                                fontSize = 14.sp,
+                                fontSize = 14.5.sp,
                                 color = palette.textPrimary,
-                                lineHeight = 20.sp,
+                                lineHeight = 22.sp,
                             )
                         }
                     }
@@ -143,9 +209,16 @@ fun MessageItemView(
         }
 
         else -> {
+            var copiedMsg by remember(message.id) { mutableStateOf(false) }
+            val clusters = remember(message.blocks) { groupMessageBlocks(message.blocks) }
+            val copyableProse = remember(message.blocks, message.text) {
+                message.blocks.filter { it.type == "prose" }.joinToString("\n\n") { it.proseContent.trim() }
+                    .ifBlank { message.text.trim() }
+            }
+
             Column(
-                modifier = Modifier.fillMaxWidth().widthIn(max = 820.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val metaLabel = buildString {
                     val m = message.modelLabel.ifBlank { message.model }
@@ -156,23 +229,110 @@ fun MessageItemView(
                         append(formatDurationShort(dur))
                     }
                 }
-                if (metaLabel.isNotBlank()) {
-                    Text(
-                        text = metaLabel,
-                        fontSize = 11.sp,
-                        color = palette.textMuted,
-                    )
-                }
-                if (message.blocks.isNotEmpty()) {
-                    message.blocks.forEachIndexed { idx, block ->
-                        NormalizedBlockView(
-                            block = block,
-                            stableKey = block.toolCallId.ifBlank { block.id.ifBlank { "${message.id}-$idx-${block.type}" } },
-                            onOpenFile = onOpenFile,
+                if (metaLabel.isNotBlank() || copyableProse.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = metaLabel,
+                            fontSize = 11.5.sp,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                        if (copyableProse.isNotBlank()) {
+                            Icon(
+                                imageVector = if (copiedMsg) AgyIcons.Check else AgyIcons.Copy,
+                                contentDescription = "Copy response",
+                                tint = if (copiedMsg) palette.green else palette.textMuted,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clickable {
+                                        copyToClipboard(copyableProse)
+                                        copiedMsg = true
+                                    },
+                            )
+                        }
+                    }
+                }
+
+                if (clusters.isNotEmpty()) {
+                    clusters.forEachIndexed { cIdx, cluster ->
+                        when (cluster) {
+                            is BlockCluster.Standalone -> {
+                                val blk = cluster.block
+                                NormalizedBlockView(
+                                    block = blk,
+                                    stableKey = blk.toolCallId.ifBlank { blk.id.ifBlank { "${message.id}-${cluster.index}-${blk.type}" } },
+                                    onOpenFile = onOpenFile,
+                                )
+                            }
+                            is BlockCluster.ActivityRun -> {
+                                ActivityGroupView(
+                                    stableKey = "${message.id}-act-$cIdx",
+                                    blocks = cluster.blocks,
+                                    onOpenFile = onOpenFile,
+                                )
+                            }
+                        }
                     }
                 } else if (message.text.isNotBlank()) {
                     MarkdownView(markdown = message.text.trim(), onOpenFileLink = onOpenFile)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivityGroupView(
+    stableKey: String,
+    blocks: List<Pair<NormalizedBlock, Int>>,
+    onOpenFile: (String) -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    var expanded by remember(stableKey) { mutableStateOf(false) }
+    val summary = remember(blocks) { summarizeActivityRun(blocks.map { it.first }) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
+                contentDescription = null,
+                tint = palette.textMuted,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = summary,
+                fontSize = 12.5.sp,
+                color = palette.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                blocks.forEach { (blk, idx) ->
+                    NormalizedBlockView(
+                        block = blk,
+                        stableKey = "$stableKey-$idx-${blk.type}",
+                        onOpenFile = onOpenFile,
+                    )
                 }
             }
         }
@@ -186,6 +346,7 @@ fun NormalizedBlockView(
     onOpenFile: (String) -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     val effectiveType = if (
         block.type == "tool" &&
         (block.name == "exit_plan_mode" || block.name == "enter_plan_mode")
@@ -208,19 +369,30 @@ fun NormalizedBlockView(
             if (trimmed.isEmpty()) return
             var expanded by remember(stableKey) { mutableStateOf(false) }
             Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = if (expanded) "▾ Thought process" else "▸ Thought process",
-                    fontSize = 12.sp,
-                    color = palette.textMuted,
+                Row(
                     modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "Thought process",
+                        fontSize = 12.5.sp,
+                        color = palette.textMuted,
+                    )
+                }
                 if (expanded) {
                     Text(
                         text = trimmed,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         color = palette.textSecondary,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 2.dp),
+                        lineHeight = 19.sp,
+                        modifier = Modifier.padding(start = 18.dp, top = 4.dp, bottom = 2.dp),
                     )
                 }
             }
@@ -231,16 +403,23 @@ fun NormalizedBlockView(
             val count = block.items.size
             val summaryText = if (count == 1) "Explored 1 file" else "Explored $count files"
             Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = if (expanded) "▾ $summaryText" else "▸ $summaryText",
-                    fontSize = 12.sp,
-                    color = palette.textMuted,
+                Row(
                     modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(summaryText, fontSize = 12.5.sp, color = palette.textMuted)
+                }
                 if (expanded) {
                     Column(
-                        modifier = Modifier.padding(start = 12.dp, top = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.padding(start = 18.dp, top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         block.items.forEach { el ->
                             val obj = runCatching { el.jsonObject }.getOrNull()
@@ -259,14 +438,14 @@ fun NormalizedBlockView(
                                 Text(
                                     text = file.ifBlank { path },
                                     fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = fonts.mono,
                                     color = palette.blue,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (range.isNotBlank()) {
-                                    Text(range, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.textMuted)
+                                    Text(range, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
                                 }
                                 if (dur.isNotBlank()) {
                                     Text(dur, fontSize = 11.sp, color = palette.textMuted)
@@ -280,8 +459,7 @@ fun NormalizedBlockView(
 
         "commands" -> {
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val cmdList = if (block.items.isNotEmpty()) block.items else emptyList()
-                if (cmdList.isEmpty() && block.command.isNotBlank()) {
+                if (block.items.isEmpty() && block.command.isNotBlank()) {
                     CommandRow(
                         stableKey = stableKey,
                         command = block.command,
@@ -291,7 +469,7 @@ fun NormalizedBlockView(
                         status = block.status,
                     )
                 } else {
-                    cmdList.forEachIndexed { idx, el ->
+                    block.items.forEachIndexed { idx, el ->
                         val obj = runCatching { el.jsonObject }.getOrNull()
                         val cmd = obj?.get("command")?.jsonPrimitive?.content ?: "command"
                         val exitCode = obj?.get("exitCode")?.jsonPrimitive?.content?.toIntOrNull()
@@ -321,30 +499,31 @@ fun NormalizedBlockView(
                         .clickable { expanded = !expanded }
                         .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = if (expanded) "▾" else "▸",
-                        fontSize = 12.sp,
-                        color = palette.textMuted,
+                    Icon(
+                        imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(14.dp),
                     )
                     Text(
                         text = "Edited $fileLabel",
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.5.sp,
+                        fontFamily = fonts.mono,
                         color = palette.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     if (block.range.isNotBlank()) {
-                        Text(block.range, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.textMuted)
+                        Text(block.range, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
                     }
                     if (block.addCount > 0) {
-                        Text("+${block.addCount}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.green)
+                        Text("+${block.addCount}", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.green)
                     }
                     if (block.delCount > 0) {
-                        Text("-${block.delCount}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.red)
+                        Text("-${block.delCount}", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.red)
                     }
                 }
                 if (expanded && block.lines.isNotEmpty()) {
@@ -363,7 +542,7 @@ fun NormalizedBlockView(
             var expanded by remember(stableKey) { mutableStateOf(false) }
             Surface(
                 color = palette.bgSurface,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(11.dp),
                 border = BorderStroke(1.dp, borderColor),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -379,21 +558,21 @@ fun NormalizedBlockView(
                             text = block.title.ifBlank {
                                 if (isEnter) "Entered plan mode" else "Exited plan mode"
                             },
-                            fontSize = 13.sp,
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = borderColor,
                         )
                         if (block.body.isNotBlank()) {
                             Text(
                                 text = if (expanded) "Hide plan" else "View plan",
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 color = palette.textMuted,
                             )
                         }
                     }
                     if (expanded && block.body.isNotBlank()) {
                         HorizontalDivider(color = palette.borderSubtle)
-                        MarkdownView(markdown = block.body.trim(), baseFontSize = 13.sp, onOpenFileLink = onOpenFile)
+                        MarkdownView(markdown = block.body.trim(), baseFontSize = 13.5.sp, onOpenFileLink = onOpenFile)
                     }
                 }
             }
@@ -403,16 +582,27 @@ fun NormalizedBlockView(
             var expanded by remember(stableKey) { mutableStateOf(true) }
             val doneCount = block.steps.count { it.status == "done" }
             Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "${if (expanded) "▾" else "▸"} ${block.title.ifBlank { "Turn Plan" }} ($doneCount/${block.steps.size})",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textSecondary,
+                Row(
                     modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "${block.title.ifBlank { "Turn Plan" }} ($doneCount/${block.steps.size})",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textSecondary,
+                    )
+                }
                 if (expanded) {
                     Column(
-                        modifier = Modifier.padding(start = 10.dp, top = 4.dp),
+                        modifier = Modifier.padding(start = 18.dp, top = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         block.steps.forEach { step ->
@@ -430,7 +620,7 @@ fun NormalizedBlockView(
                                 Text(glyph, fontSize = 12.sp, color = color)
                                 Text(
                                     text = step.title,
-                                    fontSize = 12.sp,
+                                    fontSize = 12.5.sp,
                                     color = if (step.status == "done") palette.textSecondary else palette.textPrimary,
                                 )
                             }
@@ -443,16 +633,23 @@ fun NormalizedBlockView(
         "subagents" -> {
             var expanded by remember(stableKey) { mutableStateOf(true) }
             Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "${if (expanded) "▾" else "▸"} Subagents (${block.items.size})",
-                    fontSize = 12.sp,
-                    color = palette.textMuted,
+                Row(
                     modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text("Subagents (${block.items.size})", fontSize = 12.5.sp, color = palette.textMuted)
+                }
                 if (expanded) {
                     Column(
-                        modifier = Modifier.padding(start = 12.dp, top = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.padding(start = 18.dp, top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         block.items.forEach { el ->
                             val obj = runCatching { el.jsonObject }.getOrNull()
@@ -471,9 +668,9 @@ fun NormalizedBlockView(
                                     else -> palette.amber
                                 }
                                 Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                                Text(role, fontSize = 12.sp, color = palette.textPrimary, modifier = Modifier.weight(1f))
+                                Text(role, fontSize = 12.5.sp, color = palette.textPrimary, modifier = Modifier.weight(1f))
                                 if (model.isNotBlank()) {
-                                    Text(model, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.textMuted)
+                                    Text(model, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
                                 }
                                 if (elapsed.isNotBlank()) {
                                     Text(elapsed, fontSize = 11.sp, color = palette.textMuted)
@@ -488,25 +685,25 @@ fun NormalizedBlockView(
         "question" -> {
             Surface(
                 color = palette.bgSurface,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, if (block.resolved) palette.border else palette.amber),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = block.prompt.ifBlank { "Agent question" },
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.textPrimary,
                     )
                     if (block.answerText.isNotBlank()) {
                         Text(
                             text = "Answer: ${block.answerText}",
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             color = palette.green,
                         )
                     } else if (!block.resolved) {
-                        Text("Waiting for response...", fontSize = 11.sp, color = palette.amber)
+                        Text("Waiting for response...", fontSize = 11.5.sp, color = palette.amber)
                     }
                 }
             }
@@ -544,18 +741,21 @@ fun NormalizedBlockView(
                         .fillMaxWidth()
                         .clickable(enabled = block.output.isNotBlank()) { expanded = !expanded }
                         .padding(vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = if (block.output.isNotBlank()) (if (expanded) "▾" else "▸") else "•",
-                        fontSize = 12.sp,
-                        color = palette.textMuted,
-                    )
+                    if (block.output.isNotBlank()) {
+                        Icon(
+                            imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
                     Text(
                         text = label,
                         fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = fonts.mono,
                         color = palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -568,16 +768,17 @@ fun NormalizedBlockView(
                 if (expanded && block.output.isNotBlank()) {
                     Surface(
                         color = palette.bgCode,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(9.dp),
                         border = BorderStroke(1.dp, palette.borderSubtle),
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                     ) {
-                        Box(modifier = Modifier.horizontalScroll(rememberScrollState()).padding(8.dp)) {
+                        Box(modifier = Modifier.horizontalScroll(rememberScrollState()).padding(10.dp)) {
                             Text(
                                 text = block.output,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                fontFamily = fonts.mono,
                                 color = palette.textPrimary,
+                                lineHeight = 16.5.sp,
                             )
                         }
                     }
@@ -597,6 +798,7 @@ private fun CommandRow(
     status: String,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     var expanded by remember(stableKey) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -605,17 +807,20 @@ private fun CommandRow(
                 .clickable(enabled = output.isNotBlank()) { expanded = !expanded }
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                text = if (output.isNotBlank()) (if (expanded) "▾" else "▸") else "$",
-                fontSize = 12.sp,
-                color = palette.textMuted,
+            Icon(
+                imageVector = if (output.isNotBlank()) {
+                    if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight
+                } else AgyIcons.Terminal,
+                contentDescription = null,
+                tint = palette.textMuted,
+                modifier = Modifier.size(13.dp),
             )
             Text(
                 text = command,
                 fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = fonts.mono,
                 color = palette.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -625,7 +830,7 @@ private fun CommandRow(
                 Text(
                     text = "exit $exitCode",
                     fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = fonts.mono,
                     color = if (exitCode == 0) palette.green else palette.red,
                 )
             } else if (status == "in_progress") {
@@ -638,17 +843,17 @@ private fun CommandRow(
         if (expanded && output.isNotBlank()) {
             Surface(
                 color = palette.bgCode,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(9.dp),
                 border = BorderStroke(1.dp, palette.borderSubtle),
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
             ) {
-                Box(modifier = Modifier.horizontalScroll(rememberScrollState()).padding(8.dp)) {
+                Box(modifier = Modifier.horizontalScroll(rememberScrollState()).padding(10.dp)) {
                     Text(
                         text = output,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        fontFamily = fonts.mono,
                         color = palette.textPrimary,
-                        lineHeight = 16.sp,
+                        lineHeight = 16.5.sp,
                     )
                 }
             }
@@ -662,10 +867,11 @@ fun DiffLinesCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     Surface(
         color = palette.bgCode,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, palette.borderSubtle),
+        shape = RoundedCornerShape(9.dp),
+        border = BorderStroke(1.dp, palette.border),
         modifier = modifier.fillMaxWidth().padding(top = 4.dp),
     ) {
         Box(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
@@ -690,30 +896,10 @@ fun DiffLinesCard(
                             .padding(horizontal = 8.dp, vertical = 1.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = ln.oldLineStr.padStart(4),
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = palette.textMuted,
-                        )
-                        Text(
-                            text = ln.newLineStr.padStart(4),
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = palette.textMuted,
-                        )
-                        Text(
-                            text = ln.sig,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = fg,
-                        )
-                        Text(
-                            text = ln.text,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = fg,
-                        )
+                        Text(ln.oldLineStr.padStart(4), fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                        Text(ln.newLineStr.padStart(4), fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                        Text(ln.sig, fontSize = 11.5.sp, fontFamily = fonts.mono, color = fg)
+                        Text(ln.text, fontSize = 11.5.sp, fontFamily = fonts.mono, color = fg)
                     }
                 }
             }
@@ -739,7 +925,7 @@ private fun CompactionDivider(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         HorizontalDivider(modifier = Modifier.weight(1f), color = palette.borderSubtle)
-        Text(detail, fontSize = 11.sp, color = palette.textMuted)
+        Text(detail, fontSize = 11.5.sp, color = palette.textMuted)
         HorizontalDivider(modifier = Modifier.weight(1f), color = palette.borderSubtle)
     }
 }
@@ -755,6 +941,7 @@ private fun ProviderSwitchDivider(
     costUsd: Double?,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     val fromName = fromModelLabel.ifBlank { if (fromProvider == "opencode") "OpenCode" else "Antigravity" }
     val toName = toModelLabel.ifBlank { if (toProvider == "opencode") "OpenCode" else "Antigravity" }
     val stats = buildList {
@@ -765,18 +952,18 @@ private fun ProviderSwitchDivider(
 
     Surface(
         color = palette.bgSurface,
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, palette.border),
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
                 text = "Handoff: $fromName → $toName",
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.textPrimary,
                 modifier = Modifier.weight(1f),
@@ -784,8 +971,8 @@ private fun ProviderSwitchDivider(
             if (stats.isNotBlank()) {
                 Text(
                     text = stats,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
+                    fontFamily = fonts.mono,
                     color = palette.textMuted,
                 )
             }
@@ -800,16 +987,17 @@ fun PermissionBannerView(
     onDecide: (String, String?, Boolean) -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
         color = palette.bgSurface,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, palette.amber),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 text = perm.title.ifBlank { "Approval required: ${perm.toolName}" },
-                fontSize = 13.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.textPrimary,
             )
@@ -817,16 +1005,16 @@ fun PermissionBannerView(
             if (detail.isNotBlank()) {
                 Surface(
                     color = palette.bgCode,
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, palette.borderSubtle),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         text = detail,
                         fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = fonts.mono,
                         color = palette.textSecondary,
-                        modifier = Modifier.padding(8.dp),
+                        modifier = Modifier.padding(9.dp),
                     )
                 }
             }
@@ -835,21 +1023,16 @@ fun PermissionBannerView(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 perm.options.forEach { opt ->
-                    OutlinedButton(
+                    AgySurfaceButton(
+                        text = opt.name.ifBlank { opt.optionId },
                         onClick = { onDecide(perm.requestId, opt.optionId, false) },
-                        border = BorderStroke(1.dp, palette.border),
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Text(opt.name.ifBlank { opt.optionId }, fontSize = 12.sp, color = palette.textPrimary)
-                    }
+                    )
                 }
-                OutlinedButton(
+                AgySurfaceButton(
+                    text = "Deny",
+                    dangerOutline = true,
                     onClick = { onDecide(perm.requestId, null, true) },
-                    border = BorderStroke(1.dp, palette.red),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text("Deny", fontSize = 12.sp, color = palette.red)
-                }
+                )
             }
         }
     }
@@ -867,15 +1050,15 @@ fun QuestionElicitationBanner(
     val customInputs = remember(pending.requestId) { mutableStateMapOf<Int, String>() }
 
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
         color = palette.bgSurface,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, palette.accent),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 text = pending.message.ifBlank { "Agent needs your input" },
-                fontSize = 13.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.textPrimary,
             )
@@ -902,7 +1085,7 @@ fun QuestionElicitationBanner(
                                     color = if (selected) palette.accent else palette.bgCanvas,
                                     shape = RoundedCornerShape(8.dp),
                                     border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
-                                    modifier = Modifier.clickable {
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                                         if (q.multiSelect) {
                                             val cur = multiSelections[idx] ?: emptySet()
                                             multiSelections[idx] = if (opt in cur) cur - opt else cur + opt
@@ -913,26 +1096,26 @@ fun QuestionElicitationBanner(
                                 ) {
                                     Text(
                                         text = opt,
-                                        fontSize = 12.sp,
-                                        color = if (selected) palette.bgSurface else palette.textPrimary,
+                                        fontSize = 12.5.sp,
+                                        color = if (selected) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                     )
                                 }
                             }
                         }
                     }
-                    OutlinedTextField(
+                    AgyFlatInput(
                         value = customInputs[idx] ?: "",
                         onValueChange = { customInputs[idx] = it },
-                        placeholder = { Text(q.otherPlaceholder.ifBlank { "Or type a custom answer..." }, fontSize = 12.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = q.otherPlaceholder.ifBlank { "Or type a custom answer..." },
                     )
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
+                AgySurfaceButton(
+                    text = "Submit",
+                    accentFill = true,
                     onClick = {
                         val answers = pending.questions.mapIndexed { idx, q ->
                             val custom = customInputs[idx]?.trim().orEmpty()
@@ -964,18 +1147,11 @@ fun QuestionElicitationBanner(
                         } else null
                         onSubmit(pending.requestId, answers, contentMap, false)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text("Submit", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                }
-                OutlinedButton(
+                )
+                AgySurfaceButton(
+                    text = "Skip",
                     onClick = { onSubmit(pending.requestId, emptyList(), null, true) },
-                    border = BorderStroke(1.dp, palette.border),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text("Skip", fontSize = 12.sp, color = palette.textSecondary)
-                }
+                )
             }
         }
     }

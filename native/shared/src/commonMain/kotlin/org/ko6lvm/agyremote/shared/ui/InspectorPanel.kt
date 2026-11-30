@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,11 +28,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -50,7 +49,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -75,7 +73,12 @@ import org.ko6lvm.agyremote.shared.terminal.TERM_FLAG_UNDERLINE
 import org.ko6lvm.agyremote.shared.terminal.TermCell
 import org.ko6lvm.agyremote.shared.terminal.TermColor
 import org.ko6lvm.agyremote.shared.terminal.TerminalBuffer
+import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
+import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
+import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
+import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
 import org.ko6lvm.agyremote.shared.ui.theme.AgyPalette
+import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
 
 @Composable
@@ -108,12 +111,13 @@ fun InspectorPanel(
             .fillMaxSize()
             .background(palette.bgSidebar),
     ) {
-        // Tab bar + close button
+        // Tab bar + close icon button (matches web inspector-tabs)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -123,30 +127,53 @@ fun InspectorPanel(
             ) {
                 InspectorTab.entries.forEach { tab ->
                     val active = insp.activeTab == tab
+                    val icon = when (tab) {
+                        InspectorTab.Environment -> AgyIcons.Cpu
+                        InspectorTab.Changes -> AgyIcons.GitBranch
+                        InspectorTab.Files -> AgyIcons.Folder
+                        InspectorTab.Swarm -> AgyIcons.Users
+                        InspectorTab.Terminal -> AgyIcons.Terminal
+                        InspectorTab.Browser -> AgyIcons.Globe
+                    }
                     val label = if (tab == InspectorTab.Changes && changesCount > 0) {
-                        "${tab.label} ($changesCount)"
+                        "${tab.label} $changesCount"
                     } else {
                         tab.label
                     }
                     Surface(
-                        color = if (active) palette.bgSurface else palette.bgSidebar,
-                        shape = RoundedCornerShape(7.dp),
-                        border = BorderStroke(1.dp, if (active) palette.border else palette.bgSidebar),
-                        modifier = Modifier.clickable { onSelectTab(tab) },
+                        color = if (active) palette.bgSurface else Color.Transparent,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (active) palette.border else Color.Transparent),
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onSelectTab(tab) },
                     ) {
-                        Text(
-                            text = label,
-                            fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                            color = if (active) palette.textPrimary else palette.textSecondary,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (active) palette.textPrimary else palette.textMuted,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                color = if (active) palette.textPrimary else palette.textSecondary,
+                            )
+                        }
                     }
                 }
             }
-            TextButton(onClick = onClose) {
-                Text("Close", fontSize = 12.sp, color = palette.textSecondary)
-            }
+            AgyIconButton(
+                icon = AgyIcons.Close,
+                contentDescription = "Close workspace inspector",
+                size = 30.dp,
+                iconSize = 15.dp,
+                onClick = onClose,
+            )
         }
         HorizontalDivider(color = palette.borderSubtle)
 
@@ -206,6 +233,7 @@ private fun EnvironmentTabView(
     onOpenArtifact: (String, String) -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     val insp = state.inspector
     val env = insp.environment
     val quota = insp.quota
@@ -222,20 +250,24 @@ private fun EnvironmentTabView(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Environment", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-            TextButton(onClick = onRefresh) {
-                Text(if (insp.loadingEnvironment) "Loading..." else "Refresh", fontSize = 12.sp, color = palette.textSecondary)
-            }
+            Text("Environment", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            AgyIconButton(
+                icon = AgyIcons.Refresh,
+                contentDescription = "Refresh environment",
+                size = 28.dp,
+                iconSize = 14.dp,
+                onClick = onRefresh,
+            )
         }
 
         if (env != null) {
             Surface(
                 color = palette.bgSurface,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, palette.borderSubtle),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     env.environment.forEach { pair ->
                         if (pair.size >= 2) {
                             Row(
@@ -247,7 +279,7 @@ private fun EnvironmentTabView(
                                 Text(
                                     text = pair[1],
                                     fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = fonts.mono,
                                     color = palette.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -258,21 +290,20 @@ private fun EnvironmentTabView(
                 }
             }
 
-            // Context usage bar
             env.context?.let { ctx ->
                 Surface(
                     color = palette.bgSurface,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, palette.borderSubtle),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Context window", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                            Text("Context window", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                             Text(
                                 text = "${formatTokensCompact(ctx.used)} / ${formatTokensCompact(ctx.size)} (${ctx.usedPct}%)",
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                fontFamily = fonts.mono,
                                 color = palette.textSecondary,
                             )
                         }
@@ -299,11 +330,11 @@ private fun EnvironmentTabView(
                         if (ctx.breakdown.isNotEmpty()) {
                             ctx.breakdown.forEach { seg ->
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(seg.label, fontSize = 11.sp, color = palette.textSecondary)
+                                    Text(seg.label, fontSize = 11.5.sp, color = palette.textSecondary)
                                     Text(
                                         text = "${formatTokensCompact(seg.tokens)} (${formatDecimal(seg.pct, 1)}%)",
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.5.sp,
+                                        fontFamily = fonts.mono,
                                         color = palette.textMuted,
                                     )
                                 }
@@ -312,11 +343,11 @@ private fun EnvironmentTabView(
                         if (ctx.estCostUsd > 0 || ctx.calls > 0) {
                             HorizontalDivider(color = palette.borderSubtle)
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Session usage", fontSize = 11.sp, color = palette.textMuted)
+                                Text("Session usage", fontSize = 11.5.sp, color = palette.textMuted)
                                 Text(
                                     text = "${ctx.calls} calls · $${formatDecimal(ctx.estCostUsd, 3)}",
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = fonts.mono,
                                     color = palette.textSecondary,
                                 )
                             }
@@ -325,16 +356,15 @@ private fun EnvironmentTabView(
                 }
             }
 
-            // Loaded items (rules, skills, MCP, artifacts)
             if (env.loaded.isNotEmpty()) {
                 Text("Loaded context (${env.loaded.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
                 Surface(
                     color = palette.bgSurface,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, palette.borderSubtle),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         env.loaded.forEach { item ->
                             Row(
                                 modifier = Modifier
@@ -347,7 +377,7 @@ private fun EnvironmentTabView(
                                 Text(
                                     text = item.label,
                                     fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = fonts.mono,
                                     color = if (!item.filePath.isNullOrBlank()) palette.blue else palette.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -360,42 +390,39 @@ private fun EnvironmentTabView(
                 }
             }
         } else if (!insp.loadingEnvironment) {
-            Text("Select a conversation to view environment details.", fontSize = 12.sp, color = palette.textMuted)
+            Text("Select a conversation to view environment details.", fontSize = 12.5.sp, color = palette.textMuted)
         }
 
-        // Native /quota section
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Quota buckets", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-            OutlinedButton(
-                onClick = onSyncQuota,
+            Text("Quota buckets", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            AgySurfaceButton(
+                text = if (insp.syncingQuota) "Syncing..." else "Sync /quota",
+                icon = AgyIcons.Refresh,
                 enabled = !insp.syncingQuota,
-                border = BorderStroke(1.dp, palette.border),
-                shape = RoundedCornerShape(7.dp),
-            ) {
-                Text(if (insp.syncingQuota) "Syncing..." else "Sync /quota", fontSize = 11.sp, color = palette.textPrimary)
-            }
+                onClick = onSyncQuota,
+            )
         }
 
         if (quota != null && quota.buckets.isNotEmpty()) {
             Surface(
                 color = palette.bgSurface,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, palette.borderSubtle),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     quota.buckets.forEach { b ->
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(b.label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                Text(b.label, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                                 Text(
                                     text = "${b.remainingPct}% left",
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = fonts.mono,
                                     color = when {
                                         b.remainingPct <= 15 -> palette.red
                                         b.remainingPct <= 35 -> palette.amber
@@ -426,7 +453,7 @@ private fun EnvironmentTabView(
                 }
             }
         } else if (quota?.error != null) {
-            Text(quota.error, fontSize = 11.sp, color = palette.amber)
+            Text(quota.error, fontSize = 11.5.sp, color = palette.amber)
         }
     }
 }
@@ -451,10 +478,8 @@ private fun ChangesTabView(
                 changes?.isGitRepo == true -> "Branch: ${changes.branch ?: "HEAD"}"
                 else -> "Git changes"
             }
-            Text(branchText, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-            TextButton(onClick = onRefresh) {
-                Text(if (insp.loadingChanges) "Loading..." else "Refresh", fontSize = 12.sp, color = palette.textSecondary)
-            }
+            Text(branchText, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            AgyIconButton(icon = AgyIcons.Refresh, contentDescription = "Refresh changes", size = 28.dp, iconSize = 14.dp, onClick = onRefresh)
         }
 
         if (insp.loadingChanges && changes == null) {
@@ -462,11 +487,11 @@ private fun ChangesTabView(
                 CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = palette.accent)
             }
         } else if (changes == null || changes.noWorkspace) {
-            Text("This conversation has no local workspace folder.", fontSize = 12.sp, color = palette.textMuted)
+            Text("This conversation has no local workspace folder.", fontSize = 12.5.sp, color = palette.textMuted)
         } else if (!changes.isGitRepo) {
-            Text("Current workspace is not a Git repository.", fontSize = 12.sp, color = palette.textMuted)
+            Text("Current workspace is not a Git repository.", fontSize = 12.5.sp, color = palette.textMuted)
         } else if (changes.files.isEmpty()) {
-            Text("Working tree is clean.", fontSize = 12.sp, color = palette.textMuted)
+            Text("Working tree is clean.", fontSize = 12.5.sp, color = palette.textMuted)
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
                 items(changes.files, key = { it.id.ifBlank { it.name } }) { file ->
@@ -480,32 +505,38 @@ private fun ChangesTabView(
 @Composable
 private fun ChangedFileItem(file: GitChangedFile) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     var expanded by remember(file.name) { mutableStateOf(false) }
 
     Surface(
         color = palette.bgSurface,
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, palette.borderSubtle),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(if (expanded) "▾" else "▸", fontSize = 12.sp, color = palette.textMuted)
+                Icon(
+                    imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = palette.textMuted,
+                    modifier = Modifier.size(14.dp),
+                )
                 Text(
                     text = file.name,
                     fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = fonts.mono,
                     color = palette.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (file.addCount > 0) Text("+${file.addCount}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.green)
-                if (file.delCount > 0) Text("-${file.delCount}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.red)
+                if (file.addCount > 0) Text("+${file.addCount}", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.green)
+                if (file.delCount > 0) Text("-${file.delCount}", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.red)
             }
             if (expanded && file.lines.isNotEmpty()) {
                 DiffLinesCard(lines = file.lines)
@@ -522,40 +553,36 @@ private fun FilesTabView(
     onCloseFile: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     val insp = state.inspector
     val expandedFolders = remember(state.activeSessionId) { mutableStateMapOf<String, Boolean>() }
 
-    // If a file is open, show the read-only viewer
     val openFile = insp.openFile
     if (openFile != null) {
         Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                TextButton(onClick = onCloseFile) {
-                    Text("← Files", fontSize = 12.sp, color = palette.accent)
-                }
+                AgyIconButton(icon = AgyIcons.ChevronLeft, contentDescription = "Back to files", size = 30.dp, iconSize = 15.dp, onClick = onCloseFile)
                 Text(
                     text = openFile.path,
                     fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = fonts.mono,
                     color = palette.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                    modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { copyToClipboard(openFile.content) }) {
-                    Text("Copy", fontSize = 12.sp, color = palette.textSecondary)
-                }
+                AgyIconButton(icon = AgyIcons.Copy, contentDescription = "Copy file", size = 30.dp, iconSize = 14.dp, onClick = { copyToClipboard(openFile.content) })
             }
             HorizontalDivider(color = palette.borderSubtle)
             if (openFile.binary) {
-                Text("Binary file (${openFile.size} bytes) — preview unavailable.", fontSize = 12.sp, color = palette.textMuted)
+                Text("Binary file (${openFile.size} bytes) — preview unavailable.", fontSize = 12.5.sp, color = palette.textMuted)
             } else if (openFile.kind == "markdown") {
                 Box(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    MarkdownView(markdown = openFile.content, baseFontSize = 13.sp)
+                    MarkdownView(markdown = openFile.content, baseFontSize = 13.5.sp)
                 }
             } else {
                 SelectionContainer {
@@ -563,7 +590,7 @@ private fun FilesTabView(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .background(palette.bgCode, RoundedCornerShape(8.dp))
+                            .background(palette.bgCode, RoundedCornerShape(9.dp))
                             .verticalScroll(rememberScrollState())
                             .horizontalScroll(rememberScrollState())
                             .padding(10.dp),
@@ -572,18 +599,8 @@ private fun FilesTabView(
                         Column {
                             lines.forEachIndexed { idx, line ->
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text(
-                                        text = (idx + 1).toString().padStart(4),
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = palette.textMuted,
-                                    )
-                                    Text(
-                                        text = line,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = palette.textPrimary,
-                                    )
+                                    Text((idx + 1).toString().padStart(4), fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                                    Text(line, fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.textPrimary)
                                 }
                             }
                         }
@@ -600,15 +617,13 @@ private fun FilesTabView(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Files", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-            TextButton(onClick = { onRefreshFolder("") }) {
-                Text(if (insp.loadingFiles) "Loading..." else "Refresh", fontSize = 12.sp, color = palette.textSecondary)
-            }
+            Text("Files", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            AgyIconButton(icon = AgyIcons.Refresh, contentDescription = "Refresh files", size = 28.dp, iconSize = 14.dp, onClick = { onRefreshFolder("") })
         }
         if (insp.rootTree.isEmpty()) {
             Text(
                 text = if (insp.treeNoWorkspace) "No workspace folder or session artifacts." else "No files found.",
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
                 color = palette.textMuted,
             )
         } else {
@@ -630,6 +645,7 @@ private fun FilesTabView(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(7.dp))
                             .clickable {
                                 if (node.type == "folder") {
                                     val next = !(expandedFolders[node.path] ?: false)
@@ -641,25 +657,29 @@ private fun FilesTabView(
                                     onOpenFile(node.path, node.source)
                                 }
                             }
-                            .padding(start = (depth * 14).dp, top = 5.dp, bottom = 5.dp, end = 6.dp),
+                            .padding(start = (depth * 14 + 6).dp, top = 7.dp, bottom = 7.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val prefix = if (node.type == "folder") {
-                            if (expandedFolders[node.path] == true) "▾" else "▸"
-                        } else "·"
-                        Text(prefix, fontSize = 12.sp, color = palette.textMuted)
+                        Icon(
+                            imageVector = if (node.type == "folder") {
+                                if (expandedFolders[node.path] == true) AgyIcons.ChevronDown else AgyIcons.ChevronRight
+                            } else AgyIcons.FileText,
+                            contentDescription = null,
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(13.dp),
+                        )
                         Text(
                             text = node.name,
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.5.sp,
+                            fontFamily = fonts.mono,
                             color = if (node.modified) palette.accent else palette.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                         if (node.modified) {
-                            Text("M", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.accent)
+                            Text("M", fontSize = 11.sp, fontFamily = fonts.mono, color = palette.accent)
                         }
                     }
                 }
@@ -675,6 +695,7 @@ private fun SwarmTabView(
     onRefresh: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     val insp = state.inspector
     val swarm = insp.swarm
     var filterAgent by remember(state.activeSessionId) { mutableStateOf<String?>(null) }
@@ -687,37 +708,29 @@ private fun SwarmTabView(
         ) {
             Text(
                 text = swarm?.title?.ifBlank { "Swarm Board" } ?: "Swarm Board",
-                fontSize = 13.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.textPrimary,
             )
-            TextButton(onClick = onRefresh) {
-                Text(if (insp.loadingSwarm) "Loading..." else "Refresh", fontSize = 12.sp, color = palette.textSecondary)
-            }
+            AgyIconButton(icon = AgyIcons.Refresh, contentDescription = "Refresh swarm", size = 28.dp, iconSize = 14.dp, onClick = onRefresh)
         }
 
         if (swarm == null || (!swarm.available && swarm.members.isEmpty() && swarm.messages.isEmpty())) {
-            Text("No active swarm for this conversation.", fontSize = 12.sp, color = palette.textMuted)
+            Text("No active swarm for this conversation.", fontSize = 12.5.sp, color = palette.textMuted)
             return
         }
 
-        // Roster chips
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Surface(
-                color = if (filterAgent == null) palette.bgSurface else palette.bgSidebar,
+                color = if (filterAgent == null) palette.bgSurface else Color.Transparent,
                 shape = RoundedCornerShape(7.dp),
                 border = BorderStroke(1.dp, if (filterAgent == null) palette.accent else palette.borderSubtle),
-                modifier = Modifier.clickable { filterAgent = null },
+                modifier = Modifier.clip(RoundedCornerShape(7.dp)).clickable { filterAgent = null },
             ) {
-                Text(
-                    text = "All (${swarm.messages.size})",
-                    fontSize = 11.sp,
-                    color = palette.textPrimary,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                Text("All (${swarm.messages.size})", fontSize = 11.5.sp, color = palette.textPrimary, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
             }
             swarm.members.forEach { m ->
                 val selected = filterAgent == m.name
@@ -728,23 +741,18 @@ private fun SwarmTabView(
                     else -> palette.textMuted
                 }
                 Surface(
-                    color = if (selected) palette.bgSurface else palette.bgSidebar,
+                    color = if (selected) palette.bgSurface else Color.Transparent,
                     shape = RoundedCornerShape(7.dp),
                     border = BorderStroke(1.dp, if (selected) palette.accent else palette.borderSubtle),
-                    modifier = Modifier.clickable { filterAgent = if (selected) null else m.name },
+                    modifier = Modifier.clip(RoundedCornerShape(7.dp)).clickable { filterAgent = if (selected) null else m.name },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                        Text(
-                            text = m.name,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = swarmAgentColor(m.name, palette),
-                        )
+                        Text(m.name, fontSize = 11.5.sp, fontFamily = fonts.mono, color = swarmAgentColor(m.name, palette))
                     }
                 }
             }
@@ -760,7 +768,7 @@ private fun SwarmTabView(
             items(visibleMessages, key = { it.seq }) { msg ->
                 Surface(
                     color = palette.bgSurface,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, palette.borderSubtle),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -770,19 +778,14 @@ private fun SwarmTabView(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = msg.agent,
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = swarmAgentColor(msg.agent, palette),
-                            )
-                            Text("#${msg.seq}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.textMuted)
+                            Text(msg.agent, fontSize = 12.sp, fontFamily = fonts.mono, color = swarmAgentColor(msg.agent, palette))
+                            Text("#${msg.seq}", fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
                         }
                         Text(
-                            text = highlightMentions(msg.text, palette),
-                            fontSize = 12.sp,
+                            text = highlightMentions(msg.text, palette, fonts.mono),
+                            fontSize = 12.5.sp,
                             color = palette.textPrimary,
-                            lineHeight = 18.sp,
+                            lineHeight = 18.5.sp,
                         )
                     }
                 }
@@ -792,17 +795,17 @@ private fun SwarmTabView(
 }
 
 private fun swarmAgentColor(name: String, palette: AgyPalette): Color {
-    val colors = listOf(palette.accent, palette.blue, palette.green, palette.amber)
+    val colors = listOf(palette.accent, palette.blue, palette.green, palette.amber, palette.purple)
     val idx = kotlin.math.abs(name.hashCode()) % colors.size
     return colors[idx]
 }
 
-private fun highlightMentions(text: String, palette: AgyPalette): AnnotatedString = buildAnnotatedString {
+private fun highlightMentions(text: String, palette: AgyPalette, mono: androidx.compose.ui.text.font.FontFamily): AnnotatedString = buildAnnotatedString {
     val regex = Regex("@[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}")
     var last = 0
     for (match in regex.findAll(text)) {
         if (match.range.first > last) append(text.substring(last, match.range.first))
-        withStyle(SpanStyle(color = palette.accent, fontFamily = FontFamily.Monospace)) {
+        withStyle(SpanStyle(color = palette.accent, fontFamily = mono)) {
             append(match.value)
         }
         last = match.range.last + 1
@@ -820,18 +823,23 @@ private fun TerminalTabView(
     onRestart: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     val insp = state.inspector
     var cmdInput by remember { mutableStateOf("") }
     var ctrlArmed by remember { mutableStateOf(false) }
     var altArmed by remember { mutableStateOf(false) }
 
-    // Trigger recomposition whenever terminalRevision increments
     val lines = remember(insp.terminalRevision) {
         terminalBuffer.getVisibleLines(0)
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // Terminal toolbar
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
@@ -846,7 +854,7 @@ private fun TerminalTabView(
             Text(
                 text = insp.terminalCwd.substringAfterLast('/').ifBlank { "Shell" },
                 fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = fonts.mono,
                 color = palette.textPrimary,
             )
             Spacer(Modifier.width(4.dp))
@@ -856,10 +864,9 @@ private fun TerminalTabView(
             TermActionChip("Restart", onRestart)
         }
 
-        // ANSI-rendered terminal viewport
         Surface(
             color = Color(0xFF141413),
-            shape = RoundedCornerShape(8.dp),
+            shape = RoundedCornerShape(10.dp),
             border = BorderStroke(1.dp, palette.border),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
@@ -869,16 +876,16 @@ private fun TerminalTabView(
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
                         .horizontalScroll(rememberScrollState())
-                        .padding(8.dp),
+                        .padding(10.dp),
                 ) {
                     Column {
                         lines.forEachIndexed { rIdx, rowCells ->
                             val isCursorRow = !terminalBuffer.isAltScreen && rIdx == terminalBuffer.row && terminalBuffer.cursorVisible
                             Text(
                                 text = renderTerminalRow(rowCells, if (isCursorRow) terminalBuffer.col else -1),
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                lineHeight = 15.sp,
+                                fontSize = 11.5.sp,
+                                fontFamily = fonts.mono,
+                                lineHeight = 16.sp,
                             )
                         }
                     }
@@ -886,10 +893,9 @@ private fun TerminalTabView(
             }
         }
 
-        // Mobile extra-keys bar
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             ExtraKeyChip("Esc") { onSendInput("\u001b") }
             ExtraKeyChip("Tab") { onSendInput("\t") }
@@ -905,13 +911,12 @@ private fun TerminalTabView(
             ExtraKeyChip("-") { onSendInput("-") }
         }
 
-        // Command input bar (works cleanly on mobile soft keyboards & desktop)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            OutlinedTextField(
+            AgyFlatInput(
                 value = cmdInput,
                 onValueChange = { next ->
                     if (ctrlArmed && next.length == 1) {
@@ -929,8 +934,8 @@ private fun TerminalTabView(
                         cmdInput = next
                     }
                 },
-                placeholder = { Text("Type command & press Enter...", fontSize = 12.sp) },
-                singleLine = true,
+                placeholder = "Type command & press Enter...",
+                mono = true,
                 modifier = Modifier
                     .weight(1f)
                     .onPreviewKeyEvent { evt ->
@@ -941,16 +946,13 @@ private fun TerminalTabView(
                         } else false
                     },
             )
-            OutlinedButton(
+            AgySurfaceButton(
+                text = "Run",
                 onClick = {
                     onSendInput("$cmdInput\r")
                     cmdInput = ""
                 },
-                border = BorderStroke(1.dp, palette.border),
-                shape = RoundedCornerShape(8.dp),
-            ) {
-                Text("Run", fontSize = 12.sp, color = palette.textPrimary)
-            }
+            )
         }
     }
 }
@@ -960,29 +962,30 @@ private fun TermActionChip(label: String, onClick: () -> Unit) {
     val palette = LocalAgyPalette.current
     Surface(
         color = palette.bgSurface,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(7.dp),
         border = BorderStroke(1.dp, palette.borderSubtle),
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier.clip(RoundedCornerShape(7.dp)).clickable(onClick = onClick),
     ) {
-        Text(label, fontSize = 11.sp, color = palette.textSecondary, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
+        Text(label, fontSize = 11.5.sp, color = palette.textSecondary, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
     }
 }
 
 @Composable
 private fun ExtraKeyChip(label: String, active: Boolean = false, onClick: () -> Unit) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     Surface(
         color = if (active) palette.accent else palette.bgSurface,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(7.dp),
         border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier.clip(RoundedCornerShape(7.dp)).clickable(onClick = onClick),
     ) {
         Text(
             text = label,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
-            color = if (active) palette.bgSurface else palette.textPrimary,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            fontSize = 12.sp,
+            fontFamily = fonts.mono,
+            color = if (active) Color.White else palette.textPrimary,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         )
     }
 }
@@ -1067,31 +1070,30 @@ private fun BrowserTabView(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Localhost Browser", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-            TextButton(onClick = onRefreshListeners) {
-                Text(if (insp.loadingListeners) "Scanning..." else "Scan ports", fontSize = 12.sp, color = palette.textSecondary)
-            }
+            Text("Localhost Browser", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            AgyIconButton(icon = AgyIcons.Refresh, contentDescription = "Scan ports", size = 28.dp, iconSize = 14.dp, onClick = onRefreshListeners)
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            insp.browserListeners.forEach { listener ->
-                val active = listener.port == selectedPort
-                Surface(
-                    color = if (active) palette.accent else palette.bgSurface,
-                    shape = RoundedCornerShape(7.dp),
-                    border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
-                    modifier = Modifier.clickable { onSelectPort(listener.port) },
-                ) {
-                    Text(
-                        text = listener.label,
-                        fontSize = 11.sp,
-                        color = if (active) palette.bgSurface else palette.textPrimary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                    )
+        if (insp.browserListeners.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                insp.browserListeners.forEach { listener ->
+                    val active = listener.port == selectedPort
+                    Surface(
+                        color = if (active) palette.accent else palette.bgSurface,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onSelectPort(listener.port) },
+                    ) {
+                        Text(
+                            text = listener.label,
+                            fontSize = 11.5.sp,
+                            color = if (active) Color.White else palette.textPrimary,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1101,30 +1103,28 @@ private fun BrowserTabView(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            OutlinedTextField(
+            AgyFlatInput(
                 value = customPortText,
                 onValueChange = { customPortText = it.filter { ch -> ch.isDigit() } },
-                placeholder = { Text("Port (e.g. 5173)", fontSize = 12.sp) },
-                singleLine = true,
+                placeholder = "Port (e.g. 5173)",
+                mono = true,
                 modifier = Modifier.weight(1f),
             )
-            OutlinedButton(
+            AgySurfaceButton(
+                text = "Open",
                 onClick = {
                     customPortText.toIntOrNull()?.takeIf { it in 1..65535 }?.let { onSelectPort(it) }
                 },
-                border = BorderStroke(1.dp, palette.border),
-                shape = RoundedCornerShape(8.dp),
-            ) {
-                Text("Open", fontSize = 12.sp, color = palette.textPrimary)
-            }
+            )
             if (proxyUrl != null) {
-                OutlinedButton(
+                AgyIconButton(
+                    icon = AgyIcons.ExternalLink,
+                    contentDescription = "Open externally",
+                    bordered = true,
+                    size = 36.dp,
+                    iconSize = 15.dp,
                     onClick = { openExternalUrl(proxyUrl) },
-                    border = BorderStroke(1.dp, palette.border),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text("External", fontSize = 12.sp, color = palette.textSecondary)
-                }
+                )
             }
         }
 
@@ -1139,7 +1139,7 @@ private fun BrowserTabView(
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
                     text = if (insp.browserListeners.isEmpty()) "No local dev servers detected. Enter a port above." else "Select a port to preview.",
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
                     color = palette.textMuted,
                 )
             }

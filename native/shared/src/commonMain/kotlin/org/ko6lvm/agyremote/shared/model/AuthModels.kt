@@ -68,6 +68,8 @@ data class PersistedAppPreferences(
     val pinnedOpenCodeModels: List<String> = emptyList(),
     val biometricLockEnabled: Boolean = false,
     val backgroundKeepAliveEnabled: Boolean = true,
+    val themeMode: String = "system",
+    val densityMode: String = "comfortable",
 )
 
 @Serializable

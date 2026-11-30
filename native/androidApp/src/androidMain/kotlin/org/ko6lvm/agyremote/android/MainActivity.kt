@@ -15,7 +15,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.ui.Modifier
 import org.ko6lvm.agyremote.shared.AndroidAppContext
 import org.ko6lvm.agyremote.shared.SharedIncomingBridge
@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
         setContent {
-            Box(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
+            Box(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
                 AgyRemoteApp()
             }
         }

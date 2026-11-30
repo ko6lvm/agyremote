@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,7 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -45,17 +46,21 @@ import org.ko6lvm.agyremote.shared.markdown.MarkdownParser
 import org.ko6lvm.agyremote.shared.markdown.MdBlock
 import org.ko6lvm.agyremote.shared.markdown.MdInline
 import org.ko6lvm.agyremote.shared.openExternalUrl
+import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
+import org.ko6lvm.agyremote.shared.ui.theme.AgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.AgyPalette
+import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
 
 @Composable
 fun MarkdownView(
     markdown: String,
     modifier: Modifier = Modifier,
-    baseFontSize: TextUnit = 14.sp,
+    baseFontSize: TextUnit = 14.5.sp,
     onOpenFileLink: ((String) -> Unit)? = null,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
     if (blocks.isEmpty()) return
 
@@ -70,15 +75,15 @@ fun MarkdownView(
                         val size = when (block.level) {
                             1 -> 19.sp
                             2 -> 17.sp
-                            3 -> 15.sp
-                            else -> 14.sp
+                            3 -> 15.5.sp
+                            else -> 14.5.sp
                         }
                         Text(
-                            text = buildInlineAnnotated(block.inlines, palette),
+                            text = buildInlineAnnotated(block.inlines, palette, fonts),
                             fontSize = size,
                             fontWeight = FontWeight.Medium,
                             color = palette.textPrimary,
-                            lineHeight = (size.value + 6f).sp,
+                            lineHeight = (size.value + 6.5f).sp,
                         )
                     }
 
@@ -86,6 +91,7 @@ fun MarkdownView(
                         InlineParagraphText(
                             inlines = block.inlines,
                             palette = palette,
+                            fonts = fonts,
                             fontSize = baseFontSize,
                             onOpenFileLink = onOpenFileLink,
                         )
@@ -100,21 +106,22 @@ fun MarkdownView(
                             Box(
                                 modifier = Modifier
                                     .width(3.dp)
-                                    .background(palette.border)
+                                    .background(palette.borderStrong, RoundedCornerShape(2.dp))
                                     .padding(vertical = 2.dp),
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = buildInlineAnnotated(block.inlines, palette),
+                                text = buildInlineAnnotated(block.inlines, palette, fonts),
                                 fontSize = baseFontSize,
                                 color = palette.textSecondary,
-                                lineHeight = 20.sp,
+                                lineHeight = 21.sp,
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
 
                     is MdBlock.BulletList -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             block.items.forEach { item ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -126,10 +133,10 @@ fun MarkdownView(
                                         color = palette.textMuted,
                                     )
                                     Text(
-                                        text = buildInlineAnnotated(item, palette),
+                                        text = buildInlineAnnotated(item, palette, fonts),
                                         fontSize = baseFontSize,
                                         color = palette.textPrimary,
-                                        lineHeight = 20.sp,
+                                        lineHeight = 21.5.sp,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -138,7 +145,7 @@ fun MarkdownView(
                     }
 
                     is MdBlock.NumberedList -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             block.items.forEachIndexed { idx, item ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -150,10 +157,10 @@ fun MarkdownView(
                                         color = palette.textMuted,
                                     )
                                     Text(
-                                        text = buildInlineAnnotated(item, palette),
+                                        text = buildInlineAnnotated(item, palette, fonts),
                                         fontSize = baseFontSize,
                                         color = palette.textPrimary,
-                                        lineHeight = 20.sp,
+                                        lineHeight = 21.5.sp,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -166,7 +173,7 @@ fun MarkdownView(
                     }
 
                     is MdBlock.Table -> {
-                        MarkdownTable(block = block, palette = palette)
+                        MarkdownTable(block = block, palette = palette, fonts = fonts)
                     }
 
                     MdBlock.HorizontalRule -> {
@@ -182,18 +189,19 @@ fun MarkdownView(
 private fun InlineParagraphText(
     inlines: List<MdInline>,
     palette: AgyPalette,
+    fonts: AgyFonts,
     fontSize: TextUnit,
     onOpenFileLink: ((String) -> Unit)?,
 ) {
     val firstLink = inlines.filterIsInstance<MdInline.Link>().firstOrNull()
-    val annotated = remember(inlines, palette) { buildInlineAnnotated(inlines, palette) }
+    val annotated = remember(inlines, palette, fonts) { buildInlineAnnotated(inlines, palette, fonts) }
     Text(
         text = annotated,
         fontSize = fontSize,
         color = palette.textPrimary,
-        lineHeight = 20.sp,
+        lineHeight = 22.sp,
         modifier = if (firstLink != null) {
-            Modifier.clickable {
+            Modifier.fillMaxWidth().clickable {
                 val url = firstLink.url
                 if (url.startsWith("file://") && onOpenFileLink != null) {
                     onOpenFileLink(url)
@@ -202,7 +210,7 @@ private fun InlineParagraphText(
                 }
             }
         } else {
-            Modifier
+            Modifier.fillMaxWidth()
         },
     )
 }
@@ -213,12 +221,13 @@ private fun CodeFenceCard(
     code: String,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     var copied by remember(code) { mutableStateOf(false) }
 
     Surface(
         color = palette.bgCode,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, palette.borderSubtle),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, palette.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -226,41 +235,52 @@ private fun CodeFenceCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.bgSidebar)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
                     text = language.ifBlank { "code" },
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
+                    fontFamily = fonts.mono,
                     color = palette.textMuted,
                 )
-                Text(
-                    text = if (copied) "Copied" else "Copy",
-                    fontSize = 11.sp,
-                    color = if (copied) palette.green else palette.textSecondary,
+                Row(
                     modifier = Modifier
                         .clickable {
                             copyToClipboard(code)
                             copied = true
                         }
                         .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (copied) AgyIcons.Check else AgyIcons.Copy,
+                        contentDescription = "Copy code",
+                        tint = if (copied) palette.green else palette.textSecondary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = if (copied) "Copied" else "Copy",
+                        fontSize = 11.5.sp,
+                        color = if (copied) palette.green else palette.textSecondary,
+                    )
+                }
             }
             HorizontalDivider(color = palette.borderSubtle)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(10.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Text(
                     text = code,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.5.sp,
+                    fontFamily = fonts.mono,
                     color = palette.textPrimary,
-                    lineHeight = 17.sp,
+                    lineHeight = 18.5.sp,
                 )
             }
         }
@@ -271,6 +291,7 @@ private fun CodeFenceCard(
 private fun MarkdownTable(
     block: MdBlock.Table,
     palette: AgyPalette,
+    fonts: AgyFonts,
 ) {
     val colCount = maxOf(block.headers.size, block.rows.maxOfOrNull { it.size } ?: 0)
     if (colCount == 0) return
@@ -282,9 +303,8 @@ private fun MarkdownTable(
     ) {
         Column(
             modifier = Modifier
-                .border(1.dp, palette.border, RoundedCornerShape(8.dp)),
+                .border(1.dp, palette.border, RoundedCornerShape(9.dp)),
         ) {
-            // Header row
             Row(modifier = Modifier.background(palette.bgSidebar)) {
                 for (c in 0 until colCount) {
                     val cell = block.headers.getOrNull(c).orEmpty()
@@ -294,8 +314,8 @@ private fun MarkdownTable(
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                     ) {
                         Text(
-                            text = buildInlineAnnotated(cell, palette),
-                            fontSize = 12.sp,
+                            text = buildInlineAnnotated(cell, palette, fonts),
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.textPrimary,
                         )
@@ -317,8 +337,8 @@ private fun MarkdownTable(
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         ) {
                             Text(
-                                text = buildInlineAnnotated(cell, palette),
-                                fontSize = 12.sp,
+                                text = buildInlineAnnotated(cell, palette, fonts),
+                                fontSize = 12.5.sp,
                                 color = palette.textPrimary,
                             )
                         }
@@ -332,7 +352,11 @@ private fun MarkdownTable(
     }
 }
 
-fun buildInlineAnnotated(inlines: List<MdInline>, palette: AgyPalette): AnnotatedString =
+fun buildInlineAnnotated(
+    inlines: List<MdInline>,
+    palette: AgyPalette,
+    fonts: AgyFonts = AgyFonts(),
+): AnnotatedString =
     buildAnnotatedString {
         for (node in inlines) {
             when (node) {
@@ -348,10 +372,10 @@ fun buildInlineAnnotated(inlines: List<MdInline>, palette: AgyPalette): Annotate
                 }
                 is MdInline.Code -> withStyle(
                     SpanStyle(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = fonts.mono,
                         background = palette.bgCode,
                         color = palette.textPrimary,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                     ),
                 ) {
                     append(" ${node.value} ")

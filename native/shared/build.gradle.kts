@@ -35,6 +35,7 @@ kotlin {
                 implementation(compose.foundation)
                 implementation(compose.material3)
                 implementation(compose.ui)
+                implementation(compose.components.resources)
                 implementation(libs.kotlinx.coroutines.core)
                 api(libs.kotlinx.serialization.json)
                 implementation(libs.ktor.client.core)
@@ -69,6 +70,12 @@ kotlin {
             }
         }
     }
+}
+
+compose.resources {
+    publicResClass = false
+    packageOfResClass = "org.ko6lvm.agyremote.shared.resources"
+    generateResClass = always
 }
 
 if (androidEnabled) {

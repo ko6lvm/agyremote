@@ -69,6 +69,7 @@ data class BootstrapResponse(
     val currentSessionSid: String? = null,
     val workspaces: List<WorkspaceEntry> = emptyList(),
     val projects: List<ProjectInfo> = emptyList(),
+    val skillCommands: List<SlashCommandItem> = emptyList(),
     val sessions: List<SessionSummary> = emptyList(),
 )
 
@@ -294,6 +295,7 @@ data class SessionHistoryResponse(
     val awaitingProceed: Boolean = false,
     val modelState: ModelState? = null,
     val configOptions: List<ConfigOption> = emptyList(),
+    val availableCommands: List<SlashCommandItem> = emptyList(),
     val usage: UsageSnapshot? = null,
     val liveChecklist: LiveChecklist? = null,
     val queuedMessages: List<QueuedMessage> = emptyList(),
@@ -489,6 +491,7 @@ data class WsEnvelope(
     val description: String? = null,
     val toolName: String? = null,
     val configOptions: List<ConfigOption>? = null,
+    val availableCommands: List<SlashCommandItem>? = null,
     val modelState: ModelState? = null,
     val usage: UsageSnapshot? = null,
     val liveChecklist: LiveChecklist? = null,

@@ -44,7 +44,7 @@ actual fun createPlatformHttpClient(block: HttpClientConfig<*>.() -> Unit): Http
 
 actual fun platformUserAgent(): String {
     val os = System.getProperty("os.name") ?: "Desktop"
-    return "AgyRemote-Desktop/0.2.0 ($os)"
+    return "AgyRemote-Desktop/0.3.0 ($os)"
 }
 
 actual fun defaultDeviceName(): String {

@@ -11,6 +11,7 @@ import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -55,6 +56,15 @@ import org.ko6lvm.agyremote.shared.model.SessionsListResponse
 import org.ko6lvm.agyremote.shared.model.SetConfigOptionRequest
 import org.ko6lvm.agyremote.shared.model.SwarmStateResponse
 import org.ko6lvm.agyremote.shared.model.UrlNormalizer
+import org.ko6lvm.agyremote.shared.model.CreateWorkspaceRequest
+import org.ko6lvm.agyremote.shared.model.CreateWorkspaceResponse
+import org.ko6lvm.agyremote.shared.model.PasswordRotateRequest
+import org.ko6lvm.agyremote.shared.model.PasswordRotateResponse
+import org.ko6lvm.agyremote.shared.model.ServerSettings
+import org.ko6lvm.agyremote.shared.model.UsageChatDetailResponse
+import org.ko6lvm.agyremote.shared.model.UsageOverviewResponse
+import org.ko6lvm.agyremote.shared.model.UsageQuotaConfig
+import org.ko6lvm.agyremote.shared.model.UsageResponse
 import org.ko6lvm.agyremote.shared.model.WorkspaceFileResponse
 import org.ko6lvm.agyremote.shared.platformUserAgent
 
@@ -477,6 +487,137 @@ class AgyApiClient(
             applyCommonHeaders(authenticated = true)
         }
         return decodeOrThrow(resp)
+    }
+
+    suspend fun createWorkspace(parentDir: String, name: String, initGit: Boolean = true): CreateWorkspaceResponse {
+        val resp = httpClient.post("$baseUrl/api/workspaces") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(CreateWorkspaceRequest(parentDir = parentDir, name = name, initGit = initGit))
+        }
+        return decodeOrThrow(resp)
+    }
+
+    // --- Phase 5: Usage & Quota Analytics + Settings APIs ---
+
+    suspend fun getUsageOverview(group: String = "grouped"): UsageOverviewResponse {
+        val resp = httpClient.get("$baseUrl/api/usage/overview") {
+            applyCommonHeaders(authenticated = true)
+            parameter("group", group)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun getUsage(
+        since: String = "24h",
+        group: String = "grouped",
+        pool: String = "all",
+        project: String = "all",
+        query: String = "",
+        sort: String = "cost",
+        dir: String = "desc",
+    ): UsageResponse {
+        val resp = httpClient.get("$baseUrl/api/usage") {
+            applyCommonHeaders(authenticated = true)
+            parameter("since", since)
+            parameter("group", group)
+            parameter("pool", pool)
+            parameter("project", project)
+            if (query.isNotBlank()) parameter("q", query)
+            parameter("sort", sort)
+            parameter("dir", dir)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun getUsageChatDetail(
+        cid: String,
+        since: String = "24h",
+        group: String = "grouped",
+        pool: String = "all",
+    ): UsageChatDetailResponse {
+        val resp = httpClient.get("$baseUrl/api/usage/chats/${cid.encodeURLPathPart()}") {
+            applyCommonHeaders(authenticated = true)
+            parameter("since", since)
+            parameter("group", group)
+            parameter("pool", pool)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun exportUsageRaw(
+        format: String = "csv",
+        since: String = "24h",
+        group: String = "grouped",
+        pool: String = "all",
+        project: String = "all",
+        query: String = "",
+    ): String {
+        val resp = httpClient.get("$baseUrl/api/usage/export") {
+            applyCommonHeaders(authenticated = true)
+            parameter("format", format)
+            parameter("since", since)
+            parameter("group", group)
+            parameter("pool", pool)
+            parameter("project", project)
+            if (query.isNotBlank()) parameter("q", query)
+        }
+        if (!resp.status.isSuccess()) {
+            throw AgyApiException(resp.status.value, "Export failed (${resp.status.value})")
+        }
+        return resp.bodyAsText()
+    }
+
+    suspend fun getUsageConfig(): UsageQuotaConfig {
+        val resp = httpClient.get("$baseUrl/api/usage/config") {
+            applyCommonHeaders(authenticated = true)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun saveUsageConfig(cfg: UsageQuotaConfig): UsageQuotaConfig {
+        val resp = httpClient.put("$baseUrl/api/usage/config") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(cfg)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun getSettings(): ServerSettings {
+        val resp = httpClient.get("$baseUrl/api/settings") {
+            applyCommonHeaders(authenticated = true)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun saveSettings(patch: JsonObject): ServerSettings {
+        val resp = httpClient.put("$baseUrl/api/settings") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(patch)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun resetSettings(): ServerSettings {
+        val resp = httpClient.post("$baseUrl/api/settings/reset") {
+            applyCommonHeaders(authenticated = true)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun rotatePassword(currentPassword: String, newPassword: String): PasswordRotateResponse {
+        val resp = httpClient.post("$baseUrl/api/auth/password") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(PasswordRotateRequest(currentPassword = currentPassword, newPassword = newPassword))
+        }
+        val parsed: PasswordRotateResponse = decodeOrThrow(resp)
+        if (parsed.token.isNotBlank()) {
+            bearerToken = parsed.token
+        }
+        return parsed
     }
 
     fun close() {
