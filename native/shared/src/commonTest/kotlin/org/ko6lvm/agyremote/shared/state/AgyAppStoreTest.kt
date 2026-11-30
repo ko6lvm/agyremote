@@ -1,5 +1,20 @@
 package org.ko6lvm.agyremote.shared.state
 
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import org.ko6lvm.agyremote.shared.BackgroundKeepAliveController
@@ -14,10 +29,15 @@ import org.ko6lvm.agyremote.shared.model.SessionSummary
 import org.ko6lvm.agyremote.shared.model.TurnMessage
 import org.ko6lvm.agyremote.shared.model.WsEnvelope
 import org.ko6lvm.agyremote.shared.net.AcpSocketClient
+import org.ko6lvm.agyremote.shared.net.AgyApiClient
+import org.ko6lvm.agyremote.shared.net.AgyJson
 import org.ko6lvm.agyremote.shared.net.TerminalSocketClient
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private class MemoryStorage : HostStateStorage {
@@ -208,5 +228,195 @@ class AgyAppStoreTest {
         assertEquals(2, groups.size)
         assertEquals("api (work)", groups[0].label)
         assertEquals("api (personal)", groups[1].label)
+    }
+
+    private fun mockHttpClient(handler: (String, String) -> Pair<HttpStatusCode, String>): HttpClient {
+        val engine = MockEngine { req ->
+            val (status, body) = handler(req.method.value, req.url.encodedPath)
+            respond(
+                content = body,
+                status = status,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        }
+        return HttpClient(engine) {
+            install(ContentNegotiation) { json(AgyJson) }
+        }
+    }
+
+    private suspend fun awaitUntil(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {
+        val step = 10L
+        var elapsed = 0L
+        while (!predicate() && elapsed < timeoutMs) {
+            delay(step)
+            elapsed += step
+        }
+    }
+
+    @Test
+    fun sendPrompt_attachesUnloadedDiskSessionBeforePromptingAndRevertsBusyOnError() = runBlocking {
+        val calls = mutableListOf<String>()
+        var failNextPrompt = false
+        val storage = MemoryStorage().apply {
+            saved = PersistedHostState(baseUrl = "https://agy.ko6lvm.org", token = "tok", sid = "sid1", expiresAt = 0L)
+        }
+        val http = mockHttpClient { method, path ->
+            calls.add("$method $path")
+            when ("$method $path") {
+                "GET /api/bootstrap" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"version":"1.9.0","sessions":[{"sessionId":"s-disk","title":"Existing chat","cwd":"/tmp/demo","provider":"agy","busy":false}]}""",
+                )
+                "GET /api/sessions/s-disk/history" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"sessionId":"s-disk","provider":"agy","source":"disk","acpAttached":false,"hasDiskHistory":true,"busy":false,"messages":[{"id":"turn-0-m-0","role":"user","text":"Previous"}]}""",
+                )
+                "POST /api/sessions/s-disk/resume" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"sessionId":"s-disk","provider":"agy","acpAttached":true,"busy":false,"messages":[]}""",
+                )
+                "POST /api/sessions/s-disk/prompt" -> if (failNextPrompt) {
+                    Pair(HttpStatusCode.InternalServerError, """{"error":"ACP crashed"}""")
+                } else {
+                    Pair(HttpStatusCode.Accepted, """{"ok":true,"sessionId":"s-disk","provider":"agy"}""")
+                }
+                else -> Pair(HttpStatusCode.NotFound, """{"error":"unexpected $method $path"}""")
+            }
+        }
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = AgyAppStore(
+                storage = storage,
+                scope = storeScope,
+                apiFactory = { url, token, headers -> AgyApiClient(url, token, headers, httpClient = http) },
+                socketClient = AcpSocketClient(storeScope, httpClient = http),
+                terminalSocketClient = TerminalSocketClient(storeScope, httpClient = http),
+                notifier = RecordingNotifier(),
+                keepAlive = RecordingKeepAlive(),
+            )
+            awaitUntil { store.state.value.authenticated }
+            assertTrue(store.state.value.authenticated)
+
+            store.selectSession("s-disk")
+            awaitUntil { store.state.value.activeSessionId == "s-disk" && !store.state.value.loadingHistory }
+            assertEquals("s-disk", store.state.value.activeSessionId)
+            assertFalse(store.state.value.activeAcpAttached)
+
+            // First send: must call /resume BEFORE /prompt so server doesn't 404
+            store.sendPrompt("Hello from native")
+            awaitUntil { !store.state.value.sendingPrompt && store.state.value.activeSession?.busy == true }
+            val resumeIdx = calls.indexOf("POST /api/sessions/s-disk/resume")
+            val promptIdx = calls.indexOf("POST /api/sessions/s-disk/prompt")
+            assertTrue(resumeIdx >= 0, "Expected POST /resume before /prompt, calls=$calls")
+            assertTrue(promptIdx > resumeIdx, "Expected /resume ($resumeIdx) before /prompt ($promptIdx)")
+            assertTrue(store.state.value.activeAcpAttached)
+            assertTrue(store.state.value.activeSession?.busy == true)
+            assertNull(store.state.value.errorMessage)
+
+            // Deliver live WS user_message + assistant prose chunks and verify both appear in activeMessages
+            val userEvt = AcpSocketClient.parseWsEnvelope(
+                """{"sessionId":"s-disk","type":"session_update","updateKind":"user_message","tailMessage":{"id":"msg-2","role":"user","text":"Hello from native","attachments":[]},"messageCount":2,"busy":true,"busyStartedAt":1764538800000,"compacting":false}""",
+            )!!
+            val asstEvt = AcpSocketClient.parseWsEnvelope(
+                """{"sessionId":"s-disk","type":"session_update","updateKind":"prose","tailMessage":{"id":"msg-3","role":"assistant","blocks":[{"type":"prose","markdown":"Hi there!"}]},"messageCount":3,"busy":true}""",
+            )!!
+            store.applyWsEvent(userEvt)
+            store.applyWsEvent(asstEvt)
+            assertEquals(3, store.state.value.activeMessages.size)
+            assertEquals("Hello from native", store.state.value.activeMessages[1].text)
+            assertEquals("Hi there!", store.state.value.activeMessages[2].blocks.first().proseContent)
+
+            // Mark turn done, then fail next prompt: busy MUST revert to false and draft restored
+            store.applyWsEvent(WsEnvelope(type = "turn_done", sessionId = "s-disk", busy = false))
+            assertFalse(store.state.value.activeSession?.busy == true)
+            failNextPrompt = true
+            store.sendPrompt("Retry me")
+            awaitUntil { !store.state.value.sendingPrompt && store.state.value.errorMessage != null }
+            assertFalse(store.state.value.activeSession?.busy == true)
+            assertNull(store.state.value.activeSession?.busyStartedAt)
+            assertEquals("Retry me", store.state.value.draftText)
+            assertEquals("ACP crashed", store.state.value.errorMessage)
+        } finally {
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun wsEnvelope_parsesQueuedMessageWithIsoTimestampAndAppliesUserThenAssistant() {
+        val queuedRaw = """{"type":"queue_updated","sessionId":"s1","queuedMessages":[{"id":"q-1","text":"Follow up","attachmentCount":0,"displayAttachments":[],"createdAt":"2026-11-30T21:40:00.000Z"}]}"""
+        val queuedEnv = AcpSocketClient.parseWsEnvelope(queuedRaw)
+        assertNotNull(queuedEnv)
+        assertEquals(1, queuedEnv.queuedMessages?.size)
+        assertEquals("Follow up", queuedEnv.queuedMessages?.first()?.text)
+
+        val scope = TestScope(StandardTestDispatcher())
+        val store = AgyAppStore(
+            storage = MemoryStorage(),
+            scope = scope,
+            socketClient = AcpSocketClient(scope),
+            terminalSocketClient = TerminalSocketClient(scope),
+            notifier = RecordingNotifier(),
+            keepAlive = RecordingKeepAlive(),
+        )
+        // Verify user_message followed immediately by assistant chunk never drops user_message
+        val userRaw = """{"sessionId":"s1","type":"session_update","updateKind":"user_message","tailMessage":{"id":"msg-1","role":"user","text":"Hi","attachments":[]},"messageCount":1,"busy":true,"busyStartedAt":1764538800000,"compacting":false}"""
+        val asstRaw = """{"sessionId":"s1","type":"session_update","updateKind":"prose","tailMessage":{"id":"msg-2","role":"assistant","blocks":[{"type":"prose","markdown":"Hello!"}]},"messageCount":2,"busy":true}"""
+        val parsedUser = AcpSocketClient.parseWsEnvelope(userRaw)
+        val parsedAsst = AcpSocketClient.parseWsEnvelope(asstRaw)
+        assertNotNull(parsedUser)
+        assertNotNull(parsedAsst)
+        assertEquals("user_message", parsedUser.updateKind)
+        assertEquals("Hi", parsedUser.tailMessage?.text)
+        assertEquals("Hello!", parsedAsst.tailMessage?.blocks?.firstOrNull()?.proseContent)
+        store.applyWsEvent(parsedUser)
+        store.applyWsEvent(parsedAsst)
+    }
+
+    @Test
+    fun selectSession_fallsBackToLoadWhenNoDiskHistoryExists() = runBlocking {
+        val calls = mutableListOf<String>()
+        val storage = MemoryStorage().apply {
+            saved = PersistedHostState(baseUrl = "https://agy.ko6lvm.org", token = "tok", sid = "sid1", expiresAt = 0L)
+        }
+        val http = mockHttpClient { method, path ->
+            calls.add("$method $path")
+            when ("$method $path") {
+                "GET /api/bootstrap" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"version":"1.9.0","sessions":[{"sessionId":"ses_oc1","title":"OpenCode chat","cwd":"/tmp/demo","provider":"opencode","busy":false}]}""",
+                )
+                "GET /api/sessions/ses_oc1/history" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"sessionId":"ses_oc1","provider":"opencode","source":"missing","acpAttached":false,"hasDiskHistory":false,"messages":[]}""",
+                )
+                "POST /api/sessions/ses_oc1/load" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"sessionId":"ses_oc1","provider":"opencode","source":"memory","acpAttached":true,"messages":[{"id":"m-1","role":"assistant","text":"Loaded from OpenCode"}]}""",
+                )
+                else -> Pair(HttpStatusCode.NotFound, """{"error":"unexpected $method $path"}""")
+            }
+        }
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = AgyAppStore(
+                storage = storage,
+                scope = storeScope,
+                apiFactory = { url, token, headers -> AgyApiClient(url, token, headers, httpClient = http) },
+                socketClient = AcpSocketClient(storeScope, httpClient = http),
+                terminalSocketClient = TerminalSocketClient(storeScope, httpClient = http),
+                notifier = RecordingNotifier(),
+                keepAlive = RecordingKeepAlive(),
+            )
+            awaitUntil { store.state.value.authenticated }
+
+            store.selectSession("ses_oc1")
+            awaitUntil { store.state.value.activeSessionId == "ses_oc1" && !store.state.value.loadingHistory }
+            assertTrue("POST /api/sessions/ses_oc1/load" in calls, "Expected POST /load fallback, calls=$calls")
+            assertTrue(store.state.value.activeAcpAttached)
+            assertEquals(1, store.state.value.activeMessages.size)
+            assertEquals("Loaded from OpenCode", store.state.value.activeMessages.first().text)
+        } finally {
+            storeScope.cancel()
+        }
     }
 }

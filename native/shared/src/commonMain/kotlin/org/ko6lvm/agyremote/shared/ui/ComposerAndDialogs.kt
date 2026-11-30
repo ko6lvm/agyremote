@@ -75,6 +75,7 @@ import org.ko6lvm.agyremote.shared.model.OrchestratorSpec
 import org.ko6lvm.agyremote.shared.model.OrchestratorState
 import org.ko6lvm.agyremote.shared.model.ProjectInfo
 import org.ko6lvm.agyremote.shared.model.PromptAttachment
+import org.ko6lvm.agyremote.shared.model.ProviderCatalogModel
 import org.ko6lvm.agyremote.shared.model.ProviderCatalogResponse
 import org.ko6lvm.agyremote.shared.model.SessionSummary
 import org.ko6lvm.agyremote.shared.model.WorkspaceEntry
@@ -545,7 +546,7 @@ fun ComposerArea(
                             if (!active.busy || canQueue) {
                                 AgySendButton(
                                     onClick = { onSendPrompt(active.busy) },
-                                    enabled = hasDraft && !state.sendingPrompt,
+                                    enabled = hasDraft && !state.sendingPrompt && !state.attachingSession,
                                     isQueue = active.busy,
                                 )
                             }
@@ -554,21 +555,25 @@ fun ComposerArea(
                 }
             }
 
-            // Footnote (.composer-footnote) — live connection status + elapsed timer
-            if (!isCompact || elapsedLabel.isNotBlank() || state.wsState != WsConnectionState.Connected) {
+            // Footnote (.composer-footnote) — live connection status + attaching/elapsed timer
+            if (!isCompact || state.attachingSession || elapsedLabel.isNotBlank() || state.wsState != WsConnectionState.Connected) {
                 val prov = if (active.provider == "opencode") "OpenCode ACP" else "Antigravity ACP"
                 val connPrefix = when (state.wsState) {
                     WsConnectionState.Connected -> "Connected to $prov"
                     WsConnectionState.Connecting -> "Connecting to $prov..."
                     WsConnectionState.Disconnected -> "Offline · reconnecting..."
                 }
-                val footnote = if (elapsedLabel.isNotBlank()) "$connPrefix · Running $elapsedLabel" else connPrefix
+                val footnote = when {
+                    state.attachingSession -> "Attaching session..."
+                    elapsedLabel.isNotBlank() -> "$connPrefix · Running $elapsedLabel"
+                    else -> connPrefix
+                }
                 Text(
                     text = footnote,
                     fontSize = 11.5.sp,
                     color = when {
                         state.wsState == WsConnectionState.Disconnected -> palette.red
-                        state.wsState == WsConnectionState.Connecting -> palette.amber
+                        state.wsState == WsConnectionState.Connecting || state.attachingSession -> palette.amber
                         elapsedLabel.isNotBlank() -> palette.green
                         else -> palette.textMuted
                     },
@@ -655,7 +660,7 @@ private fun resolveActiveModelPill(state: AgyAppState, compact: Boolean): String
         }
         if (ms.model.isNotBlank()) {
             val shortName = AgyModelCatalog.displayName(ms.model, compact)
-            val eff = ms.effort?.takeIf { it.isNotBlank() }?.let { " · ${it.replaceFirstChar { c -> c.uppercase() }}" } ?: ""
+            val eff = ms.effort?.takeIf { it.isNotBlank() }?.let { " · ${effortDisplayLabel(it)}" } ?: ""
             return "$shortName$eff"
         }
     }
@@ -668,7 +673,7 @@ private fun resolveActiveModelPill(state: AgyAppState, compact: Boolean): String
         it.category == "thought_level" || it.id == "thought_level" || it.id == "effort"
     }
     val effortVal = effortOpt?.currentValue?.takeIf { it.isNotBlank() && !it.equals("default", ignoreCase = true) }
-    return if (!effortVal.isNullOrBlank()) "$display · ${effortVal.replaceFirstChar { it.uppercase() }}" else display
+    return if (!effortVal.isNullOrBlank()) "$display · ${effortDisplayLabel(effortVal)}" else display
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -688,12 +693,18 @@ fun ModelPickerDialog(
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
     var search by remember { mutableStateOf("") }
-    var orchestratorMode by remember(modelState) { mutableStateOf(modelState?.isOrchestrator == true) }
+    val isInitiallyOrchOrPreset = modelState?.isOrchestrator == true ||
+        modelState?.kind == "preset" ||
+        AgyModelCatalog.isPresetModelId(modelState?.model.orEmpty())
+    var orchestratorMode by remember(modelState) { mutableStateOf(isInitiallyOrchOrPreset) }
     var plannerModel by remember(modelState) { mutableStateOf(modelState?.effectivePlanner?.model?.ifBlank { "gemini-4-neon" } ?: "gemini-4-neon") }
     var plannerEffort by remember(modelState) { mutableStateOf(modelState?.effectivePlanner?.effort ?: "high") }
     var executorModel by remember(modelState) { mutableStateOf(modelState?.effectiveExecutor?.model?.ifBlank { "gemini-4-hydrogen" } ?: "gemini-4-hydrogen") }
     var executorEffort by remember(modelState) { mutableStateOf(modelState?.effectiveExecutor?.effort ?: "high") }
     var orchPhase by remember(modelState) { mutableStateOf(modelState?.effectivePhase ?: "plan") }
+    var editRole by remember(modelState) {
+        mutableStateOf(if (modelState?.effectivePhase == "execute") "executor" else "planner")
+    }
 
     LaunchedEffect(provider) {
         onRequestCatalog(provider)
@@ -795,8 +806,16 @@ fun ModelPickerDialog(
                         )
 
                         if (orchestratorMode) {
-                            val plannerEfforts = AgyModelCatalog.getValidEffortsForModel(plannerModel, catModels)
-                            val executorEfforts = AgyModelCatalog.getValidEffortsForModel(executorModel, catModels)
+                            val activeRoleModel = if (editRole == "executor") executorModel else plannerModel
+                            val activeRoleEffort = if (editRole == "executor") executorEffort else plannerEffort
+                            val activeRoleEfforts = AgyModelCatalog.getValidEffortsForModel(activeRoleModel, catModels)
+                            val sameRole = plannerModel == executorModel &&
+                                AgyModelCatalog.clampEffortForModel(plannerModel, plannerEffort, catModels) ==
+                                AgyModelCatalog.clampEffortForModel(executorModel, executorEffort, catModels)
+                            val activePresetId = modelState?.takeIf {
+                                it.kind == "preset" || AgyModelCatalog.isPresetModelId(it.model)
+                            }?.model.orEmpty()
+
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -804,14 +823,67 @@ fun ModelPickerDialog(
                                     .padding(bottom = 68.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text("Phase", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
-                                AgySegmentedControl(
-                                    options = listOf("plan" to "Plan", "execute" to "Execute"),
-                                    selected = orchPhase,
-                                    onSelect = { orchPhase = it },
+                                Text("Native presets", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    listOf(
+                                        "gemini-pro-orchestrator-neon" to "Orchestrator (Neon)",
+                                        "gemini-pro-orchestrator" to "Orchestrator (Carbon)",
+                                        "gemini-pro-orchestrator-argon" to "Orchestrator (Argon)",
+                                    ).forEach { (presetId, presetLabel) ->
+                                        ModelChoiceChip(
+                                            label = presetLabel,
+                                            selected = activePresetId == presetId,
+                                            onClick = {
+                                                onSaveModelState(
+                                                    ModelState(
+                                                        kind = "preset",
+                                                        model = presetId,
+                                                        effort = null,
+                                                        userMode = modelState?.userMode,
+                                                        orchestrator = null,
+                                                    ),
+                                                )
+                                                onDismiss()
+                                            },
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(color = palette.borderSubtle)
+
+                                Text("Custom roles", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                                // Single unified Planner / Executor role switcher (replaces duplicate switch + stacked sections)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OrchestratorRoleTab(
+                                        title = "Planner",
+                                        subtitle = formatCompactRoleSummary(plannerModel, plannerEffort, catModels),
+                                        selected = editRole == "planner",
+                                        runsNext = !sameRole && orchPhase != "execute",
+                                        onClick = { editRole = "planner" },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    OrchestratorRoleTab(
+                                        title = "Executor",
+                                        subtitle = formatCompactRoleSummary(executorModel, executorEffort, catModels),
+                                        selected = editRole == "executor",
+                                        runsNext = !sameRole && orchPhase == "execute",
+                                        onClick = { editRole = "executor" },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+
+                                Text(
+                                    text = if (editRole == "executor") "Executor model" else "Planner model",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.textSecondary,
                                 )
-
-                                Text("Planner model", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -819,74 +891,96 @@ fun ModelPickerDialog(
                                     AgyModelCatalog.agyModels.forEach { m ->
                                         ModelChoiceChip(
                                             label = m.label,
-                                            selected = plannerModel == m.id,
+                                            selected = activeRoleModel == m.id,
                                             onClick = {
-                                                plannerModel = m.id
-                                                plannerEffort = AgyModelCatalog.clampEffortForModel(m.id, plannerEffort, catModels).orEmpty()
+                                                val clamped = AgyModelCatalog.clampEffortForModel(m.id, activeRoleEffort, catModels).orEmpty()
+                                                if (editRole == "executor") {
+                                                    executorModel = m.id
+                                                    executorEffort = clamped
+                                                } else {
+                                                    plannerModel = m.id
+                                                    plannerEffort = clamped
+                                                }
                                             },
                                         )
                                     }
                                 }
-                                if (plannerEfforts.isNotEmpty()) {
+
+                                if (activeRoleEfforts.isNotEmpty()) {
+                                    Text("Thinking effort", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        plannerEfforts.forEach { eff ->
-                                            EffortChip(eff, plannerEffort == eff) { plannerEffort = eff }
+                                        activeRoleEfforts.forEach { eff ->
+                                            EffortChip(effortDisplayLabel(eff), activeRoleEffort == eff) {
+                                                if (editRole == "executor") executorEffort = eff else plannerEffort = eff
+                                            }
                                         }
                                     }
+                                } else {
+                                    Text("Thinking effort: Fixed by model", fontSize = 11.5.sp, color = palette.textMuted)
                                 }
 
-                                Text("Executor model", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    AgyModelCatalog.agyModels.forEach { m ->
-                                        ModelChoiceChip(
-                                            label = m.label,
-                                            selected = executorModel == m.id,
-                                            onClick = {
-                                                executorModel = m.id
-                                                executorEffort = AgyModelCatalog.clampEffortForModel(m.id, executorEffort, catModels).orEmpty()
-                                            },
-                                        )
-                                    }
-                                }
-                                if (executorEfforts.isNotEmpty()) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        executorEfforts.forEach { eff ->
-                                            EffortChip(eff, executorEffort == eff) { executorEffort = eff }
+                                    if (!sameRole) {
+                                        Surface(
+                                            color = palette.bgCanvas,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, if (orchPhase == "execute") palette.border else palette.green),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    orchPhase = if (orchPhase == "execute") "plan" else "execute"
+                                                },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (orchPhase == "execute") palette.accent else palette.green),
+                                                )
+                                                Text(
+                                                    text = if (orchPhase == "execute") "Next: Execute" else "Next: Plan",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = palette.textPrimary,
+                                                )
+                                            }
                                         }
                                     }
-                                }
-
-                                AgySurfaceButton(
-                                    text = "Apply Orchestrator",
-                                    accentFill = true,
-                                    onClick = {
-                                        val cleanPlannerEffort = AgyModelCatalog.clampEffortForModel(plannerModel, plannerEffort, catModels)
-                                        val cleanExecEffort = AgyModelCatalog.clampEffortForModel(executorModel, executorEffort, catModels)
-                                        onSaveModelState(
-                                            ModelState(
-                                                kind = "orchestrator",
-                                                model = "orchestrator",
-                                                effort = null,
-                                                userMode = modelState?.userMode,
-                                                orchestrator = OrchestratorState(
-                                                    planner = OrchestratorSpec(plannerModel.trim(), cleanPlannerEffort),
-                                                    executor = OrchestratorSpec(executorModel.trim(), cleanExecEffort),
-                                                    phase = orchPhase,
+                                    AgySurfaceButton(
+                                        text = "Apply Orchestrator",
+                                        accentFill = true,
+                                        onClick = {
+                                            val cleanPlannerEffort = AgyModelCatalog.clampEffortForModel(plannerModel, plannerEffort, catModels)
+                                            val cleanExecEffort = AgyModelCatalog.clampEffortForModel(executorModel, executorEffort, catModels)
+                                            onSaveModelState(
+                                                ModelState(
+                                                    kind = "orchestrator",
+                                                    model = "orchestrator",
+                                                    effort = null,
+                                                    userMode = modelState?.userMode,
+                                                    orchestrator = OrchestratorState(
+                                                        planner = OrchestratorSpec(plannerModel.trim(), cleanPlannerEffort),
+                                                        executor = OrchestratorSpec(executorModel.trim(), cleanExecEffort),
+                                                        phase = orchPhase,
+                                                    ),
                                                 ),
-                                            ),
-                                        )
-                                        onDismiss()
-                                    },
-                                )
+                                            )
+                                            onDismiss()
+                                        },
+                                    )
+                                }
                             }
                         } else {
                             val effectiveOptions = configOptions.ifEmpty { catalog?.configOptions.orEmpty() }
@@ -928,7 +1022,7 @@ fun ModelPickerDialog(
                                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
                                                 validEfforts.forEach { eff ->
-                                                    EffortChip(eff, currentEffort == eff) {
+                                                    EffortChip(effortDisplayLabel(eff), currentEffort == eff) {
                                                         onSelectConfigOption("thought_level", eff)
                                                     }
                                                 }
@@ -998,6 +1092,78 @@ fun ModelPickerDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+private fun effortDisplayLabel(effort: String): String = when (effort.trim().lowercase()) {
+    "low" -> "Low"
+    "medium" -> "Medium"
+    "high" -> "High"
+    "xhigh" -> "Extra"
+    else -> effort.replaceFirstChar { it.uppercase() }
+}
+
+private fun formatCompactRoleSummary(
+    modelId: String,
+    effort: String?,
+    catalogModels: List<ProviderCatalogModel>,
+): String {
+    val name = AgyModelCatalog.displayName(modelId, compact = true)
+    val clamped = AgyModelCatalog.clampEffortForModel(modelId, effort, catalogModels)
+    return if (!clamped.isNullOrBlank()) "$name · ${effortDisplayLabel(clamped)}" else name
+}
+
+@Composable
+private fun OrchestratorRoleTab(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    runsNext: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalAgyPalette.current
+    Surface(
+        color = if (selected) palette.bgSurface else palette.bgCanvas,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (runsNext) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(palette.green),
+                    )
+                }
+                Text(
+                    text = title,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (selected) palette.textPrimary else palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = subtitle,
+                fontSize = 11.5.sp,
+                color = palette.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

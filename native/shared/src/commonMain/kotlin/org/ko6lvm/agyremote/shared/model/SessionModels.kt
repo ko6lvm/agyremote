@@ -377,7 +377,23 @@ data class QueuedMessage(
     val text: String = "",
     val attachmentCount: Int = 0,
     val displayAttachments: List<String> = emptyList(),
-    val createdAt: Long = 0L,
+    val createdAt: JsonPrimitive? = null,
+)
+
+@Serializable
+data class PromptSendResult(
+    val ok: Boolean = false,
+    val sessionId: String? = null,
+    val activeSessionId: String? = null,
+    val provider: String? = null,
+    val queued: Boolean = false,
+    val queuedMessages: List<QueuedMessage>? = null,
+    val switched: Boolean = false,
+    val reusedSession: Boolean = false,
+    val banner: TurnMessage? = null,
+    val configOptions: List<ConfigOption>? = null,
+    val availableCommands: List<SlashCommandItem>? = null,
+    val modelState: ModelState? = null,
 )
 
 object NonNullPendingPermissionListSerializer :
@@ -404,6 +420,8 @@ data class SessionHistoryResponse(
     val title: String = "",
     val provider: String = "agy",
     val source: String = "",
+    val acpAttached: Boolean = false,
+    val hasDiskHistory: Boolean = false,
     val segmentPrefix: String? = null,
     val busy: Boolean = false,
     val busyStartedAt: Long? = null,

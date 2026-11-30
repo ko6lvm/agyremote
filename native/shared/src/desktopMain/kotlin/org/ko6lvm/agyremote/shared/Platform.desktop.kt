@@ -40,11 +40,16 @@ import java.util.Base64
 import kotlin.concurrent.thread
 
 actual fun createPlatformHttpClient(block: HttpClientConfig<*>.() -> Unit): HttpClient =
-    HttpClient(CIO, block)
+    HttpClient(CIO) {
+        engine {
+            requestTimeout = 120_000L
+        }
+        block()
+    }
 
 actual fun platformUserAgent(): String {
     val os = System.getProperty("os.name") ?: "Desktop"
-    return "AgyRemote-Desktop/0.4.0 ($os)"
+    return "AgyRemote-Desktop/0.4.1 ($os)"
 }
 
 actual fun defaultDeviceName(): String {

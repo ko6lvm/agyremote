@@ -826,6 +826,7 @@ private fun MainCenterArea(
             onClearQueued = store::clearQueued,
             onRespondPermission = store::respondPermission,
             onRespondQuestion = store::respondQuestion,
+            onClearError = store::clearError,
         )
     }
 }
@@ -1235,6 +1236,7 @@ private fun ChatPane(
     onClearQueued: () -> Unit,
     onRespondPermission: (String, String?, Boolean) -> Unit,
     onRespondQuestion: (String, List<String>, Map<String, kotlinx.serialization.json.JsonElement>?, Boolean) -> Unit,
+    onClearError: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
     val densityMode = LocalAgyDensity.current
@@ -1255,14 +1257,15 @@ private fun ChatPane(
         m.text.length + m.blocks.sumOf { it.proseContent.length + it.text.length + it.output.length }
     } ?: 0
 
-    LaunchedEffect(state.activeSessionId) {
-        if (state.activeMessages.isNotEmpty()) {
+    LaunchedEffect(state.activeSessionId, state.loadingHistory) {
+        if (!state.loadingHistory && state.activeMessages.isNotEmpty()) {
             listState.scrollToItem(state.activeMessages.size + 1)
         }
     }
 
+    val lastMsgRole = state.activeMessages.lastOrNull()?.role
     LaunchedEffect(state.activeMessages.size, lastMsgTailLen) {
-        if (isNearBottom && state.activeMessages.isNotEmpty()) {
+        if ((isNearBottom || lastMsgRole == "user") && state.activeMessages.isNotEmpty()) {
             listState.scrollToItem(state.activeMessages.size + 1)
         }
     }
@@ -1347,12 +1350,35 @@ private fun ChatPane(
         }
 
         if (!state.errorMessage.isNullOrBlank()) {
-            Text(
-                text = state.errorMessage,
-                color = palette.red,
-                fontSize = 12.5.sp,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            )
+            Surface(
+                color = palette.bgSurface,
+                border = BorderStroke(1.dp, palette.red),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isCompact) 10.dp else 16.dp, vertical = 6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = state.errorMessage,
+                        color = palette.red,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AgyIconButton(
+                        icon = AgyIcons.Close,
+                        contentDescription = "Dismiss error",
+                        tint = palette.textMuted,
+                        size = 24.dp,
+                        iconSize = 13.dp,
+                        onClick = onClearError,
+                    )
+                }
+            }
         }
 
         // Message Stage (.message-stage) + floating #btn-scroll-bottom FAB
