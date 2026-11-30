@@ -24,6 +24,7 @@ import org.ko6lvm.agyremote.shared.createPlatformNotifier
 import org.ko6lvm.agyremote.shared.currentEpochMillis
 import org.ko6lvm.agyremote.shared.currentEpochSeconds
 import org.ko6lvm.agyremote.shared.defaultDeviceName
+import org.ko6lvm.agyremote.shared.markdown.MarkdownParser
 import org.ko6lvm.agyremote.shared.model.AcpStatus
 import org.ko6lvm.agyremote.shared.model.AuthSessionInfo
 import org.ko6lvm.agyremote.shared.model.BrowserListener
@@ -110,6 +111,7 @@ data class InspectorState(
     val folderChildren: Map<String, List<FileTreeNode>> = emptyMap(),
     val loadingFiles: Boolean = false,
     val openFile: WorkspaceFileResponse? = null,
+    val openFileHighlightLines: IntRange? = null,
     val loadingOpenFile: Boolean = false,
     val swarm: SwarmStateResponse? = null,
     val loadingSwarm: Boolean = false,
@@ -947,6 +949,7 @@ class AgyAppStore(
                     rootTree = emptyList(),
                     folderChildren = emptyMap(),
                     openFile = null,
+                    openFileHighlightLines = null,
                     swarm = null,
                 ),
             )
@@ -1548,6 +1551,7 @@ class AgyAppStore(
         val session = _state.value.activeSession ?: return
         val targetSid = session.sessionId
         val targetCwd = session.cwd
+        val highlightLines = MarkdownParser.parseFileLinkLines(relPath)
         _state.update { it.copy(inspector = it.inspector.copy(loadingOpenFile = true)) }
         scope.launch {
             runCatching {
@@ -1555,7 +1559,13 @@ class AgyAppStore(
             }.onSuccess { file ->
                 _state.update { st ->
                     if (st.activeSessionId != targetSid) st
-                    else st.copy(inspector = st.inspector.copy(openFile = file, loadingOpenFile = false))
+                    else st.copy(
+                        inspector = st.inspector.copy(
+                            openFile = file,
+                            openFileHighlightLines = highlightLines,
+                            loadingOpenFile = false,
+                        ),
+                    )
                 }
             }.onFailure { err ->
                 _state.update { st ->
@@ -1569,7 +1579,7 @@ class AgyAppStore(
     }
 
     fun closeWorkspaceFile() {
-        _state.update { it.copy(inspector = it.inspector.copy(openFile = null)) }
+        _state.update { it.copy(inspector = it.inspector.copy(openFile = null, openFileHighlightLines = null)) }
     }
 
     fun refreshSwarm() {

@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -582,24 +583,53 @@ private fun FilesTabView(
                 Text("Binary file (${openFile.size} bytes) — preview unavailable.", fontSize = 12.5.sp, color = palette.textMuted)
             } else if (openFile.kind == "markdown") {
                 Box(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    MarkdownView(markdown = openFile.content, baseFontSize = 13.5.sp)
+                    MarkdownView(
+                        markdown = openFile.content,
+                        baseFontSize = 13.5.sp,
+                        onOpenFileLink = { target ->
+                            onOpenFile(target, if (target.startsWith("artifacts/")) "artifacts" else "workspace")
+                        },
+                    )
                 }
             } else {
+                val highlight = insp.openFileHighlightLines
+                val vScroll = rememberScrollState()
+                val lines = remember(openFile.content) { openFile.content.split('\n') }
+                LaunchedEffect(openFile.path, highlight) {
+                    if (highlight != null && lines.isNotEmpty() && vScroll.maxValue > 0) {
+                        val ratio = ((highlight.first - 3).coerceAtLeast(0).toFloat() / lines.size.coerceAtLeast(1).toFloat())
+                        vScroll.scrollTo((ratio * vScroll.maxValue).toInt())
+                    }
+                }
                 SelectionContainer {
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                             .background(palette.bgCode, RoundedCornerShape(9.dp))
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(vScroll)
                             .horizontalScroll(rememberScrollState())
                             .padding(10.dp),
                     ) {
-                        val lines = remember(openFile.content) { openFile.content.split('\n') }
                         Column {
                             lines.forEachIndexed { idx, line ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text((idx + 1).toString().padStart(4), fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                                val lineNum = idx + 1
+                                val isHighlighted = highlight != null && lineNum in highlight
+                                Row(
+                                    modifier = Modifier
+                                        .then(
+                                            if (isHighlighted) Modifier.background(palette.accent.copy(alpha = 0.16f), RoundedCornerShape(4.dp))
+                                            else Modifier,
+                                        )
+                                        .padding(horizontal = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = lineNum.toString().padStart(4),
+                                        fontSize = 11.5.sp,
+                                        fontFamily = fonts.mono,
+                                        color = if (isHighlighted) palette.accent else palette.textMuted,
+                                    )
                                     Text(line, fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.textPrimary)
                                 }
                             }

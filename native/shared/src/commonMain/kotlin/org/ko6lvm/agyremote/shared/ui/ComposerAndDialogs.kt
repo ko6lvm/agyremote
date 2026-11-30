@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -21,8 +23,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -57,6 +61,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import org.ko6lvm.agyremote.shared.currentEpochMillis
 import org.ko6lvm.agyremote.shared.model.ConfigOption
@@ -674,57 +680,85 @@ fun ModelPickerDialog(
         onRequestCatalog(provider)
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgPopover,
-        title = {
-            Text(
-                text = if (provider == "opencode") "OpenCode Models" else "Model & Effort",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.textPrimary,
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (provider == "opencode") {
-                    AgySearchInput(
-                        value = search,
-                        onValueChange = { search = it },
-                        placeholder = "Search OpenCode models...",
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = palette.bgPopover,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, palette.border),
+            modifier = Modifier
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .widthIn(max = 460.dp)
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .shadow(10.dp, RoundedCornerShape(16.dp)),
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 18.dp, top = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = if (provider == "opencode") "OpenCode Models" else "Model & Effort",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
                     )
-                    val modelOpt = configOptions.firstOrNull { it.category == "model" || it.id == "model" }
-                        ?: catalog?.configOptions?.firstOrNull { it.category == "model" || it.id == "model" }
-                    val currentVal = modelOpt?.currentValue.orEmpty()
-                    val allChoices = remember(modelOpt, catalog) {
-                        val fromOpt = modelOpt?.options.orEmpty().map { it.value to it.name.ifBlank { it.value } }
-                        val fromCat = catalog?.models.orEmpty().map { it.effectiveId to it.effectiveLabel }
-                        (fromOpt + fromCat).distinctBy { it.first }
-                    }
-                    val q = search.trim().lowercase()
-                    val filtered = allChoices.filter { (id, label) ->
-                        q.isEmpty() || id.lowercase().contains(q) || label.lowercase().contains(q)
-                    }
-                    val pinned = filtered.filter { it.first in pinnedOpenCodeModels }
-                    val others = filtered.filter { it.first !in pinnedOpenCodeModels }
 
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (pinned.isNotEmpty()) {
-                            item {
-                                Text("Pinned", fontSize = 11.5.sp, color = palette.textMuted, modifier = Modifier.padding(top = 2.dp))
+                    if (provider == "opencode") {
+                        AgySearchInput(
+                            value = search,
+                            onValueChange = { search = it },
+                            placeholder = "Search OpenCode models...",
+                        )
+                        val modelOpt = configOptions.firstOrNull { it.category == "model" || it.id == "model" }
+                            ?: catalog?.configOptions?.firstOrNull { it.category == "model" || it.id == "model" }
+                        val currentVal = modelOpt?.currentValue.orEmpty()
+                        val allChoices = remember(modelOpt, catalog) {
+                            val fromOpt = modelOpt?.options.orEmpty().map { it.value to it.name.ifBlank { it.value } }
+                            val fromCat = catalog?.models.orEmpty().map { it.effectiveId to it.effectiveLabel }
+                            (fromOpt + fromCat).distinctBy { it.first }
+                        }
+                        val q = search.trim().lowercase()
+                        val filtered = allChoices.filter { (id, label) ->
+                            q.isEmpty() || id.lowercase().contains(q) || label.lowercase().contains(q)
+                        }
+                        val pinned = filtered.filter { it.first in pinnedOpenCodeModels }
+                        val others = filtered.filter { it.first !in pinnedOpenCodeModels }
+
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                            contentPadding = PaddingValues(bottom = 64.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (pinned.isNotEmpty()) {
+                                item {
+                                    Text("Pinned", fontSize = 11.5.sp, color = palette.textMuted, modifier = Modifier.padding(top = 2.dp))
+                                }
+                                items(pinned, key = { "pin-${it.first}" }) { (id, label) ->
+                                    OpenCodeModelRow(
+                                        id = id,
+                                        label = label,
+                                        selected = id == currentVal,
+                                        pinned = true,
+                                        onSelect = {
+                                            onSelectConfigOption("model", id)
+                                            onDismiss()
+                                        },
+                                        onTogglePin = { onTogglePinOpenCode(id) },
+                                    )
+                                }
                             }
-                            items(pinned, key = { "pin-${it.first}" }) { (id, label) ->
+                            items(others, key = { it.first }) { (id, label) ->
                                 OpenCodeModelRow(
                                     id = id,
                                     label = label,
                                     selected = id == currentVal,
-                                    pinned = true,
+                                    pinned = false,
                                     onSelect = {
                                         onSelectConfigOption("model", id)
                                         onDismiss()
@@ -733,92 +767,88 @@ fun ModelPickerDialog(
                                 )
                             }
                         }
-                        items(others, key = { it.first }) { (id, label) ->
-                            OpenCodeModelRow(
-                                id = id,
-                                label = label,
-                                selected = id == currentVal,
-                                pinned = false,
-                                onSelect = {
-                                    onSelectConfigOption("model", id)
-                                    onDismiss()
-                                },
-                                onTogglePin = { onTogglePinOpenCode(id) },
-                            )
-                        }
-                    }
-                } else {
-                    AgySegmentedControl(
-                        options = listOf(false to "Single model", true to "Orchestrator"),
-                        selected = orchestratorMode,
-                        onSelect = { orchestratorMode = it },
-                    )
-
-                    if (orchestratorMode) {
-                        Text("Planner model", fontSize = 12.sp, color = palette.textSecondary)
-                        AgyFlatInput(value = plannerModel, onValueChange = { plannerModel = it }, placeholder = "gemini-4-neon", mono = true)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("low", "medium", "high", "xhigh").forEach { eff ->
-                                EffortChip(eff, plannerEffort == eff) { plannerEffort = eff }
-                            }
-                        }
-                        Text("Executor model", fontSize = 12.sp, color = palette.textSecondary)
-                        AgyFlatInput(value = executorModel, onValueChange = { executorModel = it }, placeholder = "gemini-4-hydrogen", mono = true)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("low", "medium", "high", "xhigh").forEach { eff ->
-                                EffortChip(eff, executorEffort == eff) { executorEffort = eff }
-                            }
-                        }
-                        AgySurfaceButton(
-                            text = "Apply Orchestrator",
-                            accentFill = true,
-                            onClick = {
-                                onSaveModelState(
-                                    ModelState(
-                                        mode = "orchestrator",
-                                        phase = modelState?.phase ?: "plan",
-                                        planner = OrchestratorSpec(plannerModel.trim(), plannerEffort),
-                                        executor = OrchestratorSpec(executorModel.trim(), executorEffort),
-                                    ),
-                                )
-                                onDismiss()
-                            },
-                        )
                     } else {
-                        val effectiveOptions = configOptions.ifEmpty { catalog?.configOptions.orEmpty() }
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(effectiveOptions, key = { it.id }) { opt ->
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = opt.name.ifBlank { opt.id },
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = palette.textSecondary,
-                                    )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        opt.options.forEach { ch ->
-                                            val sel = ch.value == opt.currentValue
-                                            Surface(
-                                                color = if (sel) palette.accent else palette.bgCanvas,
-                                                shape = RoundedCornerShape(8.dp),
-                                                border = BorderStroke(1.dp, if (sel) palette.accent else palette.border),
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .clickable { onSelectConfigOption(opt.id, ch.value) },
-                                            ) {
-                                                Text(
-                                                    text = ch.name.ifBlank { ch.value },
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal,
-                                                    color = if (sel) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                )
+                        AgySegmentedControl(
+                            options = listOf(false to "Single model", true to "Orchestrator"),
+                            selected = orchestratorMode,
+                            onSelect = { orchestratorMode = it },
+                        )
+
+                        if (orchestratorMode) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(bottom = 64.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("Planner model", fontSize = 12.sp, color = palette.textSecondary)
+                                AgyFlatInput(value = plannerModel, onValueChange = { plannerModel = it }, placeholder = "gemini-4-neon", mono = true)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("low", "medium", "high", "xhigh").forEach { eff ->
+                                        EffortChip(eff, plannerEffort == eff) { plannerEffort = eff }
+                                    }
+                                }
+                                Text("Executor model", fontSize = 12.sp, color = palette.textSecondary)
+                                AgyFlatInput(value = executorModel, onValueChange = { executorModel = it }, placeholder = "gemini-4-hydrogen", mono = true)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("low", "medium", "high", "xhigh").forEach { eff ->
+                                        EffortChip(eff, executorEffort == eff) { executorEffort = eff }
+                                    }
+                                }
+                                AgySurfaceButton(
+                                    text = "Apply Orchestrator",
+                                    accentFill = true,
+                                    onClick = {
+                                        onSaveModelState(
+                                            ModelState(
+                                                mode = "orchestrator",
+                                                phase = modelState?.phase ?: "plan",
+                                                planner = OrchestratorSpec(plannerModel.trim(), plannerEffort),
+                                                executor = OrchestratorSpec(executorModel.trim(), executorEffort),
+                                            ),
+                                        )
+                                        onDismiss()
+                                    },
+                                )
+                            }
+                        } else {
+                            val effectiveOptions = configOptions.ifEmpty { catalog?.configOptions.orEmpty() }
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                                contentPadding = PaddingValues(bottom = 64.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                items(effectiveOptions, key = { it.id }) { opt ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = opt.name.ifBlank { opt.id },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.textSecondary,
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            opt.options.forEach { ch ->
+                                                val sel = ch.value == opt.currentValue
+                                                Surface(
+                                                    color = if (sel) palette.accent else palette.bgCanvas,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    border = BorderStroke(1.dp, if (sel) palette.accent else palette.border),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable { onSelectConfigOption(opt.id, ch.value) },
+                                                ) {
+                                                    Text(
+                                                        text = ch.name.ifBlank { ch.value },
+                                                        fontSize = 12.sp,
+                                                        fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal,
+                                                        color = if (sel) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -827,14 +857,41 @@ fun ModelPickerDialog(
                         }
                     }
                 }
+
+                // Floating Close pill (no dedicated bottom footer strip)
+                Surface(
+                    color = palette.bgSurface,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(14.dp)
+                        .shadow(6.dp, CircleShape)
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = AgyIcons.Close,
+                            contentDescription = "Close",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Close",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                        )
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = palette.textPrimary)
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable

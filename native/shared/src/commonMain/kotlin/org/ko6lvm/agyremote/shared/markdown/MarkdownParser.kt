@@ -13,9 +13,9 @@ sealed class MdBlock {
 
 sealed class MdInline {
     data class Text(val value: String) : MdInline()
-    data class Bold(val value: String) : MdInline()
-    data class Italic(val value: String) : MdInline()
-    data class Strike(val value: String) : MdInline()
+    data class Bold(val value: String, val children: List<MdInline> = emptyList()) : MdInline()
+    data class Italic(val value: String, val children: List<MdInline> = emptyList()) : MdInline()
+    data class Strike(val value: String, val children: List<MdInline> = emptyList()) : MdInline()
     data class Code(val value: String) : MdInline()
     data class Link(val label: String, val url: String) : MdInline()
 }
@@ -29,7 +29,15 @@ object MarkdownParser {
     private val bulletRe = Regex("^\\s*[-*+]\\s+(.*)$")
     private val numberedRe = Regex("^\\s*(\\d+)\\.\\s+(.*)$")
     private val hrRe = Regex("^\\s*(?:[-*_]\\s*){3,}$")
-    private val tableSepRe = Regex("^\\s*\\|?(?:\\s*:?-{2,}:?\\s*\\|)+\\s*:?-{2,}:?\\s*\\|?\\s*$")
+    private val tableSepRe = Regex("^\\s*\\|?(?:\\s*:?-{1,}:?\\s*\\|)+\\s*:?-{1,}:?\\s*\\|?\\s*$")
+    private val lineRangeRe = Regex("#L(\\d+)(?:-L?(\\d+))?$", RegexOption.IGNORE_CASE)
+
+    fun parseFileLinkLines(url: String): IntRange? {
+        val m = lineRangeRe.find(url.trim()) ?: return null
+        val start = m.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+        val end = m.groupValues[2].toIntOrNull()?.takeIf { it >= start } ?: start
+        return start..end
+    }
 
     fun parse(raw: String): List<MdBlock> {
         val text = raw.replace("\r\n", "\n").replace("\u2028", "\n")
@@ -152,12 +160,89 @@ object MarkdownParser {
     }
 
     private fun splitTableRow(raw: String): List<String> {
-        val trimmed = raw.trim().removePrefix("|").removeSuffix("|")
-        return trimmed.split('|').map { it.trim() }
+        var trimmed = raw.trim()
+        if (trimmed.startsWith("|")) trimmed = trimmed.substring(1)
+        if (trimmed.endsWith("|") && !trimmed.endsWith("\\|")) {
+            trimmed = trimmed.substring(0, trimmed.length - 1)
+        }
+        val cells = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inCode = false
+        var i = 0
+        while (i < trimmed.length) {
+            val ch = trimmed[i]
+            if (ch == '\\' && i + 1 < trimmed.length && trimmed[i + 1] == '|') {
+                cur.append('|')
+                i += 2
+                continue
+            }
+            if (ch == '`') {
+                inCode = !inCode
+                cur.append(ch)
+                i += 1
+                continue
+            }
+            if (ch == '|' && !inCode) {
+                cells.add(cur.toString().trim())
+                cur.clear()
+                i += 1
+                continue
+            }
+            cur.append(ch)
+            i += 1
+        }
+        cells.add(cur.toString().trim())
+        return cells
     }
 
-    fun parseInlines(text: String): List<MdInline> {
+    private data class ParsedLink(val label: String, val url: String, val nextIndex: Int)
+
+    private fun tryReadBalancedLink(text: String, startIdx: Int): ParsedLink? {
+        val n = text.length
+        if (startIdx >= n || text[startIdx] != '[') return null
+        var i = startIdx + 1
+        var bracketDepth = 1
+        while (i < n) {
+            val ch = text[i]
+            if (ch == '\n') return null
+            if (ch == '`') {
+                val endTick = text.indexOf('`', i + 1)
+                if (endTick == -1) return null
+                i = endTick + 1
+                continue
+            }
+            if (ch == '[') bracketDepth += 1
+            else if (ch == ']') {
+                bracketDepth -= 1
+                if (bracketDepth == 0) break
+            }
+            i += 1
+        }
+        if (bracketDepth != 0 || i + 1 >= n || text[i + 1] != '(') return null
+        val label = text.substring(startIdx + 1, i)
+        if (label.isEmpty()) return null
+        var j = i + 2
+        var parenDepth = 1
+        while (j < n) {
+            val ch = text[j]
+            if (ch == '\n' || ch.isWhitespace()) return null
+            if (ch == '(') parenDepth += 1
+            else if (ch == ')') {
+                parenDepth -= 1
+                if (parenDepth == 0) {
+                    val url = text.substring(i + 2, j)
+                    if (url.isEmpty()) return null
+                    return ParsedLink(label = label, url = url, nextIndex = j + 1)
+                }
+            }
+            j += 1
+        }
+        return null
+    }
+
+    fun parseInlines(text: String, depth: Int = 0): List<MdInline> {
         if (text.isEmpty()) return emptyList()
+        if (depth >= 4) return listOf(MdInline.Text(text))
         val out = mutableListOf<MdInline>()
         val buf = StringBuilder()
         var i = 0
@@ -184,29 +269,30 @@ object MarkdownParser {
                 }
             }
 
-            // Link [label](url)
+            // Link [label](url) with balanced brackets/backticks/parens
             if (ch == '[') {
-                val closeBracket = text.indexOf(']', i + 1)
-                if (closeBracket > i + 1 && closeBracket + 1 < n && text[closeBracket + 1] == '(') {
-                    val closeParen = text.indexOf(')', closeBracket + 2)
-                    if (closeParen > closeBracket + 2) {
-                        val label = text.substring(i + 1, closeBracket)
-                        val url = text.substring(closeBracket + 2, closeParen)
-                        flushBuf()
-                        out.add(MdInline.Link(label = label, url = url))
-                        i = closeParen + 1
-                        continue
-                    }
+                val parsed = tryReadBalancedLink(text, i)
+                if (parsed != null) {
+                    flushBuf()
+                    out.add(MdInline.Link(label = parsed.label, url = parsed.url))
+                    i = parsed.nextIndex
+                    continue
                 }
             }
 
-            // Bold **...** or __...__
+            // Bold **...** or __...__ (recursively parses inner links/code)
             if ((ch == '*' && i + 1 < n && text[i + 1] == '*') || (ch == '_' && i + 1 < n && text[i + 1] == '_')) {
                 val delim = text.substring(i, i + 2)
                 val end = text.indexOf(delim, i + 2)
                 if (end > i + 2) {
+                    val inner = text.substring(i + 2, end)
                     flushBuf()
-                    out.add(MdInline.Bold(text.substring(i + 2, end)))
+                    val children = if (inner.contains('[') || inner.contains('`') || inner.contains('*') || inner.contains('~')) {
+                        parseInlines(inner, depth + 1)
+                    } else {
+                        emptyList()
+                    }
+                    out.add(MdInline.Bold(value = inner, children = children))
                     i = end + 2
                     continue
                 }
@@ -216,8 +302,14 @@ object MarkdownParser {
             if (ch == '~' && i + 1 < n && text[i + 1] == '~') {
                 val end = text.indexOf("~~", i + 2)
                 if (end > i + 2) {
+                    val inner = text.substring(i + 2, end)
                     flushBuf()
-                    out.add(MdInline.Strike(text.substring(i + 2, end)))
+                    val children = if (inner.contains('[') || inner.contains('`')) {
+                        parseInlines(inner, depth + 1)
+                    } else {
+                        emptyList()
+                    }
+                    out.add(MdInline.Strike(value = inner, children = children))
                     i = end + 2
                     continue
                 }
@@ -227,8 +319,14 @@ object MarkdownParser {
             if (ch == '*' && (i + 1 >= n || text[i + 1] != ' ')) {
                 val end = text.indexOf('*', i + 1)
                 if (end > i + 1 && text[end - 1] != ' ') {
+                    val inner = text.substring(i + 1, end)
                     flushBuf()
-                    out.add(MdInline.Italic(text.substring(i + 1, end)))
+                    val children = if (inner.contains('[') || inner.contains('`')) {
+                        parseInlines(inner, depth + 1)
+                    } else {
+                        emptyList()
+                    }
+                    out.add(MdInline.Italic(value = inner, children = children))
                     i = end + 1
                     continue
                 }

@@ -63,4 +63,40 @@ class MarkdownParserTest {
         assertTrue(blocks.isNotEmpty())
         assertTrue(blocks.any { it is MdBlock.CodeFence })
     }
+
+    @Test
+    fun parsesFileLinksInsideBoldListsAndTablesWithEscapedPipes() {
+        val md = """
+            See **[MarkdownView.kt](file:///home/user/MarkdownView.kt#L10-L25)** and [`server.js`](server.js#L42).
+
+            - Check [`AgyTheme.kt`](file:///home/user/AgyTheme.kt#L1-L20)
+
+            | File | Rule | Notes |
+            | - | - | - |
+            | [app.js](file:///home/user/app.js#L7005) | `a | b` | foo \| bar |
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(md)
+        val para = assertIs<MdBlock.Paragraph>(blocks[0])
+        val bold = assertIs<MdInline.Bold>(para.inlines.first { it is MdInline.Bold })
+        val nestedLink = assertIs<MdInline.Link>(bold.children.single())
+        assertEquals("MarkdownView.kt", nestedLink.label)
+        assertEquals("file:///home/user/MarkdownView.kt#L10-L25", nestedLink.url)
+        assertEquals(10..25, MarkdownParser.parseFileLinkLines(nestedLink.url))
+
+        val relLink = para.inlines.filterIsInstance<MdInline.Link>().single()
+        assertEquals("`server.js`", relLink.label)
+        assertEquals(42..42, MarkdownParser.parseFileLinkLines(relLink.url))
+
+        val list = assertIs<MdBlock.BulletList>(blocks[1])
+        assertTrue(list.items[0].any { it is MdInline.Link && it.url == "file:///home/user/AgyTheme.kt#L1-L20" })
+
+        val table = assertIs<MdBlock.Table>(blocks[2])
+        assertEquals(3, table.headers.size)
+        assertEquals(1, table.rows.size)
+        assertEquals(3, table.rows[0].size)
+        assertTrue(table.rows[0][0].any { it is MdInline.Link && it.label == "app.js" })
+        assertTrue(table.rows[0][1].any { it is MdInline.Code && it.value == "a | b" })
+        assertTrue(table.rows[0][2].any { it is MdInline.Text && it.value == "foo | bar" })
+    }
 }
