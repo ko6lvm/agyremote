@@ -50,7 +50,9 @@ def main() -> int:
         env = dict(os.environ)
         env.setdefault("TERM", "xterm-256color")
         env.setdefault("COLORTERM", "truecolor")
-        os.execvpe(shell, [shell, "-i"], env)
+        shell_name = os.path.basename(shell) or "bash"
+        login_argv0 = shell_name if shell_name.startswith("-") else f"-{shell_name}"
+        os.execvpe(shell, [login_argv0], env)
         os._exit(127)
 
     os.close(slave_fd)

@@ -8,10 +8,10 @@ Practical instructions and hard invariants for AI agents maintaining **AgyRemote
 
 - **Zero External `npm` Dependencies**: `package.json` must remain dependency-free. Use Node.js 22+ built-ins (`node:http`, `node:crypto`, `node:sqlite`, `node:test`, etc.), vanilla browser ESM, and Python 3 stdlib only (for `lib/pty_helper.py`).
 - **Node.js 22+ ESM**: The package uses `"type": "module"`. Always use explicit `.js` relative import extensions in backend modules.
-- **Strictly Read-Only Antigravity Integration**:
-  - **NEVER** write to, mutate, or lock `~/.gemini/antigravity-cli/*` or `~/.gemini/config/projects/*` (`conversation_summaries.db`, `settings.json`, `annotations/`, `brain/*/logs/`, `brain/*/swarm/`).
-  - Do not run ad-hoc shell queries against Antigravity's private SQLite DB or protobuf state files outside read-only logic in [lib/projects.js](lib/projects.js), [lib/model_state.js](lib/model_state.js), and [lib/workspace.js](lib/workspace.js).
-  - Persist AgyRemote-only state strictly under `getConfigDir()` (`~/.config/agyremote/` or `$AGYREMOTE_CONFIG_DIR`) using `atomicWriteFileSync()`.
+- **Strictly Read-Only Antigravity & Legacy QuotaTracker Integration**:
+  - **NEVER** write to, mutate, or lock `~/.gemini/antigravity-cli/*`, `~/.gemini/config/projects/*` (`conversation_summaries.db`, `settings.json`, `annotations/`, `brain/*/logs/`, `brain/*/swarm/`), or `~/.config/quotatracker/*`.
+  - Do not run ad-hoc shell queries against Antigravity's private SQLite DB or protobuf state files outside read-only logic in [lib/projects.js](lib/projects.js), [lib/model_state.js](lib/model_state.js), [lib/workspace.js](lib/workspace.js), [lib/usage.js](lib/usage.js), and [lib/quota.js](lib/quota.js).
+  - Persist AgyRemote-only state (`config.json`, `auth.json`, `chat_meta.json`, `chat_models.json`, `live_quota.json`) strictly under `getConfigDir()` (`~/.config/agyremote/` or `$AGYREMOTE_CONFIG_DIR`) using `atomicWriteFileSync()`.
 
 ---
 
@@ -20,7 +20,7 @@ Practical instructions and hard invariants for AI agents maintaining **AgyRemote
 - Agents launched from an AgyRemote ACP turn run **inside the `agyremote.service` process tree**.
 - **NEVER** execute `systemctl --user restart agyremote.service`, `systemctl --user stop agyremote.service`, or `kill` on the running server from inside an agent session — doing so terminates your own parent process and cuts off the live turn.
 - **When restart is needed vs not needed**:
-  - `public/*` assets (`index.html`, `app.js`, `styles.css`, `terminal_emulator.js`, `login.html`) are served by `servePublicFile()` in [server.js](server.js) with `Cache-Control: no-store`. Frontend-only edits take effect immediately on browser refresh without restarting the daemon.
+  - `public/*` assets (`index.html`, `app.js`, `styles.css`, `terminal_emulator.js`, `usage_ui.js`, `login.html`) are served by `servePublicFile()` in [server.js](server.js) with `Cache-Control: no-store`. Frontend-only edits take effect immediately on browser refresh without restarting the daemon.
   - Edits to [server.js](server.js) or `lib/*` require a daemon restart by the user. Always finish and verify first, then give the command in a **top-level** fenced code block (never inside a blockquote or alert):
 
 ```bash
@@ -66,7 +66,8 @@ systemctl --user restart agyremote.service
 ## 4. Frontend & Mock-DOM Gotchas
 
 - **`querySelectorAll()` Returns a `NodeList`, Not an `Array`**: In real browsers, calling `.map()`, `.find()`, or `.filter()` directly on `el.querySelectorAll(...)` throws `TypeError` (whereas mock elements in unit tests often return plain arrays!). Always wrap with `Array.from(el.querySelectorAll(...))` or `[...el.querySelectorAll(...)]` before using Array prototype methods.
-- **Test Mock-DOM Limitations ([test/frontend_syntax.test.js](test/frontend_syntax.test.js))**:
+- **Test Mock-DOM Limitations ([test/frontend_syntax.test.js](test/frontend_syntax.test.js) & [test/usage_ui.test.js](test/usage_ui.test.js))**:
+  - `public/usage_ui.js` follows the same zero-dependency browser-global convention as `public/terminal_emulator.js`, wrapping internal helpers in an IIFE and exposing `globalThis.AgyUsage` (`renderBurnHistogram`, `createUsageController`, formatters/groupers) so VM tests can load `/usage_ui.js` before `/app.js` without ES module collisions.
   - The VM `MockEl.querySelectorAll()` supports simple tag or single `.class` selectors — avoid complex attribute selectors (`details[data-key="..."]`) in runtime queries needed during unit tests; filter via `.dataset` in JS instead.
   - **`MockEl` Does Not Parse `innerHTML` Into `childNodes`**: Never follow `el.innerHTML = "..."` with `el.querySelector(...)` in runtime code exercised by [test/frontend_syntax.test.js](test/frontend_syntax.test.js); build queried DOM nodes explicitly with `document.createElement(...)`.
   - Prefer `lastChild` / `firstChild` / `childNodes` over `lastElementChild` unless added cleanly, because DOM text/comment nodes do not appear inside generated container elements where elements are appended directly.

@@ -302,3 +302,160 @@ test("readTranscriptPageFromDisk renders manual /compact banners, mid-turn auto-
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("readTranscriptPageFromDisk marks only trailing unanswered ask_question as pending", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-tr-qpending-"));
+  try {
+    const sid = "disk-sess-q";
+    const logDir = path.join(root, "brain", sid, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+
+    const qArgs = (q) => ({
+      questions: JSON.stringify([{ question: q, options: ["Yes", "No"], is_multi_select: false }]),
+    });
+
+    const rows = [
+      // Historical turn with an unanswered ask_question (followed by next turn & no GENERIC result)
+      { step_index: 0, type: "USER_INPUT", content: "<USER_REQUEST>\nFirst\n</USER_REQUEST>" },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        tool_calls: [{ name: "ask_question", args: qArgs("Old question?") }],
+      },
+      // Trailing turn: first ask_question is followed by another PLANNER_RESPONSE (-> completed),
+      // while the second ask_question is trailing with no GENERIC result and no later PLANNER_RESPONSE (-> pending)
+      { step_index: 2, type: "USER_INPUT", content: "<USER_REQUEST>\n/grill-me\n</USER_REQUEST>" },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        tool_calls: [{ name: "ask_question", args: qArgs("Superseded question?") }],
+      },
+      {
+        step_index: 4,
+        type: "PLANNER_RESPONSE",
+        tool_calls: [{ name: "ask_question", args: qArgs("Live question?") }],
+      },
+    ];
+    fs.writeFileSync(
+      path.join(logDir, "transcript_full.jsonl"),
+      rows.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    );
+
+    const page = readTranscriptPageFromDisk(sid, { cwd: "/repo", limit: 10, geminiRoot: root });
+    const asstMsgs = page.messages.filter((m) => m.role === "assistant");
+    assert.equal(asstMsgs.length, 2);
+
+    const oldQ = asstMsgs[0].blocks.find((b) => b.type === "question");
+    assert.equal(oldQ.status, "completed");
+    assert.equal(oldQ.resolved, true);
+
+    const qBlocksLast = asstMsgs[1].blocks.filter((b) => b.type === "question");
+    assert.equal(qBlocksLast.length, 2);
+    assert.equal(qBlocksLast[0].status, "completed");
+    assert.equal(qBlocksLast[0].resolved, true);
+    assert.equal(qBlocksLast[1].status, "pending");
+    assert.equal(qBlocksLast[1].resolved, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("readTranscriptPageFromDisk computes durationMs on multi-step turns and omits equal/missing timestamps", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-tr-dur-"));
+  try {
+    const sid = "disk-sess-dur";
+    const logDir = path.join(root, "brain", sid, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+
+    const rows = [
+      // Turn 0: Multi-step turn ending on PLANNER_RESPONSE (+12.5s)
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        created_at: "2026-11-29T10:00:00Z",
+        content: "<USER_REQUEST>\nInspect file\n</USER_REQUEST>",
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-11-29T10:00:02Z",
+        model: "gemini-4-neon",
+        tool_calls: [{ name: "read_file", args: { Path: JSON.stringify("/repo/a.js") } }],
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        created_at: "2026-11-29T10:00:03Z",
+        content: "Created At: 2026-11-29T10:00:03Z\nCompleted At: 2026-11-29T10:00:05Z\nOK",
+      },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-11-29T10:00:12.500Z",
+        model: "gemini-4-neon",
+        content: "All checked.",
+      },
+      // Turn 1: Turn ending on GENERIC whose Completed At exceeds row.created_at (+9s)
+      {
+        step_index: 4,
+        type: "USER_INPUT",
+        created_at: "2026-11-29T10:01:00Z",
+        content: "<USER_REQUEST>\nRun check\n</USER_REQUEST>",
+      },
+      {
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-11-29T10:01:01Z",
+        model: "gemini-4-neon",
+        tool_calls: [{ name: "run_command", args: { CommandLine: JSON.stringify("echo ok") } }],
+      },
+      {
+        step_index: 6,
+        type: "GENERIC",
+        created_at: "2026-11-29T10:01:02Z",
+        content: "Created At: 2026-11-29T10:01:02Z\nCompleted At: 2026-11-29T10:01:09Z\nCommand exited with code 0.\n\nCommand output:\nok",
+      },
+      // Turn 2: Single-step turn with identical created_at -> omit durationMs (no bogus 0s)
+      {
+        step_index: 7,
+        type: "USER_INPUT",
+        created_at: "2026-11-29T10:02:00Z",
+        content: "<USER_REQUEST>\nInstant reply\n</USER_REQUEST>",
+      },
+      {
+        step_index: 8,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-11-29T10:02:00Z",
+        model: "gemini-4-neon",
+        content: "Instant answer.",
+      },
+      // Turn 3: Missing USER_INPUT created_at -> omit durationMs
+      {
+        step_index: 9,
+        type: "USER_INPUT",
+        content: "<USER_REQUEST>\nNo timestamp prompt\n</USER_REQUEST>",
+      },
+      {
+        step_index: 10,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-11-29T10:03:05Z",
+        model: "gemini-4-neon",
+        content: "Missing start ts.",
+      },
+    ];
+    fs.writeFileSync(
+      path.join(logDir, "transcript_full.jsonl"),
+      rows.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    );
+
+    const page = readTranscriptPageFromDisk(sid, { cwd: "/repo", limit: 12, geminiRoot: root });
+    const assts = page.messages.filter((m) => m.role === "assistant");
+    assert.equal(assts.length, 4);
+    assert.equal(assts[0].durationMs, 12500);
+    assert.equal(assts[1].durationMs, 9000);
+    assert.equal(assts[2].durationMs, undefined);
+    assert.equal(assts[3].durationMs, undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

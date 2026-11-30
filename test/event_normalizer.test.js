@@ -5,6 +5,7 @@ import {
   computeLineDiff,
   createTurnTranscript,
   formatModelIdLabel,
+  parseAskQuestionOutput,
   parseCommandOutput,
   serializeTranscript,
   sliceTranscriptPage,
@@ -210,4 +211,170 @@ test("applySessionUpdate normalizes enter_plan_mode and exit_plan_mode into plan
   );
   assert.equal(blocks[0].body, "# Plan\n1. Do work");
   assert.equal(blocks[1].body, "Review failure status report.");
+});
+
+test("parseAskQuestionOutput strips timestamps and normalizer preserves answers across empty updates", () => {
+  const single = parseAskQuestionOutput(
+    "Created At: 2026-11-29T08:00:00Z\nCompleted At: 2026-11-29T08:00:05Z\n\nA1: Option A\n",
+  );
+  assert.deepEqual(single, { answers: ["Option A"], summary: "Option A" });
+
+  const multi = parseAskQuestionOutput(
+    "Created At: 2026-11-29T08:00:00Z\nCompleted At: 2026-11-29T08:00:12Z\nA1: SQLite\nA2: Auth, CLI\n",
+  );
+  assert.deepEqual(multi, {
+    answers: ["SQLite", "Auth, CLI"],
+    summary: "Q1: SQLite · Q2: Auth, CLI",
+  });
+
+  const tr = createTurnTranscript({ sessionId: "sess-q", cwd: "/repo", title: "Q" });
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "tc-q",
+    name: "ask_question",
+    status: "in_progress",
+    args: {
+      questions: [
+        { question: "DB?", options: ["SQLite", "Postgres"], is_multi_select: false },
+        { question: "Features?", options: ["Auth", "Queue"], is_multi_select: true },
+      ],
+    },
+    rawOutput: {
+      output: "Created At: 2026-11-29T08:00:00Z\nCompleted At: 2026-11-29T08:00:12Z\nA1: SQLite\nA2: Auth, CLI",
+    },
+  });
+
+  // Follow-up completion update with empty rawOutput must not wipe prior parsed answers
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "tc-q",
+    status: "completed",
+  });
+
+  const qBlk = serializeTranscript(tr).messages[0].blocks[0];
+  assert.equal(qBlk.type, "question");
+  assert.equal(qBlk.resolved, true);
+  assert.equal(qBlk.answerText, "Q1: SQLite · Q2: Auth, CLI");
+  assert.deepEqual(qBlk.answers, ["SQLite", "Auth, CLI"]);
+  assert.equal(qBlk.questions[0].multiSelect, false);
+  assert.equal(qBlk.questions[0].answerText, "SQLite");
+  assert.equal(qBlk.questions[1].multiSelect, true);
+  assert.equal(qBlk.questions[1].answerText, "Auth, CLI");
+});
+
+test("applySessionUpdate normalizes OpenCode tool names, incremental rawInput, diff items, effort label, and usage cost", () => {
+  const tr = createTurnTranscript({
+    sessionId: "ses_oc_1",
+    cwd: "/repo",
+    title: "OC",
+    provider: "opencode",
+  });
+  tr.configOptions = [
+    {
+      id: "model",
+      category: "model",
+      currentValue: "openrouter/x-ai/grok-4",
+      options: [{ value: "openrouter/x-ai/grok-4", name: "Grok 4" }],
+    },
+    {
+      id: "effort",
+      category: "thought_level",
+      currentValue: "default",
+      options: [
+        { value: "default", name: "Default" },
+        { value: "high", name: "High" },
+      ],
+    },
+  ];
+
+  // Start assistant response under "default" effort -> omits "Default" suffix
+  applySessionUpdate(tr, {
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "Starting..." },
+  });
+  assert.equal(serializeTranscript(tr).messages[0].modelLabel, "Grok 4");
+
+  // Incremental OpenCode read tool_call: empty rawInput -> populated -> completion without rawInput
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "oc-r1",
+    name: "read",
+    kind: "read",
+    status: "pending",
+    rawInput: {},
+  });
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "oc-r1",
+    status: "in_progress",
+    rawInput: { path: "/repo/package.json", offset: 1, limit: 20 },
+  });
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "oc-r1",
+    status: "completed",
+  });
+
+  // OpenCode bash -> commands block
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "oc-b1",
+    name: "bash",
+    kind: "execute",
+    status: "completed",
+    rawInput: { command: "npm test" },
+    rawOutput: { output: "Exit code: 0\nDuration: 0.5s\nok" },
+  });
+
+  // OpenCode edit + ACP diff item -> edit block
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "oc-e1",
+    name: "edit",
+    kind: "edit",
+    status: "completed",
+    rawInput: { filePath: "/repo/a.js", oldString: "old\n", newString: "new\n" },
+    content: [{ type: "diff", path: "/repo/a.js", oldText: "old\n", newText: "new\n" }],
+  });
+
+  // Explicit non-default effort adds label on next assistant message
+  tr.configOptions[1].currentValue = "high";
+  tr._pendingModelLabel = null;
+  applySessionUpdate(tr, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Next" } });
+  applySessionUpdate(tr, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done" } });
+
+  // OpenCode usage_update includes USD cost object
+  applySessionUpdate(tr, {
+    sessionUpdate: "usage_update",
+    used: 1200,
+    size: 128000,
+    cost: { amount: 0.0123, currency: "USD" },
+  });
+
+  const ser = serializeTranscript(tr);
+  assert.equal(ser.provider, "opencode");
+  const firstAsst = ser.messages[0];
+  const readsBlk = firstAsst.blocks.find((b) => b.type === "reads");
+  assert.equal(readsBlk.items[0].file, "package.json");
+  assert.equal(readsBlk.items[0].range, "L1–L20");
+  assert.equal(readsBlk.items[0].status, "completed");
+
+  const cmdBlk = firstAsst.blocks.find((b) => b.type === "commands");
+  assert.equal(cmdBlk.items[0].command, "npm test");
+  assert.equal(cmdBlk.items[0].exitCode, 0);
+
+  const editBlk = firstAsst.blocks.find((b) => b.type === "edit");
+  assert.equal(editBlk.file, "a.js");
+  assert.equal(editBlk.addCount, 1);
+  assert.equal(editBlk.delCount, 1);
+  assert.ok(editBlk.lines.some((l) => l.kind === "del" && l.text === "old"));
+  assert.ok(editBlk.lines.some((l) => l.kind === "add" && l.text === "new"));
+
+  const secondAsst = ser.messages[2];
+  assert.equal(secondAsst.modelLabel, "Grok 4 · High");
+  assert.deepEqual(ser.usage, {
+    used: 1200,
+    size: 128000,
+    cost: { amount: 0.0123, currency: "USD" },
+  });
 });

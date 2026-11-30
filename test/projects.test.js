@@ -101,6 +101,7 @@ test("AntigravityProjectStore separates folderless projects, unassigned chats, m
     for (const d of [wsRoot, dirAgy, dirPhone, dirEv, dirOther]) {
       fs.mkdirSync(d, { recursive: true });
     }
+    fs.mkdirSync(path.join(dirAgy, ".git"), { recursive: true });
 
     writeProjectJson(projectsDir, "proj-agy.json", {
       id: "proj-agy",
@@ -155,6 +156,7 @@ test("AntigravityProjectStore separates folderless projects, unassigned chats, m
         { cid: "c-cli-nested-child", title: "CLI child+parent", projectId: "default-cli-project", workspaceUris: JSON.stringify([pathToFileURL(dirAgy).href, pathToFileURL(wsRoot).href]) },
         { cid: "c-cli-siblings", title: "CLI siblings", projectId: "default-cli-project", workspaceUris: JSON.stringify([pathToFileURL(dirAgy).href, pathToFileURL(dirEv).href]) },
         { cid: "c-cli-other", title: "CLI unreg", projectId: "default-cli-project", workspaceUris: pathToFileURL(dirOther).href },
+        { cid: "c-cli-leaked-cwd", title: "CLI leaked cwd", projectId: "default-cli-project", workspaceUris: JSON.stringify([pathToFileURL(dirOther).href, pathToFileURL(dirAgy).href]) },
         { cid: "c-cli-empty", title: "CLI empty", projectId: "default-cli-project", workspaceUris: "" },
         { cid: "c-cli-child", title: "CLI sub", parentId: "c-agy", agentName: "sub", workspaceUris: "", projectId: "default-cli-project" },
         // Cycle guard check
@@ -273,9 +275,16 @@ test("AntigravityProjectStore separates folderless projects, unassigned chats, m
     assert.equal(rCliSiblings.projectName, "agyremote");
 
     const rCliOther = store.resolveForSession({ sessionId: "c-cli-other", cwd: dirOther }, { processCwd: dirAgy });
-    assert.equal(rCliOther.projectId, "default-cli-project");
-    assert.equal(rCliOther.projectName, "CLI Project");
+    assert.equal(rCliOther.projectId, "");
+    assert.equal(rCliOther.projectName, "unregistered-app");
+    assert.equal(rCliOther.projectKey, `ws:${dirOther}`);
     assert.equal(rCliOther.cwd, dirOther);
+
+    const rCliLeaked = store.resolveForSession({ sessionId: "c-cli-leaked-cwd", cwd: dirAgy }, { processCwd: dirAgy });
+    assert.equal(rCliLeaked.projectId, "");
+    assert.equal(rCliLeaked.projectName, "unregistered-app");
+    assert.equal(rCliLeaked.projectKey, `ws:${dirOther}`);
+    assert.equal(rCliLeaked.cwd, dirOther);
 
     const rCliEmpty = store.resolveForSession({ sessionId: "c-cli-empty", cwd: dirAgy }, { processCwd: dirAgy });
     assert.equal(rCliEmpty.projectId, "default-cli-project");
@@ -315,7 +324,9 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
     const dirAgy = path.join(tmp, "Projects", "agyremote");
     const dirPhone = path.join(tmp, "Projects", "hmg-phone-profiles");
     const dirEv = path.join(tmp, "Projects", "hmg-aa-ev");
-    for (const d of [dirAgy, dirPhone, dirEv]) fs.mkdirSync(d, { recursive: true });
+    const dirOther = path.join(tmp, "Projects", "unregistered-app");
+    for (const d of [dirAgy, dirPhone, dirEv, dirOther]) fs.mkdirSync(d, { recursive: true });
+    fs.mkdirSync(path.join(dirAgy, ".git"), { recursive: true });
 
     writeProjectJson(projectsDir, "proj-agy.json", {
       id: "proj-agy",
@@ -346,6 +357,7 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
     createSyntheticSummaryDb(geminiRoot, [
       { cid: "s-agy", title: "Fix server", projectId: "proj-agy", workspaceUris: pathToFileURL(dirAgy).href },
       { cid: "s-cli-agy", title: "CLI wrapper", projectId: "default-cli-project", workspaceUris: pathToFileURL(dirAgy).href },
+      { cid: "s-cli-leaked", title: "Fallen review", projectId: "default-cli-project", workspaceUris: JSON.stringify([pathToFileURL(dirOther).href, pathToFileURL(dirAgy).href]) },
       { cid: "s-gen", title: "Quick note", projectId: "proj-gen", workspaceUris: "" },
       { cid: "s-ioniq", title: "CAN check", projectId: "proj-ioniq5", workspaceUris: pathToFileURL(dirEv).href },
       { cid: "s-un", title: "Random", projectId: "outside-of-project", workspaceUris: "" },
@@ -360,6 +372,7 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
     fakeAcp.listSessions = async () => [
       { sessionId: "s-agy", cwd: dirAgy, title: "Fix server", updatedAt: "2026-11-28T22:00:00Z" },
       { sessionId: "s-cli-agy", cwd: dirAgy, title: "CLI wrapper", updatedAt: "2026-11-28T21:30:00Z" },
+      { sessionId: "s-cli-leaked", cwd: dirAgy, title: "Fallen review", updatedAt: "2026-11-28T21:15:00Z" },
       // Simulate agy acp fallback returning dirAgy for folderless/unassigned/wrongly-seeded sessions
       { sessionId: "s-gen", cwd: dirAgy, title: "Quick note", updatedAt: "2026-11-28T21:00:00Z" },
       { sessionId: "s-ioniq", cwd: dirEv, title: "CAN check", updatedAt: "2026-11-28T20:00:00Z" },
@@ -416,6 +429,10 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
     assert.equal(byId["s-cli-agy"].projectId, "proj-agy");
     assert.equal(byId["s-cli-agy"].projectName, "agyremote");
     assert.equal(byId["s-cli-agy"].cwd, dirAgy);
+    assert.equal(byId["s-cli-leaked"].projectId, "");
+    assert.equal(byId["s-cli-leaked"].projectName, "unregistered-app");
+    assert.equal(byId["s-cli-leaked"].projectKey, `ws:${dirOther}`);
+    assert.equal(byId["s-cli-leaked"].cwd, dirOther);
     assert.equal(byId["s-gen"].cwd, "");
     assert.equal(byId["s-gen"].projectKey, "proj-gen");
     assert.equal(byId["s-gen"].projectName, "general");
@@ -435,6 +452,21 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
     assert.deepEqual(
       envCliAgy.environment.find((r) => r[0] === "Project"),
       ["Project", "agyremote"],
+    );
+
+    const envLeakedRes = await fetch(
+      `${base}/api/workspace/environment?sessionId=s-cli-leaked&cwd=${encodeURIComponent(dirAgy)}`,
+      { headers },
+    );
+    assert.equal(envLeakedRes.status, 200);
+    const envLeaked = await envLeakedRes.json();
+    assert.deepEqual(
+      envLeaked.environment.find((r) => r[0] === "Project"),
+      ["Project", "unregistered-app"],
+    );
+    assert.deepEqual(
+      envLeaked.environment.find((r) => r[0] === "Workspace"),
+      ["Workspace", dirOther],
     );
 
     const histUnRes = await fetch(`${base}/api/sessions/s-un/history?cwd=`, { headers });
@@ -564,6 +596,38 @@ test("AntigravityProjectStore prefers project git repo cwd over non-git parent c
     const evRes = store.resolveForSession({ sessionId: "s-ioniq-ev", cwd: dirEv });
     assert.equal(evRes.cwd, dirEv);
     assert.equal(evRes.projectName, "ioniq5");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("AntigravityProjectStore resolves non-agy provider sessions via workspace folder without SQLite CID collision", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-proj-oc-"));
+  try {
+    const projectsDir = path.join(tmp, "config", "projects");
+    const geminiRoot = path.join(tmp, "antigravity-cli");
+    const dirAgy = path.join(tmp, "Projects", "agyremote");
+    fs.mkdirSync(dirAgy, { recursive: true });
+
+    writeProjectJson(projectsDir, "proj-agy.json", {
+      id: "proj-agy",
+      name: "agyremote",
+      projectResources: { resources: [{ folderUri: pathToFileURL(dirAgy).href }] },
+    });
+    writeProjectJson(projectsDir, "proj-wrong.json", {
+      id: "proj-wrong",
+      name: "wrong-folderless",
+      projectResources: {},
+    });
+    createSyntheticSummaryDb(geminiRoot, [
+      { cid: "ses_opencode_1", title: "Colliding CID", projectId: "proj-wrong", workspaceUris: "" },
+    ]);
+
+    const store = new AntigravityProjectStore({ geminiRoot, projectsDir });
+    const res = store.resolveForSession({ sessionId: "ses_opencode_1", cwd: dirAgy, provider: "opencode" });
+    assert.equal(res.projectId, "proj-agy");
+    assert.equal(res.projectName, "agyremote");
+    assert.equal(res.cwd, dirAgy);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
