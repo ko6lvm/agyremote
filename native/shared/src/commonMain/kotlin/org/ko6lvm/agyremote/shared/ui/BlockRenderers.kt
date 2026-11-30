@@ -36,7 +36,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.ko6lvm.agyremote.shared.copyToClipboard
@@ -122,11 +126,17 @@ fun summarizeActivityRun(blocks: List<NormalizedBlock>): String {
 fun MessageItemView(
     message: TurnMessage,
     onOpenFile: (String) -> Unit,
+    verbosity: String = "low",
+    expandThinking: Boolean = false,
+    isStreaming: Boolean = false,
+    onOpenSwarmBoard: (() -> Unit)? = null,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
     when (message.role) {
         "user" -> {
+            var copiedUser by remember(message.id) { mutableStateOf(false) }
+            val trimmedUser = message.text.trim()
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(
                     color = palette.bgUserBubble,
@@ -175,13 +185,28 @@ fun MessageItemView(
                                 }
                             }
                         }
-                        if (message.text.isNotBlank()) {
-                            Text(
-                                text = message.text.trim(),
-                                fontSize = 14.5.sp,
-                                color = palette.textPrimary,
-                                lineHeight = 22.sp,
+                        if (trimmedUser.isNotEmpty()) {
+                            MarkdownView(
+                                markdown = trimmedUser,
+                                baseFontSize = 14.5.sp,
+                                onOpenFileLink = onOpenFile,
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                Icon(
+                                    imageVector = if (copiedUser) AgyIcons.Check else AgyIcons.Copy,
+                                    contentDescription = "Copy prompt",
+                                    tint = if (copiedUser) palette.green else palette.textMuted,
+                                    modifier = Modifier
+                                        .size(13.dp)
+                                        .clickable {
+                                            copyToClipboard(trimmedUser)
+                                            copiedUser = true
+                                        },
+                                )
+                            }
                         }
                     }
                 }
@@ -197,66 +222,54 @@ fun MessageItemView(
         }
 
         "provider_switch" -> {
+            val handoffObj = message.handoff
+            val briefMd = handoffObj?.get("markdown")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val tokCount = handoffObj?.get("actualTokens")?.jsonPrimitive?.intOrNull
+                ?: handoffObj?.get("estTokens")?.jsonPrimitive?.intOrNull
+            val costUsd = handoffObj?.get("actualCostUsd")?.jsonPrimitive?.doubleOrNull
+                ?: handoffObj?.get("estCostUsd")?.jsonPrimitive?.doubleOrNull
             ProviderSwitchDivider(
                 fromProvider = message.fromProvider,
                 toProvider = message.toProvider,
                 fromModelLabel = message.fromModelLabel,
                 toModelLabel = message.toModelLabel,
                 reusedSession = message.reusedSession,
-                tokens = null,
-                costUsd = null,
+                tokens = tokCount,
+                costUsd = costUsd,
+                briefMarkdown = briefMd,
+                onOpenFile = onOpenFile,
             )
         }
 
         else -> {
             var copiedMsg by remember(message.id) { mutableStateOf(false) }
-            val clusters = remember(message.blocks) { groupMessageBlocks(message.blocks) }
+            val clusters = remember(message.blocks, verbosity) {
+                if (verbosity == "low") groupMessageBlocks(message.blocks)
+                else message.blocks.mapIndexed { idx, blk -> BlockCluster.Standalone(blk, idx) }
+            }
             val copyableProse = remember(message.blocks, message.text) {
-                message.blocks.filter { it.type == "prose" }.joinToString("\n\n") { it.proseContent.trim() }
-                    .ifBlank { message.text.trim() }
+                message.blocks
+                    .filter { it.type == "prose" }
+                    .joinToString("\n\n") { it.proseContent.trim() }
+                    .ifBlank {
+                        if (message.blocks.isNotEmpty() && message.blocks.all { it.type == "question" }) ""
+                        else message.text.trim()
+                    }
             }
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val metaLabel = buildString {
-                    val m = message.modelLabel.ifBlank { message.model }
-                    if (m.isNotBlank()) append(m)
-                    val dur = message.durationMs
-                    if (dur != null && dur > 0) {
-                        if (isNotEmpty()) append(" · ")
-                        append(formatDurationShort(dur))
-                    }
-                }
-                if (metaLabel.isNotBlank() || copyableProse.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = metaLabel,
-                            fontSize = 11.5.sp,
-                            color = palette.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (copyableProse.isNotBlank()) {
-                            Icon(
-                                imageVector = if (copiedMsg) AgyIcons.Check else AgyIcons.Copy,
-                                contentDescription = "Copy response",
-                                tint = if (copiedMsg) palette.green else palette.textMuted,
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clickable {
-                                        copyToClipboard(copyableProse)
-                                        copiedMsg = true
-                                    },
-                            )
-                        }
-                    }
+                val modelHeader = message.modelLabel.ifBlank { message.model }
+                if (modelHeader.isNotBlank()) {
+                    Text(
+                        text = modelHeader,
+                        fontSize = 11.5.sp,
+                        color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
 
                 if (clusters.isNotEmpty()) {
@@ -268,6 +281,9 @@ fun MessageItemView(
                                     block = blk,
                                     stableKey = blk.toolCallId.ifBlank { blk.id.ifBlank { "${message.id}-${cluster.index}-${blk.type}" } },
                                     onOpenFile = onOpenFile,
+                                    verbosity = verbosity,
+                                    expandThinking = expandThinking,
+                                    onOpenSwarmBoard = onOpenSwarmBoard,
                                 )
                             }
                             is BlockCluster.ActivityRun -> {
@@ -275,12 +291,61 @@ fun MessageItemView(
                                     stableKey = "${message.id}-act-$cIdx",
                                     blocks = cluster.blocks,
                                     onOpenFile = onOpenFile,
+                                    verbosity = verbosity,
+                                    expandThinking = expandThinking,
+                                    onOpenSwarmBoard = onOpenSwarmBoard,
                                 )
                             }
                         }
                     }
                 } else if (message.text.isNotBlank()) {
                     MarkdownView(markdown = message.text.trim(), onOpenFileLink = onOpenFile)
+                }
+
+                // Bottom assistant actions footer (.msg-actions-assistant) — hidden while streaming
+                val dur = message.durationMs?.takeIf { it > 0 }
+                if (!isStreaming && (dur != null || copyableProse.isNotBlank())) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        if (dur != null) {
+                            Text(
+                                text = formatDurationShort(dur),
+                                fontSize = 11.5.sp,
+                                fontFamily = fonts.mono,
+                                color = palette.textMuted,
+                            )
+                        } else {
+                            Box(Modifier.size(1.dp))
+                        }
+                        if (copyableProse.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        copyToClipboard(copyableProse)
+                                        copiedMsg = true
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (copiedMsg) AgyIcons.Check else AgyIcons.Copy,
+                                    contentDescription = "Copy response",
+                                    tint = if (copiedMsg) palette.green else palette.textMuted,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                if (copiedMsg) {
+                                    Text("Copied", fontSize = 11.sp, color = palette.green)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -292,6 +357,9 @@ private fun ActivityGroupView(
     stableKey: String,
     blocks: List<Pair<NormalizedBlock, Int>>,
     onOpenFile: (String) -> Unit,
+    verbosity: String,
+    expandThinking: Boolean,
+    onOpenSwarmBoard: (() -> Unit)?,
 ) {
     val palette = LocalAgyPalette.current
     var expanded by remember(stableKey) { mutableStateOf(false) }
@@ -332,6 +400,9 @@ private fun ActivityGroupView(
                         block = blk,
                         stableKey = "$stableKey-$idx-${blk.type}",
                         onOpenFile = onOpenFile,
+                        verbosity = verbosity,
+                        expandThinking = expandThinking,
+                        onOpenSwarmBoard = onOpenSwarmBoard,
                     )
                 }
             }
@@ -344,6 +415,9 @@ fun NormalizedBlockView(
     block: NormalizedBlock,
     stableKey: String,
     onOpenFile: (String) -> Unit,
+    verbosity: String = "low",
+    expandThinking: Boolean = false,
+    onOpenSwarmBoard: (() -> Unit)? = null,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
@@ -367,7 +441,8 @@ fun NormalizedBlockView(
         "thinking" -> {
             val trimmed = block.text.trim()
             if (trimmed.isEmpty()) return
-            var expanded by remember(stableKey) { mutableStateOf(false) }
+            val defaultOpen = verbosity == "verbose" || (verbosity == "normal" && expandThinking)
+            var expanded by remember(stableKey, verbosity, expandThinking) { mutableStateOf(defaultOpen) }
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp),
@@ -399,7 +474,7 @@ fun NormalizedBlockView(
         }
 
         "reads" -> {
-            var expanded by remember(stableKey) { mutableStateOf(false) }
+            var expanded by remember(stableKey, verbosity) { mutableStateOf(verbosity == "verbose") }
             val count = block.items.size
             val summaryText = if (count == 1) "Explored 1 file" else "Explored $count files"
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -458,39 +533,105 @@ fun NormalizedBlockView(
         }
 
         "commands" -> {
-            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // 1:1 with web renderCommandsBlock (public/app.js:5755-5849):
+            // Collapsible "Ran N commands · N passed" group matching "Explored N files"
+            val cmdItems = remember(block) {
                 if (block.items.isEmpty() && block.command.isNotBlank()) {
-                    CommandRow(
-                        stableKey = stableKey,
-                        command = block.command,
-                        exitCode = null,
-                        duration = block.duration,
-                        output = block.output,
-                        status = block.status,
+                    listOf(
+                        CommandEntry(
+                            command = block.command,
+                            exitCode = null,
+                            duration = block.duration,
+                            output = block.output,
+                            status = block.status,
+                        ),
                     )
                 } else {
-                    block.items.forEachIndexed { idx, el ->
+                    block.items.map { el ->
                         val obj = runCatching { el.jsonObject }.getOrNull()
-                        val cmd = obj?.get("command")?.jsonPrimitive?.content ?: "command"
-                        val exitCode = obj?.get("exitCode")?.jsonPrimitive?.content?.toIntOrNull()
-                        val dur = obj?.get("duration")?.jsonPrimitive?.content ?: ""
-                        val out = obj?.get("output")?.jsonPrimitive?.content ?: ""
-                        val st = obj?.get("status")?.jsonPrimitive?.content ?: ""
-                        CommandRow(
-                            stableKey = "$stableKey-$idx",
-                            command = cmd,
-                            exitCode = exitCode,
-                            duration = dur,
-                            output = out,
-                            status = st,
+                        CommandEntry(
+                            command = obj?.get("command")?.jsonPrimitive?.contentOrNull ?: "command",
+                            exitCode = obj?.get("exitCode")?.jsonPrimitive?.intOrNull,
+                            duration = obj?.get("duration")?.jsonPrimitive?.contentOrNull ?: "",
+                            output = obj?.get("output")?.jsonPrimitive?.contentOrNull ?: "",
+                            status = obj?.get("status")?.jsonPrimitive?.contentOrNull ?: "",
                         )
+                    }
+                }
+            }
+            if (cmdItems.isEmpty()) return
+            var groupExpanded by remember(stableKey, verbosity) { mutableStateOf(verbosity == "verbose") }
+            val passed = cmdItems.count { it.exitCode == 0 }
+            val failed = cmdItems.count { it.exitCode != null && it.exitCode != 0 }
+            val running = cmdItems.any { it.exitCode == null && it.status != "done" }
+            val dotColor = when {
+                failed > 0 -> palette.red
+                running -> palette.amber
+                else -> palette.green
+            }
+            val titleText = if (cmdItems.size == 1) "Ran 1 command" else "Ran ${cmdItems.size} commands"
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { groupExpanded = !groupExpanded }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (groupExpanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                    Text(
+                        text = titleText,
+                        fontSize = 12.5.sp,
+                        color = palette.textMuted,
+                    )
+                    if (passed > 0 || failed > 0) {
+                        Text(
+                            text = "· $passed passed${if (failed > 0) "," else ""}",
+                            fontSize = 12.sp,
+                            color = palette.textMuted,
+                        )
+                        if (failed > 0) {
+                            Text(
+                                text = "$failed failed",
+                                fontSize = 12.sp,
+                                color = palette.red,
+                            )
+                        }
+                    }
+                }
+                if (groupExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        cmdItems.forEachIndexed { idx, entry ->
+                            CommandRow(
+                                stableKey = "$stableKey-$idx",
+                                command = entry.command,
+                                exitCode = entry.exitCode,
+                                duration = entry.duration,
+                                output = entry.output,
+                                status = entry.status,
+                                defaultOpen = verbosity == "verbose",
+                            )
+                        }
                     }
                 }
             }
         }
 
         "edit" -> {
-            var expanded by remember(stableKey) { mutableStateOf(false) }
+            var expanded by remember(stableKey, verbosity) { mutableStateOf(verbosity == "verbose") }
             val fileLabel = block.file.ifBlank { block.path.ifBlank { "file" } }
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -631,10 +772,10 @@ fun NormalizedBlockView(
         }
 
         "subagents" -> {
-            var expanded by remember(stableKey) { mutableStateOf(true) }
+            var expanded by remember(stableKey, verbosity) { mutableStateOf(verbosity == "verbose") }
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -644,7 +785,20 @@ fun NormalizedBlockView(
                         tint = palette.textMuted,
                         modifier = Modifier.size(13.dp),
                     )
-                    Text("Subagents (${block.items.size})", fontSize = 12.5.sp, color = palette.textMuted)
+                    Text(
+                        text = "Subagents (${block.items.size})",
+                        fontSize = 12.5.sp,
+                        color = palette.textMuted,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (onOpenSwarmBoard != null) {
+                        Text(
+                            text = "Open Swarm Board",
+                            fontSize = 11.5.sp,
+                            color = palette.blue,
+                            modifier = Modifier.clickable(onClick = onOpenSwarmBoard),
+                        )
+                    }
                 }
                 if (expanded) {
                     Column(
@@ -730,7 +884,7 @@ fun NormalizedBlockView(
         }
 
         else -> {
-            var expanded by remember(stableKey) { mutableStateOf(false) }
+            var expanded by remember(stableKey, verbosity) { mutableStateOf(verbosity == "verbose") }
             val label = buildString {
                 append(block.name.ifBlank { block.title.ifBlank { block.type } })
                 if (block.detail.isNotBlank()) append(" · ${block.detail}")
@@ -788,6 +942,14 @@ fun NormalizedBlockView(
     }
 }
 
+private data class CommandEntry(
+    val command: String,
+    val exitCode: Int?,
+    val duration: String,
+    val output: String,
+    val status: String,
+)
+
 @Composable
 private fun CommandRow(
     stableKey: String,
@@ -796,10 +958,17 @@ private fun CommandRow(
     duration: String,
     output: String,
     status: String,
+    defaultOpen: Boolean = false,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
-    var expanded by remember(stableKey) { mutableStateOf(false) }
+    var expanded by remember(stableKey, defaultOpen) { mutableStateOf(defaultOpen && output.isNotBlank()) }
+    val dotColor = when {
+        exitCode == 0 -> palette.green
+        exitCode != null -> palette.red
+        status == "done" -> palette.green
+        else -> palette.amber
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -809,19 +978,12 @@ private fun CommandRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                imageVector = if (output.isNotBlank()) {
-                    if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight
-                } else AgyIcons.Terminal,
-                contentDescription = null,
-                tint = palette.textMuted,
-                modifier = Modifier.size(13.dp),
-            )
+            Box(Modifier.size(5.dp).clip(CircleShape).background(dotColor))
             Text(
                 text = command,
                 fontSize = 12.sp,
                 fontFamily = fonts.mono,
-                color = palette.textPrimary,
+                color = palette.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -837,7 +999,7 @@ private fun CommandRow(
                 Text("running", fontSize = 11.sp, color = palette.amber)
             }
             if (duration.isNotBlank()) {
-                Text(duration, fontSize = 11.sp, color = palette.textMuted)
+                Text(duration, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
             }
         }
         if (expanded && output.isNotBlank()) {
@@ -939,9 +1101,12 @@ private fun ProviderSwitchDivider(
     reusedSession: Boolean,
     tokens: Int?,
     costUsd: Double?,
+    briefMarkdown: String = "",
+    onOpenFile: ((String) -> Unit)? = null,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
+    var expanded by remember(fromModelLabel, toModelLabel, briefMarkdown) { mutableStateOf(false) }
     val fromName = fromModelLabel.ifBlank { if (fromProvider == "opencode") "OpenCode" else "Antigravity" }
     val toName = toModelLabel.ifBlank { if (toProvider == "opencode") "OpenCode" else "Antigravity" }
     val stats = buildList {
@@ -956,24 +1121,44 @@ private fun ProviderSwitchDivider(
         border = BorderStroke(1.dp, palette.border),
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "Handoff: $fromName → $toName",
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.textPrimary,
-                modifier = Modifier.weight(1f),
-            )
-            if (stats.isNotBlank()) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = briefMarkdown.isNotBlank()) { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (briefMarkdown.isNotBlank()) {
+                    Icon(
+                        imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
                 Text(
-                    text = stats,
-                    fontSize = 11.5.sp,
-                    fontFamily = fonts.mono,
-                    color = palette.textMuted,
+                    text = "Handoff: $fromName → $toName",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (stats.isNotBlank()) {
+                    Text(
+                        text = stats,
+                        fontSize = 11.5.sp,
+                        fontFamily = fonts.mono,
+                        color = palette.textMuted,
+                    )
+                }
+            }
+            if (expanded && briefMarkdown.isNotBlank()) {
+                HorizontalDivider(color = palette.borderSubtle)
+                MarkdownView(
+                    markdown = briefMarkdown,
+                    baseFontSize = 12.5.sp,
+                    onOpenFileLink = onOpenFile,
                 )
             }
         }
@@ -988,6 +1173,12 @@ fun PermissionBannerView(
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
+    val hasExplicitReject = perm.options.any { opt ->
+        opt.kind.contains("reject", ignoreCase = true) ||
+            opt.kind.contains("deny", ignoreCase = true) ||
+            opt.name.contains("reject", ignoreCase = true) ||
+            opt.name.contains("deny", ignoreCase = true)
+    }
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
         color = palette.bgSurface,
@@ -1023,16 +1214,20 @@ fun PermissionBannerView(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 perm.options.forEach { opt ->
+                    val isReject = opt.kind.contains("reject", ignoreCase = true) || opt.kind.contains("deny", ignoreCase = true)
                     AgySurfaceButton(
                         text = opt.name.ifBlank { opt.optionId },
+                        dangerOutline = isReject,
                         onClick = { onDecide(perm.requestId, opt.optionId, false) },
                     )
                 }
-                AgySurfaceButton(
-                    text = "Deny",
-                    dangerOutline = true,
-                    onClick = { onDecide(perm.requestId, null, true) },
-                )
+                if (!hasExplicitReject) {
+                    AgySurfaceButton(
+                        text = "Deny",
+                        dangerOutline = true,
+                        onClick = { onDecide(perm.requestId, null, true) },
+                    )
+                }
             }
         }
     }

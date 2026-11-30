@@ -141,20 +141,26 @@ fun MarkdownView(
 
                     is MdBlock.BulletList -> {
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            block.items.forEach { item ->
+                            block.structuredItems.forEach { item ->
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = (item.indent * 16).dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
+                                    when (item.checked) {
+                                        true -> Text("☑", fontSize = baseFontSize, color = palette.green)
+                                        false -> Text("☐", fontSize = baseFontSize, color = palette.textMuted)
+                                        null -> Text(
+                                            text = if (item.indent > 0) "◦" else "•",
+                                            fontSize = baseFontSize,
+                                            color = palette.textMuted,
+                                        )
+                                    }
                                     Text(
-                                        text = "•",
+                                        text = buildInlineAnnotated(item.inlines, palette, fonts, linkHandler),
                                         fontSize = baseFontSize,
-                                        color = palette.textMuted,
-                                    )
-                                    Text(
-                                        text = buildInlineAnnotated(item, palette, fonts, linkHandler),
-                                        fontSize = baseFontSize,
-                                        color = palette.textPrimary,
+                                        color = if (item.checked == true) palette.textSecondary else palette.textPrimary,
                                         lineHeight = 21.5.sp,
                                         modifier = Modifier.weight(1f),
                                     )

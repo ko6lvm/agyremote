@@ -178,4 +178,35 @@ class AgyAppStoreTest {
         store.togglePinnedOpenCodeModel("anthropic/claude-sonnet-4")
         assertEquals(emptyList(), storage.prefs.pinnedOpenCodeModels)
     }
+
+    @Test
+    fun passB_persistsVerbosityThinkingEnterPrefsAndDisambiguatesProjects() {
+        val storage = MemoryStorage()
+        val scope = TestScope(StandardTestDispatcher())
+        val store = AgyAppStore(
+            storage = storage,
+            scope = scope,
+            socketClient = AcpSocketClient(scope),
+            terminalSocketClient = TerminalSocketClient(scope),
+            notifier = RecordingNotifier(),
+            keepAlive = RecordingKeepAlive(),
+        )
+        store.setVerbosity("verbose")
+        store.setExpandThinking(true)
+        store.setEnterToSend(false)
+        assertEquals("verbose", storage.prefs.verbosity)
+        assertTrue(storage.prefs.expandThinking)
+        assertEquals(false, storage.prefs.enterToSend)
+
+        val state = AgyAppState(
+            sessions = listOf(
+                SessionSummary(sessionId = "a", title = "Work API", projectKey = "proj-work", projectName = "api", cwd = "/home/user/work/api"),
+                SessionSummary(sessionId = "b", title = "Personal API", projectKey = "proj-home", projectName = "api", cwd = "/home/user/personal/api"),
+            ),
+        )
+        val groups = state.groupedProjectSessions
+        assertEquals(2, groups.size)
+        assertEquals("api (work)", groups[0].label)
+        assertEquals("api (personal)", groups[1].label)
+    }
 }

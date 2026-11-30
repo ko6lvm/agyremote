@@ -52,6 +52,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -67,6 +68,7 @@ import kotlinx.coroutines.delay
 import org.ko6lvm.agyremote.shared.currentEpochMillis
 import org.ko6lvm.agyremote.shared.model.AgyModelCatalog
 import org.ko6lvm.agyremote.shared.model.ConfigOption
+import org.ko6lvm.agyremote.shared.model.FileTreeNode
 import org.ko6lvm.agyremote.shared.model.LiveChecklist
 import org.ko6lvm.agyremote.shared.model.ModelState
 import org.ko6lvm.agyremote.shared.model.OrchestratorSpec
@@ -76,6 +78,7 @@ import org.ko6lvm.agyremote.shared.model.PromptAttachment
 import org.ko6lvm.agyremote.shared.model.ProviderCatalogResponse
 import org.ko6lvm.agyremote.shared.model.SessionSummary
 import org.ko6lvm.agyremote.shared.model.WorkspaceEntry
+import org.ko6lvm.agyremote.shared.net.WsConnectionState
 import org.ko6lvm.agyremote.shared.pickAttachmentFile
 import org.ko6lvm.agyremote.shared.state.AgyAppState
 import org.ko6lvm.agyremote.shared.state.StagedHandoffState
@@ -98,6 +101,7 @@ fun ComposerArea(
     isCompact: Boolean,
     onDraftChange: (String) -> Unit,
     onAddAttachment: (PromptAttachment) -> Unit,
+    onOpenWorkspaceFilePicker: () -> Unit,
     onRemoveAttachment: (Int) -> Unit,
     onSendPrompt: (Boolean) -> Unit,
     onCancelTurn: () -> Unit,
@@ -431,11 +435,19 @@ fun ComposerArea(
                                 .onFocusChanged { editorFocused = it.isFocused }
                                 .onPreviewKeyEvent { evt ->
                                     if (evt.type == KeyEventType.KeyDown &&
-                                        (evt.key == Key.Enter || evt.key == Key.NumPadEnter) &&
-                                        (evt.isCtrlPressed || evt.isMetaPressed)
+                                        (evt.key == Key.Enter || evt.key == Key.NumPadEnter)
                                     ) {
-                                        onSendPrompt(active.busy)
-                                        true
+                                        val shouldSend = if (state.enterToSend) {
+                                            !evt.isShiftPressed
+                                        } else {
+                                            evt.isCtrlPressed || evt.isMetaPressed
+                                        }
+                                        if (shouldSend) {
+                                            onSendPrompt(active.busy)
+                                            true
+                                        } else {
+                                            false
+                                        }
                                     } else {
                                         false
                                     }
@@ -471,12 +483,20 @@ fun ComposerArea(
                                 ) {
                                     DropdownMenuItem(
                                         leadingIcon = { Icon(AgyIcons.Image, null, tint = palette.textSecondary, modifier = Modifier.size(15.dp)) },
-                                        text = { Text("Attach image or file", fontSize = 13.sp, color = palette.textPrimary) },
+                                        text = { Text("Attach image or local file", fontSize = 13.sp, color = palette.textPrimary) },
                                         onClick = {
                                             attachMenuOpen = false
                                             pickAttachmentFile { picked ->
                                                 if (picked != null) onAddAttachment(picked)
                                             }
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(AgyIcons.Folder, null, tint = palette.textSecondary, modifier = Modifier.size(15.dp)) },
+                                        text = { Text("Attach workspace file", fontSize = 13.sp, color = palette.textPrimary) },
+                                        onClick = {
+                                            attachMenuOpen = false
+                                            onOpenWorkspaceFilePicker()
                                         },
                                     )
                                     DropdownMenuItem(
@@ -504,7 +524,7 @@ fun ComposerArea(
                             }
                         }
 
-                        // Right controls: Model/Effort pill + Stop + Terracotta Send arrow
+                        // Right controls: Model/Effort pill + 1:1 Web Send/Stop/Queue morph (app.js:2816-2837)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -516,31 +536,42 @@ fun ComposerArea(
                                 modifier = Modifier.widthIn(max = if (isCompact) 185.dp else 280.dp),
                             )
 
+                            val hasDraft = state.draftText.isNotBlank() || state.pendingAttachments.isNotEmpty()
+                            val canQueue = active.busy && hasDraft
+
                             if (active.busy) {
                                 AgyStopButton(onClick = onCancelTurn)
                             }
-
-                            AgySendButton(
-                                onClick = { onSendPrompt(active.busy) },
-                                enabled = (state.draftText.isNotBlank() || state.pendingAttachments.isNotEmpty()) && !state.sendingPrompt,
-                                isQueue = active.busy,
-                            )
+                            if (!active.busy || canQueue) {
+                                AgySendButton(
+                                    onClick = { onSendPrompt(active.busy) },
+                                    enabled = hasDraft && !state.sendingPrompt,
+                                    isQueue = active.busy,
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Footnote (.composer-footnote) — subtle status line below composer
-            if (!isCompact || elapsedLabel.isNotBlank()) {
-                val footnote = buildString {
-                    val prov = if (active.provider == "opencode") "OpenCode ACP" else "Antigravity ACP"
-                    append("Connected to $prov")
-                    if (elapsedLabel.isNotBlank()) append(" · Running $elapsedLabel")
+            // Footnote (.composer-footnote) — live connection status + elapsed timer
+            if (!isCompact || elapsedLabel.isNotBlank() || state.wsState != WsConnectionState.Connected) {
+                val prov = if (active.provider == "opencode") "OpenCode ACP" else "Antigravity ACP"
+                val connPrefix = when (state.wsState) {
+                    WsConnectionState.Connected -> "Connected to $prov"
+                    WsConnectionState.Connecting -> "Connecting to $prov..."
+                    WsConnectionState.Disconnected -> "Offline · reconnecting..."
                 }
+                val footnote = if (elapsedLabel.isNotBlank()) "$connPrefix · Running $elapsedLabel" else connPrefix
                 Text(
                     text = footnote,
                     fontSize = 11.5.sp,
-                    color = if (elapsedLabel.isNotBlank()) palette.green else palette.textMuted,
+                    color = when {
+                        state.wsState == WsConnectionState.Disconnected -> palette.red
+                        state.wsState == WsConnectionState.Connecting -> palette.amber
+                        elapsedLabel.isNotBlank() -> palette.green
+                        else -> palette.textMuted
+                    },
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
                 )
@@ -1411,6 +1442,138 @@ fun RenameSessionDialog(
             }
         },
     )
+}
+
+@Composable
+fun WorkspaceFilePickerDialog(
+    rootTree: List<FileTreeNode>,
+    folderChildren: Map<String, List<FileTreeNode>>,
+    loading: Boolean,
+    onRefreshRoot: () -> Unit,
+    onPickFile: (path: String, source: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
+    var query by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        if (rootTree.isEmpty()) onRefreshRoot()
+    }
+
+    val flatFiles = remember(rootTree, folderChildren) {
+        val out = mutableListOf<FileTreeNode>()
+        fun walk(nodes: List<FileTreeNode>) {
+            for (n in nodes) {
+                if (n.type == "folder") {
+                    walk(n.children ?: folderChildren[n.path].orEmpty())
+                } else {
+                    out.add(n)
+                }
+            }
+        }
+        walk(rootTree)
+        out
+    }
+    val q = query.trim().lowercase()
+    val filtered = remember(flatFiles, q) {
+        flatFiles.filter { q.isEmpty() || it.path.lowercase().contains(q) || it.name.lowercase().contains(q) }.take(80)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = palette.bgPopover,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, palette.border),
+            modifier = Modifier
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .widthIn(max = 460.dp)
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .shadow(10.dp, RoundedCornerShape(16.dp)),
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Attach workspace file", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                    AgySearchInput(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = "Search workspace or artifact files...",
+                    )
+                    if (loading && flatFiles.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = palette.accent)
+                        }
+                    } else if (filtered.isEmpty()) {
+                        Text(
+                            text = if (flatFiles.isEmpty()) "No workspace files loaded." else "No matching files.",
+                            fontSize = 12.5.sp,
+                            color = palette.textMuted,
+                            modifier = Modifier.padding(bottom = 64.dp),
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                            contentPadding = PaddingValues(bottom = 64.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            items(filtered, key = { "${it.source}:${it.path}" }) { file ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            onPickFile(file.path, file.source)
+                                            onDismiss()
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(AgyIcons.FileText, null, tint = palette.textMuted, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = file.path,
+                                        fontSize = 12.5.sp,
+                                        fontFamily = fonts.mono,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Surface(
+                    color = palette.bgSurface,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(14.dp)
+                        .shadow(6.dp, CircleShape)
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(AgyIcons.Close, "Close", tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                        Text("Close", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                    }
+                }
+            }
+        }
+    }
 }
 
 private fun formatBytes(bytes: Int): String = when {

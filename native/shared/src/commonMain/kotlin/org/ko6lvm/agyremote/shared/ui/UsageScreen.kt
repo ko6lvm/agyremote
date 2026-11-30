@@ -75,6 +75,7 @@ fun UsageScreen(
     onRefresh: (Boolean) -> Unit,
     onSelectWindow: (String) -> Unit,
     onSelectPool: (String) -> Unit,
+    onSelectProject: (String) -> Unit,
     onSelectGroup: (String) -> Unit,
     onSelectSort: (String) -> Unit,
     onSearchChange: (String) -> Unit,
@@ -89,6 +90,8 @@ fun UsageScreen(
     val ui = state.usageUi
     val usage = ui.usage
     var showCalibration by remember { mutableStateOf(false) }
+    var activeTab by remember { mutableStateOf("overview") } // "overview" | "models"
+    var customSince by remember { mutableStateOf("") }
 
     Column(modifier = Modifier.fillMaxSize().background(palette.bgCanvas)) {
         // Header matching .usage-header
@@ -160,6 +163,61 @@ fun UsageScreen(
                                         fontFamily = fonts.mono,
                                         fontWeight = FontWeight.Medium,
                                         color = palette.textPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Overview / Models & Rates tabs + custom since input
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AgySegmentedControl(
+                            options = listOf("overview" to "Overview", "models" to "Models & Rates"),
+                            selected = activeTab,
+                            onSelect = { activeTab = it },
+                        )
+                        AgyFlatInput(
+                            value = customSince,
+                            onValueChange = { customSince = it },
+                            placeholder = "Since (e.g. 2h)",
+                            mono = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AgySurfaceButton(
+                            text = "Apply",
+                            enabled = customSince.isNotBlank(),
+                            onClick = { onSelectWindow(customSince.trim()) },
+                        )
+                    }
+
+                    // Project filter pills (when multiple projects exist)
+                    val projectNames = remember(state.projects, usage) {
+                        val fromProj = state.projects.mapNotNull { it.name.takeIf { n -> n.isNotBlank() } }
+                        val fromChats = usage?.chats.orEmpty().mapNotNull { it.projectName.takeIf { n -> n.isNotBlank() } }
+                        (listOf("all") + (fromProj + fromChats).distinct())
+                    }
+                    if (projectNames.size > 2) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            projectNames.forEach { proj ->
+                                val sel = ui.project == proj
+                                Surface(
+                                    color = if (sel) palette.bgSurface else palette.bgSidebar,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, if (sel) palette.accent else palette.borderSubtle),
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onSelectProject(proj) },
+                                ) {
+                                    Text(
+                                        text = if (proj == "all") "All projects" else proj,
+                                        fontSize = 11.5.sp,
+                                        color = if (sel) palette.textPrimary else palette.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                     )
                                 }
                             }
@@ -277,84 +335,156 @@ fun UsageScreen(
                         }
                     }
 
-                    // Native Compose Canvas Stacked Burn Histogram
-                    usage?.buckets?.takeIf { it.isNotEmpty() }?.let { buckets ->
-                        BurnHistogramCard(buckets = buckets)
-                    }
+                    if (activeTab == "models") {
+                        // Models breakdown card (expanded)
+                        usage?.models?.let { models ->
+                            Surface(
+                                color = palette.bgSurface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, palette.border),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Model Usage (${models.size})", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                    if (models.isEmpty()) {
+                                        Text("No model calls in this window.", fontSize = 12.5.sp, color = palette.textMuted)
+                                    } else {
+                                        models.forEach { m ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(m.model, fontSize = 12.5.sp, fontFamily = fonts.mono, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(
+                                                        text = "${m.calls} calls · in ${formatTokensCompact(m.inputTokens)} · cache ${formatTokensCompact(m.cacheReadTokens)} · out ${formatTokensCompact(m.outputTokens)}",
+                                                        fontSize = 11.sp,
+                                                        fontFamily = fonts.mono,
+                                                        color = palette.textMuted,
+                                                    )
+                                                }
+                                                Text("$${formatDecimal(m.costUsd, 3)}", fontSize = 12.5.sp, fontFamily = fonts.mono, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                            }
+                                            HorizontalDivider(color = palette.borderSubtle)
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
-                    // Models breakdown card
-                    usage?.models?.takeIf { it.isNotEmpty() }?.let { models ->
+                        // Pricing Rate Cards ($ / 1M tokens)
+                        usage?.rateCards?.takeIf { it.isNotEmpty() }?.let { cards ->
+                            Surface(
+                                color = palette.bgSurface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, palette.border),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Pricing Rates ($ / 1M tokens)", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                    cards.forEach { rc ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(rc.name.ifBlank { rc.id }, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                                Text(rc.pool.ifBlank { "default" }, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                                            }
+                                            Text(
+                                                text = "in $${formatDecimal(rc.input, 2)} · cache $${formatDecimal(rc.cacheRead, 2)} · out $${formatDecimal(rc.output, 2)}",
+                                                fontSize = 11.sp,
+                                                fontFamily = fonts.mono,
+                                                color = palette.textSecondary,
+                                            )
+                                        }
+                                        HorizontalDivider(color = palette.borderSubtle)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // Native Compose Canvas Stacked Burn Histogram
+                        usage?.buckets?.takeIf { it.isNotEmpty() }?.let { buckets ->
+                            BurnHistogramCard(buckets = buckets)
+                        }
+
+                        // Models breakdown summary card
+                        usage?.models?.takeIf { it.isNotEmpty() }?.let { models ->
+                            Surface(
+                                color = palette.bgSurface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, palette.border),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Models (${models.size})", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                    models.take(8).forEach { m ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(m.model, fontSize = 12.5.sp, fontFamily = fonts.mono, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("${m.calls} calls · ${formatTokensCompact(m.totalTokens)} tok", fontSize = 11.sp, color = palette.textMuted)
+                                            }
+                                            Text("$${formatDecimal(m.costUsd, 3)}", fontSize = 12.5.sp, fontFamily = fonts.mono, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Sortable Per-Chat Usage List
                         Surface(
                             color = palette.bgSurface,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, palette.border),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Models (${models.size})", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                                models.take(12).forEach { m ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(m.model, fontSize = 12.5.sp, fontFamily = fonts.mono, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("${m.calls} calls · ${formatTokensCompact(m.totalTokens)} tok", fontSize = 11.sp, color = palette.textMuted)
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("Per-Chat Breakdown (${usage?.chats?.size ?: 0})", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf("cost" to "Cost", "tokens" to "Tokens", "calls" to "Calls").forEach { (key, label) ->
+                                            val active = ui.sortBy == key
+                                            Text(
+                                                text = if (active) "$label ${if (ui.sortDir == "desc") "↓" else "↑"}" else label,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                                color = if (active) palette.accent else palette.textSecondary,
+                                                modifier = Modifier.clickable { onSelectSort(key) }.padding(horizontal = 4.dp),
+                                            )
                                         }
-                                        Text("$${formatDecimal(m.costUsd, 3)}", fontSize = 12.5.sp, fontFamily = fonts.mono, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                                     }
                                 }
-                            }
-                        }
-                    }
 
-                    // Sortable Per-Chat Usage List
-                    Surface(
-                        color = palette.bgSurface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("Per-Chat Breakdown (${usage?.chats?.size ?: 0})", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf("cost" to "Cost", "tokens" to "Tokens", "calls" to "Calls").forEach { (key, label) ->
-                                        val active = ui.sortBy == key
-                                        Text(
-                                            text = if (active) "$label ${if (ui.sortDir == "desc") "↓" else "↑"}" else label,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                                            color = if (active) palette.accent else palette.textSecondary,
-                                            modifier = Modifier.clickable { onSelectSort(key) }.padding(horizontal = 4.dp),
-                                        )
+                                AgySearchInput(
+                                    value = ui.searchQuery,
+                                    onValueChange = onSearchChange,
+                                    placeholder = "Filter chats by title or project...",
+                                )
+
+                                if (ui.loading && usage == null) {
+                                    Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = palette.accent)
                                     }
-                                }
-                            }
-
-                            AgySearchInput(
-                                value = ui.searchQuery,
-                                onValueChange = onSearchChange,
-                                placeholder = "Filter chats by title or project...",
-                            )
-
-                            if (ui.loading && usage == null) {
-                                Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = palette.accent)
-                                }
-                            } else {
-                                val chats = usage?.chats.orEmpty()
-                                if (chats.isEmpty()) {
-                                    Text("No transcript activity in this window.", fontSize = 12.5.sp, color = palette.textMuted)
                                 } else {
-                                    chats.take(50).forEach { row ->
-                                        UsageChatRowView(row = row, onClick = { onOpenChatDetail(row.cid) })
-                                        HorizontalDivider(color = palette.borderSubtle)
+                                    val chats = usage?.chats.orEmpty()
+                                    if (chats.isEmpty()) {
+                                        Text("No transcript activity in this window.", fontSize = 12.5.sp, color = palette.textMuted)
+                                    } else {
+                                        chats.take(80).forEach { row ->
+                                            UsageChatRowView(row = row, onClick = { onOpenChatDetail(row.cid) })
+                                            HorizontalDivider(color = palette.borderSubtle)
+                                        }
                                     }
                                 }
                             }
@@ -544,10 +674,10 @@ private fun UsageChatDetailDialog(
         },
         text = {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(detail.steps.take(120)) { st ->
+                items(detail.steps) { st ->
                     Surface(
                         color = palette.bgSurface,
                         shape = RoundedCornerShape(8.dp),
@@ -556,8 +686,9 @@ private fun UsageChatDetailDialog(
                     ) {
                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                val prefix = if (st.isSubagent && st.agentName.isNotBlank()) "[${st.agentName}] " else ""
                                 Text(
-                                    text = "#${st.stepIndex} · ${st.model.ifBlank { st.type }}",
+                                    text = "$prefix#${st.stepIndex} · ${st.model.ifBlank { st.type }}",
                                     fontSize = 11.5.sp,
                                     fontFamily = fonts.mono,
                                     color = palette.textPrimary,
@@ -573,6 +704,17 @@ private fun UsageChatDetailDialog(
                                 fontFamily = fonts.mono,
                                 color = palette.textMuted,
                             )
+                            if (st.switchPenaltyUsd > 0.0 || st.rewindPenaltyUsd > 0.0) {
+                                Text(
+                                    text = buildString {
+                                        if (st.switchPenaltyUsd > 0.0) append("switch penalty +$${formatDecimal(st.switchPenaltyUsd, 4)} ")
+                                        if (st.rewindPenaltyUsd > 0.0) append("rewind penalty +$${formatDecimal(st.rewindPenaltyUsd, 4)}")
+                                    }.trim(),
+                                    fontSize = 10.5.sp,
+                                    fontFamily = fonts.mono,
+                                    color = palette.amber,
+                                )
+                            }
                         }
                     }
                 }

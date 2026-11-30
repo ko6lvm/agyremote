@@ -128,12 +128,14 @@ data class InspectorState(
     val browserListeners: List<BrowserListener> = emptyList(),
     val loadingListeners: Boolean = false,
     val selectedBrowserPort: Int? = null,
+    val browserPath: String = "/",
 )
 
 data class UsageUiState(
     val window: String = "24h",
     val group: String = "grouped",
     val pool: String = "all",
+    val project: String = "all",
     val sortBy: String = "cost",
     val sortDir: String = "desc",
     val searchQuery: String = "",
@@ -147,6 +149,13 @@ data class UsageUiState(
     val loadingDetail: Boolean = false,
     val syncingQuota: Boolean = false,
     val statusNotice: String? = null,
+)
+
+data class ProjectSessionGroup(
+    val key: String,
+    val label: String,
+    val cwd: String,
+    val sessions: List<SessionSummary>,
 )
 
 data class SettingsUiState(
@@ -163,6 +172,9 @@ data class AgyAppState(
     val activeView: AppView = AppView.Chat,
     val themeMode: ThemeMode = ThemeMode.System,
     val densityMode: DensityMode = DensityMode.Comfortable,
+    val verbosity: String = "low",
+    val expandThinking: Boolean = false,
+    val enterToSend: Boolean = true,
     val biometricLocked: Boolean = false,
     val biometricLockEnabled: Boolean = false,
     val backgroundKeepAliveEnabled: Boolean = true,
@@ -247,6 +259,28 @@ data class AgyAppState(
     val groupedSessions: Map<String, List<SessionSummary>>
         get() = filteredSessions.groupBy { it.displayProject }
 
+    /** Groups sessions by canonical projectKey (preventing same-basename folder collisions). */
+    val groupedProjectSessions: List<ProjectSessionGroup>
+        get() {
+            val byKey = linkedMapOf<String, MutableList<SessionSummary>>()
+            for (s in filteredSessions) {
+                val key = s.projectKey.ifBlank { s.cwd.ifBlank { "__unassigned__" } }
+                byKey.getOrPut(key) { mutableListOf() }.add(s)
+            }
+            val labelCounts = byKey.values.groupingBy { it.first().displayProject }.eachCount()
+            return byKey.map { (key, list) ->
+                val first = list.first()
+                val baseLabel = first.displayProject
+                val disambiguated = if ((labelCounts[baseLabel] ?: 0) > 1 && first.cwd.isNotBlank()) {
+                    val parent = first.cwd.substringBeforeLast('/', "").substringAfterLast('/')
+                    if (parent.isNotBlank()) "$baseLabel ($parent)" else baseLabel
+                } else {
+                    baseLabel
+                }
+                ProjectSessionGroup(key = key, label = disambiguated, cwd = first.cwd, sessions = list)
+            }
+        }
+
     val activePendingPermissions: List<PendingPermission>
         get() = pendingPermissions.filter { it.sessionId.isBlank() || it.sessionId == activeSessionId }
 
@@ -290,6 +324,9 @@ class AgyAppStore(
                 backgroundKeepAliveEnabled = prefs.backgroundKeepAliveEnabled,
                 themeMode = ThemeMode.fromId(prefs.themeMode),
                 densityMode = DensityMode.fromId(prefs.densityMode),
+                verbosity = prefs.verbosity.takeIf { v -> v in setOf("low", "normal", "verbose") } ?: "low",
+                expandThinking = prefs.expandThinking,
+                enterToSend = prefs.enterToSend,
             )
         }
 
@@ -499,6 +536,9 @@ class AgyAppStore(
                 backgroundKeepAliveEnabled = st.backgroundKeepAliveEnabled,
                 themeMode = st.themeMode.id,
                 densityMode = st.densityMode.id,
+                verbosity = st.verbosity,
+                expandThinking = st.expandThinking,
+                enterToSend = st.enterToSend,
             ),
         )
     }
@@ -511,6 +551,65 @@ class AgyAppStore(
     fun setDensityMode(mode: DensityMode) {
         _state.update { it.copy(densityMode = mode) }
         persistPreferences()
+    }
+
+    fun setVerbosity(verbosity: String) {
+        val norm = if (verbosity in setOf("low", "normal", "verbose")) verbosity else "low"
+        _state.update { it.copy(verbosity = norm) }
+        persistPreferences()
+    }
+
+    fun setExpandThinking(enabled: Boolean) {
+        _state.update { it.copy(expandThinking = enabled) }
+        persistPreferences()
+    }
+
+    fun setEnterToSend(enabled: Boolean) {
+        _state.update { it.copy(enterToSend = enabled) }
+        persistPreferences()
+    }
+
+    fun setBrowserPath(path: String) {
+        val clean = path.trim().let { if (it.isEmpty()) "/" else if (it.startsWith("/")) it else "/$it" }
+        _state.update { it.copy(inspector = it.inspector.copy(browserPath = clean)) }
+    }
+
+    fun attachWorkspaceFile(relPath: String, source: String = "workspace") {
+        val currentApi = api ?: return
+        val session = _state.value.activeSession ?: return
+        scope.launch {
+            runCatching {
+                currentApi.getWorkspaceFile(session.cwd, session.sessionId, relPath, source)
+            }.onSuccess { file ->
+                if (file.binary) {
+                    _state.update { it.copy(errorMessage = "Cannot attach binary file as text") }
+                    return@onSuccess
+                }
+                val resolvedPath = if (file.source == "artifacts" || session.cwd.isBlank()) {
+                    file.path
+                } else {
+                    "${session.cwd.trimEnd('/')}/${file.path.trimStart('/')}"
+                }
+                addAttachment(
+                    PromptAttachment(
+                        kind = "file",
+                        name = file.path,
+                        path = resolvedPath,
+                        mimeType = "text/plain",
+                        text = file.content,
+                        size = file.content.encodeToByteArray().size,
+                    ),
+                )
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = err.message ?: "Failed to attach file") }
+            }
+        }
+    }
+
+    fun openStepTimelineForActiveSession() {
+        val sid = _state.value.activeSessionId ?: return
+        openView(AppView.Usage)
+        openUsageChatDetail(sid)
     }
 
     fun setProjectFilter(projectKey: String) {
@@ -566,6 +665,7 @@ class AgyAppStore(
                     since = u.window,
                     group = u.group,
                     pool = u.pool,
+                    project = u.project,
                     query = u.searchQuery,
                     sort = u.sortBy,
                     dir = u.sortDir,
@@ -609,6 +709,11 @@ class AgyAppStore(
 
     fun setUsagePool(pool: String) {
         _state.update { it.copy(usageUi = it.usageUi.copy(pool = pool)) }
+        refreshUsageDashboard()
+    }
+
+    fun setUsageProject(project: String) {
+        _state.update { it.copy(usageUi = it.usageUi.copy(project = project)) }
         refreshUsageDashboard()
     }
 
@@ -689,6 +794,7 @@ class AgyAppStore(
                     since = u.window,
                     group = u.group,
                     pool = u.pool,
+                    project = u.project,
                     query = u.searchQuery,
                 )
             }.onSuccess { payload ->

@@ -99,4 +99,22 @@ class MarkdownParserTest {
         assertTrue(table.rows[0][1].any { it is MdInline.Code && it.value == "a | b" })
         assertTrue(table.rows[0][2].any { it is MdInline.Text && it.value == "foo | bar" })
     }
+
+    @Test
+    fun parsesNestedBulletsAndTaskCheckboxes() {
+        val md = """
+            - [x] Done task
+              - [ ] Nested todo
+                - Plain deep bullet
+        """.trimIndent()
+        val blocks = MarkdownParser.parse(md)
+        val list = assertIs<MdBlock.BulletList>(blocks.single())
+        assertEquals(3, list.structuredItems.size)
+        assertEquals(true, list.structuredItems[0].checked)
+        assertEquals(0, list.structuredItems[0].indent)
+        assertEquals(false, list.structuredItems[1].checked)
+        assertEquals(1, list.structuredItems[1].indent)
+        assertEquals(null, list.structuredItems[2].checked)
+        assertEquals(2, list.structuredItems[2].indent)
+    }
 }

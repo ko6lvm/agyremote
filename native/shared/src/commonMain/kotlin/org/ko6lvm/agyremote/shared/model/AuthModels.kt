@@ -70,6 +70,9 @@ data class PersistedAppPreferences(
     val backgroundKeepAliveEnabled: Boolean = true,
     val themeMode: String = "system",
     val densityMode: String = "comfortable",
+    val verbosity: String = "low",
+    val expandThinking: Boolean = false,
+    val enterToSend: Boolean = true,
 )
 
 @Serializable

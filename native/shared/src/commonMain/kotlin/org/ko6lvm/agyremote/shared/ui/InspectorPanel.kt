@@ -77,6 +77,8 @@ import org.ko6lvm.agyremote.shared.terminal.TerminalBuffer
 import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
 import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
+import org.ko6lvm.agyremote.shared.ui.components.AgySearchInput
+import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
 import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
 import org.ko6lvm.agyremote.shared.ui.theme.AgyPalette
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
@@ -90,17 +92,20 @@ fun InspectorPanel(
     onClose: () -> Unit,
     onRefreshEnvironment: () -> Unit,
     onSyncQuota: () -> Unit,
+    onOpenStepTimeline: () -> Unit,
     onRefreshChanges: () -> Unit,
     onRefreshFileTree: (String) -> Unit,
     onOpenFile: (String, String) -> Unit,
     onCloseFile: () -> Unit,
     onRefreshSwarm: () -> Unit,
+    onJumpToSession: (String) -> Unit,
     onTerminalInput: (String) -> Unit,
     onTerminalSignal: (String) -> Unit,
     onTerminalClear: () -> Unit,
     onTerminalRestart: () -> Unit,
     onRefreshListeners: () -> Unit,
     onSelectBrowserPort: (Int) -> Unit,
+    onSetBrowserPath: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalAgyPalette.current
@@ -184,6 +189,7 @@ fun InspectorPanel(
                     state = state,
                     onRefresh = onRefreshEnvironment,
                     onSyncQuota = onSyncQuota,
+                    onOpenStepTimeline = onOpenStepTimeline,
                     onOpenArtifact = { path, src ->
                         onSelectTab(InspectorTab.Files)
                         onOpenFile(path, src)
@@ -205,6 +211,7 @@ fun InspectorPanel(
                 InspectorTab.Swarm -> SwarmTabView(
                     state = state,
                     onRefresh = onRefreshSwarm,
+                    onJumpToSession = onJumpToSession,
                 )
 
                 InspectorTab.Terminal -> TerminalTabView(
@@ -220,6 +227,7 @@ fun InspectorPanel(
                     state = state,
                     onRefreshListeners = onRefreshListeners,
                     onSelectPort = onSelectBrowserPort,
+                    onSetPath = onSetBrowserPath,
                 )
             }
         }
@@ -231,6 +239,7 @@ private fun EnvironmentTabView(
     state: AgyAppState,
     onRefresh: () -> Unit,
     onSyncQuota: () -> Unit,
+    onOpenStepTimeline: () -> Unit,
     onOpenArtifact: (String, String) -> Unit,
 ) {
     val palette = LocalAgyPalette.current
@@ -341,15 +350,63 @@ private fun EnvironmentTabView(
                                 }
                             }
                         }
-                        if (ctx.estCostUsd > 0 || ctx.calls > 0) {
+                        val freeTok = ctx.freeTokens.takeIf { it > 0 } ?: (ctx.size - ctx.used).coerceAtLeast(0L)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Free space", fontSize = 11.5.sp, color = palette.textMuted)
+                            Text(
+                                text = "${formatTokensCompact(freeTok)} (${(100 - ctx.usedPct).coerceIn(0, 100)}%)",
+                                fontSize = 11.5.sp,
+                                fontFamily = fonts.mono,
+                                color = palette.green,
+                            )
+                        }
+                        if (ctx.topConsumers.isNotEmpty()) {
                             HorizontalDivider(color = palette.borderSubtle)
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Session usage", fontSize = 11.5.sp, color = palette.textMuted)
-                                Text(
-                                    text = "${ctx.calls} calls · $${formatDecimal(ctx.estCostUsd, 3)}",
-                                    fontSize = 11.5.sp,
-                                    fontFamily = fonts.mono,
-                                    color = palette.textSecondary,
+                            Text("Largest items in context", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                            ctx.topConsumers.take(6).forEach { item ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(
+                                        text = item.label,
+                                        fontSize = 11.5.sp,
+                                        fontFamily = fonts.mono,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = formatTokensCompact(item.tokens),
+                                        fontSize = 11.sp,
+                                        fontFamily = fonts.mono,
+                                        color = palette.textMuted,
+                                    )
+                                }
+                            }
+                        }
+                        val sessSum = env.usageSummary
+                        val callsCount = sessSum?.calls ?: ctx.calls
+                        val estCost = sessSum?.costUsd ?: ctx.estCostUsd
+                        if (estCost > 0 || callsCount > 0) {
+                            HorizontalDivider(color = palette.borderSubtle)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column {
+                                    Text("Session totals", fontSize = 11.5.sp, color = palette.textMuted)
+                                    Text(
+                                        text = "$callsCount calls · $${formatDecimal(estCost, 3)}" +
+                                            if (sessSum != null && sessSum.totalTokens > 0) " · ${formatTokensCompact(sessSum.totalTokens)} tok" else "",
+                                        fontSize = 11.5.sp,
+                                        fontFamily = fonts.mono,
+                                        color = palette.textSecondary,
+                                    )
+                                }
+                                AgySurfaceButton(
+                                    text = "Step timeline",
+                                    onClick = onOpenStepTimeline,
                                 )
                             }
                         }
@@ -465,8 +522,11 @@ private fun ChangesTabView(
     onRefresh: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     val insp = state.inspector
     val changes = insp.changes
+    var filterQuery by remember(state.activeSessionId) { mutableStateOf("") }
+    var expandAll by remember(state.activeSessionId) { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -480,7 +540,17 @@ private fun ChangesTabView(
                 else -> "Git changes"
             }
             Text(branchText, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-            AgyIconButton(icon = AgyIcons.Refresh, contentDescription = "Refresh changes", size = 28.dp, iconSize = 14.dp, onClick = onRefresh)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (changes != null && changes.files.isNotEmpty()) {
+                    Text(
+                        text = if (expandAll) "Collapse all" else "Expand all",
+                        fontSize = 11.5.sp,
+                        color = palette.accent,
+                        modifier = Modifier.clickable { expandAll = !expandAll }.padding(horizontal = 4.dp),
+                    )
+                }
+                AgyIconButton(icon = AgyIcons.Refresh, contentDescription = "Refresh changes", size = 28.dp, iconSize = 14.dp, onClick = onRefresh)
+            }
         }
 
         if (insp.loadingChanges && changes == null) {
@@ -494,9 +564,29 @@ private fun ChangesTabView(
         } else if (changes.files.isEmpty()) {
             Text("Working tree is clean.", fontSize = 12.5.sp, color = palette.textMuted)
         } else {
+            val totalAdd = changes.files.sumOf { it.addCount }
+            val totalDel = changes.files.sumOf { it.delCount }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("${changes.files.size} changed files", fontSize = 11.5.sp, color = palette.textMuted)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (totalAdd > 0) Text("+$totalAdd", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.green)
+                    if (totalDel > 0) Text("-$totalDel", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.red)
+                }
+            }
+            AgySearchInput(
+                value = filterQuery,
+                onValueChange = { filterQuery = it },
+                placeholder = "Filter changed files...",
+            )
+            val q = filterQuery.trim().lowercase()
+            val visibleFiles = changes.files.filter { q.isEmpty() || it.name.lowercase().contains(q) }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
-                items(changes.files, key = { it.id.ifBlank { it.name } }) { file ->
-                    ChangedFileItem(file)
+                items(visibleFiles, key = { it.id.ifBlank { it.name } }) { file ->
+                    ChangedFileItem(file = file, forceExpanded = expandAll)
                 }
             }
         }
@@ -504,10 +594,14 @@ private fun ChangesTabView(
 }
 
 @Composable
-private fun ChangedFileItem(file: GitChangedFile) {
+private fun ChangedFileItem(
+    file: GitChangedFile,
+    forceExpanded: Boolean = false,
+) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
-    var expanded by remember(file.name) { mutableStateOf(false) }
+    var expanded by remember(file.name, forceExpanded) { mutableStateOf(forceExpanded) }
+    var copiedDiff by remember(file.name) { mutableStateOf(false) }
 
     Surface(
         color = palette.bgSurface,
@@ -538,6 +632,20 @@ private fun ChangedFileItem(file: GitChangedFile) {
                 )
                 if (file.addCount > 0) Text("+${file.addCount}", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.green)
                 if (file.delCount > 0) Text("-${file.delCount}", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.red)
+                Icon(
+                    imageVector = if (copiedDiff) AgyIcons.Check else AgyIcons.Copy,
+                    contentDescription = "Copy diff",
+                    tint = if (copiedDiff) palette.green else palette.textMuted,
+                    modifier = Modifier
+                        .size(13.dp)
+                        .clickable {
+                            val textToCopy = file.raw.ifBlank {
+                                file.lines.joinToString("\n") { "${it.sig}${it.text}" }
+                            }
+                            copyToClipboard(textToCopy)
+                            copiedDiff = true
+                        },
+                )
             }
             if (expanded && file.lines.isNotEmpty()) {
                 DiffLinesCard(lines = file.lines)
@@ -560,6 +668,7 @@ private fun FilesTabView(
 
     val openFile = insp.openFile
     if (openFile != null) {
+        var rawMode by remember(openFile.path) { mutableStateOf(false) }
         Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -576,12 +685,19 @@ private fun FilesTabView(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (openFile.kind == "markdown" && !openFile.binary) {
+                    AgySegmentedControl(
+                        options = listOf(false to "Preview", true to "Raw"),
+                        selected = rawMode,
+                        onSelect = { rawMode = it },
+                    )
+                }
                 AgyIconButton(icon = AgyIcons.Copy, contentDescription = "Copy file", size = 30.dp, iconSize = 14.dp, onClick = { copyToClipboard(openFile.content) })
             }
             HorizontalDivider(color = palette.borderSubtle)
             if (openFile.binary) {
                 Text("Binary file (${openFile.size} bytes) — preview unavailable.", fontSize = 12.5.sp, color = palette.textMuted)
-            } else if (openFile.kind == "markdown") {
+            } else if (openFile.kind == "markdown" && !rawMode) {
                 Box(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     MarkdownView(
                         markdown = openFile.content,
@@ -723,12 +839,14 @@ private fun FilesTabView(
 private fun SwarmTabView(
     state: AgyAppState,
     onRefresh: () -> Unit,
+    onJumpToSession: (String) -> Unit,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
     val insp = state.inspector
     val swarm = insp.swarm
     var filterAgent by remember(state.activeSessionId) { mutableStateOf<String?>(null) }
+    var briefsOnly by remember(state.activeSessionId) { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -742,7 +860,22 @@ private fun SwarmTabView(
                 fontWeight = FontWeight.Medium,
                 color = palette.textPrimary,
             )
-            AgyIconButton(icon = AgyIcons.Refresh, contentDescription = "Refresh swarm", size = 28.dp, iconSize = 14.dp, onClick = onRefresh)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    color = if (briefsOnly) palette.bgSurface else Color.Transparent,
+                    shape = RoundedCornerShape(7.dp),
+                    border = BorderStroke(1.dp, if (briefsOnly) palette.accent else palette.borderSubtle),
+                    modifier = Modifier.clip(RoundedCornerShape(7.dp)).clickable { briefsOnly = !briefsOnly },
+                ) {
+                    Text(
+                        text = if (briefsOnly) "Briefs only" else "All posts",
+                        fontSize = 11.5.sp,
+                        color = if (briefsOnly) palette.accent else palette.textSecondary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+                AgyIconButton(icon = AgyIcons.Refresh, contentDescription = "Refresh swarm", size = 28.dp, iconSize = 14.dp, onClick = onRefresh)
+            }
         }
 
         if (swarm == null || (!swarm.available && swarm.members.isEmpty() && swarm.messages.isEmpty())) {
@@ -783,6 +916,16 @@ private fun SwarmTabView(
                     ) {
                         Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
                         Text(m.name, fontSize = 11.5.sp, fontFamily = fonts.mono, color = swarmAgentColor(m.name, palette))
+                        if (m.conversationId.isNotBlank() && m.conversationId != state.activeSessionId) {
+                            Icon(
+                                imageVector = AgyIcons.ExternalLink,
+                                contentDescription = "Open ${m.name} chat",
+                                tint = palette.textMuted,
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clickable { onJumpToSession(m.conversationId) },
+                            )
+                        }
                     }
                 }
             }
@@ -791,7 +934,9 @@ private fun SwarmTabView(
         HorizontalDivider(color = palette.borderSubtle)
 
         val visibleMessages = swarm.messages.filter { msg ->
-            filterAgent == null || msg.agent == filterAgent || filterAgent in msg.mentions
+            val agentMatch = filterAgent == null || msg.agent == filterAgent || filterAgent in msg.mentions
+            val briefMatch = !briefsOnly || msg.kind == "brief" || msg.seq == 1
+            agentMatch && briefMatch
         }
 
         LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1087,12 +1232,24 @@ private fun BrowserTabView(
     state: AgyAppState,
     onRefreshListeners: () -> Unit,
     onSelectPort: (Int) -> Unit,
+    onSetPath: (String) -> Unit,
 ) {
     val palette = LocalAgyPalette.current
     val insp = state.inspector
     var customPortText by remember { mutableStateOf("") }
+    var pathDraft by remember(insp.browserPath) { mutableStateOf(insp.browserPath) }
+    var reloadNonce by remember { mutableStateOf(0) }
     val selectedPort = insp.selectedBrowserPort
-    val proxyUrl = selectedPort?.let { "${state.baseUrl}/api/proxy/$it/" }
+    val proxyUrl = selectedPort?.let { port ->
+        val cleanPath = insp.browserPath.ifBlank { "/" }.let { if (it.startsWith("/")) it else "/$it" }
+        val base = "${state.baseUrl}/api/proxy/$port$cleanPath"
+        if (reloadNonce > 0) {
+            val sep = if ('?' in base) "&" else "?"
+            "$base${sep}_r=$reloadNonce"
+        } else {
+            base
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -1136,23 +1293,39 @@ private fun BrowserTabView(
             AgyFlatInput(
                 value = customPortText,
                 onValueChange = { customPortText = it.filter { ch -> ch.isDigit() } },
-                placeholder = "Port (e.g. 5173)",
+                placeholder = "Port",
+                mono = true,
+                modifier = Modifier.width(86.dp),
+            )
+            AgyFlatInput(
+                value = pathDraft,
+                onValueChange = { pathDraft = it },
+                placeholder = "/path",
                 mono = true,
                 modifier = Modifier.weight(1f),
             )
             AgySurfaceButton(
-                text = "Open",
+                text = "Go",
                 onClick = {
                     customPortText.toIntOrNull()?.takeIf { it in 1..65535 }?.let { onSelectPort(it) }
+                    onSetPath(pathDraft)
                 },
             )
             if (proxyUrl != null) {
                 AgyIconButton(
+                    icon = AgyIcons.Refresh,
+                    contentDescription = "Reload preview",
+                    bordered = true,
+                    size = 34.dp,
+                    iconSize = 14.dp,
+                    onClick = { reloadNonce += 1 },
+                )
+                AgyIconButton(
                     icon = AgyIcons.ExternalLink,
                     contentDescription = "Open externally",
                     bordered = true,
-                    size = 36.dp,
-                    iconSize = 15.dp,
+                    size = 34.dp,
+                    iconSize = 14.dp,
                     onClick = { openExternalUrl(proxyUrl) },
                 )
             }

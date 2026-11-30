@@ -1,11 +1,20 @@
 package org.ko6lvm.agyremote.shared.markdown
 
+data class BulletItem(
+    val inlines: List<MdInline>,
+    val indent: Int = 0,
+    val checked: Boolean? = null,
+)
+
 sealed class MdBlock {
     data class Heading(val level: Int, val inlines: List<MdInline>) : MdBlock()
     data class Paragraph(val inlines: List<MdInline>) : MdBlock()
     data class CodeFence(val language: String, val code: String) : MdBlock()
     data class Blockquote(val inlines: List<MdInline>) : MdBlock()
-    data class BulletList(val items: List<List<MdInline>>) : MdBlock()
+    data class BulletList(
+        val items: List<List<MdInline>>,
+        val structuredItems: List<BulletItem> = items.map { BulletItem(it) },
+    ) : MdBlock()
     data class NumberedList(val start: Int, val items: List<List<MdInline>>) : MdBlock()
     data class Table(val headers: List<List<MdInline>>, val rows: List<List<List<MdInline>>>) : MdBlock()
     data object HorizontalRule : MdBlock()
@@ -111,15 +120,28 @@ object MarkdownParser {
                 continue
             }
 
-            // Bullet list
+            // Bullet list (preserves indentation depth + GFM task checkboxes [ ] / [x])
             if (bulletRe.matches(line)) {
                 val items = mutableListOf<List<MdInline>>()
+                val structured = mutableListOf<BulletItem>()
                 while (i < lines.size) {
-                    val m = bulletRe.matchEntire(lines[i]) ?: break
-                    items.add(parseInlines(m.groupValues[1]))
+                    val rawLine = lines[i]
+                    val m = bulletRe.matchEntire(rawLine) ?: break
+                    val leadingSpaces = rawLine.takeWhile { it == ' ' || it == '\t' }
+                        .sumOf { if (it == '\t') 2 else 1 }
+                    val indent = (leadingSpaces / 2).coerceIn(0, 4)
+                    val bodyRaw = m.groupValues[1]
+                    val (checked, cleanBody) = when {
+                        bodyRaw.startsWith("[x] ", ignoreCase = true) -> true to bodyRaw.substring(4)
+                        bodyRaw.startsWith("[ ] ") -> false to bodyRaw.substring(4)
+                        else -> null to bodyRaw
+                    }
+                    val parsed = parseInlines(cleanBody)
+                    items.add(parsed)
+                    structured.add(BulletItem(inlines = parsed, indent = indent, checked = checked))
                     i += 1
                 }
-                out.add(MdBlock.BulletList(items))
+                out.add(MdBlock.BulletList(items = items, structuredItems = structured))
                 continue
             }
 

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,6 +45,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,8 +70,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.ko6lvm.agyremote.shared.createBiometricAuthHelper
+import org.ko6lvm.agyremote.shared.currentEpochMillis
 import org.ko6lvm.agyremote.shared.defaultDeviceName
 import org.ko6lvm.agyremote.shared.model.PersistedHostProfile
 import org.ko6lvm.agyremote.shared.model.SessionSummary
@@ -451,6 +455,7 @@ private fun WorkspaceShell(
     var deletingSession by remember { mutableStateOf<SessionSummary?>(null) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showHandoffPreview by remember { mutableStateOf(false) }
+    var showWorkspaceFilePicker by remember { mutableStateOf(false) }
     var sidebarWidthDp by remember { mutableFloatStateOf(264f) }
     var inspectorWidthDp by remember { mutableFloatStateOf(440f) }
     val density = LocalDensity.current
@@ -514,17 +519,23 @@ private fun WorkspaceShell(
                         onClose = { store.toggleInspector(false) },
                         onRefreshEnvironment = store::refreshEnvironment,
                         onSyncQuota = { store.refreshQuota(sync = true) },
+                        onOpenStepTimeline = store::openStepTimelineForActiveSession,
                         onRefreshChanges = store::refreshChanges,
                         onRefreshFileTree = store::refreshFileTree,
                         onOpenFile = store::openWorkspaceFile,
                         onCloseFile = store::closeWorkspaceFile,
                         onRefreshSwarm = store::refreshSwarm,
+                        onJumpToSession = { targetSid ->
+                            store.selectSession(targetSid)
+                            store.toggleInspector(false)
+                        },
                         onTerminalInput = store::sendTerminalInput,
                         onTerminalSignal = store::sendTerminalSignal,
                         onTerminalClear = store::clearTerminal,
                         onTerminalRestart = store::restartTerminal,
                         onRefreshListeners = store::refreshBrowserListeners,
                         onSelectBrowserPort = store::selectBrowserPort,
+                        onSetBrowserPath = store::setBrowserPath,
                     )
                 } else {
                     MainCenterArea(
@@ -538,6 +549,7 @@ private fun WorkspaceShell(
                         onArchiveActive = { state.activeSession?.let { store.setSessionArchived(it.sessionId, !it.archived) } },
                         onOpenModelPicker = { showModelPicker = true },
                         onOpenHandoffPreview = { showHandoffPreview = true },
+                        onOpenWorkspaceFilePicker = { showWorkspaceFilePicker = true },
                     )
                 }
             }
@@ -599,6 +611,7 @@ private fun WorkspaceShell(
                         onArchiveActive = { state.activeSession?.let { store.setSessionArchived(it.sessionId, !it.archived) } },
                         onOpenModelPicker = { showModelPicker = true },
                         onOpenHandoffPreview = { showHandoffPreview = true },
+                        onOpenWorkspaceFilePicker = { showWorkspaceFilePicker = true },
                     )
                 }
 
@@ -627,17 +640,20 @@ private fun WorkspaceShell(
                             onClose = { store.toggleInspector(false) },
                             onRefreshEnvironment = store::refreshEnvironment,
                             onSyncQuota = { store.refreshQuota(sync = true) },
+                            onOpenStepTimeline = store::openStepTimelineForActiveSession,
                             onRefreshChanges = store::refreshChanges,
                             onRefreshFileTree = store::refreshFileTree,
                             onOpenFile = store::openWorkspaceFile,
                             onCloseFile = store::closeWorkspaceFile,
                             onRefreshSwarm = store::refreshSwarm,
+                            onJumpToSession = { targetSid -> store.selectSession(targetSid) },
                             onTerminalInput = store::sendTerminalInput,
                             onTerminalSignal = store::sendTerminalSignal,
                             onTerminalClear = store::clearTerminal,
                             onTerminalRestart = store::restartTerminal,
                             onRefreshListeners = store::refreshBrowserListeners,
                             onSelectBrowserPort = store::selectBrowserPort,
+                            onSetBrowserPath = store::setBrowserPath,
                         )
                     }
                 }
@@ -709,6 +725,17 @@ private fun WorkspaceShell(
             )
         }
     }
+
+    if (showWorkspaceFilePicker) {
+        WorkspaceFilePickerDialog(
+            rootTree = state.inspector.rootTree,
+            folderChildren = state.inspector.folderChildren,
+            loading = state.inspector.loadingFiles,
+            onRefreshRoot = { store.refreshFileTree("") },
+            onPickFile = { path, src -> store.attachWorkspaceFile(path, src) },
+            onDismiss = { showWorkspaceFilePicker = false },
+        )
+    }
 }
 
 @Composable
@@ -723,6 +750,7 @@ private fun MainCenterArea(
     onArchiveActive: () -> Unit,
     onOpenModelPicker: () -> Unit,
     onOpenHandoffPreview: () -> Unit,
+    onOpenWorkspaceFilePicker: () -> Unit,
 ) {
     when (state.activeView) {
         AppView.Usage -> UsageScreen(
@@ -733,6 +761,7 @@ private fun MainCenterArea(
             onRefresh = { sync -> store.refreshUsageDashboard(forceQuotaSync = sync) },
             onSelectWindow = store::setUsageWindow,
             onSelectPool = store::setUsagePool,
+            onSelectProject = store::setUsageProject,
             onSelectGroup = store::setUsageGroup,
             onSelectSort = store::setUsageSort,
             onSearchChange = store::setUsageSearch,
@@ -751,6 +780,9 @@ private fun MainCenterArea(
             onBackToChat = { store.openView(AppView.Chat) },
             onSetTheme = store::setThemeMode,
             onSetDensity = store::setDensityMode,
+            onSetVerbosity = store::setVerbosity,
+            onSetExpandThinking = store::setExpandThinking,
+            onSetEnterToSend = store::setEnterToSend,
             onSetBiometric = store::setBiometricLockEnabled,
             onSetKeepAlive = store::setBackgroundKeepAliveEnabled,
             onSaveServerSettings = store::saveServerSettings,
@@ -768,6 +800,7 @@ private fun MainCenterArea(
             onRenameActive = onRenameActive,
             onArchiveActive = onArchiveActive,
             onToggleInspector = { store.toggleInspector() },
+            onOpenSwarmBoard = { store.selectInspectorTab(InspectorTab.Swarm) },
             onLoadEarlier = store::loadEarlierMessages,
             onOpenFileInInspector = { path ->
                 store.selectInspectorTab(InspectorTab.Files)
@@ -775,6 +808,7 @@ private fun MainCenterArea(
             },
             onDraftChange = store::updateDraftText,
             onAddAttachment = store::addAttachment,
+            onOpenWorkspaceFilePicker = onOpenWorkspaceFilePicker,
             onRemoveAttachment = store::removeAttachment,
             onSendPrompt = { queue -> store.sendPrompt(queueIfBusy = queue) },
             onCancelTurn = store::cancelActiveTurn,
@@ -943,32 +977,60 @@ private fun SidebarContent(
             }
         }
 
-        // .chat-list
+        // .chat-list — canonical projectKey groups (prevents same-basename collisions) + collapsible headers
+        val collapsedProjects = remember { mutableStateMapOf<String, Boolean>() }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
             contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            state.groupedSessions.forEach { (projectName, projectSessions) ->
-                item(key = "hdr-$projectName") {
-                    Text(
-                        text = projectName,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.textMuted,
-                        modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp),
-                    )
+            state.groupedProjectSessions.forEach { group ->
+                val isCollapsed = collapsedProjects[group.key] == true
+                item(key = "hdr-${group.key}") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(7.dp))
+                            .clickable { collapsedProjects[group.key] = !isCollapsed }
+                            .padding(start = 6.dp, end = 6.dp, top = 11.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isCollapsed) AgyIcons.ChevronRight else AgyIcons.ChevronDown,
+                            contentDescription = null,
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = group.label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${group.sessions.size}",
+                            fontSize = 11.sp,
+                            fontFamily = fonts.mono,
+                            color = palette.textMuted,
+                        )
+                    }
                 }
-                items(projectSessions, key = { it.sessionId }) { session ->
-                    SessionRow(
-                        session = session,
-                        selected = state.activeView == AppView.Chat && session.sessionId == state.activeSessionId,
-                        unread = session.sessionId in state.unreadSessionIds,
-                        onClick = { onSelectSession(session.sessionId) },
-                        onRename = { onRenameSession(session) },
-                        onToggleArchive = { onToggleArchiveSession(session) },
-                        onDelete = { onDeleteSession(session) },
-                    )
+                if (!isCollapsed) {
+                    items(group.sessions, key = { it.sessionId }) { session ->
+                        SessionRow(
+                            session = session,
+                            selected = state.activeView == AppView.Chat && session.sessionId == state.activeSessionId,
+                            unread = session.sessionId in state.unreadSessionIds,
+                            onClick = { onSelectSession(session.sessionId) },
+                            onRename = { onRenameSession(session) },
+                            onToggleArchive = { onToggleArchiveSession(session) },
+                            onDelete = { onDeleteSession(session) },
+                        )
+                    }
                 }
             }
         }
@@ -1001,9 +1063,22 @@ private fun SidebarContent(
                     Text(wsLabel, fontSize = 12.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 val ver = state.serverInfo?.version.orEmpty()
+                val startedAtIso = state.serverInfo?.startedAt.orEmpty()
+                var uptimeText by remember(startedAtIso) { mutableStateOf("") }
+                LaunchedEffect(startedAtIso) {
+                    val startMs = parseIsoUtcMillis(startedAtIso) ?: return@LaunchedEffect
+                    while (true) {
+                        val elapsedSec = ((currentEpochMillis() - startMs) / 1000L).coerceAtLeast(0L)
+                        val hrs = (elapsedSec / 3600L).toString().padStart(2, '0')
+                        val mins = ((elapsedSec % 3600L) / 60L).toString().padStart(2, '0')
+                        val secs = (elapsedSec % 60L).toString().padStart(2, '0')
+                        uptimeText = "$hrs:$mins:$secs"
+                        delay(1000L)
+                    }
+                }
                 if (ver.isNotBlank()) {
                     Text(
-                        text = "server v$ver",
+                        text = if (uptimeText.isNotBlank()) "server v$ver · up $uptimeText" else "server v$ver",
                         fontSize = 11.sp,
                         fontFamily = fonts.mono,
                         color = palette.textMuted,
@@ -1141,10 +1216,12 @@ private fun ChatPane(
     onRenameActive: () -> Unit,
     onArchiveActive: () -> Unit,
     onToggleInspector: () -> Unit,
+    onOpenSwarmBoard: () -> Unit,
     onLoadEarlier: () -> Unit,
     onOpenFileInInspector: (String) -> Unit,
     onDraftChange: (String) -> Unit,
     onAddAttachment: (org.ko6lvm.agyremote.shared.model.PromptAttachment) -> Unit,
+    onOpenWorkspaceFilePicker: () -> Unit,
     onRemoveAttachment: (Int) -> Unit,
     onSendPrompt: (Boolean) -> Unit,
     onCancelTurn: () -> Unit,
@@ -1316,18 +1393,25 @@ private fun ChatPane(
                             }
                         }
                     }
-                    items(
+                    itemsIndexed(
                         items = state.activeMessages,
-                        key = { it.id.ifBlank { "${it.role}-${it.hashCode()}" } },
-                    ) { msg ->
+                        key = { _, msg -> msg.id.ifBlank { "${msg.role}-${msg.hashCode()}" } },
+                    ) { idx, msg ->
                         Box(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
-                            MessageItemView(message = msg, onOpenFile = onOpenFileInInspector)
+                            MessageItemView(
+                                message = msg,
+                                onOpenFile = onOpenFileInInspector,
+                                verbosity = state.verbosity,
+                                expandThinking = state.expandThinking,
+                                isStreaming = active.busy && idx == state.activeMessages.lastIndex,
+                                onOpenSwarmBoard = onOpenSwarmBoard,
+                            )
                         }
                     }
-                    item(key = "bottom-anchor") { Spacer(Modifier.height(4.dp)) }
+                    item(key = "bottom-anchor") { Spacer(Modifier.height(36.dp)) }
                 }
 
-                // Floating centered scroll-to-bottom button (.scroll-bottom-btn)
+                // Floating scroll-to-bottom FAB tucked cleanly at bottom-end so it never blocks prose
                 if (!isNearBottom && state.activeMessages.isNotEmpty()) {
                     AgyScrollBottomFab(
                         onClick = {
@@ -1336,8 +1420,8 @@ private fun ChatPane(
                             }
                         },
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 14.dp),
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 14.dp, bottom = 12.dp),
                     )
                 }
             }
@@ -1350,6 +1434,7 @@ private fun ChatPane(
                 isCompact = isCompact,
                 onDraftChange = onDraftChange,
                 onAddAttachment = onAddAttachment,
+                onOpenWorkspaceFilePicker = onOpenWorkspaceFilePicker,
                 onRemoveAttachment = onRemoveAttachment,
                 onSendPrompt = onSendPrompt,
                 onCancelTurn = onCancelTurn,
@@ -1364,4 +1449,28 @@ private fun ChatPane(
             )
         }
     }
+}
+
+private val isoUtcRe = Regex("^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,3})\\d*)?Z$")
+
+/** Pure-Kotlin ISO-8601 UTC timestamp parser (e.g. `2026-11-30T18:00:00.123Z`) for live server uptime. */
+internal fun parseIsoUtcMillis(iso: String): Long? {
+    val m = isoUtcRe.matchEntire(iso.trim()) ?: return null
+    val year = m.groupValues[1].toLongOrNull() ?: return null
+    val month = m.groupValues[2].toIntOrNull() ?: return null
+    val day = m.groupValues[3].toIntOrNull() ?: return null
+    val hour = m.groupValues[4].toLongOrNull() ?: return null
+    val min = m.groupValues[5].toLongOrNull() ?: return null
+    val sec = m.groupValues[6].toLongOrNull() ?: return null
+    val msStr = m.groupValues[7].padEnd(3, '0')
+    val ms = msStr.toLongOrNull() ?: 0L
+    if (month !in 1..12 || day !in 1..31) return null
+    // Howard Hinnant's civil-from-days inverse (exact Gregorian days since 1970-01-01)
+    val y = if (month <= 2) year - 1 else year
+    val era = (if (y >= 0) y else y - 399) / 400
+    val yoe = y - era * 400
+    val doy = (153 * (month + (if (month > 2) -3 else 9)) + 2) / 5 + day - 1
+    val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    val days = era * 146097 + doe - 719468
+    return ((days * 86400L + hour * 3600L + min * 60L + sec) * 1000L) + ms
 }
