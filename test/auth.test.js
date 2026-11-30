@@ -1,15 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import EventEmitter from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
   AuthStore,
   COOKIE_NAME,
   LoginRateLimiter,
+  NATIVE_SESSION_TTL_SECONDS,
+  SESSION_TTL_SECONDS,
+  extractBearerToken,
+  formatDeviceLabel,
   isOriginAllowed,
   parseCookies,
 } from "../lib/auth.js";
+import { createAppServer } from "../server.js";
 
 function withTempDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-auth-test-"));
@@ -93,4 +101,195 @@ test("LoginRateLimiter blocks after threshold and Origin CSRF check enforces sam
     a: "1",
     agyremote_session: "tok.1.sig",
   });
+});
+
+test("AuthStore Bearer token sessions, 30-day TTL, refreshSession, and native device labels", () => {
+  withTempDir((dir) => {
+    const auth = new AuthStore({ configDir: dir, envPassword: "secret" });
+    const t0 = 1_700_000_000_000;
+
+    assert.equal(formatDeviceLabel("AgyRemote-Android/1.0 (Android 15)"), "AgyRemote App · Android");
+    assert.equal(formatDeviceLabel("AgyRemote-Desktop/1.0 (Linux)"), "AgyRemote Desktop · Linux");
+    assert.equal(extractBearerToken({ headers: { authorization: "Bearer abc.123.def" } }), "abc.123.def");
+    assert.equal(extractBearerToken({ headers: { authorization: "Basic dXNlcjpwYXNz" } }), null);
+
+    const nativeSess = auth.createSession(
+      {
+        ip: "100.64.0.9",
+        userAgent: "AgyRemote-Android/1.0 (Android 15)",
+        deviceName: "Pixel 9 Pro",
+        authType: "bearer",
+      },
+      t0,
+    );
+    assert.equal(nativeSess.authType, "bearer");
+    assert.equal(nativeSess.expSeconds, Math.floor(t0 / 1000) + NATIVE_SESSION_TTL_SECONDS);
+
+    const cookieSess = auth.createSession({ ip: "127.0.0.1", userAgent: "Chrome/131 Linux" }, t0);
+    assert.equal(cookieSess.expSeconds, Math.floor(t0 / 1000) + SESSION_TTL_SECONDS);
+
+    // Bearer header verifies cleanly
+    const bearerReq = {
+      headers: { authorization: `Bearer ${nativeSess.token}` },
+      socket: { remoteAddress: "100.64.0.9" },
+    };
+    const vBearer = auth.verifyRequest(bearerReq, t0 + 1000);
+    assert.equal(vBearer.authenticated, true);
+    assert.equal(vBearer.authMethod, "bearer");
+    assert.equal(vBearer.sid, nativeSess.sid);
+
+    // Invalid Bearer header must NOT fall back to cookie
+    const badBearerWithGoodCookie = {
+      headers: {
+        authorization: "Bearer invalid.token.here",
+        cookie: `${COOKIE_NAME}=${cookieSess.token}`,
+      },
+      socket: { remoteAddress: "127.0.0.1" },
+    };
+    assert.equal(auth.verifyRequest(badBearerWithGoodCookie, t0 + 1000).authenticated, false);
+
+    // Session list surfaces deviceName and authType
+    const listed = auth.listSessions(nativeSess.sid, t0 + 1000);
+    const nativeEntry = listed.find((s) => s.sid === nativeSess.sid);
+    assert.equal(nativeEntry.device, "Pixel 9 Pro");
+    assert.equal(nativeEntry.authType, "bearer");
+
+    // Refresh extends 30-day TTL from current timestamp
+    const t1 = t0 + 5 * 24 * 60 * 60 * 1000;
+    const refreshed = auth.refreshSession(nativeSess.sid, {}, t1);
+    assert.ok(refreshed);
+    assert.equal(refreshed.expSeconds, Math.floor(t1 / 1000) + NATIVE_SESSION_TTL_SECONDS);
+    assert.equal(
+      auth.verifyRequest({ headers: { authorization: `Bearer ${refreshed.token}` } }, t1 + 1000).authenticated,
+      true,
+    );
+  });
+});
+
+test("createAppServer supports Bearer login, refresh, password rotation, and /ws/acp Bearer upgrade", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-srv-bearer-"));
+  let app = null;
+  try {
+    const auth = new AuthStore({ configDir: dir, envPassword: "secret" });
+    const fakeAcp = new EventEmitter();
+    fakeAcp.getStatus = () => ({ connected: true, version: "1.0.0", name: "Mock ACP" });
+    fakeAcp.listSessions = async () => [];
+    fakeAcp.getSessionPage = () => null;
+    fakeAcp.getLoadedSession = () => null;
+    fakeAcp.syncTranscriptFromDiskPage = () => false;
+    fakeAcp.chatModelStore = { resolve: () => ({ kind: "single", model: "gemini-4-neon", effort: "high", userMode: "default" }) };
+    fakeAcp.shutdown = async () => {};
+
+    const fakeWatcher = new EventEmitter();
+    fakeWatcher.subscribe = () => {};
+    fakeWatcher.unsubscribe = () => {};
+    fakeWatcher.closeAll = () => {};
+
+    app = createAppServer({
+      host: "127.0.0.1",
+      port: 0,
+      configDir: dir,
+      auth,
+      acpBridge: fakeAcp,
+      transcriptWatcher: fakeWatcher,
+      terminalManager: { shutdownAll() {} },
+    });
+    await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const addr = app.server.address();
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    // 1. Standard web login sets cookie and omits raw token
+    const webLogin = await fetch(`${base}/api/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "secret" }),
+    });
+    assert.equal(webLogin.status, 200);
+    const webJson = await webLogin.json();
+    assert.equal(webJson.ok, true);
+    assert.equal(webJson.token, undefined);
+    assert.ok((webLogin.headers.get("set-cookie") || "").includes(`${COOKIE_NAME}=`));
+
+    // 2. Native login returns 30-day Bearer token and sets no cookie
+    const nativeLogin = await fetch(`${base}/api/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": "AgyRemote-Android/0.1 (Android 15)" },
+      body: JSON.stringify({ password: "secret", returnToken: true, deviceName: "My Pixel" }),
+    });
+    assert.equal(nativeLogin.status, 200);
+    assert.equal(nativeLogin.headers.get("set-cookie"), null);
+    const nativeJson = await nativeLogin.json();
+    assert.equal(nativeJson.ok, true);
+    assert.equal(nativeJson.authType, "bearer");
+    assert.ok(typeof nativeJson.token === "string" && nativeJson.token.split(".").length === 3);
+
+    // 3. Authenticated GET /api/auth/sessions with Bearer token
+    const sessRes = await fetch(`${base}/api/auth/sessions`, {
+      headers: { Authorization: `Bearer ${nativeJson.token}` },
+    });
+    assert.equal(sessRes.status, 200);
+    const sessData = await sessRes.json();
+    const me = sessData.sessions.find((s) => s.current);
+    assert.equal(me.device, "My Pixel");
+    assert.equal(me.authType, "bearer");
+
+    // 4. POST /api/auth/refresh returns refreshed Bearer token
+    const refRes = await fetch(`${base}/api/auth/refresh`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${nativeJson.token}` },
+    });
+    assert.equal(refRes.status, 200);
+    const refJson = await refRes.json();
+    assert.equal(refJson.ok, true);
+    assert.ok(typeof refJson.token === "string" && refJson.expiresAt >= nativeJson.expiresAt);
+
+    // 5. WebSocket /ws/acp upgrade succeeds with Authorization: Bearer
+    const wsOk = await new Promise((resolve, reject) => {
+      const key = crypto.randomBytes(16).toString("base64");
+      const req = http.request({
+        host: "127.0.0.1",
+        port: addr.port,
+        path: "/ws/acp",
+        headers: {
+          Connection: "Upgrade",
+          Upgrade: "websocket",
+          "Sec-WebSocket-Version": "13",
+          "Sec-WebSocket-Key": key,
+          Authorization: `Bearer ${refJson.token}`,
+        },
+      });
+      req.on("upgrade", (_res, socket) => {
+        socket.destroy();
+        resolve(true);
+      });
+      req.on("response", (res) => {
+        res.resume();
+        resolve(false);
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(wsOk, true);
+
+    // 6. Password rotation returns a fresh Bearer token for the active native client
+    const rotRes = await fetch(`${base}/api/auth/password`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${refJson.token}`,
+      },
+      body: JSON.stringify({ currentPassword: "secret", newPassword: "new-password-42" }),
+    });
+    assert.equal(rotRes.status, 200);
+    const rotJson = await rotRes.json();
+    assert.equal(rotJson.ok, true);
+    assert.ok(typeof rotJson.token === "string" && rotJson.token !== refJson.token);
+    const afterRot = await fetch(`${base}/api/auth/sessions`, {
+      headers: { Authorization: `Bearer ${rotJson.token}` },
+    });
+    assert.equal(afterRot.status, 200);
+  } finally {
+    if (app) await app.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

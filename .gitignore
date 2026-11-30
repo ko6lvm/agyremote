@@ -6,3 +6,11 @@ node_modules/
 *.log
 .env
 .env.*
+
+# Kotlin Multiplatform / Gradle (native/)
+native/.gradle/
+native/.kotlin/
+native/**/build/
+native/local.properties
+*.keystore
+*.jks

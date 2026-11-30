@@ -7,6 +7,7 @@ import zlib from "node:zlib";
 import {
   AuthStore,
   LoginRateLimiter,
+  NATIVE_SESSION_TTL_SECONDS,
   SESSION_TTL_SECONDS,
   buildSessionCookie,
   getClientIp,
@@ -915,6 +916,8 @@ export function createAppServer(opts = {}) {
       }
 
       let password = "";
+      let returnToken = false;
+      let deviceName = "";
       const ct = (req.headers["content-type"] || "").toLowerCase();
       if (ct.includes("application/x-www-form-urlencoded")) {
         password = new URLSearchParams(rawBody).get("password") ?? "";
@@ -922,6 +925,8 @@ export function createAppServer(opts = {}) {
         try {
           const parsed = JSON.parse(rawBody || "{}");
           password = typeof parsed?.password === "string" ? parsed.password : "";
+          returnToken = parsed?.returnToken === true;
+          deviceName = typeof parsed?.deviceName === "string" ? parsed.deviceName : "";
         } catch {
           sendJson(res, 400, { error: "Malformed JSON body" });
           return;
@@ -935,6 +940,25 @@ export function createAppServer(opts = {}) {
       }
 
       rateLimiter.reset(clientIp);
+      if (returnToken) {
+        const sess = auth.createSession({
+          ip: clientIp,
+          userAgent: req.headers["user-agent"] || "",
+          deviceName,
+          authType: "bearer",
+          ttlSeconds: NATIVE_SESSION_TTL_SECONDS,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          usingDefaultPassword: auth.usingDefaultPassword(),
+          token: sess.token,
+          sid: sess.sid,
+          expiresAt: sess.expSeconds,
+          authType: "bearer",
+        });
+        return;
+      }
+
       const sess = auth.createSession({
         ip: clientIp,
         userAgent: req.headers["user-agent"] || "",
@@ -2121,6 +2145,32 @@ export function createAppServer(opts = {}) {
       }
 
       // Security & Auth session routes
+      if (method === "POST" && pathname === "/api/auth/refresh") {
+        const refreshed = auth.refreshSession(authRes.sid);
+        if (!refreshed) {
+          sendJson(res, 401, { error: "Session expired" });
+          return;
+        }
+        if (authRes.authMethod === "bearer") {
+          sendJson(res, 200, {
+            ok: true,
+            token: refreshed.token,
+            sid: refreshed.sid,
+            expiresAt: refreshed.expSeconds,
+            authType: refreshed.authType,
+          });
+          return;
+        }
+        const cookie = buildSessionCookie(refreshed.token, SESSION_TTL_SECONDS, req);
+        sendJson(
+          res,
+          200,
+          { ok: true, sid: refreshed.sid, expiresAt: refreshed.expSeconds, authType: refreshed.authType },
+          { "Set-Cookie": cookie },
+        );
+        return;
+      }
+
       if (method === "POST" && pathname === "/api/auth/password") {
         const body = await readJsonBody(req, AUTH_BODY_LIMIT);
         const result = auth.rotatePassword(body.currentPassword, body.newPassword, authRes.sid);
@@ -2128,6 +2178,16 @@ export function createAppServer(opts = {}) {
           if (client.sid && client.sid !== authRes.sid && !client.ws.closed) {
             client.ws.close(4401, "Session revoked");
           }
+        }
+        if (authRes.authMethod === "bearer") {
+          const payload = { ok: true, usingDefaultPassword: false };
+          if (result.refreshed) {
+            payload.token = result.refreshed.token;
+            payload.sid = result.refreshed.sid;
+            payload.expiresAt = result.refreshed.expSeconds;
+          }
+          sendJson(res, 200, payload);
+          return;
         }
         const headers = {};
         if (result.refreshed) {

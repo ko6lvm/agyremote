@@ -1,0 +1,88 @@
+name: AgyRemote CI (Backend + Native Android & Desktop)
+
+on:
+  push:
+    branches: [main, beta]
+  pull_request:
+    branches: [main, beta]
+  workflow_dispatch:
+
+jobs:
+  node-backend-and-web:
+    name: Node.js Backend & Web Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: JS syntax check
+        run: for f in server.js lib/*.js public/*.js test/*.js; do node --check "$f" || exit 1; done
+      - name: Run zero-dependency test suite
+        run: npm test
+      - name: CSS restraint check
+        run: |
+          if grep -nE "color-mix\(|--[a-z0-9-]+-soft|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|transition:[^\n;]*allow-discrete" public/styles.css; then
+            exit 1
+          fi
+
+  native-desktop-and-tests:
+    name: Native KMP Tests & Desktop Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-root-directory: native
+      - name: Run shared KMP tests & compile Desktop app
+        working-directory: native
+        run: ./gradlew -PenableAndroid=false :shared:desktopTest :desktopApp:compileKotlinDesktop :desktopApp:desktopJar --stacktrace
+      - name: Upload Desktop JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: agyremote-desktop-jar
+          path: native/desktopApp/build/libs/*.jar
+
+  native-android:
+    name: Native Android APK & AAB Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-root-directory: native
+      - name: Decode optional release keystore
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+      - name: Build Android Debug APK & Bundle
+        working-directory: native
+        run: ./gradlew -PenableAndroid=true :androidApp:assembleDebug :androidApp:bundleDebug --stacktrace
+      - name: Build Android Signed Release APK & AAB (when keystore configured)
+        if: ${{ env.ANDROID_KEYSTORE_PATH != '' }}
+        working-directory: native
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew -PenableAndroid=true :androidApp:assembleRelease :androidApp:bundleRelease --stacktrace
+      - name: Upload Android Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agyremote-android-builds
+          path: |
+            native/androidApp/build/outputs/apk/**/*.apk
+            native/androidApp/build/outputs/bundle/**/*.aab
