@@ -49,6 +49,28 @@ data class PersistedHostState(
 )
 
 @Serializable
+data class PersistedHostProfile(
+    val id: String = "",
+    val label: String = "",
+    val baseUrl: String,
+    val token: String = "",
+    val sid: String = "",
+    val expiresAt: Long = 0L,
+    val deviceName: String = "",
+    val extraHeaders: Map<String, String> = emptyMap(),
+    val lastUsedAt: Long = 0L,
+)
+
+@Serializable
+data class PersistedAppPreferences(
+    val activeBaseUrl: String = "",
+    val profiles: List<PersistedHostProfile> = emptyList(),
+    val pinnedOpenCodeModels: List<String> = emptyList(),
+    val biometricLockEnabled: Boolean = false,
+    val backgroundKeepAliveEnabled: Boolean = true,
+)
+
+@Serializable
 data class ServerInfo(
     val version: String = "",
     val startedAt: String = "",

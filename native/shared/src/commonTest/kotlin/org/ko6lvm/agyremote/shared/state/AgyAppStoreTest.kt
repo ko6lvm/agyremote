@@ -2,71 +2,125 @@ package org.ko6lvm.agyremote.shared.state
 
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import org.ko6lvm.agyremote.shared.BackgroundKeepAliveController
 import org.ko6lvm.agyremote.shared.HostStateStorage
+import org.ko6lvm.agyremote.shared.NativeNotificationEvent
+import org.ko6lvm.agyremote.shared.PlatformNotifier
 import org.ko6lvm.agyremote.shared.model.NormalizedBlock
 import org.ko6lvm.agyremote.shared.model.PermissionOption
+import org.ko6lvm.agyremote.shared.model.PersistedAppPreferences
 import org.ko6lvm.agyremote.shared.model.PersistedHostState
 import org.ko6lvm.agyremote.shared.model.SessionSummary
-import org.ko6lvm.agyremote.shared.model.TurnMessage
 import org.ko6lvm.agyremote.shared.model.WsEnvelope
 import org.ko6lvm.agyremote.shared.net.AcpSocketClient
+import org.ko6lvm.agyremote.shared.net.TerminalSocketClient
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 private class MemoryStorage : HostStateStorage {
     var saved: PersistedHostState? = null
+    var prefs: PersistedAppPreferences = PersistedAppPreferences()
     override fun load(): PersistedHostState? = saved
     override fun save(state: PersistedHostState) { saved = state }
     override fun clear() { saved = null }
+    override fun loadPreferences(): PersistedAppPreferences = prefs
+    override fun savePreferences(prefs: PersistedAppPreferences) { this.prefs = prefs }
+}
+
+private class RecordingNotifier : PlatformNotifier {
+    val events = mutableListOf<NativeNotificationEvent>()
+    val cancelled = mutableListOf<String>()
+    override fun notify(event: NativeNotificationEvent) { events.add(event) }
+    override fun cancelNotification(requestId: String) { cancelled.add(requestId) }
+}
+
+private class RecordingKeepAlive : BackgroundKeepAliveController {
+    var active: Boolean = false
+    override fun setActive(active: Boolean, statusText: String) { this.active = active }
 }
 
 class AgyAppStoreTest {
     @Test
-    fun groupsNonArchivedSessionsAndFiltersByProvider() {
+    fun groupsNonArchivedSessionsAndFiltersByProviderAndSearch() {
         val state = AgyAppState(
             sessions = listOf(
-                SessionSummary(sessionId = "1", title = "A", projectName = "agyremote", provider = "agy"),
-                SessionSummary(sessionId = "2", title = "B", projectName = "agyremote", provider = "opencode"),
-                SessionSummary(sessionId = "3", title = "C", projectName = "agyremote", provider = "agy", archived = true),
-                SessionSummary(sessionId = "4", title = "D", projectName = "", provider = "agy"),
+                SessionSummary(sessionId = "1", title = "Fix build", projectName = "agyremote", provider = "agy"),
+                SessionSummary(sessionId = "2", title = "Audit API", projectName = "agyremote", provider = "opencode"),
+                SessionSummary(sessionId = "3", title = "Old chat", projectName = "agyremote", provider = "agy", archived = true),
+                SessionSummary(sessionId = "4", title = "Quick note", projectName = "", provider = "agy"),
             ),
         )
         assertEquals(3, state.filteredSessions.size)
         assertEquals(setOf("agyremote", "Unassigned"), state.groupedSessions.keys)
         assertEquals(1, state.copy(providerFilter = ProviderFilter.OpenCode).filteredSessions.size)
+        assertEquals(4, state.copy(showArchived = true).filteredSessions.size)
+        assertEquals(1, state.copy(sessionSearchQuery = "audit").filteredSessions.size)
     }
 
     @Test
-    fun wsPermissionRequestAndResolveUpdateState() {
+    fun wsPermissionAndQuestionEventsUpdateStateAndNotify() {
         val scope = TestScope(StandardTestDispatcher())
-        val store = AgyAppStore(storage = MemoryStorage(), scope = scope, socketClient = AcpSocketClient(scope))
-
-        store.applyWsEvent(
-            WsEnvelope(
-                type = "permission_request",
-                requestId = "req-1",
-                sessionId = "s-1",
-                title = "Run git status",
-                toolName = "bash",
-                options = listOf(PermissionOption(optionId = "allow_once", name = "Allow once")),
-            ),
+        val notifier = RecordingNotifier()
+        val store = AgyAppStore(
+            storage = MemoryStorage(),
+            scope = scope,
+            socketClient = AcpSocketClient(scope),
+            terminalSocketClient = TerminalSocketClient(scope),
+            notifier = notifier,
+            keepAlive = RecordingKeepAlive(),
         )
+
+        // Nested request payload matching live server.js AcpBridge shape
+        val permRaw = """{"type":"permission_request","sessionId":"s-1","request":{"requestId":"req-1","sessionId":"s-1","title":"Run git status","command":"git status","options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}]}}"""
+        store.applyWsEvent(AcpSocketClient.parseWsEnvelope(permRaw)!!)
         assertEquals(1, store.state.value.pendingPermissions.size)
-        assertEquals("Run git status", store.state.value.pendingPermissions.first().title)
+        assertEquals("git status", store.state.value.pendingPermissions.first().command)
+        assertIs<NativeNotificationEvent.PermissionRequired>(notifier.events.last())
 
         store.applyWsEvent(WsEnvelope(type = "permission_resolved", requestId = "req-1"))
         assertEquals(0, store.state.value.pendingPermissions.size)
+        assertTrue("req-1" in notifier.cancelled)
+
+        // Question elicitation event
+        val qRaw = """{"type":"question_request","sessionId":"s-1","request":{"requestId":"q-1","sessionId":"s-1","isElicitation":true,"message":"Choose target","questions":[{"id":"f1","prompt":"Platform?","options":["Android","Desktop"],"fieldName":"platform"}]}}"""
+        store.applyWsEvent(AcpSocketClient.parseWsEnvelope(qRaw)!!)
+        assertEquals(1, store.state.value.pendingQuestions.size)
+        assertEquals("Platform?", store.state.value.pendingQuestions.first().questions.first().displayPrompt)
+        assertIs<NativeNotificationEvent.QuestionRequired>(notifier.events.last())
+
+        store.applyWsEvent(WsEnvelope(type = "question_resolved", requestId = "q-1"))
+        assertEquals(0, store.state.value.pendingQuestions.size)
     }
 
     @Test
-    fun wsEnvelopeParsesNormalizedBlocks() {
-        val raw = """{"type":"session_update","sessionId":"s1","message":{"id":"m1","role":"assistant","blocks":[{"id":"b1","type":"plan_mode","action":"enter","status":"completed","title":"Entered plan mode"}]}}"""
+    fun wsEnvelopeParsesNormalizedBlocksAndTailMessageStreaming() {
+        val raw = """{"type":"session_update","sessionId":"s1","tailMessage":{"id":"m1","role":"assistant","modelLabel":"Gemini 4 Neon","blocks":[{"type":"prose","markdown":"Done!"},{"id":"b1","type":"plan_mode","action":"enter","status":"done","title":"Entered plan mode"}]}}"""
         val env = AcpSocketClient.parseWsEnvelope(raw)
         assertEquals("session_update", env?.type)
-        assertEquals("plan_mode", env?.message?.blocks?.firstOrNull()?.type)
+        assertEquals("Done!", env?.tailMessage?.blocks?.firstOrNull()?.proseContent)
         assertEquals(
-            NormalizedBlock(id = "b1", type = "plan_mode", action = "enter", status = "completed", title = "Entered plan mode"),
-            env?.message?.blocks?.firstOrNull(),
+            NormalizedBlock(id = "b1", type = "plan_mode", action = "enter", status = "done", title = "Entered plan mode"),
+            env?.tailMessage?.blocks?.getOrNull(1),
         )
+    }
+
+    @Test
+    fun pinningOpenCodeModelsPersistsToStorage() {
+        val storage = MemoryStorage()
+        val scope = TestScope(StandardTestDispatcher())
+        val store = AgyAppStore(
+            storage = storage,
+            scope = scope,
+            socketClient = AcpSocketClient(scope),
+            terminalSocketClient = TerminalSocketClient(scope),
+            notifier = RecordingNotifier(),
+            keepAlive = RecordingKeepAlive(),
+        )
+        store.togglePinnedOpenCodeModel("anthropic/claude-sonnet-4")
+        assertEquals(listOf("anthropic/claude-sonnet-4"), storage.prefs.pinnedOpenCodeModels)
+        store.togglePinnedOpenCodeModel("anthropic/claude-sonnet-4")
+        assertEquals(emptyList(), storage.prefs.pinnedOpenCodeModels)
     }
 }

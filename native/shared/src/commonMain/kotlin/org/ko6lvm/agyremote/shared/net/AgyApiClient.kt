@@ -9,6 +9,7 @@ import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -20,22 +21,41 @@ import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.ko6lvm.agyremote.shared.createPlatformHttpClient
 import org.ko6lvm.agyremote.shared.model.AuthSessionsResponse
 import org.ko6lvm.agyremote.shared.model.BootstrapResponse
+import org.ko6lvm.agyremote.shared.model.BrowserListenersResponse
 import org.ko6lvm.agyremote.shared.model.CreateSessionRequest
 import org.ko6lvm.agyremote.shared.model.CreateSessionResponse
+import org.ko6lvm.agyremote.shared.model.EnvironmentResponse
+import org.ko6lvm.agyremote.shared.model.FileTreeResponse
+import org.ko6lvm.agyremote.shared.model.GitChangesResponse
+import org.ko6lvm.agyremote.shared.model.HandoffPreviewRequest
+import org.ko6lvm.agyremote.shared.model.HandoffPreviewResponse
 import org.ko6lvm.agyremote.shared.model.HealthResponse
 import org.ko6lvm.agyremote.shared.model.LoginRequest
 import org.ko6lvm.agyremote.shared.model.LoginResponse
+import org.ko6lvm.agyremote.shared.model.ModelState
+import org.ko6lvm.agyremote.shared.model.PendingSwitchPayload
 import org.ko6lvm.agyremote.shared.model.PermissionDecisionRequest
+import org.ko6lvm.agyremote.shared.model.PromptAttachment
 import org.ko6lvm.agyremote.shared.model.PromptRequest
+import org.ko6lvm.agyremote.shared.model.ProviderCatalogResponse
+import org.ko6lvm.agyremote.shared.model.QuestionDecisionRequest
+import org.ko6lvm.agyremote.shared.model.QuotaResponse
 import org.ko6lvm.agyremote.shared.model.RefreshResponse
 import org.ko6lvm.agyremote.shared.model.SessionHistoryResponse
+import org.ko6lvm.agyremote.shared.model.SessionMetaPatchRequest
 import org.ko6lvm.agyremote.shared.model.SessionsListResponse
+import org.ko6lvm.agyremote.shared.model.SetConfigOptionRequest
+import org.ko6lvm.agyremote.shared.model.SwarmStateResponse
 import org.ko6lvm.agyremote.shared.model.UrlNormalizer
+import org.ko6lvm.agyremote.shared.model.WorkspaceFileResponse
 import org.ko6lvm.agyremote.shared.platformUserAgent
 
 class AgyApiException(
@@ -164,38 +184,184 @@ class AgyApiClient(
     suspend fun getHistory(
         sessionId: String,
         provider: String? = null,
+        cwd: String? = null,
         limit: Int = 20,
-        beforeTurn: Int? = null,
+        before: Int? = null,
     ): SessionHistoryResponse {
         val resp = httpClient.get("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/history") {
             applyCommonHeaders(authenticated = true)
             parameter("limit", limit)
             if (!provider.isNullOrBlank()) parameter("provider", provider)
-            if (beforeTurn != null) parameter("beforeTurn", beforeTurn)
+            if (cwd != null) parameter("cwd", cwd)
+            if (before != null) parameter("before", before)
         }
         return decodeOrThrow(resp)
     }
 
-    suspend fun createSession(provider: String = "agy", cwd: String = ""): CreateSessionResponse {
+    suspend fun createSession(
+        provider: String = "agy",
+        cwd: String = "",
+        model: String? = null,
+        effort: String? = null,
+    ): CreateSessionResponse {
         val resp = httpClient.post("$baseUrl/api/sessions") {
             applyCommonHeaders(authenticated = true)
             contentType(ContentType.Application.Json)
-            setBody(CreateSessionRequest(provider = provider, cwd = cwd))
+            setBody(CreateSessionRequest(provider = provider, cwd = cwd, model = model, effort = effort))
         }
         return decodeOrThrow(resp)
     }
 
-    suspend fun sendPrompt(sessionId: String, text: String, provider: String? = null, cwd: String? = null) {
+    suspend fun patchSessionMeta(
+        sessionId: String,
+        title: String? = null,
+        archived: Boolean? = null,
+    ): JsonObject {
+        val resp = httpClient.patch("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/meta") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(SessionMetaPatchRequest(title = title, archived = archived))
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun deleteSession(sessionId: String, provider: String? = null): JsonObject {
+        val resp = httpClient.delete("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}") {
+            applyCommonHeaders(authenticated = true)
+            if (!provider.isNullOrBlank()) parameter("provider", provider)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun getProviderCatalog(providerId: String, cwd: String? = null): ProviderCatalogResponse {
+        val resp = httpClient.get("$baseUrl/api/providers/${providerId.encodeURLPathPart()}/catalog") {
+            applyCommonHeaders(authenticated = true)
+            if (!cwd.isNullOrBlank()) parameter("cwd", cwd)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun setConfigOption(
+        sessionId: String,
+        configId: String,
+        value: String,
+        provider: String? = null,
+        cwd: String? = null,
+    ): JsonObject {
+        val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/config") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(SetConfigOptionRequest(configId = configId, value = value, provider = provider, cwd = cwd))
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun setModelState(
+        sessionId: String,
+        modelState: ModelState,
+        provider: String? = null,
+    ): JsonObject {
+        val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/model-state") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            val payload = buildJsonObject {
+                put("mode", modelState.mode)
+                if (modelState.model.isNotBlank()) put("model", modelState.model)
+                if (!modelState.effort.isNullOrBlank()) put("effort", modelState.effort)
+                if (modelState.phase.isNotBlank()) put("phase", modelState.phase)
+                if (!provider.isNullOrBlank()) put("provider", provider)
+                modelState.planner?.let { p ->
+                    put("planner", buildJsonObject {
+                        put("model", p.model)
+                        if (!p.effort.isNullOrBlank()) put("effort", p.effort)
+                    })
+                }
+                modelState.executor?.let { e ->
+                    put("executor", buildJsonObject {
+                        put("model", e.model)
+                        if (!e.effort.isNullOrBlank()) put("effort", e.effort)
+                    })
+                }
+            }
+            setBody(payload)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun proceedWithExecutor(sessionId: String, cwd: String? = null, provider: String? = null): JsonObject {
+        val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/proceed") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(buildJsonObject {
+                if (!cwd.isNullOrBlank()) put("cwd", cwd)
+                if (!provider.isNullOrBlank()) put("provider", provider)
+            })
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun sendPrompt(
+        sessionId: String,
+        text: String,
+        provider: String? = null,
+        cwd: String? = null,
+        attachments: List<PromptAttachment> = emptyList(),
+        queueIfBusy: Boolean = false,
+        pendingSwitch: PendingSwitchPayload? = null,
+    ): JsonObject {
         val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/prompt") {
             applyCommonHeaders(authenticated = true)
             contentType(ContentType.Application.Json)
-            setBody(PromptRequest(text = text, provider = provider, cwd = cwd))
+            setBody(
+                PromptRequest(
+                    text = text,
+                    provider = provider,
+                    cwd = cwd,
+                    attachments = attachments,
+                    queueIfBusy = queueIfBusy,
+                    pendingSwitch = pendingSwitch,
+                ),
+            )
         }
-        decodeOrThrow<JsonObject>(resp)
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun handoffPreview(sessionId: String, req: HandoffPreviewRequest): HandoffPreviewResponse {
+        val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/handoff/preview") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
     }
 
     suspend fun cancelTurn(sessionId: String) {
         val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/cancel") {
+            applyCommonHeaders(authenticated = true)
+        }
+        decodeOrThrow<JsonObject>(resp)
+    }
+
+    suspend fun sendQueuedMessageNow(sessionId: String, itemId: String) {
+        val resp = httpClient.post(
+            "$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/queue/${itemId.encodeURLPathPart()}/send",
+        ) {
+            applyCommonHeaders(authenticated = true)
+        }
+        decodeOrThrow<JsonObject>(resp)
+    }
+
+    suspend fun removeQueuedMessage(sessionId: String, itemId: String) {
+        val resp = httpClient.delete(
+            "$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/queue/${itemId.encodeURLPathPart()}",
+        ) {
+            applyCommonHeaders(authenticated = true)
+        }
+        decodeOrThrow<JsonObject>(resp)
+    }
+
+    suspend fun clearQueuedMessages(sessionId: String) {
+        val resp = httpClient.delete("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/queue") {
             applyCommonHeaders(authenticated = true)
         }
         decodeOrThrow<JsonObject>(resp)
@@ -208,6 +374,109 @@ class AgyApiClient(
             setBody(PermissionDecisionRequest(optionId = optionId, cancelled = cancelled))
         }
         decodeOrThrow<JsonObject>(resp)
+    }
+
+    suspend fun respondQuestion(
+        requestId: String,
+        action: String = "accept",
+        content: Map<String, JsonElement>? = null,
+        answers: List<String> = emptyList(),
+        cancelled: Boolean = false,
+    ) {
+        val resp = httpClient.post("$baseUrl/api/questions/${requestId.encodeURLPathPart()}") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(
+                QuestionDecisionRequest(
+                    action = action,
+                    content = content,
+                    answers = answers,
+                    cancelled = cancelled,
+                ),
+            )
+        }
+        decodeOrThrow<JsonObject>(resp)
+    }
+
+    // --- Phase 4: Workspace Inspector APIs ---
+
+    suspend fun getEnvironment(
+        sessionId: String,
+        cwd: String,
+        provider: String? = null,
+    ): EnvironmentResponse {
+        val resp = httpClient.get("$baseUrl/api/workspace/environment") {
+            applyCommonHeaders(authenticated = true)
+            if (sessionId.isNotBlank()) parameter("sessionId", sessionId)
+            // Always send cwd explicitly (even empty string) so Unassigned/folderless chats never fall back to defaultCwd
+            parameter("cwd", cwd)
+            if (!provider.isNullOrBlank()) parameter("provider", provider)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun getQuota(refresh: Boolean = false): QuotaResponse {
+        val resp = httpClient.get("$baseUrl/api/quota") {
+            applyCommonHeaders(authenticated = true)
+            if (refresh) parameter("refresh", "1")
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun syncQuota(): QuotaResponse {
+        val resp = httpClient.post("$baseUrl/api/quota/sync") {
+            applyCommonHeaders(authenticated = true)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun getChanges(cwd: String): GitChangesResponse {
+        val resp = httpClient.get("$baseUrl/api/workspace/changes") {
+            applyCommonHeaders(authenticated = true)
+            parameter("cwd", cwd)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun getFileTree(cwd: String, sessionId: String, relPath: String = ""): FileTreeResponse {
+        val resp = httpClient.get("$baseUrl/api/workspace/tree") {
+            applyCommonHeaders(authenticated = true)
+            parameter("cwd", cwd)
+            if (sessionId.isNotBlank()) parameter("sessionId", sessionId)
+            if (relPath.isNotBlank()) parameter("path", relPath)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun getWorkspaceFile(
+        cwd: String,
+        sessionId: String,
+        relPath: String,
+        source: String = "workspace",
+    ): WorkspaceFileResponse {
+        val resp = httpClient.get("$baseUrl/api/workspace/file") {
+            applyCommonHeaders(authenticated = true)
+            parameter("cwd", cwd)
+            if (sessionId.isNotBlank()) parameter("sessionId", sessionId)
+            parameter("path", relPath)
+            parameter("source", source)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun getSwarm(sessionId: String, provider: String? = null): SwarmStateResponse {
+        val resp = httpClient.get("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/swarm") {
+            applyCommonHeaders(authenticated = true)
+            if (!provider.isNullOrBlank()) parameter("provider", provider)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun getBrowserListeners(): BrowserListenersResponse {
+        val resp = httpClient.get("$baseUrl/api/browser/listeners") {
+            applyCommonHeaders(authenticated = true)
+        }
+        return decodeOrThrow(resp)
     }
 
     fun close() {
