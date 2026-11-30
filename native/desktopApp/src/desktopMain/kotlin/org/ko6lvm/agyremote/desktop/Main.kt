@@ -1,7 +1,17 @@
 package org.ko6lvm.agyremote.desktop
 
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -13,6 +23,46 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.ko6lvm.agyremote.shared.ui.AgyRemoteApp
 import java.io.File
+
+private class AgyBrandIconPainter : Painter() {
+    override val intrinsicSize: Size = Size(128f, 128f)
+
+    override fun DrawScope.onDraw() {
+        val w = size.width
+        val h = size.height
+        val s = minOf(w, h)
+        drawRoundRect(
+            color = Color(0xFF1E1D1B),
+            cornerRadius = CornerRadius(s * 0.24f, s * 0.24f),
+        )
+        // Exact hollowed-out 4-point sparkle matching public/index.html
+        val cx = w / 2f
+        val cy = h / 2f
+        val rx = s * 0.32f
+        val ry = s * 0.31f
+        val inner = s * 0.076f
+        val path = Path().apply {
+            moveTo(cx, cy - ry)
+            lineTo(cx + inner, cy - inner)
+            lineTo(cx + rx, cy)
+            lineTo(cx + inner, cy + inner)
+            lineTo(cx, cy + ry)
+            lineTo(cx - inner, cy + inner)
+            lineTo(cx - rx, cy)
+            lineTo(cx - inner, cy - inner)
+            close()
+        }
+        drawPath(
+            path = path,
+            color = Color(0xFFD97757),
+            style = Stroke(
+                width = s * 0.08f,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+    }
+}
 
 @Serializable
 private data class WindowGeometry(
@@ -61,6 +111,8 @@ fun main() = application {
         },
     )
 
+    val windowIcon = remember { AgyBrandIconPainter() }
+
     Window(
         onCloseRequest = {
             val pos = windowState.position
@@ -75,6 +127,7 @@ fun main() = application {
             exitApplication()
         },
         title = "AgyRemote",
+        icon = windowIcon,
         state = windowState,
     ) {
         LaunchedEffect(windowState) {

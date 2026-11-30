@@ -82,6 +82,7 @@ if (androidEnabled) {
     extensions.configure<com.android.build.gradle.LibraryExtension>("android") {
         namespace = "org.ko6lvm.agyremote.shared"
         compileSdk = libs.versions.android.compileSdk.get().toInt()
+        sourceSets.getByName("main").res.srcDirs("src/androidMain/res")
         defaultConfig {
             minSdk = libs.versions.android.minSdk.get().toInt()
         }

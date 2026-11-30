@@ -32,14 +32,15 @@ android {
     namespace = "org.ko6lvm.agyremote.android"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
 
-    sourceSets["main"].manifest.srcFile("src/androidMain/AndroidManifest.xml")
+    sourceSets.getByName("main").manifest.srcFile("src/androidMain/AndroidManifest.xml")
+    sourceSets.getByName("main").res.srcDirs("src/androidMain/res")
 
     defaultConfig {
         applicationId = "org.ko6lvm.agyremote"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 8)
-        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.4.1"
+        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 9)
+        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.4.2"
     }
 
     signingConfigs {

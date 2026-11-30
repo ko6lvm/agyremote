@@ -40,7 +40,8 @@ class AcpForegroundService : Service() {
         )
 
         val notification = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(org.ko6lvm.agyremote.shared.R.drawable.ic_stat_agyremote)
+            .setColor(0xFFD97757.toInt())
             .setContentTitle("AgyRemote")
             .setContentText(statusText)
             .setOngoing(true)

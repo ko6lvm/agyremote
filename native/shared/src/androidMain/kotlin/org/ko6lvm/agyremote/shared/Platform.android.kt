@@ -71,7 +71,7 @@ actual fun createPlatformHttpClient(block: HttpClientConfig<*>.() -> Unit): Http
     }
 
 actual fun platformUserAgent(): String =
-    "AgyRemote-Android/0.4.1 (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
+    "AgyRemote-Android/0.4.2 (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
 
 actual fun defaultDeviceName(): String {
     val model = Build.MODEL?.trim().orEmpty()
@@ -243,7 +243,8 @@ private class AndroidPlatformNotifier : PlatformNotifier {
             is NativeNotificationEvent.PermissionRequired -> {
                 val notifId = event.requestId.hashCode()
                 val builder = Notification.Builder(ctx, channelApprovals)
-                    .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                    .setSmallIcon(R.drawable.ic_stat_agyremote)
+                    .setColor(0xFFD97757.toInt())
                     .setContentTitle(event.title.ifBlank { "Approval Required" })
                     .setContentText(event.command.ifBlank { "Tap to review request" })
                     .setAutoCancel(true)
@@ -280,7 +281,8 @@ private class AndroidPlatformNotifier : PlatformNotifier {
             is NativeNotificationEvent.QuestionRequired -> {
                 val notifId = event.requestId.hashCode()
                 val builder = Notification.Builder(ctx, channelApprovals)
-                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setSmallIcon(R.drawable.ic_stat_agyremote)
+                    .setColor(0xFFD97757.toInt())
                     .setContentTitle("Agent Question")
                     .setContentText(event.prompt)
                     .setAutoCancel(true)
@@ -291,7 +293,8 @@ private class AndroidPlatformNotifier : PlatformNotifier {
             is NativeNotificationEvent.TurnCompleted -> {
                 val notifId = ("turn-done-${event.sessionId}").hashCode()
                 val builder = Notification.Builder(ctx, channelTurns)
-                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setSmallIcon(R.drawable.ic_stat_agyremote)
+                    .setColor(0xFFD97757.toInt())
                     .setContentTitle("Turn Complete")
                     .setContentText(event.title)
                     .setAutoCancel(true)
@@ -302,7 +305,8 @@ private class AndroidPlatformNotifier : PlatformNotifier {
             is NativeNotificationEvent.TurnFailed -> {
                 val notifId = ("turn-err-${event.sessionId}").hashCode()
                 val builder = Notification.Builder(ctx, channelApprovals)
-                    .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                    .setSmallIcon(R.drawable.ic_stat_agyremote)
+                    .setColor(0xFFD97757.toInt())
                     .setContentTitle("Turn Error: ${event.title}")
                     .setContentText(event.error)
                     .setAutoCancel(true)
