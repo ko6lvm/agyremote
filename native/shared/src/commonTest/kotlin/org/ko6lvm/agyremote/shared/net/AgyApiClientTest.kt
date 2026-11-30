@@ -197,4 +197,20 @@ class AgyApiClientTest {
         assertTrue(ws.ok)
         assertEquals("demo", ws.workspace?.name)
     }
+
+    @Test
+    fun coercesExplicitJsonNullsOnNumericAndStringFields() = runTest {
+        val http = createMockClient {
+            Pair(
+                HttpStatusCode.OK,
+                """{"sessionId":"s1","cwd":null,"title":null,"provider":"agy","hasMore":false,"remainingTurns":0,"totalTurns":null,"busy":false,"busyStartedAt":null,"usage":null,"liveChecklist":null,"modelState":null,"totalMessages":null,"messages":[{"id":"m1","role":"assistant","text":null,"durationMs":null,"blocks":[{"type":"prose","markdown":"OK","addCount":null,"delCount":null}]}]}""",
+            )
+        }
+        val client = AgyApiClient(baseUrl = "https://agy.ko6lvm.org", bearerToken = "tok", httpClient = http)
+        val hist = client.getHistory(sessionId = "s1")
+        assertEquals("s1", hist.sessionId)
+        assertEquals(null, hist.totalTurns)
+        assertEquals("", hist.cwd)
+        assertEquals("OK", hist.messages.first().blocks.first().proseContent)
+    }
 }

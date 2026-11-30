@@ -288,7 +288,8 @@ data class SessionHistoryResponse(
     val busyStartedAt: Long? = null,
     val hasMore: Boolean = false,
     val totalMessages: Int = 0,
-    val totalTurns: Int = 0,
+    val totalTurns: Int? = null,
+    val remainingTurns: Int? = null,
     val startIndex: Int = 0,
     val endIndex: Int = 0,
     val nextBefore: Int? = null,
@@ -298,6 +299,8 @@ data class SessionHistoryResponse(
     val availableCommands: List<SlashCommandItem> = emptyList(),
     val usage: UsageSnapshot? = null,
     val liveChecklist: LiveChecklist? = null,
+    val pendingPermissions: List<PendingPermission> = emptyList(),
+    val pendingQuestions: List<PendingQuestion> = emptyList(),
     val queuedMessages: List<QueuedMessage> = emptyList(),
     val messages: List<TurnMessage> = emptyList(),
 )
@@ -424,7 +427,7 @@ data class PermissionOption(
 
 @Serializable
 data class PendingPermission(
-    val requestId: String,
+    val requestId: String = "",
     val sessionId: String = "",
     val toolCallId: String = "",
     val title: String = "",

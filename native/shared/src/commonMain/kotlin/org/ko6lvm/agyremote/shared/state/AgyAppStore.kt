@@ -969,6 +969,10 @@ class AgyAppStore(
                         activeChecklist = history.liveChecklist,
                         awaitingProceed = history.awaitingProceed,
                         queuedMessages = history.queuedMessages,
+                        pendingPermissions = (it.pendingPermissions.filterNot { p -> p.sessionId == sessionId } +
+                            history.pendingPermissions.map { p -> if (p.sessionId.isBlank()) p.copy(sessionId = sessionId) else p }).distinctBy { p -> p.requestId },
+                        pendingQuestions = (it.pendingQuestions.filterNot { q -> q.sessionId == sessionId } +
+                            history.pendingQuestions.map { q -> if (q.sessionId.isBlank()) q.copy(sessionId = sessionId) else q }).distinctBy { q -> q.requestId },
                         loadingHistory = false,
                     )
                 }

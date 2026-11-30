@@ -76,6 +76,7 @@ class AgyApiException(
 val AgyJson: Json = Json {
     ignoreUnknownKeys = true
     isLenient = true
+    coerceInputValues = true
     encodeDefaults = true
     explicitNulls = false
 }
