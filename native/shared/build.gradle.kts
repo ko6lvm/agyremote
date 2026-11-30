@@ -64,7 +64,7 @@ kotlin {
             val androidMain by getting {
                 dependencies {
                     implementation(libs.kotlinx.coroutines.android)
-                    implementation(libs.ktor.client.okhttp)
+                    implementation(libs.ktor.client.cio)
                 }
             }
         }

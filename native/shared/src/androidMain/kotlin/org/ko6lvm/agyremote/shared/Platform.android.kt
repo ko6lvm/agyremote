@@ -4,7 +4,7 @@ import android.content.Context
 import android.os.Build
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
-import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.engine.cio.CIO
 import org.ko6lvm.agyremote.shared.model.PersistedHostState
 import org.ko6lvm.agyremote.shared.net.AgyJson
 
@@ -14,7 +14,7 @@ object AndroidAppContext {
 }
 
 actual fun createPlatformHttpClient(block: HttpClientConfig<*>.() -> Unit): HttpClient =
-    HttpClient(OkHttp, block)
+    HttpClient(CIO, block)
 
 actual fun platformUserAgent(): String =
     "AgyRemote-Android/0.1.0 (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
