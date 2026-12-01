@@ -1,6 +1,13 @@
 package org.ko6lvm.agyremote.shared.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -22,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,10 +38,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -44,6 +57,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.ko6lvm.agyremote.shared.copyToClipboard
+import org.ko6lvm.agyremote.shared.currentEpochMillis
 import org.ko6lvm.agyremote.shared.model.ChecklistStep
 import org.ko6lvm.agyremote.shared.model.DiffLine
 import org.ko6lvm.agyremote.shared.model.LiveChecklist
@@ -1674,6 +1688,218 @@ private fun TurnChecklistCard(
                 }
             }
         }
+    }
+}
+
+data class WorkingPhase(
+    val label: String,
+    val detail: String = "",
+    val kind: String = "working",
+)
+
+private fun truncatePathTail(raw: String, maxLen: Int): String {
+    val clean = raw.trim()
+    if (clean.length <= maxLen) return clean
+    return "…${clean.takeLast((maxLen - 1).coerceAtLeast(1))}"
+}
+
+/**
+ * Mirrors deriveWorkingPhase() in public/app.js:4772-4857 1:1.
+ */
+fun deriveWorkingPhase(
+    messages: List<TurnMessage>,
+    compacting: Boolean = false,
+    hasPendingPermissions: Boolean = false,
+    hasPendingQuestions: Boolean = false,
+): WorkingPhase {
+    if (compacting) return WorkingPhase(label = "Compacting context", kind = "compacting")
+    if (hasPendingPermissions) return WorkingPhase(label = "Waiting for approval", kind = "waiting")
+    if (hasPendingQuestions) return WorkingPhase(label = "Waiting for your answer", kind = "waiting")
+
+    val tailAsst = messages.lastOrNull { it.role == "assistant" }
+    val blocks = tailAsst?.blocks.orEmpty()
+    for (i in blocks.lastIndex downTo 0) {
+        val blk = blocks[i]
+        when (blk.type) {
+            "question" -> if (!blk.resolved) {
+                return WorkingPhase(label = "Waiting for your answer", kind = "waiting")
+            }
+            "subagents" -> {
+                val running = blk.items.mapNotNull { it as? JsonObject }
+                    .filter { it["status"]?.jsonPrimitive?.contentOrNull == "running" }
+                if (running.isNotEmpty()) {
+                    val lastRole = running.last()["role"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    return WorkingPhase(
+                        label = "Coordinating subagents",
+                        detail = if (running.size > 1) "${running.size} active" else lastRole,
+                        kind = "subagents",
+                    )
+                }
+            }
+            "commands" -> {
+                val runningCmds = blk.items.mapNotNull { it as? JsonObject }.filter { item ->
+                    val status = item["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val exitCode = item["exitCode"]?.jsonPrimitive?.intOrNull
+                    exitCode == null && status != "completed" && status != "failed"
+                }
+                if (runningCmds.isNotEmpty()) {
+                    val cmd = runningCmds.last()["command"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val det = if (cmd.length > 44) "${cmd.take(43)}…" else cmd
+                    return WorkingPhase(label = "Running command", detail = det, kind = "command")
+                }
+            }
+            "reads" -> {
+                val runningReads = blk.items.mapNotNull { it as? JsonObject }
+                    .filter { it["status"]?.jsonPrimitive?.contentOrNull == "in_progress" }
+                if (runningReads.isNotEmpty()) {
+                    val f = runningReads.last()["file"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    return WorkingPhase(
+                        label = "Exploring files",
+                        detail = if (f.isNotBlank()) truncatePathTail(f, 36) else "",
+                        kind = "read",
+                    )
+                }
+            }
+            "edit" -> {
+                if (blk.status.isNotBlank() && blk.status != "completed" && blk.status != "failed") {
+                    return WorkingPhase(
+                        label = "Editing file",
+                        detail = if (blk.file.isNotBlank()) truncatePathTail(blk.file, 36) else "",
+                        kind = "edit",
+                    )
+                }
+            }
+            "plan_mode" -> {
+                if (blk.status == "pending") {
+                    return WorkingPhase(
+                        label = if (blk.action == "enter") "Entering plan mode" else "Exiting plan mode",
+                        kind = "working",
+                    )
+                }
+            }
+            "tool" -> {
+                if (blk.status == "pending" || blk.status == "in_progress") {
+                    val name = blk.name.ifBlank { "tool" }
+                    val det = when {
+                        blk.detail.isBlank() -> ""
+                        "/" in blk.detail -> truncatePathTail(blk.detail, 36)
+                        else -> blk.detail
+                    }
+                    return WorkingPhase(label = "Running $name", detail = det, kind = "tool")
+                }
+            }
+        }
+    }
+
+    val lastBlk = blocks.lastOrNull()
+    return when (lastBlk?.type) {
+        "thinking" -> WorkingPhase(label = "Thinking", kind = "thinking")
+        "prose" -> WorkingPhase(label = "Writing response", kind = "writing")
+        else -> WorkingPhase(label = "Working", kind = "working")
+    }
+}
+
+/**
+ * Live streaming activity indicator matching web `.streaming-row` + `progress.working-spinner`
+ * (`public/app.js:4944-5018`, `public/styles.css:5453-5459, 6706-6753`).
+ */
+@Composable
+fun StreamingStatusRow(
+    phase: WorkingPhase,
+    busyStartedAt: Long?,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
+    var elapsedSec by remember(busyStartedAt) {
+        mutableStateOf(
+            busyStartedAt?.let { ((currentEpochMillis() - it) / 1000L).coerceAtLeast(0L) } ?: 0L,
+        )
+    }
+    LaunchedEffect(busyStartedAt) {
+        val started = busyStartedAt ?: currentEpochMillis()
+        while (true) {
+            elapsedSec = ((currentEpochMillis() - started) / 1000L).coerceAtLeast(0L)
+            delay(1000L)
+        }
+    }
+    val elapsedText = if (elapsedSec < 60L) "${elapsedSec}s" else "${elapsedSec / 60L}m ${elapsedSec % 60L}s"
+
+    Row(
+        modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (phase.kind == "waiting") {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(palette.amber),
+            )
+        } else {
+            val transition = rememberInfiniteTransition(label = "working-spinner")
+            val angle by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 850, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "working-spinner-angle",
+            )
+            val trackColor = palette.border
+            val arcColor = palette.accent
+            Canvas(modifier = Modifier.size(14.dp)) {
+                val strokePx = 2.dp.toPx()
+                val inset = strokePx / 2f
+                val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                val topLeft = Offset(inset, inset)
+                drawArc(
+                    color = trackColor,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx),
+                )
+                drawArc(
+                    color = arcColor,
+                    startAngle = angle - 90f,
+                    sweepAngle = 95f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                )
+            }
+        }
+        Text(
+            text = "${phase.label}...",
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.textPrimary,
+            maxLines = 1,
+        )
+        if (phase.detail.isNotBlank()) {
+            Text(
+                text = phase.detail,
+                fontSize = 11.5.sp,
+                fontFamily = fonts.mono,
+                color = palette.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        Text(
+            text = elapsedText,
+            fontSize = 11.5.sp,
+            fontFamily = fonts.mono,
+            color = palette.textMuted,
+            maxLines = 1,
+        )
     }
 }
 

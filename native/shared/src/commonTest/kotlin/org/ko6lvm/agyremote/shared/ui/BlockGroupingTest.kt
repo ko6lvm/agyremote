@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.ko6lvm.agyremote.shared.model.ChecklistStep
 import org.ko6lvm.agyremote.shared.model.LiveChecklist
 import org.ko6lvm.agyremote.shared.model.NormalizedBlock
+import org.ko6lvm.agyremote.shared.model.TurnMessage
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -66,5 +67,45 @@ class BlockGroupingTest {
         assertEquals(1, lastSplit.checklistSteps.size)
         val olderSplit = extractTurnFlowAndChecklist(listOf(NormalizedBlock(type = "prose", markdown = "Old")), isLastAssistant = false, fallbackChecklist = live)
         assertEquals(0, olderSplit.checklistSteps.size)
+    }
+
+    @Test
+    fun derivesLiveWorkingPhaseMatchingWebPriority() {
+        assertEquals(
+            WorkingPhase("Compacting context", "", "compacting"),
+            deriveWorkingPhase(emptyList(), compacting = true),
+        )
+        assertEquals(
+            WorkingPhase("Waiting for approval", "", "waiting"),
+            deriveWorkingPhase(emptyList(), hasPendingPermissions = true),
+        )
+        assertEquals(
+            WorkingPhase("Thinking", "", "thinking"),
+            deriveWorkingPhase(listOf(TurnMessage(role = "assistant", blocks = listOf(NormalizedBlock(type = "thinking", text = "Analyzing"))))),
+        )
+        assertEquals(
+            WorkingPhase("Editing file", "src/App.kt", "edit"),
+            deriveWorkingPhase(listOf(TurnMessage(role = "assistant", blocks = listOf(NormalizedBlock(type = "edit", file = "src/App.kt", status = "in_progress"))))),
+        )
+        assertEquals(
+            WorkingPhase("Running command", "npm test", "command"),
+            deriveWorkingPhase(
+                listOf(
+                    TurnMessage(
+                        role = "assistant",
+                        blocks = listOf(
+                            NormalizedBlock(
+                                type = "commands",
+                                items = listOf(JsonObject(mapOf("command" to JsonPrimitive("npm test"), "status" to JsonPrimitive("in_progress")))),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            WorkingPhase("Writing response", "", "writing"),
+            deriveWorkingPhase(listOf(TurnMessage(role = "assistant", blocks = listOf(NormalizedBlock(type = "prose", markdown = "Hello"))))),
+        )
     }
 }

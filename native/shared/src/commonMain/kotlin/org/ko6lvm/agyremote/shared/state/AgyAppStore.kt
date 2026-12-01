@@ -209,6 +209,7 @@ data class AgyAppState(
     val activeChecklist: LiveChecklist? = null,
     val awaitingProceed: Boolean = false,
     val queuedMessages: List<QueuedMessage> = emptyList(),
+    val activeCompacting: Boolean = false,
     val activeAcpAttached: Boolean = false,
     val attachingSession: Boolean = false,
     val loadingHistory: Boolean = false,
@@ -1124,6 +1125,7 @@ class AgyAppStore(
                             activeChecklist = history.liveChecklist,
                             awaitingProceed = history.awaitingProceed,
                             queuedMessages = history.queuedMessages,
+                            activeCompacting = history.compacting,
                             activeAcpAttached = resolvedAttached,
                             pendingPermissions = (it.pendingPermissions.filterNot { p -> p.sessionId == sessionId } +
                                 history.pendingPermissions.map { p -> if (p.sessionId.isBlank()) p.copy(sessionId = sessionId) else p }).distinctBy { p -> p.requestId },
@@ -1483,6 +1485,7 @@ class AgyAppStore(
                     activeChecklist = history.liveChecklist ?: cur.activeChecklist,
                     awaitingProceed = history.awaitingProceed,
                     queuedMessages = history.queuedMessages,
+                    activeCompacting = history.compacting,
                     activeAcpAttached = resolvedAttached || cur.activeAcpAttached,
                     pendingPermissions = (cur.pendingPermissions.filterNot { p -> p.sessionId == sid } +
                         history.pendingPermissions.map { p -> if (p.sessionId.isBlank()) p.copy(sessionId = sid) else p })
@@ -2345,6 +2348,7 @@ class AgyAppStore(
                         activeChecklist = if (isCurrent && event.liveChecklist != null) event.liveChecklist else st.activeChecklist,
                         awaitingProceed = if (isCurrent && event.awaitingProceed != null) event.awaitingProceed else st.awaitingProceed,
                         queuedMessages = if (isCurrent && event.queuedMessages != null) event.queuedMessages else st.queuedMessages,
+                        activeCompacting = if (isCurrent && event.compacting != null) event.compacting else st.activeCompacting,
                     )
                 }
                 val activeId = _state.value.activeSessionId
@@ -2448,6 +2452,7 @@ class AgyAppStore(
                             if (s.sessionId == sid || s.activeSessionId == sid) s.copy(busy = false, busyStartedAt = null) else s
                         },
                         activeAcpAttached = if (isCurrent) false else st.activeAcpAttached,
+                        activeCompacting = if (isCurrent) false else st.activeCompacting,
                         pendingPermissions = st.pendingPermissions.filterNot { it.sessionId == sid },
                         pendingQuestions = st.pendingQuestions.filterNot { it.sessionId == sid },
                         queuedMessages = if (isCurrent) emptyList() else st.queuedMessages,
@@ -2581,6 +2586,7 @@ class AgyAppStore(
                         activeModelState = if (isCurrent && event.modelState != null) event.modelState else st.activeModelState,
                         queuedMessages = if (isCurrent && event.queuedMessages != null) event.queuedMessages else st.queuedMessages,
                         awaitingProceed = if (isCurrent && event.awaitingProceed != null) event.awaitingProceed else st.awaitingProceed,
+                        activeCompacting = if (isCurrent) (event.compacting ?: false) else st.activeCompacting,
                         errorMessage = if (event.type == "turn_error") event.error else st.errorMessage,
                     )
                 }

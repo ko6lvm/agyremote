@@ -1274,14 +1274,16 @@ private fun ChatPane(
 
     LaunchedEffect(state.activeSessionId, state.loadingHistory) {
         if (!state.loadingHistory && state.activeMessages.isNotEmpty()) {
-            listState.scrollToItem(state.activeMessages.size + 1)
+            val targetIdx = (state.activeMessages.size + if (active?.busy == true) 2 else 1)
+            listState.scrollToItem(targetIdx)
         }
     }
 
     val lastMsgRole = state.activeMessages.lastOrNull()?.role
-    LaunchedEffect(state.activeMessages.size, lastMsgTailLen) {
-        if ((isNearBottom || lastMsgRole == "user") && state.activeMessages.isNotEmpty()) {
-            listState.scrollToItem(state.activeMessages.size + 1)
+    LaunchedEffect(state.activeMessages.size, lastMsgTailLen, active?.busy) {
+        if ((isNearBottom || lastMsgRole == "user") && (state.activeMessages.isNotEmpty() || active?.busy == true)) {
+            val targetIdx = (state.activeMessages.size + if (active?.busy == true) 2 else 1)
+            listState.scrollToItem(targetIdx)
         }
     }
 
@@ -1458,6 +1460,29 @@ private fun ChatPane(
                             )
                         }
                     }
+                    if (active.busy) {
+                        item(key = "streaming-status-row") {
+                            val workingPhase = remember(
+                                state.activeMessages,
+                                state.activeCompacting,
+                                state.activePendingPermissions,
+                                state.activePendingQuestions,
+                            ) {
+                                deriveWorkingPhase(
+                                    messages = state.activeMessages,
+                                    compacting = state.activeCompacting,
+                                    hasPendingPermissions = state.activePendingPermissions.isNotEmpty(),
+                                    hasPendingQuestions = state.activePendingQuestions.isNotEmpty(),
+                                )
+                            }
+                            Box(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                                StreamingStatusRow(
+                                    phase = workingPhase,
+                                    busyStartedAt = active.busyStartedAt,
+                                )
+                            }
+                        }
+                    }
                     item(key = "bottom-anchor") { Spacer(Modifier.height(36.dp)) }
                 }
 
@@ -1466,7 +1491,7 @@ private fun ChatPane(
                     AgyScrollBottomFab(
                         onClick = {
                             scope.launch {
-                                listState.animateScrollToItem(state.activeMessages.size + 1)
+                                listState.animateScrollToItem(state.activeMessages.size + if (active.busy) 2 else 1)
                             }
                         },
                         modifier = Modifier
