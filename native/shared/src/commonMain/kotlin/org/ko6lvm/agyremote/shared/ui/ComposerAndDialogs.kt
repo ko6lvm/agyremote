@@ -69,7 +69,6 @@ import org.ko6lvm.agyremote.shared.currentEpochMillis
 import org.ko6lvm.agyremote.shared.model.AgyModelCatalog
 import org.ko6lvm.agyremote.shared.model.ConfigOption
 import org.ko6lvm.agyremote.shared.model.FileTreeNode
-import org.ko6lvm.agyremote.shared.model.LiveChecklist
 import org.ko6lvm.agyremote.shared.model.ModelState
 import org.ko6lvm.agyremote.shared.model.OrchestratorSpec
 import org.ko6lvm.agyremote.shared.model.OrchestratorState
@@ -163,12 +162,7 @@ fun ComposerArea(
             modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Docked Live Checklist (matches .docked-checklist above composer)
-            state.activeChecklist?.takeIf { it.steps.isNotEmpty() }?.let { checklist ->
-                DockedChecklistCard(checklist)
-            }
-
-            // Orchestrator Proceed bar
+            // Orchestrator Proceed bar (turn checklist attaches to bottom of its assistant turn, matching web app.js)
             if (state.awaitingProceed) {
                 Surface(
                     color = palette.bgSurface,
@@ -580,71 +574,6 @@ fun ComposerArea(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DockedChecklistCard(checklist: LiveChecklist) {
-    val palette = LocalAgyPalette.current
-    var expanded by remember(checklist.title) { mutableStateOf(false) }
-    val done = checklist.steps.count { it.status == "done" }
-    val inProgress = checklist.steps.firstOrNull { it.status == "in_progress" }
-
-    Surface(
-        color = palette.bgSurface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, palette.border),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                    contentDescription = null,
-                    tint = palette.textMuted,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text(
-                    text = inProgress?.title ?: checklist.title.ifBlank { "Turn Plan" },
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "$done/${checklist.steps.size}",
-                    fontSize = 11.5.sp,
-                    fontFamily = LocalAgyFonts.current.mono,
-                    color = palette.textMuted,
-                )
-            }
-            if (expanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(start = 20.dp)) {
-                    checklist.steps.forEach { st ->
-                        val (glyph, color) = when (st.status) {
-                            "done" -> "✓" to palette.green
-                            "in_progress" -> "●" to palette.accent
-                            "failed" -> "✗" to palette.red
-                            else -> "○" to palette.textMuted
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(glyph, fontSize = 11.5.sp, color = color)
-                            Text(
-                                text = st.title,
-                                fontSize = 12.sp,
-                                color = if (st.status == "done") palette.textSecondary else palette.textPrimary,
-                            )
-                        }
-                    }
-                }
             }
         }
     }

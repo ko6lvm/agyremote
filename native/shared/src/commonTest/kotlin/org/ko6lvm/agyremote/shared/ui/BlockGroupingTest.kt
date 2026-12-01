@@ -2,6 +2,8 @@ package org.ko6lvm.agyremote.shared.ui
 
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.ko6lvm.agyremote.shared.model.ChecklistStep
+import org.ko6lvm.agyremote.shared.model.LiveChecklist
 import org.ko6lvm.agyremote.shared.model.NormalizedBlock
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -29,5 +31,40 @@ class BlockGroupingTest {
 
         val prose = assertIs<BlockCluster.Standalone>(clusters[2])
         assertEquals("prose", prose.block.type)
+    }
+
+    @Test
+    fun extractsChecklistToBottomOfTurnWithoutFragmentingActivityRuns() {
+        val blocks = listOf(
+            NormalizedBlock(type = "reads", items = listOf(JsonObject(mapOf("file" to JsonPrimitive("a.kt"))))),
+            NormalizedBlock(
+                type = "checklist",
+                title = "Turn Plan",
+                steps = listOf(
+                    ChecklistStep("Step 1", "done"),
+                    ChecklistStep("Step 2", "in_progress"),
+                ),
+            ),
+            NormalizedBlock(type = "commands", items = listOf(JsonObject(mapOf("command" to JsonPrimitive("gradle test"))))),
+            NormalizedBlock(type = "prose", markdown = "All done."),
+        )
+
+        val split = extractTurnFlowAndChecklist(blocks, isLastAssistant = false, fallbackChecklist = null)
+        assertEquals(3, split.flowBlocks.size)
+        assertEquals(2, split.checklistSteps.size)
+        assertEquals("1/2 steps", formatChecklistSummary(split.checklistSteps))
+
+        // Reads + commands stay merged into a single activity run since mid-turn checklist was extracted
+        val clusters = groupMessageBlocks(split.flowBlocks)
+        assertEquals(2, clusters.size)
+        assertIs<BlockCluster.ActivityRun>(clusters[0])
+        assertEquals("prose", assertIs<BlockCluster.Standalone>(clusters[1]).block.type)
+
+        // Fallback liveChecklist attaches only on the last assistant message
+        val live = LiveChecklist(title = "Current Turn Plan", steps = listOf(ChecklistStep("Ship", "done")))
+        val lastSplit = extractTurnFlowAndChecklist(listOf(NormalizedBlock(type = "prose", markdown = "Done")), isLastAssistant = true, fallbackChecklist = live)
+        assertEquals(1, lastSplit.checklistSteps.size)
+        val olderSplit = extractTurnFlowAndChecklist(listOf(NormalizedBlock(type = "prose", markdown = "Old")), isLastAssistant = false, fallbackChecklist = live)
+        assertEquals(0, olderSplit.checklistSteps.size)
     }
 }

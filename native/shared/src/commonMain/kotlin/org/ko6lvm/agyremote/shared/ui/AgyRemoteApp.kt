@@ -1434,10 +1434,17 @@ private fun ChatPane(
                             }
                         }
                     }
+                    val lastAssistantIdx = state.activeMessages.indexOfLast {
+                        it.role != "user" &&
+                            it.role != "compaction" &&
+                            it.role != "provider_switch" &&
+                            it.role != "fork_banner"
+                    }
                     itemsIndexed(
                         items = state.activeMessages,
                         key = { _, msg -> msg.id.ifBlank { "${msg.role}-${msg.hashCode()}" } },
                     ) { idx, msg ->
+                        val isLastAsst = idx == lastAssistantIdx
                         Box(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
                             MessageItemView(
                                 message = msg,
@@ -1445,6 +1452,8 @@ private fun ChatPane(
                                 verbosity = state.verbosity,
                                 expandThinking = state.expandThinking,
                                 isStreaming = active.busy && idx == state.activeMessages.lastIndex,
+                                isLastAssistant = isLastAsst,
+                                fallbackChecklist = if (isLastAsst) state.activeChecklist else null,
                                 onOpenSwarmBoard = onOpenSwarmBoard,
                             )
                         }

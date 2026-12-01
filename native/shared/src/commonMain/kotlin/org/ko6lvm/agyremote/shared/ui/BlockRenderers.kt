@@ -44,7 +44,9 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.ko6lvm.agyremote.shared.copyToClipboard
+import org.ko6lvm.agyremote.shared.model.ChecklistStep
 import org.ko6lvm.agyremote.shared.model.DiffLine
+import org.ko6lvm.agyremote.shared.model.LiveChecklist
 import org.ko6lvm.agyremote.shared.model.NormalizedBlock
 import org.ko6lvm.agyremote.shared.model.PendingPermission
 import org.ko6lvm.agyremote.shared.model.PendingQuestion
@@ -121,6 +123,63 @@ fun summarizeActivityRun(blocks: List<NormalizedBlock>): String {
     return parts.joinToString(" · ").ifBlank { "Activity (${blocks.size})" }
 }
 
+data class TurnFlowAndChecklist(
+    val flowBlocks: List<NormalizedBlock>,
+    val checklistTitle: String,
+    val checklistSteps: List<ChecklistStep>,
+)
+
+/**
+ * Mirrors buildAssistantChildSpecs() in public/app.js:4284-4414:
+ * Strips checklist blocks from the middle of a turn (so they don't fragment activity runs)
+ * and attaches the final checklist (or session liveChecklist on the last assistant message)
+ * to the bottom of the assistant turn right above the footer.
+ */
+fun extractTurnFlowAndChecklist(
+    blocks: List<NormalizedBlock>,
+    isLastAssistant: Boolean,
+    fallbackChecklist: LiveChecklist?,
+): TurnFlowAndChecklist {
+    val flow = ArrayList<NormalizedBlock>(blocks.size)
+    var msgChecklist: NormalizedBlock? = null
+    for (blk in blocks) {
+        if (blk.type == "checklist") {
+            if (blk.steps.isNotEmpty()) msgChecklist = blk
+        } else {
+            flow.add(blk)
+        }
+    }
+    return when {
+        msgChecklist != null -> TurnFlowAndChecklist(
+            flowBlocks = flow,
+            checklistTitle = msgChecklist.title.ifBlank { "Turn Plan" },
+            checklistSteps = msgChecklist.steps,
+        )
+        isLastAssistant && fallbackChecklist != null && fallbackChecklist.steps.isNotEmpty() -> TurnFlowAndChecklist(
+            flowBlocks = flow,
+            checklistTitle = fallbackChecklist.title.ifBlank { "Turn Plan" },
+            checklistSteps = fallbackChecklist.steps,
+        )
+        else -> TurnFlowAndChecklist(
+            flowBlocks = flow,
+            checklistTitle = "",
+            checklistSteps = emptyList(),
+        )
+    }
+}
+
+fun formatChecklistSummary(steps: List<ChecklistStep>): String {
+    val doneCount = steps.count { it.status == "done" }
+    val skippedCount = steps.count { it.status == "skipped" }
+    val failedCount = steps.count { it.status == "failed" }
+    val parts = buildList {
+        add("$doneCount/${steps.size} steps")
+        if (skippedCount > 0) add("$skippedCount skipped")
+        if (failedCount > 0) add("$failedCount failed")
+    }
+    return parts.joinToString(" · ")
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MessageItemView(
@@ -129,6 +188,8 @@ fun MessageItemView(
     verbosity: String = "low",
     expandThinking: Boolean = false,
     isStreaming: Boolean = false,
+    isLastAssistant: Boolean = false,
+    fallbackChecklist: LiveChecklist? = null,
     onOpenSwarmBoard: (() -> Unit)? = null,
 ) {
     val palette = LocalAgyPalette.current
@@ -243,9 +304,12 @@ fun MessageItemView(
 
         else -> {
             var copiedMsg by remember(message.id) { mutableStateOf(false) }
-            val clusters = remember(message.blocks, verbosity) {
-                if (verbosity == "low") groupMessageBlocks(message.blocks)
-                else message.blocks.mapIndexed { idx, blk -> BlockCluster.Standalone(blk, idx) }
+            val split = remember(message.blocks, isLastAssistant, fallbackChecklist) {
+                extractTurnFlowAndChecklist(message.blocks, isLastAssistant, fallbackChecklist)
+            }
+            val clusters = remember(split.flowBlocks, verbosity) {
+                if (verbosity == "low") groupMessageBlocks(split.flowBlocks)
+                else split.flowBlocks.mapIndexed { idx, blk -> BlockCluster.Standalone(blk, idx) }
             }
             val copyableProse = remember(message.blocks, message.text) {
                 message.blocks
@@ -300,6 +364,17 @@ fun MessageItemView(
                     }
                 } else if (message.text.isNotBlank()) {
                     MarkdownView(markdown = message.text.trim(), onOpenFileLink = onOpenFile)
+                }
+
+                // Turn plan checklist attached to bottom of this assistant turn (matching web app.js:4395-4414)
+                if (split.checklistSteps.isNotEmpty()) {
+                    val hasInProg = split.checklistSteps.any { it.status == "in_progress" }
+                    TurnChecklistCard(
+                        stableKey = "checklist:${message.id}",
+                        title = split.checklistTitle,
+                        steps = split.checklistSteps,
+                        defaultExpanded = isLastAssistant || hasInProg,
+                    )
                 }
 
                 // Bottom assistant actions footer (.msg-actions-assistant) — hidden while streaming
@@ -720,54 +795,13 @@ fun NormalizedBlockView(
         }
 
         "checklist" -> {
-            var expanded by remember(stableKey) { mutableStateOf(true) }
-            val doneCount = block.steps.count { it.status == "done" }
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = "${block.title.ifBlank { "Turn Plan" }} ($doneCount/${block.steps.size})",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.textSecondary,
-                    )
-                }
-                if (expanded) {
-                    Column(
-                        modifier = Modifier.padding(start = 18.dp, top = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        block.steps.forEach { step ->
-                            val (glyph, color) = when (step.status) {
-                                "done" -> "✓" to palette.green
-                                "in_progress" -> "●" to palette.accent
-                                "failed" -> "✗" to palette.red
-                                "skipped" -> "–" to palette.textMuted
-                                else -> "○" to palette.textMuted
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(glyph, fontSize = 12.sp, color = color)
-                                Text(
-                                    text = step.title,
-                                    fontSize = 12.5.sp,
-                                    color = if (step.status == "done") palette.textSecondary else palette.textPrimary,
-                                )
-                            }
-                        }
-                    }
-                }
+            if (block.steps.isNotEmpty()) {
+                TurnChecklistCard(
+                    stableKey = stableKey,
+                    title = block.title.ifBlank { "Turn Plan" },
+                    steps = block.steps,
+                    defaultExpanded = block.steps.any { it.status == "in_progress" },
+                )
             }
         }
 
@@ -1541,6 +1575,101 @@ fun QuestionElicitationBanner(
                                 onSubmit(pending.requestId, answers, contentMap, false)
                             },
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurnChecklistCard(
+    stableKey: String,
+    title: String,
+    steps: List<ChecklistStep>,
+    defaultExpanded: Boolean,
+) {
+    val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
+    var expanded by remember(stableKey) { mutableStateOf(defaultExpanded) }
+    val activeStep = steps.firstOrNull { it.status == "in_progress" }
+    val summary = formatChecklistSummary(steps)
+    val metaTitle = activeStep?.title?.takeIf { it.isNotBlank() } ?: title.ifBlank { "Turn Plan" }
+
+    Surface(
+        color = palette.bgSurface,
+        shape = RoundedCornerShape(13.dp),
+        border = BorderStroke(1.dp, palette.border),
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = summary,
+                    fontSize = 12.5.sp,
+                    fontFamily = fonts.mono,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                )
+                Text(
+                    text = metaTitle,
+                    fontSize = 12.5.sp,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    color = androidx.compose.ui.graphics.Color.Transparent,
+                    shape = RoundedCornerShape(7.dp),
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .clickable { expanded = !expanded },
+                ) {
+                    Text(
+                        text = if (expanded) "Collapse" else "Expand",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+            if (expanded) {
+                HorizontalDivider(color = palette.borderSubtle)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    steps.forEach { step ->
+                        val (glyph, color) = when (step.status) {
+                            "done" -> "✓" to palette.green
+                            "in_progress" -> "●" to palette.accent
+                            "failed" -> "×" to palette.red
+                            "skipped" -> "–" to palette.textMuted
+                            else -> "○" to palette.textMuted
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(glyph, fontSize = 12.sp, color = color)
+                            Text(
+                                text = step.title,
+                                fontSize = 12.5.sp,
+                                color = if (step.status == "done" || step.status == "skipped") palette.textSecondary else palette.textPrimary,
+                            )
+                        }
                     }
                 }
             }
