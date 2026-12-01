@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -97,12 +99,23 @@ import org.ko6lvm.agyremote.shared.ui.theme.DensityMode
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyDensity
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
+import org.ko6lvm.agyremote.shared.ui.theme.ThemeMode
 
 @Composable
 fun AgyRemoteApp(
     store: AgyAppStore = remember { AgyAppStore() },
+    onDarkThemeChanged: (Boolean) -> Unit = {},
 ) {
     val state by store.state.collectAsState()
+    val systemDark = isSystemInDarkTheme()
+    val isDark = when (state.themeMode) {
+        ThemeMode.System -> systemDark
+        ThemeMode.Light -> false
+        ThemeMode.Dark -> true
+    }
+    LaunchedEffect(isDark) {
+        onDarkThemeChanged(isDark)
+    }
     AgyTheme(themeMode = state.themeMode, densityMode = state.densityMode) {
         val biometricHelper = remember { createBiometricAuthHelper() }
         val searchFocusRequester = remember { FocusRequester() }
@@ -143,47 +156,49 @@ fun AgyRemoteApp(
                 },
             color = LocalAgyPalette.current.bgCanvas,
         ) {
-            when {
-                state.biometricLocked -> {
-                    BiometricUnlockScreen(
-                        baseUrl = state.baseUrl,
-                        onUnlock = {
-                            biometricHelper.authenticate(
-                                title = "Unlock AgyRemote",
-                                subtitle = "Authenticate to access saved session for ${state.baseUrl}",
-                            ) { success ->
-                                if (success) store.unlockAfterBiometric()
-                            }
-                        },
-                        onUsePassword = { store.logout() },
-                    )
-                }
+            Box(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
+                when {
+                    state.biometricLocked -> {
+                        BiometricUnlockScreen(
+                            baseUrl = state.baseUrl,
+                            onUnlock = {
+                                biometricHelper.authenticate(
+                                    title = "Unlock AgyRemote",
+                                    subtitle = "Authenticate to access saved session for ${state.baseUrl}",
+                                ) { success ->
+                                    if (success) store.unlockAfterBiometric()
+                                }
+                            },
+                            onUsePassword = { store.logout() },
+                        )
+                    }
 
-                !state.authenticated -> {
-                    ConnectScreen(
-                        initialUrl = state.baseUrl,
-                        savedProfiles = state.savedProfiles,
-                        connecting = state.connecting,
-                        errorMessage = state.errorMessage,
-                        onConnect = { url, password, deviceName, headers ->
-                            store.login(url, password, deviceName, headers)
-                        },
-                        onSwitchProfile = store::switchToProfile,
-                        onRemoveProfile = store::removeSavedProfile,
-                    )
-                }
+                    !state.authenticated -> {
+                        ConnectScreen(
+                            initialUrl = state.baseUrl,
+                            savedProfiles = state.savedProfiles,
+                            connecting = state.connecting,
+                            errorMessage = state.errorMessage,
+                            onConnect = { url, password, deviceName, headers ->
+                                store.login(url, password, deviceName, headers)
+                            },
+                            onSwitchProfile = store::switchToProfile,
+                            onRemoveProfile = store::removeSavedProfile,
+                        )
+                    }
 
-                else -> {
-                    WorkspaceShell(
-                        state = state,
-                        store = store,
-                        biometricAvailable = biometricHelper.isAvailable(),
-                        showSidebarDesktop = showSidebarDesktop,
-                        onToggleSidebarDesktop = { showSidebarDesktop = !showSidebarDesktop },
-                        searchFocusRequester = searchFocusRequester,
-                        onOpenNewChat = { showNewChatDialog = true },
-                        onOpenNewFolder = { showNewFolderDialog = true },
-                    )
+                    else -> {
+                        WorkspaceShell(
+                            state = state,
+                            store = store,
+                            biometricAvailable = biometricHelper.isAvailable(),
+                            showSidebarDesktop = showSidebarDesktop,
+                            onToggleSidebarDesktop = { showSidebarDesktop = !showSidebarDesktop },
+                            searchFocusRequester = searchFocusRequester,
+                            onOpenNewChat = { showNewChatDialog = true },
+                            onOpenNewFolder = { showNewFolderDialog = true },
+                        )
+                    }
                 }
             }
 

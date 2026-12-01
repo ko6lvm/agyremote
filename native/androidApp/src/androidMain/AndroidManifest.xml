@@ -14,7 +14,7 @@
         android:label="AgyRemote"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:theme="@style/Theme.AgyRemote"
         android:usesCleartextTraffic="true">
 
         <activity
