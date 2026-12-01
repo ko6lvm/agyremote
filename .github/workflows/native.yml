@@ -69,7 +69,8 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.keystore"
+            chmod 600 "$RUNNER_TEMP/release.keystore"
             echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
           fi
       - name: Build Android Debug APK & Bundle
@@ -90,3 +91,44 @@ jobs:
           path: |
             native/androidApp/build/outputs/apk/**/*.apk
             native/androidApp/build/outputs/bundle/**/*.aab
+      - name: Setup Node.js for Firebase App Distribution
+        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && secrets.FIREBASE_SERVICE_ACCOUNT_KEY != '' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Distribute Android APK to Firebase App Distribution
+        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && secrets.FIREBASE_SERVICE_ACCOUNT_KEY != '' }}
+        shell: bash
+        env:
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID || '1:632787190946:android:c0aa15c3358344ab2243fb' }}
+          FIREBASE_GROUPS: ${{ vars.FIREBASE_GROUPS || 'main-beta' }}
+          FIREBASE_SERVICE_ACCOUNT_KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_KEY }}
+        run: |
+          set -euo pipefail
+          CRED_FILE="$RUNNER_TEMP/firebase-sa.json"
+          NOTES_FILE="$RUNNER_TEMP/firebase-release-notes.txt"
+          trap 'rm -f "$CRED_FILE" "$NOTES_FILE"' EXIT
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_KEY" > "$CRED_FILE"
+          chmod 600 "$CRED_FILE"
+          export GOOGLE_APPLICATION_CREDENTIALS="$CRED_FILE"
+
+          APK_PATH="$(find native/androidApp/build/outputs/apk/release -maxdepth 2 -name '*.apk' ! -name '*unsigned*' 2>/dev/null | head -n 1 || true)"
+          if [ -z "$APK_PATH" ]; then
+            APK_PATH="$(find native/androidApp/build/outputs/apk/debug -maxdepth 2 -name '*.apk' 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "No Android APK found to distribute" >&2
+            exit 1
+          fi
+          echo "Distributing APK: $APK_PATH"
+
+          {
+            echo "Branch: ${GITHUB_REF_NAME} (${GITHUB_SHA::7})"
+            echo ""
+            git log -1 --pretty="format:%s%n%n%b"
+          } | head -c 16000 > "$NOTES_FILE"
+
+          npx --yes firebase-tools appdistribution:distribute "$APK_PATH" \
+            --app "$FIREBASE_APP_ID" \
+            --groups "$FIREBASE_GROUPS" \
+            --release-notes-file "$NOTES_FILE"
