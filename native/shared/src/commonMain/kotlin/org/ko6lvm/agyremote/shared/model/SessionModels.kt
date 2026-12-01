@@ -37,6 +37,10 @@ data class ProjectInfo(
     val id: String = "",
     val name: String = "",
     val cwd: String = "",
+    val cwdExists: Boolean = true,
+    val isTemp: Boolean = false,
+    val workspacePaths: List<String> = emptyList(),
+    val count: Int = 0,
     val unassigned: Boolean = false,
     val folderless: Boolean = false,
 )
@@ -44,10 +48,117 @@ data class ProjectInfo(
 @Serializable
 data class WorkspaceEntry(
     val path: String = "",
+    val label: String = "",
     val displayPath: String = "",
     val name: String = "",
     val isGitRepo: Boolean = false,
+) {
+    val resolvedDisplayPath: String
+        get() = label.ifBlank { displayPath }.ifBlank { path }
+
+    val resolvedLabel: String
+        get() = name.ifBlank {
+            val raw = label.ifBlank { displayPath }.trim()
+            when {
+                raw == "~" -> "Home (~)"
+                raw == "~/Projects" -> "Projects"
+                raw.isNotBlank() -> raw.trimEnd('/').substringAfterLast('/').ifBlank { raw }
+                else -> path.trimEnd('/').substringAfterLast('/').ifBlank { path }
+            }
+        }
+}
+
+data class NewChatChoice(
+    val key: String,
+    val label: String,
+    val cwd: String,
+    val displayPath: String,
+    val additionalDirectories: List<String> = emptyList(),
 )
+
+fun isEphemeralTempPath(rawPath: String): Boolean {
+    val norm = rawPath.trim().let { if (it.length > 1) it.trimEnd('/') else it }
+    return norm == "/tmp" ||
+        norm.startsWith("/tmp/") ||
+        norm == "/private/tmp" ||
+        norm.startsWith("/private/tmp/") ||
+        norm == "/var/tmp" ||
+        norm.startsWith("/var/tmp/") ||
+        norm == "/private/var/tmp" ||
+        norm.startsWith("/private/var/tmp/")
+}
+
+fun buildNewChatChoices(
+    projects: List<ProjectInfo>,
+    workspaces: List<WorkspaceEntry>,
+): List<NewChatChoice> {
+    val out = mutableListOf<NewChatChoice>()
+    val seenKeys = mutableSetOf<String>()
+    val coveredPaths = mutableSetOf<String>()
+
+    for (p in projects) {
+        val normCwd = p.cwd.trim().let { if (it.length > 1) it.trimEnd('/') else it }
+        if (normCwd.isBlank() || p.key == "__unassigned__") continue
+        if (!p.cwdExists || p.isTemp) continue
+        if (p.id.isBlank() && isEphemeralTempPath(normCwd)) continue
+        val key = p.key.ifBlank { normCwd }
+        if (!seenKeys.add(key)) continue
+
+        val wsPaths = if (p.id.isNotBlank() && p.workspacePaths.isNotEmpty()) {
+            p.workspacePaths.mapNotNull { raw ->
+                val n = raw.trim().let { if (it.length > 1) it.trimEnd('/') else it }
+                n.takeIf { it.isNotBlank() && !isEphemeralTempPath(it) }
+            }.distinct().ifEmpty { listOf(normCwd) }
+        } else {
+            listOf(normCwd)
+        }
+        val extra = wsPaths.drop(1)
+        val extraSuffix = if (extra.isNotEmpty()) " +${extra.size} more" else ""
+        out.add(
+            NewChatChoice(
+                key = key,
+                label = p.name.ifBlank { normCwd.substringAfterLast('/').ifBlank { normCwd } },
+                cwd = normCwd,
+                displayPath = normCwd + extraSuffix,
+                additionalDirectories = extra,
+            ),
+        )
+        coveredPaths.add(normCwd)
+        if (p.id.isNotBlank()) {
+            coveredPaths.addAll(wsPaths)
+        }
+    }
+
+    for (w in workspaces) {
+        val normPath = w.path.trim().let { if (it.length > 1) it.trimEnd('/') else it }
+        if (normPath.isBlank() || isEphemeralTempPath(normPath)) continue
+        if (!coveredPaths.add(normPath)) continue
+        val key = "ws:$normPath"
+        if (!seenKeys.add(key)) continue
+        out.add(
+            NewChatChoice(
+                key = key,
+                label = w.resolvedLabel,
+                cwd = normPath,
+                displayPath = w.resolvedDisplayPath,
+            ),
+        )
+    }
+
+    return out
+}
+
+fun isGenericSessionTitle(title: String?): Boolean {
+    val clean = title?.trim()?.lowercase().orEmpty()
+    return clean.isEmpty() ||
+        clean == "new conversation" ||
+        clean == "conversation" ||
+        clean == "untitled" ||
+        clean == "untitled conversation" ||
+        clean == "untitled chat" ||
+        clean == "new chat" ||
+        clean == "loading..."
+}
 
 @Serializable
 data class SessionSummary(
@@ -338,6 +449,22 @@ data class MessageChip(
 )
 
 @Serializable
+data class TurnMetrics(
+    val ttftMs: Long? = null,
+    val inputTokens: Long? = null,
+    val cacheReadTokens: Long? = null,
+    val outputTokens: Long? = null,
+    val totalTokens: Long? = null,
+    val contextTokens: Long? = null,
+    val steps: Int? = null,
+    val cacheHitPct: Int? = null,
+    val outputTokPerSec: Int? = null,
+    val estCostUsd: Double? = null,
+    val costCurrency: String? = null,
+    val hasToolCalls: Boolean = false,
+)
+
+@Serializable
 data class TurnMessage(
     val id: String = "",
     val role: String = "assistant",
@@ -348,6 +475,8 @@ data class TurnMessage(
     val effort: String = "",
     val provider: String = "",
     val durationMs: Long? = null,
+    val ttftMs: Long? = null,
+    val turnMetrics: TurnMetrics? = null,
     val attachments: List<String> = emptyList(),
     val chips: List<MessageChip> = emptyList(),
     val blocks: List<NormalizedBlock> = emptyList(),
@@ -386,6 +515,11 @@ data class PromptSendResult(
     val sessionId: String? = null,
     val activeSessionId: String? = null,
     val provider: String? = null,
+    val userMessage: TurnMessage? = null,
+    val messageCount: Int? = null,
+    val busy: Boolean? = null,
+    val busyStartedAt: Long? = null,
+    val compacting: Boolean? = null,
     val queued: Boolean = false,
     val queuedMessages: List<QueuedMessage>? = null,
     val switched: Boolean = false,
@@ -495,6 +629,7 @@ data class PromptRequest(
 data class CreateSessionRequest(
     val provider: String = "agy",
     val cwd: String = "",
+    val additionalDirectories: List<String> = emptyList(),
     val model: String? = null,
     val effort: String? = null,
 )
@@ -505,6 +640,9 @@ data class CreateSessionResponse(
     val cwd: String = "",
     val provider: String = "agy",
     val title: String = "",
+    val projectId: String = "",
+    val projectName: String = "",
+    val projectKey: String = "",
     val configOptions: List<ConfigOption> = emptyList(),
     val modelState: ModelState? = null,
 )
@@ -652,6 +790,8 @@ data class WsEnvelope(
     val compacting: Boolean? = null,
     val awaitingProceed: Boolean? = null,
     val durationMs: Long? = null,
+    val ttftMs: Long? = null,
+    val turnMetrics: TurnMetrics? = null,
     val stopReason: String? = null,
     val reason: String? = null,
     val rule: String? = null,

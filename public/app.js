@@ -70,6 +70,10 @@ const EFFORT_DISPLAY = {
   xhigh: "Extra",
 };
 
+const CLIENT_SLASH_COMMANDS = [
+  { name: "/fork", desc: "Fork this conversation into a new branch (/fork [optional prompt])" },
+];
+
 const FALLBACK_SLASH_COMMANDS = [
   { name: "/plan", desc: "Enter planning mode before editing" },
   { name: "/compact", desc: "Compact conversation history" },
@@ -151,6 +155,8 @@ const state = {
   draftNewChat: false,
   draftProject: null,
   creatingNewChat: null,
+  creatingNewChatPromise: null,
+  sendingDraftPrompt: false,
   pendingBackendSwitch: null,
   creatingWorkspaceFolder: false,
   historyAbortController: null,
@@ -205,6 +211,8 @@ const state = {
   pendingNewChatModelState: null,
   orchEditorRole: "planner",
   checklistExpanded: new Map(),
+  expandedUserMessages: new Map(),
+  expandedMetricsMessages: new Map(),
   authSessions: [],
   settings: {
     theme: "system",
@@ -365,6 +373,7 @@ const activeChatCwdEl = document.getElementById("active-chat-cwd");
 const chatContextAnchorEl = document.getElementById("chat-context-anchor");
 const chatItemMenuEl = document.getElementById("chat-item-menu");
 const chatMenuRenameEl = document.getElementById("chat-menu-rename");
+const chatMenuForkEl = document.getElementById("chat-menu-fork");
 const chatMenuArchiveEl = document.getElementById("chat-menu-archive");
 const chatMenuArchiveIconEl = document.getElementById("chat-menu-archive-icon");
 const chatMenuRestoreIconEl = document.getElementById("chat-menu-restore-icon");
@@ -469,6 +478,20 @@ async function apiFetch(url, { method = "GET", body, headers = {}, signal, redir
   return data;
 }
 
+function isGenericSessionTitle(title) {
+  const clean = String(title || "").trim().toLowerCase();
+  return (
+    !clean ||
+    clean === "new conversation" ||
+    clean === "conversation" ||
+    clean === "untitled" ||
+    clean === "untitled conversation" ||
+    clean === "untitled chat" ||
+    clean === "new chat" ||
+    clean === "loading..."
+  );
+}
+
 function syncBusyStartedAt(target, busy, serverStartedAt) {
   if (!target) return;
   if (busy) {
@@ -514,8 +537,20 @@ function mergeSessionMeta(target, meta) {
   if (meta.liveChecklist !== undefined && meta.liveChecklist !== null) {
     target.liveChecklist = meta.liveChecklist;
   }
-  if (typeof meta.acpTitle === "string" && meta.acpTitle.trim()) target.acpTitle = meta.acpTitle.trim();
-  if (typeof meta.title === "string" && meta.title.trim()) target.title = meta.title.trim();
+  if (typeof meta.acpTitle === "string" && meta.acpTitle.trim()) {
+    const nextAcp = meta.acpTitle.trim();
+    if (!isGenericSessionTitle(nextAcp) || isGenericSessionTitle(target.acpTitle)) {
+      target.acpTitle = nextAcp;
+    }
+  }
+  if (typeof meta.title === "string" && meta.title.trim()) {
+    const nextTitle = meta.title.trim();
+    const incomingCustom = meta.hasCustomTitle === true;
+    const preserveCustom = Boolean(target.hasCustomTitle) && meta.hasCustomTitle !== false;
+    if (incomingCustom || (!preserveCustom && (!isGenericSessionTitle(nextTitle) || isGenericSessionTitle(target.title)))) {
+      target.title = nextTitle;
+    }
+  }
   if (typeof meta.hasCustomTitle === "boolean") target.hasCustomTitle = meta.hasCustomTitle;
   if (typeof meta.archived === "boolean") target.archived = meta.archived;
   if (meta.archivedAt !== undefined) target.archivedAt = meta.archivedAt;
@@ -2914,11 +2949,13 @@ function renderWorkspaceFilterMenu() {
   const datalist = document.getElementById("workspace-datalist");
   if (datalist) {
     datalist.replaceChildren(
-      ...state.workspaces.map((w) => {
-        const opt = document.createElement("option");
-        opt.value = w.label;
-        return opt;
-      }),
+      ...(state.workspaces || [])
+        .filter((w) => w?.path && !isEphemeralTempPath(w.path))
+        .map((w) => {
+          const opt = document.createElement("option");
+          opt.value = w.label;
+          return opt;
+        }),
     );
   }
   updateParentDirDatalist();
@@ -2929,6 +2966,7 @@ function updateParentDirDatalist() {
   if (!datalist) return;
   const seen = new Set(["~/Projects", "~"]);
   for (const w of state.workspaces || []) {
+    if (w?.path && isEphemeralTempPath(w.path)) continue;
     const lbl = String(w?.label || "").trim();
     if (!lbl || !lbl.includes("/")) continue;
     const lastSlash = lbl.lastIndexOf("/");
@@ -3216,6 +3254,15 @@ chatMenuRenameEl?.addEventListener("click", () => {
   if (target) openRenameChatDialog(target);
 });
 
+chatMenuForkEl?.addEventListener("click", async () => {
+  const sid = state.activeChatMenuSessionId;
+  try {
+    chatItemMenuEl?.hidePopover();
+  } catch {}
+  const target = state.sessions.find((x) => x.sessionId === sid);
+  if (target) await forkConversation(target);
+});
+
 async function toggleArchiveSession(target, triggerBtn = null) {
   if (!target?.sessionId) return;
   const nextArchived = !Boolean(target.archived);
@@ -3365,7 +3412,8 @@ function buildSidebarChatRow(s, { showProjectHint = false } = {}) {
   btn.appendChild(main);
 
   const loaded = state.loadedCache.get(s.sessionId);
-  if (loaded?.busy) {
+  const isBusy = Boolean(loaded ? loaded.busy : s.busy);
+  if (isBusy) {
     const busyDot = document.createElement("span");
     busyDot.className = "chat-busy-dot";
     busyDot.title = "Generating response...";
@@ -3508,7 +3556,11 @@ function renderChatList() {
     const label = folder.label || folderLabels.get(folder.key) || folder.key;
     const isCollapsed = !q && state.collapsedProjects.has(folder.key);
     const hasHiddenBusy =
-      isCollapsed && folder.items.some((s) => Boolean(state.loadedCache.get(s.sessionId)?.busy));
+      isCollapsed &&
+      folder.items.some((s) => {
+        const cached = state.loadedCache.get(s.sessionId);
+        return Boolean(cached ? cached.busy : s.busy);
+      });
     const hasHiddenUnread =
       isCollapsed && folder.items.some((s) => state.unreadChats.has(s.sessionId));
 
@@ -4246,6 +4298,76 @@ function formatResponseDuration(ms) {
   return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
 }
 
+function formatTtftDuration(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return formatResponseDuration(ms);
+}
+
+function formatTurnTokensCompact(n) {
+  const num = Number(n || 0);
+  if (!Number.isFinite(num) || num <= 0) return "";
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+  return String(Math.round(num));
+}
+
+function formatTurnCostCompact(usd) {
+  const n = Number(usd);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n < 0.005) return "<$0.01";
+  if (n < 1) return `$${n.toFixed(3).replace(/0$/, "")}`;
+  return `$${n.toFixed(2)}`;
+}
+
+function buildTurnMetricsView(msg) {
+  const durationLabel = formatResponseDuration(msg?.durationMs);
+  const tm = msg?.turnMetrics && typeof msg.turnMetrics === "object" ? msg.turnMetrics : null;
+  const rawTtft =
+    typeof msg?.ttftMs === "number" && msg.ttftMs > 0
+      ? msg.ttftMs
+      : typeof tm?.ttftMs === "number" && tm.ttftMs > 0
+        ? tm.ttftMs
+        : null;
+  const ttftLabel = formatTtftDuration(rawTtft);
+  const totalTokLabel = formatTurnTokensCompact(tm?.totalTokens);
+  const outTokLabel = formatTurnTokensCompact(tm?.outputTokens);
+  const speedLabel =
+    typeof tm?.outputTokPerSec === "number" && tm.outputTokPerSec > 0
+      ? `${Math.round(tm.outputTokPerSec)} tok/s`
+      : "";
+
+  const inlineExtras = [];
+  if (ttftLabel) inlineExtras.push(`TTFT ${ttftLabel}`);
+  if (totalTokLabel) inlineExtras.push(`${totalTokLabel} tok`);
+  if (outTokLabel) inlineExtras.push(`${outTokLabel} out`);
+  if (speedLabel) inlineExtras.push(speedLabel);
+
+  const detailParts = [];
+  if (durationLabel) detailParts.push(`Total ${durationLabel}`);
+  if (ttftLabel) detailParts.push(`TTFT ${ttftLabel}`);
+  if (tm?.inputTokens > 0) detailParts.push(`In ${formatTurnTokensCompact(tm.inputTokens)}`);
+  if (tm?.cacheReadTokens > 0) {
+    const pct = typeof tm.cacheHitPct === "number" ? ` (${tm.cacheHitPct}%)` : "";
+    detailParts.push(`Cache ${formatTurnTokensCompact(tm.cacheReadTokens)}${pct}`);
+  }
+  if (outTokLabel) detailParts.push(`Out ${outTokLabel}`);
+  if (totalTokLabel) detailParts.push(`Total ${totalTokLabel}`);
+  if (tm?.contextTokens > 0 && tm.contextTokens !== tm.totalTokens) {
+    detailParts.push(`Ctx ${formatTurnTokensCompact(tm.contextTokens)}`);
+  }
+  if (tm?.steps > 1) detailParts.push(`${tm.steps} steps`);
+  if (speedLabel) detailParts.push(speedLabel);
+  const costLabel = formatTurnCostCompact(tm?.estCostUsd);
+  if (costLabel) detailParts.push(`~${costLabel}`);
+
+  const hasDetailToggle = Boolean(tm && detailParts.length > (durationLabel ? 1 : 0));
+  const detailText = detailParts.join(" · ");
+  const tooltipText = detailText || (durationLabel ? `Total execution time: ${durationLabel}` : "");
+  const sig = `${durationLabel}|${inlineExtras.join("|")}|${detailText}`;
+  return { durationLabel, inlineExtras, detailText, tooltipText, hasDetailToggle, sig };
+}
+
 function buildAssistantChildSpecs(msg, { sessionId = "", isLastAssistant = false, isStreaming = false, fallbackChecklist = null } = {}) {
   const specs = [];
   if (msg.modelLabel) {
@@ -4401,32 +4523,118 @@ function buildAssistantChildSpecs(msg, { sessionId = "", isLastAssistant = false
 
   if (!isStreaming) {
     const copyText = getAssistantMessageCopyText(msg);
-    const durationLabel = formatResponseDuration(msg?.durationMs);
-    if (copyText || durationLabel) {
+    const mv = buildTurnMetricsView(msg);
+    const hasMetrics = Boolean(mv.durationLabel || mv.inlineExtras.length);
+    if (copyText || hasMetrics) {
+      const metricsKey = `${sessionId || "s"}:${msgKey}`;
+      const metricsOpen = Boolean(mv.hasDetailToggle && state.expandedMetricsMessages.get(metricsKey));
       specs.push({
         key: "footer",
-        sig: `${durationLabel}\u001e${copyText}`,
+        sig: `${mv.sig}\u001e${metricsOpen ? "1" : "0"}\u001e${copyText}`,
         kind: "footer",
         build: () => {
           const footer = document.createElement("div");
           footer.className = "msg-actions msg-actions-assistant";
-          if (durationLabel) {
-            const durEl = document.createElement("span");
-            durEl.className = "msg-duration tabular";
-            const durTitle = `Total execution time: ${durationLabel}`;
-            durEl.title = durTitle;
-            durEl.setAttribute("aria-label", durTitle);
-            const iconEl = document.createElement("span");
-            iconEl.className = "msg-duration-icon";
-            iconEl.setAttribute("aria-hidden", "true");
-            iconEl.innerHTML = MSG_CLOCK_ICON_SVG;
-            const textEl = document.createElement("span");
-            textEl.className = "msg-duration-text";
-            textEl.textContent = durationLabel;
-            durEl.append(iconEl, textEl);
-            footer.appendChild(durEl);
-          }
-          if (copyText) {
+          if (hasMetrics) {
+            if (!mv.inlineExtras.length && !mv.hasDetailToggle && mv.durationLabel) {
+              const durEl = document.createElement("span");
+              durEl.className = "msg-duration tabular";
+              durEl.title = mv.tooltipText;
+              durEl.setAttribute("aria-label", mv.tooltipText);
+              const iconEl = document.createElement("span");
+              iconEl.className = "msg-duration-icon";
+              iconEl.setAttribute("aria-hidden", "true");
+              iconEl.innerHTML = MSG_CLOCK_ICON_SVG;
+              const textEl = document.createElement("span");
+              textEl.className = "msg-duration-text";
+              textEl.textContent = mv.durationLabel;
+              durEl.append(iconEl, textEl);
+              footer.appendChild(durEl);
+              if (copyText) {
+                footer.appendChild(
+                  createMessageCopyButton({
+                    text: copyText,
+                    label: "Copy response",
+                    copiedLabel: "Response copied",
+                  }),
+                );
+              }
+            } else {
+              const metricsWrap = document.createElement(mv.hasDetailToggle ? "button" : "span");
+              metricsWrap.className = "msg-metrics-inline tabular";
+              if (mv.hasDetailToggle) {
+                metricsWrap.type = "button";
+                metricsWrap.setAttribute("aria-expanded", String(metricsOpen));
+              }
+              metricsWrap.title = mv.tooltipText;
+              metricsWrap.setAttribute("aria-label", mv.tooltipText);
+
+              if (mv.durationLabel) {
+                const durEl = document.createElement("span");
+                durEl.className = "msg-duration tabular";
+                const iconEl = document.createElement("span");
+                iconEl.className = "msg-duration-icon";
+                iconEl.setAttribute("aria-hidden", "true");
+                iconEl.innerHTML = MSG_CLOCK_ICON_SVG;
+                const textEl = document.createElement("span");
+                textEl.className = "msg-duration-text";
+                textEl.textContent = mv.durationLabel;
+                durEl.append(iconEl, textEl);
+                metricsWrap.appendChild(durEl);
+              }
+
+              mv.inlineExtras.forEach((label, extraIdx) => {
+                if (mv.durationLabel || extraIdx > 0) {
+                  const sep = document.createElement("span");
+                  sep.className = "msg-metric-sep";
+                  sep.setAttribute("aria-hidden", "true");
+                  sep.textContent = "·";
+                  metricsWrap.appendChild(sep);
+                }
+                const itemEl = document.createElement("span");
+                itemEl.className = "msg-metric-item tabular";
+                itemEl.textContent = label;
+                metricsWrap.appendChild(itemEl);
+              });
+
+              footer.appendChild(metricsWrap);
+
+              if (copyText) {
+                footer.appendChild(
+                  createMessageCopyButton({
+                    text: copyText,
+                    label: "Copy response",
+                    copiedLabel: "Response copied",
+                  }),
+                );
+              }
+
+              if (mv.hasDetailToggle) {
+                let detailEl = null;
+                if (metricsOpen) {
+                  detailEl = document.createElement("div");
+                  detailEl.className = "msg-metrics-detail tabular";
+                  detailEl.textContent = mv.detailText;
+                  footer.appendChild(detailEl);
+                }
+                metricsWrap.addEventListener("click", () => {
+                  const nextOpen = !Boolean(state.expandedMetricsMessages.get(metricsKey));
+                  state.expandedMetricsMessages.set(metricsKey, nextOpen);
+                  metricsWrap.setAttribute("aria-expanded", String(nextOpen));
+                  if (nextOpen) {
+                    if (!detailEl) {
+                      detailEl = document.createElement("div");
+                      detailEl.className = "msg-metrics-detail tabular";
+                      detailEl.textContent = mv.detailText;
+                    }
+                    if (!detailEl.parentNode) footer.appendChild(detailEl);
+                  } else if (detailEl?.parentNode) {
+                    detailEl.remove();
+                  }
+                });
+              }
+            }
+          } else if (copyText) {
             footer.appendChild(
               createMessageCopyButton({
                 text: copyText,
@@ -4556,7 +4764,120 @@ function buildProviderSwitchBannerEl(msg, { detailKey = "" } = {}) {
   return el;
 }
 
+function buildForkBannerEl(msg, { detailKey = "" } = {}) {
+  const brief = String(msg.briefMarkdown || "").trim();
+  const hasBody = Boolean(brief);
+  const el = document.createElement(hasBody ? "details" : "div");
+  el.className = "fork-banner";
+  if (msg.id) el.dataset.msgId = msg.id;
+  if (hasBody && detailKey) el.dataset.detailKey = detailKey;
+
+  const head = document.createElement(hasBody ? "summary" : "div");
+  head.className = "fork-banner-head";
+
+  const left = document.createElement("span");
+  left.className = "fork-banner-left";
+
+  const dot = document.createElement("span");
+  dot.className = "fork-banner-dot";
+  dot.setAttribute("aria-hidden", "true");
+
+  const title = document.createElement("span");
+  title.className = "fork-banner-title";
+  title.textContent = `Forked from ${msg.parentTitle || "previous conversation"}`;
+
+  left.append(dot, title);
+
+  const right = document.createElement("span");
+  right.className = "provider-switch-right";
+
+  const metaLabel =
+    msg.forkMode === "native"
+      ? "native fork"
+      : `${formatHandoffTokenShort(msg.estTokens || 0) || "0"} context`;
+  const metaEl = document.createElement("span");
+  metaEl.className = "provider-switch-meta";
+  metaEl.textContent = metaLabel;
+  right.appendChild(metaEl);
+
+  if (hasBody) {
+    const caret = document.createElement("span");
+    caret.className = "provider-switch-caret";
+    caret.textContent = "▸";
+    right.appendChild(caret);
+
+    const body = document.createElement("div");
+    body.className = "provider-switch-body";
+    el._hydrated = false;
+    el._hydrate = () => {
+      if (el._hydrated) return;
+      el._hydrated = true;
+      const pre = document.createElement("pre");
+      pre.className = "provider-switch-brief";
+      pre.textContent = brief;
+      body.replaceChildren(pre);
+    };
+    el.addEventListener("toggle", () => {
+      if (el.open) el._hydrate();
+    });
+    head.append(left, right);
+    el.append(head, body);
+  } else {
+    head.append(left, right);
+    el.appendChild(head);
+  }
+  return el;
+}
+
+const USER_COLLAPSE_MIN_LINES = 12;
+const USER_COLLAPSE_MIN_CHARS = 700;
+const USER_COLLAPSE_PREVIEW_LINES = 8;
+const USER_COLLAPSE_PREVIEW_CHARS = 480;
+
+function getUserCollapseInfo(rawText) {
+  const norm = String(rawText || "").replace(/\r\n?/g, "\n").trim();
+  const lineCount = norm ? norm.split("\n").length : 0;
+  const charCount = norm.length;
+  const collapsible = lineCount >= USER_COLLAPSE_MIN_LINES || charCount >= USER_COLLAPSE_MIN_CHARS;
+  return { collapsible, lineCount, charCount };
+}
+
+function buildUserPreviewMarkdown(rawText) {
+  const norm = String(rawText || "").replace(/\r\n?/g, "\n").trim();
+  if (!norm) return "";
+  const lines = norm.split("\n");
+  let preview = lines.slice(0, USER_COLLAPSE_PREVIEW_LINES).join("\n");
+  let truncated = lines.length > USER_COLLAPSE_PREVIEW_LINES;
+  if (preview.length > USER_COLLAPSE_PREVIEW_CHARS) {
+    let cut = preview.slice(0, USER_COLLAPSE_PREVIEW_CHARS);
+    const lastSpace = Math.max(cut.lastIndexOf("\n"), cut.lastIndexOf(" "));
+    if (lastSpace > Math.floor(USER_COLLAPSE_PREVIEW_CHARS * 0.6)) {
+      cut = cut.slice(0, lastSpace);
+    }
+    preview = cut.trimEnd();
+    truncated = true;
+  }
+  let openFence = null;
+  for (const ln of preview.split("\n")) {
+    const fm = /^\s*(```+|~~~+)/.exec(ln);
+    if (fm) {
+      const marker = fm[1][0];
+      if (!openFence) openFence = fm[1];
+      else if (openFence[0] === marker && fm[1].length >= openFence.length) openFence = null;
+    }
+  }
+  if (openFence) {
+    return `${preview}\n${openFence}`;
+  }
+  return truncated ? `${preview}…` : preview;
+}
+
 function buildMessageEl(msg, { sessionId = "", isLastAssistant = false, isStreaming = false, fallbackChecklist = null } = {}) {
+  if (msg.role === "fork_banner") {
+    return buildForkBannerEl(msg, {
+      detailKey: `${sessionId}:${msg.id || "fork"}`,
+    });
+  }
   if (msg.role === "provider_switch") {
     return buildProviderSwitchBannerEl(msg, {
       detailKey: `${sessionId}:${msg.id || "switch"}`,
@@ -4598,16 +4919,53 @@ function buildMessageEl(msg, { sessionId = "", isLastAssistant = false, isStream
       }
       body.appendChild(chipsWrap);
     }
+
+    const collapseInfo = getUserCollapseInfo(msg.text);
+    const collapseKey = `${sessionId || "s"}:${msg.id || String(msg.text || "").slice(0, 40)}`;
+    let isExpanded = !collapseInfo.collapsible || Boolean(state.expandedUserMessages.get(collapseKey));
+    const mdOpts = {
+      preserveLineBreaks: true,
+      highlightSlash: true,
+      allowedSlashCommands: getKnownSlashCommandSet(msg.chips),
+    };
     const txt = document.createElement("div");
     txt.className = "prose msg-user-prose";
     txt.appendChild(
-      renderMarkdownToFragment(msg.text, {
-        preserveLineBreaks: true,
-        highlightSlash: true,
-        allowedSlashCommands: getKnownSlashCommandSet(msg.chips),
-      }),
+      renderMarkdownToFragment(
+        isExpanded ? msg.text : buildUserPreviewMarkdown(msg.text),
+        mdOpts,
+      ),
     );
     body.appendChild(txt);
+
+    if (collapseInfo.collapsible) {
+      div.classList.add("is-collapsible");
+      div.classList.toggle("is-collapsed", !isExpanded);
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "msg-user-collapse-btn";
+      const collapsedLabel =
+        collapseInfo.lineCount >= USER_COLLAPSE_MIN_LINES
+          ? `▾ Show all · ${collapseInfo.lineCount} lines`
+          : `▾ Show more · ${formatTurnTokensCompact(collapseInfo.charCount)} chars`;
+      toggleBtn.textContent = isExpanded ? "▴ Show less" : collapsedLabel;
+      toggleBtn.setAttribute("aria-expanded", String(isExpanded));
+      toggleBtn.addEventListener("click", () => {
+        isExpanded = !isExpanded;
+        state.expandedUserMessages.set(collapseKey, isExpanded);
+        div.classList.toggle("is-collapsed", !isExpanded);
+        toggleBtn.setAttribute("aria-expanded", String(isExpanded));
+        toggleBtn.textContent = isExpanded ? "▴ Show less" : collapsedLabel;
+        txt.replaceChildren(
+          renderMarkdownToFragment(
+            isExpanded ? msg.text : buildUserPreviewMarkdown(msg.text),
+            mdOpts,
+          ),
+        );
+      });
+      body.appendChild(toggleBtn);
+    }
+
     div.appendChild(body);
     const copyText = getUserMessageCopyText(msg);
     if (copyText) {
@@ -4939,66 +5297,111 @@ const TAIL_PATCH_MIN_INTERVAL_MS = 65;
 let tailRafPending = false;
 let tailThrottleTimer = null;
 let lastTailPatchAt = 0;
+let pendingTailScrollMode = "none";
 
 function flushTailPatch() {
   tailRafPending = false;
   lastTailPatchAt = Date.now();
+  const scrollMode = pendingTailScrollMode;
+  pendingTailScrollMode = "none";
   const sess = state.activeSession;
   if (!sess) return;
-  if (!sess.messages.length || messageListEl.querySelector(".chat-welcome")) {
-    renderMessages({ preserveScroll: true });
+  if (
+    !sess.messages.length ||
+    messageListEl.querySelector(".chat-welcome") ||
+    messageListEl.querySelector(".new-chat-draft") ||
+    messageListEl.querySelector(".pane-empty")
+  ) {
+    renderMessages({
+      preserveScroll: scrollMode !== "smooth",
+      smoothScroll: scrollMode === "smooth",
+    });
     return;
   }
 
   const dist = messageScrollEl.scrollHeight - messageScrollEl.scrollTop - messageScrollEl.clientHeight;
   const wasNearBottom = dist < 90;
-  const tailMsg = sess.messages[sess.messages.length - 1];
   const clCtx = getMessageChecklistContext(sess);
-  const existingEl = tailMsg.id
-    ? messageListEl.querySelector(`[data-msg-id="${CSS.escape(tailMsg.id)}"]`) ||
-      Array.from(messageListEl.childNodes || []).find((n) => n?.dataset?.msgId === tailMsg.id) ||
-      null
-    : null;
-  const isStreaming = Boolean(sess.busy) && tailMsg.role === "assistant";
-  if (existingEl && tailMsg.role === "assistant" && existingEl.classList?.contains("msg-assistant")) {
-    patchAssistantMessageEl(existingEl, tailMsg, {
-      sessionId: sess.sessionId,
-      isLastAssistant: true,
-      isStreaming,
-      fallbackChecklist: clCtx.fallbackChecklist,
-    });
-  } else {
-    const newEl = buildMessageEl(tailMsg, {
-      sessionId: sess.sessionId,
-      isLastAssistant: tailMsg.role === "assistant",
-      isStreaming,
-      fallbackChecklist: clCtx.fallbackChecklist,
-    });
-    if (existingEl) {
-      copyDetailsOpenState(existingEl, newEl);
-      existingEl.replaceWith(newEl);
+  const existingById = new Map();
+  for (const node of Array.from(messageListEl.childNodes || [])) {
+    if (node?.dataset?.msgId) existingById.set(node.dataset.msgId, node);
+  }
+
+  // Render every trailing message missing from the DOM (not just messages[length - 1]),
+  // so a user_message and first assistant chunk arriving in the same animation frame both mount cleanly.
+  const msgs = sess.messages;
+  let startIdx = msgs.length - 1;
+  while (startIdx > 0) {
+    const prevMsg = msgs[startIdx - 1];
+    if (prevMsg?.id && existingById.has(prevMsg.id)) break;
+    startIdx--;
+    if (msgs.length - startIdx > 12) {
+      renderMessages({
+        preserveScroll: scrollMode !== "smooth",
+        smoothScroll: scrollMode === "smooth",
+      });
+      return;
+    }
+  }
+
+  const findInsertAnchor = () =>
+    Array.from(messageListEl.childNodes || []).find(
+      (n) =>
+        n?.classList?.contains?.("permission-card") ||
+        (n?.classList?.contains?.("question-card") && n?.classList?.contains?.("is-live")) ||
+        n?.classList?.contains?.("streaming-row"),
+    ) || null;
+
+  for (let i = startIdx; i < msgs.length; i++) {
+    const curMsg = msgs[i];
+    if (!curMsg) continue;
+    const isLastMsg = i === msgs.length - 1;
+    const isStreaming = Boolean(sess.busy) && curMsg.role === "assistant" && isLastMsg;
+    const existingEl = curMsg.id ? existingById.get(curMsg.id) || null : null;
+    if (existingEl && curMsg.role === "assistant" && existingEl.classList?.contains("msg-assistant")) {
+      patchAssistantMessageEl(existingEl, curMsg, {
+        sessionId: sess.sessionId,
+        isLastAssistant: i === clCtx.lastAssistantIdx,
+        isStreaming,
+        fallbackChecklist: clCtx.fallbackChecklist,
+      });
+    } else if (existingEl && curMsg.role === "user") {
+      continue;
     } else {
-      const insertBeforeEl =
-        Array.from(messageListEl.childNodes || []).find(
-          (n) =>
-            n?.classList?.contains?.("permission-card") ||
-            (n?.classList?.contains?.("question-card") && n?.classList?.contains?.("is-live")) ||
-            n?.classList?.contains?.("streaming-row"),
-        ) || null;
-      if (insertBeforeEl) messageListEl.insertBefore(newEl, insertBeforeEl);
-      else messageListEl.appendChild(newEl);
+      const newEl = buildMessageEl(curMsg, {
+        sessionId: sess.sessionId,
+        isLastAssistant: i === clCtx.lastAssistantIdx,
+        isStreaming,
+        fallbackChecklist: clCtx.fallbackChecklist,
+      });
+      if (existingEl) {
+        copyDetailsOpenState(existingEl, newEl);
+        existingEl.replaceWith(newEl);
+      } else {
+        const insertBeforeEl = findInsertAnchor();
+        if (insertBeforeEl) messageListEl.insertBefore(newEl, insertBeforeEl);
+        else messageListEl.appendChild(newEl);
+      }
+      if (curMsg.id) existingById.set(curMsg.id, newEl);
     }
   }
 
   syncTailStreamingElements(sess);
   activeChatTitleEl.textContent = sess.title || "Conversation";
-  if (wasNearBottom) {
+  if (scrollMode === "smooth") {
+    scrollChatToBottom({ smooth: true, pinMs: 650 });
+  } else if (wasNearBottom) {
     messageScrollEl.scrollTop = messageScrollEl.scrollHeight;
   }
   updateScrollBottomButton();
 }
 
-function scheduleTailPatch({ immediate = false } = {}) {
+function scheduleTailPatch({ immediate = false, scrollMode = "sticky" } = {}) {
+  if (scrollMode === "smooth") {
+    pendingTailScrollMode = "smooth";
+  } else if (pendingTailScrollMode === "none" && scrollMode) {
+    pendingTailScrollMode = scrollMode;
+  }
   if (immediate) {
     if (tailThrottleTimer) {
       window.clearTimeout(tailThrottleTimer);
@@ -5015,7 +5418,7 @@ function scheduleTailPatch({ immediate = false } = {}) {
   if (wait > 0) {
     tailThrottleTimer = window.setTimeout(() => {
       tailThrottleTimer = null;
-      scheduleTailPatch({ immediate: true });
+      scheduleTailPatch({ immediate: true, scrollMode: pendingTailScrollMode || "sticky" });
     }, wait);
     return;
   }
@@ -5126,7 +5529,7 @@ function scrollChatToBottom({ smooth = false, pinMs = 650 } = {}) {
   }, pinMs);
 }
 
-function renderMessages({ preserveScroll = true } = {}) {
+function renderMessages({ preserveScroll = true, smoothScroll = false } = {}) {
   if (tailThrottleTimer) {
     window.clearTimeout(tailThrottleTimer);
     tailThrottleTimer = null;
@@ -5238,53 +5641,103 @@ function renderMessages({ preserveScroll = true } = {}) {
   messageListEl.replaceChildren(frag);
   syncTailStreamingElements(sess);
   if (!preserveScroll) {
-    scrollChatToBottom({ smooth: false, pinMs: 650 });
+    scrollChatToBottom({ smooth: Boolean(smoothScroll), pinMs: 650 });
   } else if (wasNearBottom) {
-    scrollChatToBottom({ smooth: false, pinMs: 200 });
+    scrollChatToBottom({ smooth: Boolean(smoothScroll), pinMs: smoothScroll ? 650 : 200 });
   } else {
     requestAnimationFrame(updateScrollBottomButton);
   }
 }
 
+function isEphemeralTempPath(rawPath) {
+  const norm = normalizeProjectKey(rawPath);
+  return (
+    norm === "/tmp" ||
+    norm.startsWith("/tmp/") ||
+    norm === "/private/tmp" ||
+    norm.startsWith("/private/tmp/") ||
+    norm === "/var/tmp" ||
+    norm.startsWith("/var/tmp/") ||
+    norm === "/private/var/tmp" ||
+    norm.startsWith("/private/var/tmp/")
+  );
+}
+
 function buildDraftProjectOptions() {
   const byKey = new Map();
+  const coveredPaths = new Set();
+
   for (const p of state.projects || []) {
     if (!p || !p.cwd || p.key === "__unassigned__") continue;
-    const key = p.key || p.cwd;
+    if (p.cwdExists === false || p.isTemp === true) continue;
+    const normCwd = normalizeProjectKey(p.cwd);
+    if (!normCwd || normCwd === "__none__") continue;
+    if (!p.id && isEphemeralTempPath(normCwd)) continue;
+    const key = p.key || normCwd;
     if (byKey.has(key)) continue;
+
+    // Only configured Antigravity projects own multi-folder workspace lists;
+    // ad-hoc ws:* entries keep only their primary cwd so leaked extra dirs aren't attached to new chats.
+    const rawWsPaths =
+      p.id && Array.isArray(p.workspacePaths) && p.workspacePaths.length
+        ? p.workspacePaths.filter((wp) => wp && !isEphemeralTempPath(wp))
+        : [p.cwd];
+    const workspacePaths = rawWsPaths.length ? [...new Set(rawWsPaths)] : [p.cwd];
+
     byKey.set(key, {
       id: p.id || "",
       key,
       name: p.name || uriBaseLabel(p.cwd),
       cwd: p.cwd,
-      workspacePaths:
-        Array.isArray(p.workspacePaths) && p.workspacePaths.length ? [...p.workspacePaths] : [p.cwd],
+      workspacePaths,
       count: Number(p.count || 0),
       isFiltered: state.workspaceFilter !== "all" && key === state.workspaceFilter,
     });
-  }
-
-  let items = [...byKey.values()];
-  if (!items.length) {
-    const wsPaths = (state.workspaces || []).map((w) => w?.path).filter(Boolean);
-    if (!wsPaths.length && state.settings.defaultCwd) {
-      wsPaths.push(state.settings.defaultCwd);
+    coveredPaths.add(normCwd);
+    if (p.id) {
+      for (const wp of workspacePaths) {
+        const nw = normalizeProjectKey(wp);
+        if (nw && nw !== "__none__") coveredPaths.add(nw);
+      }
     }
-    const labels = deriveProjectFolderLabels(wsPaths);
-    items = wsPaths.map((p) => {
-      const ws = (state.workspaces || []).find((w) => w.path === p);
-      return {
-        id: "",
-        key: `ws:${p}`,
-        name: labels.get(p) || ws?.label || p,
-        cwd: p,
-        workspacePaths: [p],
-        count: 0,
-        isFiltered: false,
-      };
-    });
   }
 
+  const extraWsPaths = [];
+  for (const w of state.workspaces || []) {
+    const rawPath = w?.path;
+    if (!rawPath) continue;
+    const normPath = normalizeProjectKey(rawPath);
+    if (!normPath || normPath === "__none__" || isEphemeralTempPath(normPath)) continue;
+    if (coveredPaths.has(normPath)) continue;
+    coveredPaths.add(normPath);
+    extraWsPaths.push(rawPath);
+  }
+  if (!byKey.size && !extraWsPaths.length && state.settings.defaultCwd) {
+    const defNorm = normalizeProjectKey(state.settings.defaultCwd);
+    if (defNorm && defNorm !== "__none__" && !isEphemeralTempPath(defNorm)) {
+      extraWsPaths.push(state.settings.defaultCwd);
+    }
+  }
+
+  if (extraWsPaths.length) {
+    const labels = deriveProjectFolderLabels(extraWsPaths);
+    for (const wsPath of extraWsPaths) {
+      const wsKey = `ws:${wsPath}`;
+      if (byKey.has(wsKey)) continue;
+      const ws = (state.workspaces || []).find((w) => w?.path === wsPath);
+      byKey.set(wsKey, {
+        id: "",
+        key: wsKey,
+        name: labels.get(wsPath) || ws?.label || uriBaseLabel(wsPath),
+        cwd: wsPath,
+        workspacePaths: [wsPath],
+        count: 0,
+        isFiltered: state.workspaceFilter !== "all" && wsKey === state.workspaceFilter,
+      });
+    }
+  }
+
+  const items = [...byKey.values()];
   if (state.workspaceFilter !== "all") {
     items.sort((a, b) => Number(b.isFiltered) - Number(a.isFiltered));
   }
@@ -5298,7 +5751,7 @@ function uriBaseLabel(rawPath) {
 }
 
 async function startDraftChatInProject(project) {
-  if (!project?.cwd || state.creatingNewChat) return;
+  if (!project?.cwd || state.creatingNewChat) return null;
   state.creatingNewChat = {
     key: project.key || project.cwd,
     name: project.name || contractPath(project.cwd),
@@ -5306,7 +5759,15 @@ async function startDraftChatInProject(project) {
   renderMessages({ preserveScroll: false });
   renderAcpStatus();
   const extraDirs = Array.isArray(project.workspacePaths) ? project.workspacePaths.slice(1) : [];
-  await createAndOpenNewChat(project.cwd, extraDirs);
+  const p = createAndOpenNewChat(project.cwd, extraDirs);
+  state.creatingNewChatPromise = p;
+  try {
+    return await p;
+  } finally {
+    if (state.creatingNewChatPromise === p) {
+      state.creatingNewChatPromise = null;
+    }
+  }
 }
 
 function openNewChatDraft({ project = null } = {}) {
@@ -6646,16 +7107,275 @@ function parseFileHref(rawHref) {
   return { fileTarget: clean, startLine, endLine };
 }
 
-function buildLinkNode(labelText, rawHref, depth) {
+const MD_IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,[A-Za-z0-9+/=\s]+$/i;
+
+function resolvePosixRelativePath(baseFilePath, relTarget) {
+  const rawTarget = String(relTarget || "").replace(/\\/g, "/");
+  const baseClean = String(baseFilePath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  const lastSlash = baseClean.lastIndexOf("/");
+  const stack = lastSlash > 0 ? baseClean.slice(0, lastSlash).split("/").filter(Boolean) : [];
+  for (const seg of rawTarget.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (!stack.length) return null;
+      stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return stack.length ? stack.join("/") : null;
+}
+
+function buildWorkspaceRawUrl(relPath, source = "workspace") {
+  const cwd = getActiveCwd();
+  const sid = state.activeChatId || "";
+  const effectiveSource = String(relPath || "").startsWith("artifacts/") ? "artifacts" : source;
+  return `/api/workspace/raw?cwd=${encodeURIComponent(cwd)}&sessionId=${encodeURIComponent(sid)}&path=${encodeURIComponent(relPath)}&source=${encodeURIComponent(effectiveSource)}`;
+}
+
+function resolveMarkdownImageSrc(rawSrc, opts = null) {
+  let clean = String(rawSrc || "").trim();
+  if (clean.startsWith("<") && clean.endsWith(">")) {
+    clean = clean.slice(1, -1).trim();
+  }
+  if (!clean) return null;
+
+  if (/^https?:\/\//i.test(clean)) {
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return { src: parsed.href, openHref: parsed.href, isRemote: true, isData: false };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  if (/^data:/i.test(clean)) {
+    if (!SAFE_DATA_IMAGE_RE.test(clean)) return null;
+    return { src: clean.replace(/\s+/g, ""), openHref: "", isRemote: false, isData: true };
+  }
+
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean) && !/^file:\/\//i.test(clean)) {
+    return null;
+  }
+
+  let localPath = clean;
+  const hashIdx = localPath.indexOf("#");
+  if (hashIdx !== -1) localPath = localPath.slice(0, hashIdx);
+  const qIdx = localPath.indexOf("?");
+  if (qIdx !== -1) localPath = localPath.slice(0, qIdx);
+  localPath = localPath.trim();
+  if (!localPath || !MD_IMAGE_EXT_RE.test(localPath)) return null;
+
+  let url;
+  if (/^file:\/\//i.test(localPath) || localPath.startsWith("/") || localPath.startsWith("~/")) {
+    url = buildWorkspaceRawUrl(localPath, "workspace");
+  } else if (localPath.startsWith("artifacts/")) {
+    const norm = resolvePosixRelativePath("", localPath);
+    if (!norm) return null;
+    url = buildWorkspaceRawUrl(norm, "artifacts");
+  } else if (opts?.baseFilePath) {
+    const baseSource = opts.baseFileSource || "workspace";
+    const cleanBase =
+      baseSource === "artifacts"
+        ? String(opts.baseFilePath).replace(/^artifacts\/?/, "")
+        : String(opts.baseFilePath);
+    const resolved = resolvePosixRelativePath(cleanBase, localPath);
+    if (!resolved) return null;
+    const finalPath = baseSource === "artifacts" ? `artifacts/${resolved}` : resolved;
+    url = buildWorkspaceRawUrl(finalPath, baseSource);
+  } else {
+    const norm = resolvePosixRelativePath("", localPath);
+    if (!norm) return null;
+    url = buildWorkspaceRawUrl(norm, "workspace");
+  }
+
+  return { src: url, openHref: url, isRemote: false, isData: false };
+}
+
+function tryReadMarkdownImage(src, startIdx) {
+  if (src[startIdx] !== "!" || src[startIdx + 1] !== "[") return null;
+  let i = startIdx + 2;
+  let bracketDepth = 1;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "\n") return null;
+    if (ch === "`") {
+      const endTick = src.indexOf("`", i + 1);
+      if (endTick === -1) return null;
+      i = endTick + 1;
+      continue;
+    }
+    if (ch === "[") bracketDepth++;
+    else if (ch === "]") {
+      bracketDepth--;
+      if (bracketDepth === 0) break;
+    }
+    i++;
+  }
+  if (bracketDepth !== 0 || i + 1 >= src.length || src[i + 1] !== "(") return null;
+  const altText = src.slice(startIdx + 2, i);
+
+  let j = i + 2;
+  while (j < src.length && (src[j] === " " || src[j] === "\t")) j++;
+  if (j >= src.length || src[j] === "\n") return null;
+
+  let rawSrc = "";
+  let title = "";
+
+  if (src[j] === "<") {
+    const closeAngle = src.indexOf(">", j + 1);
+    if (closeAngle === -1 || src.slice(j + 1, closeAngle).includes("\n")) return null;
+    rawSrc = src.slice(j + 1, closeAngle).trim();
+    j = closeAngle + 1;
+    while (j < src.length && (src[j] === " " || src[j] === "\t")) j++;
+  } else {
+    const destStart = j;
+    let parenDepth = 0;
+    while (j < src.length) {
+      const ch = src[j];
+      if (ch === "\n" || /\s/.test(ch)) break;
+      if (ch === "(") parenDepth++;
+      else if (ch === ")") {
+        if (parenDepth === 0) break;
+        parenDepth--;
+      }
+      j++;
+    }
+    if (parenDepth !== 0 || j >= src.length || src[j] === "\n") return null;
+    rawSrc = src.slice(destStart, j);
+    while (j < src.length && (src[j] === " " || src[j] === "\t")) j++;
+  }
+
+  if (j < src.length && (src[j] === '"' || src[j] === "'")) {
+    const q = src[j];
+    let tEnd = j + 1;
+    while (tEnd < src.length) {
+      if (src[tEnd] === "\n") return null;
+      if (src[tEnd] === "\\" && tEnd + 1 < src.length) {
+        tEnd += 2;
+        continue;
+      }
+      if (src[tEnd] === q) break;
+      tEnd++;
+    }
+    if (tEnd >= src.length || src[tEnd] !== q) return null;
+    title = src.slice(j + 1, tEnd);
+    j = tEnd + 1;
+    while (j < src.length && (src[j] === " " || src[j] === "\t")) j++;
+  }
+
+  if (j >= src.length || src[j] !== ")" || !rawSrc) return null;
+  return { altText, rawSrc, title, nextIdx: j + 1 };
+}
+
+function tryReadHtmlImgTag(src, startIdx) {
+  if (src[startIdx] !== "<") return null;
+  if (!/^<img(?=\s|\/?>)/i.test(src.slice(startIdx, startIdx + 6))) return null;
+  const maxEnd = Math.min(src.length, startIdx + 600);
+  let i = startIdx + 4;
+  let quote = "";
+  let closeIdx = -1;
+  while (i < maxEnd) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      closeIdx = i;
+      break;
+    }
+    i++;
+  }
+  if (closeIdx === -1) return null;
+  const attrStr = src.slice(startIdx + 4, closeIdx);
+  const attrs = new Map();
+  const attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  let m;
+  while ((m = attrRe.exec(attrStr)) !== null) {
+    const k = m[1].toLowerCase();
+    if (k === "src" || k === "alt" || k === "title" || k === "width") {
+      attrs.set(k, m[2] ?? m[3] ?? m[4] ?? "");
+    }
+  }
+  const rawSrc = (attrs.get("src") || "").trim();
+  if (!rawSrc) return null;
+  const rawW = attrs.get("width");
+  let width = null;
+  if (rawW && /^\d+$/.test(rawW.trim())) {
+    const n = Number(rawW.trim());
+    if (n >= 16 && n <= 2000) width = n;
+  }
+  return {
+    altText: attrs.get("alt") || "",
+    rawSrc,
+    title: attrs.get("title") || "",
+    width,
+    nextIdx: closeIdx + 1,
+  };
+}
+
+function buildImageNode({ altText = "", rawSrc = "", title = "", width = null }, depth = 0, opts = null) {
+  const resolved = resolveMarkdownImageSrc(rawSrc, opts);
+  if (!resolved) return null;
+
+  const wrap = document.createElement("span");
+  wrap.className = "md-image-wrap";
+
+  const img = document.createElement("img");
+  img.className = "md-image";
+  img.src = resolved.src;
+  img.alt = String(altText || "");
+  if (title) img.title = String(title);
+  img.loading = "lazy";
+  img.decoding = "async";
+  if (resolved.isRemote) {
+    img.referrerPolicy = "no-referrer";
+  }
+  if (width) {
+    img.style.maxWidth = `${width}px`;
+  }
+  img.addEventListener("error", () => {
+    wrap.classList.add("is-broken");
+    if (!wrap.querySelector(".md-image-fallback")) {
+      const fb = document.createElement("span");
+      fb.className = "md-image-fallback";
+      fb.textContent = altText ? `[Image unavailable: ${altText}]` : "[Image unavailable]";
+      wrap.appendChild(fb);
+    }
+  });
+
+  if (depth === 0 && resolved.openHref) {
+    const link = document.createElement("a");
+    link.className = "md-image-link";
+    link.href = resolved.openHref;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.title = title || altText || "Open full image";
+    link.appendChild(img);
+    wrap.appendChild(link);
+  } else {
+    wrap.appendChild(img);
+  }
+
+  return wrap;
+}
+
+function buildLinkNode(labelText, rawHref, depth, opts = null) {
   const href = String(rawHref || "").trim();
-  const relFileRe = /^[^:\s]+\.(?:md|js|mjs|cjs|ts|tsx|jsx|py|css|html|json|yml|yaml|sh|txt)(?:#L\d+(?:-L?\d+)?)?$/i;
+  const relFileRe =
+    /^[^:\s]+\.(?:md|js|mjs|cjs|ts|tsx|jsx|py|css|html|json|yml|yaml|sh|txt|png|jpe?g|gif|webp|avif|svg|bmp|ico)(?:#L\d+(?:-L?\d+)?)?$/i;
 
   if (/^https?:\/\//i.test(href)) {
     const a = document.createElement("a");
     a.href = href;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
-    appendInlineText(a, labelText, depth + 1);
+    appendInlineText(a, labelText, depth + 1, opts);
     return a;
   }
 
@@ -6665,7 +7385,7 @@ function buildLinkNode(labelText, rawHref, depth) {
     btn.type = "button";
     btn.className = "md-file-link";
     btn.title = href.replace(/^file:\/\//, "");
-    appendInlineText(btn, labelText, depth + 1);
+    appendInlineText(btn, labelText, depth + 1, opts);
     if (startLine && !/#L\d+|:\d+/.test(labelText)) {
       const ln = document.createElement("span");
       ln.className = "md-file-link-lines";
@@ -6746,6 +7466,9 @@ function getDiscoveredAgySkillCommands() {
 
 function getKnownSlashCommandSet(extraChips = null) {
   const set = new Set();
+  for (const c of CLIENT_SLASH_COMMANDS) {
+    if (c?.name) set.add(String(c.name).toLowerCase());
+  }
   for (const c of FALLBACK_SLASH_COMMANDS) {
     if (c?.name) set.add(String(c.name).toLowerCase());
   }
@@ -6785,6 +7508,7 @@ function appendInlineText(parent, text, depth = 0, opts = null) {
   let i = 0;
   let noMoreBacktick = false;
   let noMoreLink = false;
+  let noMoreImgTag = false;
   let noMoreItalic = false;
   const flushPlain = (endIdx) => {
     if (endIdx > plainStart) {
@@ -6842,6 +7566,44 @@ function appendInlineText(parent, text, depth = 0, opts = null) {
       continue;
     }
 
+    // 1b. Markdown image ![alt](src)
+    if (ch === "!" && src[i + 1] === "[" && !noMoreLink) {
+      if (src.indexOf("](", i + 2) === -1) {
+        noMoreLink = true;
+      } else {
+        const parsedImg = tryReadMarkdownImage(src, i);
+        if (parsedImg) {
+          const imgNode = buildImageNode(parsedImg, depth, opts);
+          if (imgNode) {
+            flushPlain(i);
+            parent.appendChild(imgNode);
+            i = parsedImg.nextIdx;
+            plainStart = i;
+            continue;
+          }
+        }
+      }
+    }
+
+    // 1c. Safe inline HTML <img ...>
+    if (ch === "<" && !noMoreImgTag && (src[i + 1] === "i" || src[i + 1] === "I")) {
+      if (src.indexOf(">", i + 4) === -1) {
+        noMoreImgTag = true;
+      } else {
+        const parsedHtmlImg = tryReadHtmlImgTag(src, i);
+        if (parsedHtmlImg) {
+          const imgNode = buildImageNode(parsedHtmlImg, depth, opts);
+          if (imgNode) {
+            flushPlain(i);
+            parent.appendChild(imgNode);
+            i = parsedHtmlImg.nextIdx;
+            plainStart = i;
+            continue;
+          }
+        }
+      }
+    }
+
     // 2. Markdown link [label](url)
     if (ch === "[" && !noMoreLink) {
       if (src.indexOf("](", i + 1) === -1) {
@@ -6849,7 +7611,7 @@ function appendInlineText(parent, text, depth = 0, opts = null) {
       } else {
         const parsed = tryReadBalancedLink(src, i);
         if (parsed) {
-          const node = buildLinkNode(parsed.labelText, parsed.href, depth);
+          const node = buildLinkNode(parsed.labelText, parsed.href, depth, opts);
           if (node) {
             flushPlain(i);
             parent.appendChild(node);
@@ -6958,12 +7720,74 @@ function appendInlineText(parent, text, depth = 0, opts = null) {
 }
 
 function parseTableCells(line) {
-  return line
-    .trim()
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split("|")
-    .map((c) => c.trim());
+  let s = String(line || "").trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|")) {
+    let bsCount = 0;
+    for (let k = s.length - 2; k >= 0 && s[k] === "\\"; k--) bsCount += 1;
+    if (bsCount % 2 === 0) s = s.slice(0, -1);
+  }
+
+  let lastFencePosByLen = null;
+  if (s.includes("`")) {
+    lastFencePosByLen = new Map();
+    for (let k = 0; k < s.length; ) {
+      if (s[k] === "`") {
+        const start = k;
+        while (k < s.length && s[k] === "`") k += 1;
+        lastFencePosByLen.set(k - start, start);
+      } else {
+        k += 1;
+      }
+    }
+  }
+
+  const cells = [];
+  let cur = "";
+  let codeFenceLen = 0;
+  for (let i = 0; i < s.length; ) {
+    const ch = s[i];
+    if (ch === "`") {
+      const start = i;
+      while (i < s.length && s[i] === "`") i += 1;
+      const runLen = i - start;
+      cur += s.slice(start, i);
+      if (codeFenceLen === 0) {
+        const lastPos = lastFencePosByLen?.get(runLen);
+        if (lastPos !== undefined && lastPos > start) {
+          codeFenceLen = runLen;
+        }
+      } else if (runLen === codeFenceLen) {
+        codeFenceLen = 0;
+      }
+      continue;
+    }
+    if (codeFenceLen === 0) {
+      if (ch === "\\" && i + 1 < s.length) {
+        const nxt = s[i + 1];
+        if (nxt === "|") {
+          cur += "|";
+          i += 2;
+          continue;
+        }
+        if (nxt === "\\" || nxt === "`") {
+          cur += ch + nxt;
+          i += 2;
+          continue;
+        }
+      }
+      if (ch === "|") {
+        cells.push(cur.trim());
+        cur = "";
+        i += 1;
+        continue;
+      }
+    }
+    cur += ch;
+    i += 1;
+  }
+  cells.push(cur.trim());
+  return cells;
 }
 
 function isTableSeparatorRow(line) {
@@ -7018,11 +7842,20 @@ function parseListLine(raw) {
 
 function renderMarkdownToFragment(
   md,
-  { preserveLineBreaks = false, highlightSlash = false, allowedSlashCommands = null } = {},
+  {
+    preserveLineBreaks = false,
+    highlightSlash = false,
+    allowedSlashCommands = null,
+    baseFilePath = "",
+    baseFileSource = "workspace",
+  } = {},
 ) {
   const frag = document.createDocumentFragment();
   const lines = String(md || "").replace(/\r\n?|\u2028|\u2029/g, "\n").split("\n");
-  const inlineOpts = highlightSlash ? { highlightSlash: true, allowedSlashCommands } : null;
+  const inlineOpts =
+    highlightSlash || baseFilePath
+      ? { highlightSlash, allowedSlashCommands, baseFilePath, baseFileSource }
+      : null;
   let i = 0;
 
   while (i < lines.length) {
@@ -7125,9 +7958,10 @@ function renderMarkdownToFragment(
       const tbody = document.createElement("tbody");
       for (const row of rows) {
         const tr = document.createElement("tr");
-        for (const cellText of row) {
+        for (let col = 0; col < headers.length; col++) {
           const td = document.createElement("td");
-          appendInlineText(td, cellText, 0, inlineOpts);
+          const cellText = col < row.length ? row[col] : "";
+          if (cellText) appendInlineText(td, cellText, 0, inlineOpts);
           tr.appendChild(td);
         }
         tbody.appendChild(tr);
@@ -8656,7 +9490,7 @@ function renderFilesPane() {
   refreshBtn.addEventListener("click", () => refreshFileTree({ force: true }));
   right.appendChild(refreshBtn);
 
-  if (fileData?.kind === "markdown" && !fileData.binary) {
+  if ((fileData?.kind === "markdown" || fileData?.kind === "image") && !fileData.binary) {
     const modeBtn = document.createElement("button");
     modeBtn.type = "button";
     modeBtn.className = "inspector-action-btn";
@@ -8688,12 +9522,50 @@ function renderFilesPane() {
         if (state.activeInspectorTab === "files") renderFilesPane();
       })
       .catch(() => {});
+  } else if (fileData.kind === "image" && (fileData.binary || state.fileViewMode === "preview")) {
+    const rawUrl = buildWorkspaceRawUrl(
+      fileData.path || state.activeFilePath,
+      fileData.source || (String(state.activeFilePath || "").startsWith("artifacts/") ? "artifacts" : "workspace"),
+    );
+    const wrap = document.createElement("div");
+    wrap.className = "file-image-preview";
+    const link = document.createElement("a");
+    link.className = "md-image-link";
+    link.href = rawUrl;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    const img = document.createElement("img");
+    img.className = "file-preview-img";
+    img.src = rawUrl;
+    img.alt = fileData.path || state.activeFilePath || "Image preview";
+    img.decoding = "async";
+    img.addEventListener("error", () => {
+      wrap.classList.add("is-broken");
+      if (!wrap.querySelector(".md-image-fallback")) {
+        const fb = document.createElement("span");
+        fb.className = "md-image-fallback";
+        fb.textContent = "Failed to load image preview.";
+        wrap.appendChild(fb);
+      }
+    });
+    link.appendChild(img);
+    wrap.appendChild(link);
+    const meta = document.createElement("div");
+    meta.className = "file-image-meta";
+    meta.textContent = `${fileData.mimeType || "image"} · ${fileData.size} bytes`;
+    wrap.appendChild(meta);
+    scroll.appendChild(wrap);
   } else if (fileData.binary) {
     scroll.innerHTML = `<div class="pane-empty">Binary file (${fileData.size} bytes) — inline preview unavailable.</div>`;
   } else if (fileData.kind === "markdown" && state.fileViewMode === "preview") {
     const doc = document.createElement("article");
     doc.className = "artifact-doc";
-    doc.appendChild(renderMarkdownToFragment(fileData.content));
+    doc.appendChild(
+      renderMarkdownToFragment(fileData.content, {
+        baseFilePath: fileData.path || state.activeFilePath || "",
+        baseFileSource: fileData.source || "workspace",
+      }),
+    );
     scroll.appendChild(doc);
   } else {
     scroll.appendChild(buildCodeLinesTable(fileData.content, state.fileHighlightRange));
@@ -10123,6 +10995,8 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "" } 
               key: wsKey,
               name: created.name || uriBaseLabel(created.path),
               cwd: created.path,
+              cwdExists: true,
+              isTemp: false,
               workspacePaths: [created.path],
               count: 0,
             },
@@ -10196,11 +11070,31 @@ document.querySelectorAll("[data-dialog-close]").forEach((btn) => {
 });
 
 // Slash commands & Prompt Send / Cancel
+function mergeClientSlashCommands(list = []) {
+  const byKey = new Map();
+  for (const c of list || []) {
+    const raw = String(c?.name || "").trim();
+    if (!raw) continue;
+    const name = raw.startsWith("/") ? raw : `/${raw}`;
+    const key = name.toLowerCase();
+    if (!byKey.has(key)) {
+      byKey.set(key, { name, desc: String(c?.desc || c?.description || "") });
+    }
+  }
+  for (const c of CLIENT_SLASH_COMMANDS) {
+    const key = c.name.toLowerCase();
+    if (!byKey.has(key)) {
+      byKey.set(key, c);
+    }
+  }
+  return [...byKey.values()];
+}
+
 function getAvailableSlashCommands() {
   if (getActiveProvider() !== "agy") {
-    return Array.isArray(state.activeSession?.availableCommands)
-      ? state.activeSession.availableCommands
-      : [];
+    return mergeClientSlashCommands(
+      Array.isArray(state.activeSession?.availableCommands) ? state.activeSession.availableCommands : [],
+    );
   }
   const liveCmds =
     Array.isArray(state.activeSession?.availableCommands) &&
@@ -10226,7 +11120,7 @@ function getAvailableSlashCommands() {
         byKey.set(key, c);
       }
     }
-    return [...byKey.values()];
+    return mergeClientSlashCommands([...byKey.values()]);
   }
 
   const discoveredByKey = new Map(discovered.map((c) => [c.name.toLowerCase(), c]));
@@ -10246,7 +11140,7 @@ function getAvailableSlashCommands() {
       byKey.set(key, c);
     }
   }
-  return [...byKey.values()];
+  return mergeClientSlashCommands([...byKey.values()]);
 }
 
 function cleanComposerChars(str) {
@@ -11009,18 +11903,166 @@ async function cancelActiveTurn() {
   }
 }
 
-async function sendPromptText(textOverride = null) {
-  const text = textOverride !== null ? textOverride : getComposerMarkdown().trim();
-  const attachments = textOverride !== null ? [] : [...state.attachments];
-  if (!text && !attachments.length) return;
+function upsertUserMessageOnSession(sess, serverMsg) {
+  if (!sess || !serverMsg || serverMsg.role !== "user") return;
+  if (!Array.isArray(sess.messages)) sess.messages = [];
+  const exactIdx = serverMsg.id ? sess.messages.findIndex((m) => m?.id === serverMsg.id) : -1;
+  if (exactIdx >= 0) {
+    sess.messages[exactIdx] = serverMsg;
+    return;
+  }
+  const normText = String(serverMsg.text || "").trim();
+  const optIdx = sess.messages.findIndex(
+    (m) => m?.role === "user" && m._optimistic && String(m.text || "").trim() === normText,
+  );
+  if (optIdx >= 0) {
+    const oldId = sess.messages[optIdx].id;
+    sess.messages[optIdx] = serverMsg;
+    if (oldId && serverMsg.id && oldId !== serverMsg.id) {
+      const oldExpKey = `${sess.sessionId || "s"}:${oldId}`;
+      const nextExpKey = `${sess.sessionId || "s"}:${serverMsg.id}`;
+      if (state.expandedUserMessages.has(oldExpKey)) {
+        state.expandedUserMessages.set(nextExpKey, state.expandedUserMessages.get(oldExpKey));
+        state.expandedUserMessages.delete(oldExpKey);
+      }
+      if (sess.sessionId === state.activeChatId && messageListEl) {
+        const domNode = Array.from(messageListEl.childNodes || []).find((n) => n?.dataset?.msgId === oldId);
+        if (domNode?.dataset) domNode.dataset.msgId = serverMsg.id;
+      }
+    }
+    return;
+  }
+  sess.messages.push(serverMsg);
+}
+
+function renderOptimisticDraftPending(optimisticMsg, projectName) {
+  if (!messageListEl) return;
+  const frag = document.createDocumentFragment();
+  frag.appendChild(buildMessageEl(optimisticMsg, { sessionId: "draft" }));
+  const row = document.createElement("div");
+  row.className = "streaming-row";
+  row.dataset.phase = "working";
+  row.dataset.indicator = "spin";
+  const spinner = document.createElement("progress");
+  spinner.className = "working-spinner";
+  spinner.setAttribute("aria-label", "Starting worker");
+  const label = document.createElement("span");
+  label.className = "working-label";
+  label.textContent = projectName ? `Starting worker for ${projectName}...` : "Starting worker...";
+  row.append(spinner, label);
+  frag.appendChild(row);
+  messageListEl.replaceChildren(frag);
+  scrollChatToBottom({ smooth: true, pinMs: 650 });
+}
+
+async function sendPromptText(textOverride = null, sendOpts = null) {
+  const text = textOverride !== null ? String(textOverride) : getComposerMarkdown().trim();
+  const attachments = Array.isArray(sendOpts?.attachmentsOverride)
+    ? [...sendOpts.attachmentsOverride]
+    : textOverride !== null
+      ? []
+      : [...state.attachments];
+  if (!text.trim() && !attachments.length) return;
+
+  const forkCmdMatch = sendOpts?.skipForkIntercept ? null : /^\/fork(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  if (forkCmdMatch) {
+    if (!state.activeSession || state.draftNewChat) {
+      showToast("Open a conversation with at least one message before using /fork");
+      return;
+    }
+    if (state.activeSession.busy) {
+      showToast("Wait for the current turn to finish before forking");
+      return;
+    }
+    if (!state.activeSession.messages?.length) {
+      showToast("Cannot fork an empty conversation");
+      return;
+    }
+    const followUpPrompt = (forkCmdMatch[1] || "").trim();
+    const cleanForkAttachments = attachments.map((att) => {
+      if (!att || typeof att !== "object") return att;
+      const copy = { ...att };
+      delete copy.previewUrl;
+      return copy;
+    });
+    if (textOverride === null) {
+      clearComposer();
+      state.attachments = [];
+      renderAttachmentChips();
+    }
+    await forkConversation(state.activeSession, {
+      followUpPrompt,
+      attachments: cleanForkAttachments,
+    });
+    return;
+  }
+
+  const cleanAttachments = attachments.map((att) => {
+    if (!att || typeof att !== "object") return att;
+    const copy = { ...att };
+    delete copy.previewUrl;
+    return copy;
+  });
+  const displayAttachments = cleanAttachments.map((att) =>
+    att?.kind === "image"
+      ? att.name || "image.png"
+      : att?.name || (att?.path ? uriBaseLabel(att.path) : "attachment"),
+  );
+
+  let preSeededOptimistic = null;
+  if (!state.activeSession) {
+    if (state.sendingDraftPrompt) return;
+    if (state.creatingNewChatPromise) {
+      await state.creatingNewChatPromise;
+    }
+  }
 
   if (!state.activeSession) {
     if (state.draftNewChat && state.draftProject) {
-      const extraDirs = Array.isArray(state.draftProject.workspacePaths)
-        ? state.draftProject.workspacePaths.slice(1)
+      const draftProj = state.draftProject;
+      const extraDirs = Array.isArray(draftProj.workspacePaths)
+        ? draftProj.workspacePaths.slice(1)
         : [];
-      const createdSess = await createAndOpenNewChat(state.draftProject.cwd, extraDirs);
-      if (!createdSess) return;
+      state.sendingDraftPrompt = true;
+      state.creatingNewChat = {
+        key: draftProj.key || draftProj.cwd,
+        name: draftProj.name || contractPath(draftProj.cwd),
+      };
+      preSeededOptimistic = {
+        id: `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        _optimistic: true,
+        role: "user",
+        text: text || "(Attached context)",
+        attachments: displayAttachments,
+      };
+      if (textOverride === null) {
+        clearComposer();
+        state.attachments = [];
+        renderAttachmentChips();
+      }
+      renderOptimisticDraftPending(preSeededOptimistic, state.creatingNewChat.name);
+      renderAcpStatus();
+      const createPromise = createAndOpenNewChat(draftProj.cwd, extraDirs, {
+        initialOptimisticUserMsg: preSeededOptimistic,
+      });
+      state.creatingNewChatPromise = createPromise;
+      let createdSess = null;
+      try {
+        createdSess = await createPromise;
+      } finally {
+        if (state.creatingNewChatPromise === createPromise) {
+          state.creatingNewChatPromise = null;
+        }
+        state.sendingDraftPrompt = false;
+      }
+      if (!createdSess) {
+        if (textOverride === null && !hasComposerDraft()) {
+          setComposerPlainText(text);
+          state.attachments = [...attachments];
+          renderAttachmentChips();
+        }
+        return;
+      }
     } else {
       if (!state.draftNewChat) {
         openNewChatDraft();
@@ -11036,22 +12078,68 @@ async function sendPromptText(textOverride = null) {
   const isSwitchSend = isPendingSwitchActiveForSession(sess);
   if (!isSwitchSend) {
     const attached = await ensureSessionAttached(sess);
-    if (!attached) return;
+    if (!attached) {
+      if (preSeededOptimistic) {
+        const idx = sess.messages?.indexOf(preSeededOptimistic) ?? -1;
+        if (idx >= 0) sess.messages.splice(idx, 1);
+        sess.busy = false;
+        syncBusyStartedAt(sess, false, null);
+        const li = state.sessions.find((s) => s.sessionId === sess.sessionId);
+        if (li) {
+          li.busy = false;
+          li.busyStartedAt = null;
+        }
+        if (textOverride === null && !hasComposerDraft()) {
+          setComposerPlainText(text);
+          state.attachments = [...attachments];
+          renderAttachmentChips();
+        }
+        renderMessages({ preserveScroll: true });
+        renderChatList();
+        syncSendButtonState();
+      }
+      return;
+    }
   }
 
-  const cleanAttachments = attachments.map((att) => {
-    if (!att || typeof att !== "object") return att;
-    const copy = { ...att };
-    delete copy.previewUrl;
-    return copy;
-  });
+  const queueIfBusy = !isSwitchSend && !preSeededOptimistic && Boolean(sess.busy);
+  if (!queueIfBusy && !preSeededOptimistic && sess._sendingPrompt) return;
 
-  const queueIfBusy = !isSwitchSend && Boolean(sess.busy);
-  if (textOverride === null && !queueIfBusy) {
+  const prevBusy = preSeededOptimistic ? false : Boolean(sess.busy);
+  const prevBusyStartedAt = preSeededOptimistic ? null : sess.busyStartedAt || null;
+  let optimisticMsg = preSeededOptimistic;
+  const listItem = state.sessions.find((s) => s.sessionId === sess.sessionId);
+
+  if (textOverride === null && !queueIfBusy && !preSeededOptimistic) {
     clearComposer();
     state.attachments = [];
     renderAttachmentChips();
   }
+
+  if (!queueIfBusy && !isSwitchSend && !preSeededOptimistic) {
+    optimisticMsg = {
+      id: `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      _optimistic: true,
+      role: "user",
+      text: text || "(Attached context)",
+      attachments: displayAttachments,
+    };
+    if (!Array.isArray(sess.messages)) sess.messages = [];
+    sess.messages.push(optimisticMsg);
+    syncBusyStartedAt(sess, true, null);
+    sess.busy = true;
+    if (listItem) {
+      listItem.busy = true;
+      listItem.busyStartedAt = sess.busyStartedAt;
+      listItem.updatedAt = new Date().toISOString();
+    }
+    renderChatList();
+    syncSendButtonState();
+    scheduleTailPatch({ immediate: true, scrollMode: "smooth" });
+  }
+
+  const sendWsSeq = sess._wsSeq || 0;
+  if (!queueIfBusy) sess._sendingPrompt = true;
 
   const promptBody = {
     text,
@@ -11093,9 +12181,65 @@ async function sendPromptText(textOverride = null) {
       renderQueuedMessagesBar();
       syncSendButtonState();
       showToast("Queued message");
+    } else {
+      if (res?.userMessage) {
+        upsertUserMessageOnSession(sess, res.userMessage);
+      }
+      if (typeof res?.messageCount === "number") {
+        sess.totalMessages = Math.max(sess.totalMessages || 0, res.messageCount);
+      }
+      const nextBusy = typeof res?.busy === "boolean" ? res.busy : true;
+      syncBusyStartedAt(sess, nextBusy, res?.busyStartedAt);
+      sess.busy = nextBusy;
+      if (typeof res?.compacting === "boolean") sess.compacting = res.compacting;
+      if (listItem) {
+        listItem.busy = nextBusy;
+        listItem.busyStartedAt = sess.busyStartedAt;
+        listItem.updatedAt = new Date().toISOString();
+      }
+      if (state.activeChatId === sess.sessionId) {
+        syncSendButtonState();
+        scheduleTailPatch({ immediate: true, scrollMode: "smooth" });
+      }
+      renderChatList();
+
+      // Safety net: if WS was transiently closed/reconnecting and missed user_message, reconcile from memory
+      const wsNotOpen = !acpWs || acpWs.readyState !== WebSocket.OPEN;
+      if (wsNotOpen) connectAcpWebSocket();
+      window.setTimeout(() => {
+        if (
+          state.loadedCache.get(sess.sessionId) === sess &&
+          sess.busy &&
+          (sess._wsSeq || 0) === sendWsSeq
+        ) {
+          reconcileCachedSession(sess.sessionId, sess.cwd);
+        }
+      }, 600);
     }
   } catch (err) {
+    if (optimisticMsg && Array.isArray(sess.messages)) {
+      const optIdx = sess.messages.indexOf(optimisticMsg);
+      if (optIdx >= 0) sess.messages.splice(optIdx, 1);
+      sess.busy = prevBusy;
+      syncBusyStartedAt(sess, prevBusy, prevBusyStartedAt);
+      if (listItem) {
+        listItem.busy = prevBusy;
+        listItem.busyStartedAt = sess.busyStartedAt;
+      }
+      if (state.activeChatId === sess.sessionId) {
+        renderMessages({ preserveScroll: true });
+        syncSendButtonState();
+      }
+      renderChatList();
+    }
+    if (textOverride === null && !queueIfBusy && !hasComposerDraft()) {
+      setComposerPlainText(text);
+      state.attachments = [...attachments];
+      renderAttachmentChips();
+    }
     showToast(err.message);
+  } finally {
+    sess._sendingPrompt = false;
   }
 }
 
@@ -12818,6 +13962,8 @@ function mergeDiskPageIntoSession(sess, page) {
   let assistantUpdated = false;
   let changed = false;
   let prevLiveTailDurationMs = 0;
+  let prevLiveTailTtftMs = 0;
+  let prevLiveTailMetrics = null;
 
   if (incoming.length) {
     // Strip trailing ephemeral live messages (`msg-*`) once canonical disk `turn-*` messages cover that tail
@@ -12828,6 +13974,15 @@ function mergeDiskPageIntoSession(sess, page) {
         for (let i = 0; i < sess.messages.length; i++) {
           if (!String(sess.messages[i]?.id || "").startsWith(segPref)) {
             baseBoundary = i;
+          }
+        }
+      } else {
+        for (let i = 0; i < sess.messages.length; i++) {
+          const m = sess.messages[i];
+          if (m?.role === "fork_banner" || String(m?.id || "").startsWith("fork:")) {
+            baseBoundary = i;
+          } else {
+            break;
           }
         }
       }
@@ -12858,8 +14013,18 @@ function mergeDiskPageIntoSession(sess, page) {
         if (incomingMaxTurn > maxCanonicalTurn && liveUserMatchedOnDisk) {
           for (let li = trailingLive.length - 1; li >= 0; li--) {
             const lm = trailingLive[li];
-            if (lm?.role === "assistant" && typeof lm.durationMs === "number" && lm.durationMs > 0) {
-              prevLiveTailDurationMs = lm.durationMs;
+            if (lm?.role === "assistant") {
+              if (typeof lm.durationMs === "number" && lm.durationMs > 0) {
+                prevLiveTailDurationMs = lm.durationMs;
+              }
+              if (typeof lm.ttftMs === "number" && lm.ttftMs > 0) {
+                prevLiveTailTtftMs = lm.ttftMs;
+              } else if (typeof lm.turnMetrics?.ttftMs === "number" && lm.turnMetrics.ttftMs > 0) {
+                prevLiveTailTtftMs = lm.turnMetrics.ttftMs;
+              }
+              if (lm.turnMetrics && typeof lm.turnMetrics === "object") {
+                prevLiveTailMetrics = lm.turnMetrics;
+              }
               break;
             }
           }
@@ -12882,6 +14047,17 @@ function mergeDiskPageIntoSession(sess, page) {
           if (prevDur > 0 && !(nextDur >= prevDur)) {
             m = { ...m, durationMs: prevDur };
           }
+          const prevTtft = typeof prev?.ttftMs === "number" && prev.ttftMs > 0 ? prev.ttftMs : prev?.turnMetrics?.ttftMs || 0;
+          const nextTtft = typeof m.ttftMs === "number" && m.ttftMs > 0 ? m.ttftMs : m.turnMetrics?.ttftMs || 0;
+          if (prevTtft > 0 && !(nextTtft > 0)) {
+            m = {
+              ...m,
+              ttftMs: prevTtft,
+              ...(m.turnMetrics ? { turnMetrics: { ...m.turnMetrics, ttftMs: prevTtft } } : prev?.turnMetrics ? { turnMetrics: { ...prev.turnMetrics, ttftMs: prevTtft } } : {}),
+            };
+          } else if (!m.turnMetrics && prev?.turnMetrics) {
+            m = { ...m, turnMetrics: prev.turnMetrics };
+          }
           const prevBlocks = prev?.blocks || [];
           const nextBlocks = m.blocks || [];
           const resolvedDur = typeof m.durationMs === "number" && m.durationMs > 0 ? m.durationMs : 0;
@@ -12889,7 +14065,8 @@ function mergeDiskPageIntoSession(sess, page) {
             prevBlocks.length !== nextBlocks.length ||
             (nextBlocks.length > 0 &&
               nextBlocks[nextBlocks.length - 1]?.markdown !== prevBlocks[prevBlocks.length - 1]?.markdown) ||
-            prevDur !== resolvedDur
+            prevDur !== resolvedDur ||
+            JSON.stringify(prev?.turnMetrics || null) !== JSON.stringify(m.turnMetrics || null)
           ) {
             assistantUpdated = true;
             changed = true;
@@ -12903,14 +14080,45 @@ function mergeDiskPageIntoSession(sess, page) {
         sess.messages.push(m);
       }
     }
-    if (prevLiveTailDurationMs > 0) {
+    if (prevLiveTailDurationMs > 0 || prevLiveTailTtftMs > 0 || prevLiveTailMetrics) {
       for (let i = sess.messages.length - 1; i >= 0; i--) {
         const tm = sess.messages[i];
         if (!tm) continue;
         if (tm.role === "user") break;
         if (tm.role === "assistant") {
-          if (!(Number(tm.durationMs) >= prevLiveTailDurationMs)) {
-            sess.messages[i] = { ...tm, durationMs: prevLiveTailDurationMs };
+          let nextTm = tm;
+          let patched = false;
+          if (prevLiveTailDurationMs > 0 && !(Number(nextTm.durationMs) >= prevLiveTailDurationMs)) {
+            nextTm = { ...nextTm, durationMs: prevLiveTailDurationMs };
+            patched = true;
+          }
+          if (prevLiveTailTtftMs > 0 && !(Number(nextTm.ttftMs) > 0)) {
+            nextTm = { ...nextTm, ttftMs: prevLiveTailTtftMs };
+            patched = true;
+          }
+          if (prevLiveTailMetrics || prevLiveTailTtftMs > 0) {
+            const mergedMetrics = nextTm.turnMetrics
+              ? {
+                  ...nextTm.turnMetrics,
+                  ...(prevLiveTailTtftMs > 0 && !(nextTm.turnMetrics.ttftMs > 0)
+                    ? { ttftMs: prevLiveTailTtftMs }
+                    : {}),
+                  ...(prevLiveTailMetrics?.outputTokPerSec > 0 && !(nextTm.turnMetrics.outputTokPerSec > 0) && !nextTm.turnMetrics.hasToolCalls && (nextTm.turnMetrics.steps || 1) <= 1
+                    ? { outputTokPerSec: prevLiveTailMetrics.outputTokPerSec }
+                    : {}),
+                }
+              : prevLiveTailMetrics
+                ? { ...prevLiveTailMetrics }
+                : prevLiveTailTtftMs > 0
+                  ? { ttftMs: prevLiveTailTtftMs }
+                  : null;
+            if (mergedMetrics && JSON.stringify(mergedMetrics) !== JSON.stringify(nextTm.turnMetrics || null)) {
+              nextTm = { ...nextTm, turnMetrics: mergedMetrics };
+              patched = true;
+            }
+          }
+          if (patched) {
+            sess.messages[i] = nextTm;
             assistantUpdated = true;
             changed = true;
           }
@@ -12943,19 +14151,21 @@ function connectAcpWebSocket() {
     hasOpenedAcpWs = true;
     acpReconnectAttempts = 0;
     subscribeWsToActive();
-    if (isReconnect) {
-      const toReconcile = new Map();
-      if (state.activeSession?.sessionId && state.loadedCache.has(state.activeSession.sessionId)) {
-        toReconcile.set(state.activeSession.sessionId, state.activeSession.cwd || "");
+    const toReconcile = new Map();
+    if (
+      state.activeSession?.sessionId &&
+      state.loadedCache.has(state.activeSession.sessionId) &&
+      (isReconnect || state.activeSession.busy)
+    ) {
+      toReconcile.set(state.activeSession.sessionId, state.activeSession.cwd || "");
+    }
+    for (const [sid, s] of state.loadedCache.entries()) {
+      if (s?.busy && !toReconcile.has(sid)) {
+        toReconcile.set(sid, s.cwd || "");
       }
-      for (const [sid, s] of state.loadedCache.entries()) {
-        if (s?.busy && !toReconcile.has(sid)) {
-          toReconcile.set(sid, s.cwd || "");
-        }
-      }
-      for (const [sid, sCwd] of toReconcile.entries()) {
-        reconcileCachedSession(sid, sCwd);
-      }
+    }
+    for (const [sid, sCwd] of toReconcile.entries()) {
+      reconcileCachedSession(sid, sCwd);
     }
   });
 
@@ -12991,6 +14201,20 @@ function connectAcpWebSocket() {
           s.pendingPermissions = [];
           s.pendingQuestions = [];
           s.queuedMessages = [];
+          const li = state.sessions.find((item) => item.sessionId === s.sessionId);
+          if (li && li.busy) {
+            li.busy = false;
+            li.busyStartedAt = null;
+          }
+        }
+        for (const li of state.sessions) {
+          const sProv = li.provider || "agy";
+          const lost = (sProv === "agy" && agyDisconnected) || (sProv === "opencode" && ocDisconnected);
+          if (lost && li.busy) {
+            clearedBusy = true;
+            li.busy = false;
+            li.busyStartedAt = null;
+          }
         }
       }
       renderAcpStatus();
@@ -13085,8 +14309,20 @@ function connectAcpWebSocket() {
     }
 
     const cachedSess = evt.sessionId ? state.loadedCache.get(evt.sessionId) : null;
+    const listItem = evt.sessionId ? state.sessions.find((s) => s.sessionId === evt.sessionId) : null;
 
     if (evt.type === "disk_update") {
+      if (evt.page && typeof evt.page.title === "string" && evt.page.title.trim()) {
+        const diskTitle = evt.page.title.trim();
+        const canApplyTitle = !isGenericSessionTitle(diskTitle);
+        if (cachedSess && !cachedSess.hasCustomTitle && (canApplyTitle || isGenericSessionTitle(cachedSess.title))) {
+          cachedSess.title = diskTitle;
+          cachedSess.acpTitle = diskTitle;
+        }
+        if (listItem && !listItem.hasCustomTitle && (canApplyTitle || isGenericSessionTitle(listItem.title))) {
+          listItem.title = diskTitle;
+        }
+      }
       if (cachedSess && !cachedSess.busy && evt.page) {
         const mergeRes = mergeDiskPageIntoSession(cachedSess, evt.page);
         if (mergeRes.assistantUpdated) {
@@ -13095,10 +14331,12 @@ function connectAcpWebSocket() {
             state.unreadChats.add(evt.sessionId);
           }
         }
-        const listItem = state.sessions.find((s) => s.sessionId === evt.sessionId);
         if (listItem) listItem.updatedAt = new Date().toISOString();
         if (evt.sessionId === state.activeChatId && state.activeSession) {
           state.activeSession = cachedSess;
+          if (activeChatTitleEl && cachedSess.title) {
+            activeChatTitleEl.textContent = cachedSess.title;
+          }
           renderDockedChecklist();
           syncComposerControls();
           renderMessages({ preserveScroll: true });
@@ -13108,19 +14346,29 @@ function connectAcpWebSocket() {
         } else {
           renderChatList();
         }
+      } else if (listItem && evt.page?.title && !isGenericSessionTitle(evt.page.title)) {
+        if (evt.sessionId === state.activeChatId && activeChatTitleEl) {
+          activeChatTitleEl.textContent = listItem.title;
+        }
+        renderChatList();
       }
       return;
     }
 
     if (evt.type === "session_detached") {
-      const wasBusy = Boolean(cachedSess?.busy);
+      const wasBusy = Boolean(cachedSess ? cachedSess.busy : listItem?.busy);
       if (cachedSess) {
         cachedSess.acpAttached = false;
         cachedSess.busy = false;
+        cachedSess.busyStartedAt = null;
         cachedSess.compacting = false;
         cachedSess.pendingPermissions = [];
         cachedSess.pendingQuestions = [];
         cachedSess.queuedMessages = [];
+      }
+      if (listItem) {
+        listItem.busy = false;
+        listItem.busyStartedAt = null;
       }
       if (evt.sessionId === state.activeChatId) {
         renderAcpStatus();
@@ -13137,11 +14385,13 @@ function connectAcpWebSocket() {
       return;
     }
 
-    const prevBusy = Boolean(cachedSess?.busy);
+    const prevBusy = Boolean(cachedSess ? cachedSess.busy : listItem?.busy);
     const prevCompacting = Boolean(cachedSess?.compacting);
     const prevProceed = Boolean(cachedSess?.awaitingProceed);
+    const prevTitle = cachedSess?.title || listItem?.title || "";
 
     if (cachedSess) {
+      cachedSess._wsSeq = (cachedSess._wsSeq || 0) + 1;
       if (typeof evt.busy === "boolean") {
         syncBusyStartedAt(cachedSess, evt.busy, evt.busyStartedAt);
         cachedSess.busy = evt.busy;
@@ -13152,8 +14402,11 @@ function connectAcpWebSocket() {
       }
       if (evt.usage && typeof evt.usage.used === "number") cachedSess.usage = evt.usage;
       if (typeof evt.title === "string" && evt.title.trim() && !cachedSess.hasCustomTitle) {
-        cachedSess.title = evt.title.trim();
-        cachedSess.acpTitle = evt.title.trim();
+        const nextTitle = evt.title.trim();
+        if (!isGenericSessionTitle(nextTitle) || isGenericSessionTitle(cachedSess.title)) {
+          cachedSess.title = nextTitle;
+          cachedSess.acpTitle = nextTitle;
+        }
       }
       if (Array.isArray(evt.configOptions)) cachedSess.configOptions = evt.configOptions;
       if (evt.modelState && typeof evt.modelState === "object") cachedSess.modelState = evt.modelState;
@@ -13184,25 +14437,68 @@ function connectAcpWebSocket() {
         cachedSess.messages = [...earlier, ...evt.reconciledMessages];
         cachedSess.totalMessages = cachedSess.messages.length;
       } else if (evt.tailMessage) {
-        const idx = cachedSess.messages.findIndex((m) => m.id === evt.tailMessage.id);
-        if (idx >= 0) {
-          cachedSess.messages[idx] = evt.tailMessage;
+        if (evt.tailMessage.role === "user") {
+          upsertUserMessageOnSession(cachedSess, evt.tailMessage);
         } else {
-          cachedSess.messages.push(evt.tailMessage);
-          if (typeof evt.messageCount === "number") {
-            cachedSess.totalMessages = evt.messageCount;
+          let tail = evt.tailMessage;
+          if (evt.type === "turn_done" || evt.type === "turn_error" || evt.updateKind === "metrics") {
+            const needDur = !(tail.durationMs > 0) && typeof evt.durationMs === "number" && evt.durationMs > 0;
+            const needTtft = !(tail.ttftMs > 0) && typeof evt.ttftMs === "number" && evt.ttftMs > 0;
+            const needTm = !tail.turnMetrics && evt.turnMetrics && typeof evt.turnMetrics === "object";
+            if (needDur || needTtft || needTm) {
+              tail = {
+                ...tail,
+                ...(needDur ? { durationMs: evt.durationMs } : {}),
+                ...(needTtft ? { ttftMs: evt.ttftMs } : {}),
+                ...(needTm ? { turnMetrics: evt.turnMetrics } : {}),
+              };
+            }
+          }
+          const idx = cachedSess.messages.findIndex((m) => m.id === tail.id);
+          if (idx >= 0) {
+            cachedSess.messages[idx] = tail;
+          } else {
+            cachedSess.messages.push(tail);
           }
         }
-      }
-
-      const listItem = state.sessions.find((s) => s.sessionId === evt.sessionId);
-      if (listItem) {
-        if (cachedSess.title && !listItem.hasCustomTitle) {
-          listItem.title = cachedSess.title;
+        if (typeof evt.messageCount === "number") {
+          cachedSess.totalMessages = Math.max(cachedSess.messages.length, evt.messageCount);
         }
+      }
+    }
+
+    if (listItem) {
+      if (typeof evt.busy === "boolean") {
+        syncBusyStartedAt(listItem, evt.busy, evt.busyStartedAt);
+        listItem.busy = evt.busy;
+      } else if (cachedSess) {
+        listItem.busy = Boolean(cachedSess.busy);
+        listItem.busyStartedAt = cachedSess.busy ? cachedSess.busyStartedAt || null : null;
+      }
+      const candidateTitle =
+        (cachedSess && !cachedSess.hasCustomTitle ? cachedSess.title : "") ||
+        (typeof evt.title === "string" ? evt.title.trim() : "");
+      if (
+        candidateTitle &&
+        !listItem.hasCustomTitle &&
+        (!isGenericSessionTitle(candidateTitle) || isGenericSessionTitle(listItem.title))
+      ) {
+        listItem.title = candidateTitle;
+      }
+      if (
+        evt.type === "session_update" ||
+        evt.type === "turn_done" ||
+        evt.type === "turn_error" ||
+        evt.type === "turn_cancelling"
+      ) {
         listItem.updatedAt = new Date().toISOString();
       }
     }
+
+    const nextBusy = Boolean(cachedSess ? cachedSess.busy : listItem?.busy);
+    const nextTitle = cachedSess?.title || listItem?.title || "";
+    const busyChanged = prevBusy !== nextBusy;
+    const titleChanged = Boolean(nextTitle && nextTitle !== prevTitle);
 
     if (evt.type === "turn_done" && evt.sessionId && !isViewingSession(evt.sessionId)) {
       state.unreadChats.add(evt.sessionId);
@@ -13214,15 +14510,22 @@ function connectAcpWebSocket() {
     }
 
     if (evt.sessionId === state.activeChatId && state.activeSession) {
+      if (titleChanged && activeChatTitleEl) {
+        activeChatTitleEl.textContent = nextTitle;
+      }
       if (evt.type === "session_update" || evt.type === "turn_done" || evt.type === "turn_error" || evt.type === "turn_cancelling") {
         if (evt.type === "session_update" && evt.updateKind === "commands_list") {
           syncComposerSlashHighlights();
           if (!slashMenuEl.hidden) updateSlashMenu();
+          if (busyChanged) syncSendButtonState();
+          if (busyChanged || titleChanged) renderChatList();
           return;
         }
         if (evt.type === "session_update" && evt.updateKind === "usage") {
           applyLiveUsageToEnvState(evt.sessionId, evt.usage);
           if (state.activeInspectorTab === "environment") scheduleEnvironmentRefresh({ delayMs: 700 });
+          if (busyChanged) syncSendButtonState();
+          if (busyChanged || titleChanged) renderChatList();
           return;
         }
         if (evt.type === "session_update" && evt.updateKind === "compaction") {
@@ -13232,30 +14535,53 @@ function connectAcpWebSocket() {
         if (evt.type === "turn_done") {
           applyLiveUsageToEnvState(evt.sessionId, evt.usage);
         }
+        if (evt.type === "session_update" && evt.updateKind === "metrics") {
+          applyLiveUsageToEnvState(evt.sessionId, evt.usage);
+        }
         if (evt.messagesReconciled) {
           renderMessages({ preserveScroll: true });
-        } else {
+        } else if (evt.updateKind !== "session_info" || evt.tailMessage) {
           scheduleTailPatch({
-            immediate: evt.type !== "session_update" || evt.updateKind === "user_message",
+            immediate:
+              evt.type !== "session_update" ||
+              evt.updateKind === "user_message" ||
+              evt.updateKind === "metrics",
+            scrollMode: evt.updateKind === "user_message" ? "smooth" : "sticky",
           });
         }
         const stateFlagsChanged =
-          prevBusy !== Boolean(cachedSess?.busy) ||
+          busyChanged ||
           prevCompacting !== Boolean(cachedSess?.compacting) ||
           prevProceed !== Boolean(cachedSess?.awaitingProceed);
         const isHighFreqChunk =
           evt.type === "session_update" &&
-          (evt.updateKind === "assistant_text" || evt.updateKind === "thinking");
+          (evt.updateKind === "prose" || evt.updateKind === "assistant_text" || evt.updateKind === "thinking");
         if (!isHighFreqChunk || stateFlagsChanged) {
           renderDockedChecklist();
           syncSendButtonState();
         }
-        if (evt.type === "turn_done" || evt.type === "turn_error" || evt.updateKind === "user_message") {
-          syncComposerControls();
+        if (
+          busyChanged ||
+          titleChanged ||
+          evt.type === "turn_done" ||
+          evt.type === "turn_error" ||
+          evt.updateKind === "user_message" ||
+          evt.updateKind === "session_info"
+        ) {
+          if (evt.type === "turn_done" || evt.type === "turn_error" || evt.updateKind === "user_message") {
+            syncComposerControls();
+          }
           renderChatList();
         }
       }
-    } else if (evt.type === "turn_done" || evt.type === "turn_error" || evt.updateKind === "user_message") {
+    } else if (
+      busyChanged ||
+      titleChanged ||
+      evt.type === "turn_done" ||
+      evt.type === "turn_error" ||
+      evt.updateKind === "user_message" ||
+      evt.updateKind === "session_info"
+    ) {
       renderChatList();
     }
 
@@ -13491,16 +14817,36 @@ async function reconcileCachedSession(sessionId, cwd, { signal } = {}) {
       }
     }
 
+    const listItem = state.sessions.find((s) => s.sessionId === sessionId);
+    let titleChanged = false;
+    if (listItem) {
+      listItem.busy = Boolean(cached.busy);
+      listItem.busyStartedAt = cached.busy ? cached.busyStartedAt || null : null;
+      if (
+        cached.title &&
+        !listItem.hasCustomTitle &&
+        (!isGenericSessionTitle(cached.title) || isGenericSessionTitle(listItem.title)) &&
+        listItem.title !== cached.title
+      ) {
+        listItem.title = cached.title;
+        titleChanged = true;
+      }
+    }
+
     const metaChanged =
       (cached.cwd || "") !== prevCwd ||
       (cached.projectKey || "") !== prevProjectKey ||
-      (cached.projectName || "") !== prevProjectName;
+      (cached.projectName || "") !== prevProjectName ||
+      titleChanged;
     if (metaChanged) changed = true;
 
     if (state.activeChatId === sessionId && state.activeSession === cached) {
       syncSendButtonState();
       renderAcpStatus();
       if (metaChanged) {
+        if (activeChatTitleEl && cached.title) {
+          activeChatTitleEl.textContent = cached.title;
+        }
         if (activeChatCwdEl) {
           activeChatCwdEl.textContent = formatActiveChatSubtitle(cached);
           activeChatCwdEl.title = formatActiveChatSubtitleTitle(cached);
@@ -13516,7 +14862,7 @@ async function reconcileCachedSession(sessionId, cwd, { signal } = {}) {
           scheduleChangesRefresh();
         }
       }
-    } else if (wasBusy !== Boolean(cached.busy)) {
+    } else if (wasBusy !== Boolean(cached.busy) || titleChanged) {
       renderChatList();
     }
   } catch (err) {
@@ -13623,13 +14969,31 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
     if (state.activeChatId !== sessionId) return;
 
     if (hist.hasDiskHistory) {
+      const priorTitle = listItem?.title || state.activeSession?.title || "";
+      const histTitle = typeof hist.title === "string" ? hist.title.trim() : "";
+      const resolvedTitle =
+        hist.hasCustomTitle && histTitle
+          ? histTitle
+          : !isGenericSessionTitle(histTitle)
+            ? histTitle
+            : !isGenericSessionTitle(priorTitle)
+              ? priorTitle
+              : histTitle || priorTitle || "Conversation";
       const sessObj = {
         ...state.activeSession,
         ...hist,
+        title: resolvedTitle,
         provider: hist.provider || provider,
         acpAttached: Boolean(hist.acpAttached),
         awaitingProceed: Boolean(hist.awaitingProceed),
       };
+      if (listItem && !listItem.hasCustomTitle && !isGenericSessionTitle(resolvedTitle)) {
+        listItem.title = resolvedTitle;
+      }
+      if (listItem && typeof sessObj.busy === "boolean") {
+        listItem.busy = sessObj.busy;
+        listItem.busyStartedAt = sessObj.busy ? sessObj.busyStartedAt || null : null;
+      }
       state.loadedCache.set(sessionId, sessObj);
       state.activeSession = sessObj;
       state.activeFilePath = null;
@@ -13677,7 +15041,11 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
   }
 }
 
-async function createAndOpenNewChat(cwdOverride = null, extraDirsOverride = null) {
+async function createAndOpenNewChat(
+  cwdOverride = null,
+  extraDirsOverride = null,
+  { initialOptimisticUserMsg = null } = {},
+) {
   let selectedProj = null;
   if (!cwdOverride && state.workspaceFilter !== "all") {
     selectedProj =
@@ -13728,6 +15096,12 @@ async function createAndOpenNewChat(cwdOverride = null, extraDirsOverride = null
     renderHandoffStageBar();
     if (!created.provider) created.provider = provider;
     mergeSessionMeta(created, created);
+    if (!Array.isArray(created.messages)) created.messages = [];
+    if (initialOptimisticUserMsg) {
+      created.messages.push(initialOptimisticUserMsg);
+      syncBusyStartedAt(created, true, null);
+      created.busy = true;
+    }
     if (!Array.isArray(created.pendingQuestions)) created.pendingQuestions = [];
     if (!Array.isArray(created.queuedMessages)) created.queuedMessages = [];
     const createdProjKey = getSessionProjectInfo(created).key;
@@ -13751,6 +15125,8 @@ async function createAndOpenNewChat(cwdOverride = null, extraDirsOverride = null
       hasCustomTitle: Boolean(created.hasCustomTitle),
       archived: Boolean(created.archived),
       archivedAt: created.archivedAt || null,
+      busy: Boolean(created.busy),
+      busyStartedAt: created.busy ? created.busyStartedAt || null : null,
       updatedAt: new Date().toISOString(),
     });
     state.loadedCache.set(created.sessionId, created);
@@ -13783,6 +15159,103 @@ async function createAndOpenNewChat(cwdOverride = null, extraDirsOverride = null
       renderMessages({ preserveScroll: false });
       renderAcpStatus();
     }
+    return null;
+  }
+}
+
+async function forkConversation(targetSession, { followUpPrompt = "", attachments = [] } = {}) {
+  if (!targetSession?.sessionId) {
+    showToast("Open a conversation with at least one message before forking");
+    return null;
+  }
+  if (targetSession.busy) {
+    showToast("Wait for the current turn to finish before forking");
+    return null;
+  }
+  try {
+    const prov = targetSession.provider || "agy";
+    const forked = await apiFetch(`/api/sessions/${encodeURIComponent(targetSession.sessionId)}/fork`, {
+      method: "POST",
+      body: {
+        provider: prov,
+        cwd: targetSession.cwd || "",
+        sourceTitle: targetSession.title || "",
+      },
+    });
+    if (!forked?.sessionId) return null;
+    if (!forked.provider) forked.provider = prov;
+    mergeSessionMeta(forked, forked);
+    if (!Array.isArray(forked.pendingPermissions)) forked.pendingPermissions = [];
+    if (!Array.isArray(forked.pendingQuestions)) forked.pendingQuestions = [];
+    if (!Array.isArray(forked.queuedMessages)) forked.queuedMessages = [];
+
+    const forkedProjKey = getSessionProjectInfo(forked).key;
+    if (state.collapsedProjects.delete(forkedProjKey)) {
+      saveCollapsedProjects();
+    }
+
+    state.sessions = state.sessions.filter((s) => s.sessionId !== forked.sessionId);
+    state.sessions.unshift({
+      sessionId: forked.sessionId,
+      provider: forked.provider || prov,
+      canDelete: Boolean(forked.canDelete),
+      canFork: Boolean(forked.canFork),
+      forkMode: forked.forkMode || null,
+      forkedFrom: forked.forkedFrom || null,
+      cwd: forked.cwd ?? targetSession.cwd ?? "",
+      projectId: forked.projectId || "",
+      projectName: forked.projectName || "",
+      projectKey: forked.projectKey || "",
+      projectCwd: forked.projectCwd || "",
+      projectWorkspacePaths: Array.isArray(forked.projectWorkspacePaths)
+        ? forked.projectWorkspacePaths
+        : [],
+      title: forked.title || "Forked conversation",
+      acpTitle: forked.acpTitle || forked.title || "Forked conversation",
+      hasCustomTitle: Boolean(forked.hasCustomTitle),
+      archived: Boolean(forked.archived),
+      archivedAt: forked.archivedAt || null,
+      updatedAt: new Date().toISOString(),
+    });
+    state.loadedCache.set(forked.sessionId, forked);
+
+    state.pendingBackendSwitch = null;
+    state.draftNewChat = false;
+    state.draftProject = null;
+    state.creatingNewChat = null;
+    renderHandoffStageBar();
+
+    state.activeChatId = forked.sessionId;
+    state.activeSession = forked;
+    state.activeFilePath = null;
+    state.activeChangeId = null;
+    resetEnvStateForSessionSwitch();
+    if (state.inSettings || state.inUsage) setView("chat");
+    if (window.innerWidth <= 780) {
+      document.body.classList.add("sidebar-collapsed");
+      updateBackdrop();
+    }
+    subscribeWsToActive();
+    renderWorkspaceFilterMenu();
+    renderAllChatViews({ preserveScroll: false });
+    renderAcpStatus();
+    refreshChanges({ force: true });
+    refreshEnvironment({ force: true });
+    refreshSwarm({ force: true });
+    refreshFileTree({ force: true });
+    showToast(forked.forkMode === "native" ? "Forked conversation" : "Forked conversation (context seeded)");
+
+    if (followUpPrompt || attachments.length) {
+      await sendPromptText(followUpPrompt, {
+        attachmentsOverride: attachments,
+        skipForkIntercept: true,
+      });
+    } else {
+      promptInputEl.focus?.();
+    }
+    return forked;
+  } catch (err) {
+    showToast(err.message);
     return null;
   }
 }

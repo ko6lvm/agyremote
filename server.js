@@ -24,7 +24,7 @@ import {
   toPublicConfig,
 } from "./lib/config.js";
 import { LiveQuotaStore, normalizeQuotaPayload } from "./lib/quota.js";
-import { AntigravityProjectStore } from "./lib/projects.js";
+import { AntigravityProjectStore, isGenericSessionTitle } from "./lib/projects.js";
 import { createDefaultProviderRegistry } from "./lib/provider_registry.js";
 import { DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT } from "./lib/model_state.js";
 import { pickModelRates } from "./lib/pricing.js";
@@ -59,6 +59,7 @@ import {
   listWorkspaces,
   parseSessionTranscriptUsage,
   readWorkspaceFile,
+  readWorkspaceImageRaw,
 } from "./lib/workspace.js";
 import { attachWebSocketServer } from "./lib/ws.js";
 
@@ -227,6 +228,7 @@ export function createAppServer(opts = {}) {
     new AntigravityProjectStore({
       geminiRoot: opts.geminiRoot,
       projectsDir: opts.projectsDir,
+      homeDir: opts.homeDir,
     });
   const usageStore =
     opts.usageStore ||
@@ -280,6 +282,100 @@ export function createAppServer(opts = {}) {
     }
   }
 
+  function resolveSessionProject(session, _visited = null) {
+    const sid = session?.sessionId ? String(session.sessionId) : "";
+    const forkRec = sid ? threadStore.getFork(sid) : null;
+    if (forkRec && (!_visited || !_visited.has(sid))) {
+      const visited = _visited || new Set();
+      visited.add(sid);
+      const storedKey = forkRec.projectKey || forkRec.projectId || "";
+      if (storedKey === "__unassigned__") {
+        return {
+          cwd: "",
+          projectId: "",
+          projectName: "",
+          projectKey: "__unassigned__",
+          projectCwd: "",
+          projectWorkspacePaths: [],
+        };
+      }
+      if (forkRec.projectId) {
+        const liveProj = projectStore.getProjectById?.(forkRec.projectId) || null;
+        const wsPaths = liveProj
+          ? [...liveProj.workspacePaths]
+          : [...(forkRec.projectWorkspacePaths || [])];
+        const projectCwd = wsPaths[0] || (liveProj ? "" : forkRec.projectCwd || "");
+        const cwd = wsPaths.length === 0 && !projectCwd ? "" : forkRec.cwd || projectCwd || "";
+        return {
+          cwd,
+          projectId: forkRec.projectId,
+          projectName: liveProj?.name || forkRec.projectName || "",
+          projectKey: forkRec.projectId,
+          projectCwd,
+          projectWorkspacePaths: wsPaths,
+        };
+      }
+      if (storedKey) {
+        const forkCwd = forkRec.cwd || forkRec.projectCwd || "";
+        const byCwd = projectStore.resolveForSession({
+          sessionId: "",
+          cwd: forkCwd,
+          provider: forkRec.provider || session?.provider || "agy",
+        });
+        if (byCwd.projectKey && byCwd.projectKey !== "__unassigned__") {
+          return {
+            ...byCwd,
+            cwd: forkCwd || byCwd.cwd || "",
+          };
+        }
+        return {
+          cwd: forkCwd,
+          projectId: "",
+          projectName: forkRec.projectName || "",
+          projectKey: storedKey,
+          projectCwd: forkRec.projectCwd || "",
+          projectWorkspacePaths: [...(forkRec.projectWorkspacePaths || [])],
+        };
+      }
+
+      if (forkRec.parentSessionId && !visited.has(forkRec.parentSessionId)) {
+        const parentThread = threadStore.getThread(forkRec.parentSessionId);
+        const parentRootId = parentThread ? parentThread.threadId : forkRec.parentSessionId;
+        if (!visited.has(parentRootId)) {
+          const parentProvider = parentThread
+            ? parentThread.segments[0]?.provider || "agy"
+            : forkRec.parentProvider || session?.provider || "agy";
+          const parentProj = resolveSessionProject(
+            {
+              sessionId: parentRootId,
+              cwd: forkRec.cwd || parentThread?.cwd || "",
+              provider: parentProvider,
+            },
+            visited,
+          );
+          if (parentProj.projectKey === "__unassigned__") {
+            return {
+              cwd: "",
+              projectId: "",
+              projectName: "",
+              projectKey: "__unassigned__",
+              projectCwd: "",
+              projectWorkspacePaths: [],
+            };
+          }
+          const hasParentFolder = Boolean(
+            parentProj.projectWorkspacePaths?.length || parentProj.projectCwd,
+          );
+          return {
+            ...parentProj,
+            cwd: hasParentFolder ? forkRec.cwd || parentProj.cwd || "" : "",
+          };
+        }
+      }
+    }
+    return projectStore.resolveForSession(session);
+  }
+
   function applyChatMetaToSession(s) {
     if (!s || !s.sessionId) return s;
     const thread = threadStore.getThread(s.sessionId);
@@ -288,16 +384,48 @@ export function createAppServer(opts = {}) {
     const provider = activeSeg?.provider || s.provider || registry.resolveProviderId(rootId);
     const rootProvider = thread ? thread.segments[0]?.provider || "agy" : provider;
     const meta = chatMetaStore.get(rootId);
-    const proj = projectStore.resolveForSession({
+    const proj = resolveSessionProject({
       ...s,
       sessionId: rootId,
       cwd: s.cwd || thread?.cwd || "",
       provider: rootProvider,
     });
+    const forkRec = threadStore.getFork(rootId);
+    const activeSid = activeSeg?.sessionId || rootId;
+    const liveLoaded = registry.getLoadedSession(activeSid, provider);
+    const effBusy = typeof s.busy === "boolean" ? s.busy : Boolean(liveLoaded?.busy);
+    const effBusyStartedAt = effBusy ? (s.busyStartedAt ?? liveLoaded?.busyStartedAt ?? null) : null;
+    const rawTitle = typeof s.title === "string" ? s.title.trim() : "";
+    const dbTitle = rootProvider === "agy" ? projectStore.getSessionTitle(rootId) : "";
+    const loadedTitle =
+      typeof liveLoaded?.title === "string" && !isGenericSessionTitle(liveLoaded.title)
+        ? liveLoaded.title.trim()
+        : "";
+    const resolvedAcpTitle = !isGenericSessionTitle(rawTitle)
+      ? rawTitle
+      : !isGenericSessionTitle(dbTitle)
+        ? dbTitle
+        : loadedTitle || s.acpTitle || rawTitle || "Conversation";
     return {
       ...s,
       sessionId: rootId,
       provider,
+      busy: effBusy,
+      busyStartedAt: effBusyStartedAt,
+      ...(forkRec
+        ? {
+            forkMode: forkRec.forkMode,
+            forkedFrom: {
+              sessionId: forkRec.parentSessionId,
+              title: forkRec.parentTitle,
+              provider: forkRec.parentProvider,
+              forkMode: forkRec.forkMode,
+              estTokens: forkRec.estTokens || 0,
+              seedConsumed: Boolean(forkRec.seedConsumed),
+              forkedAt: forkRec.forkedAt,
+            },
+          }
+        : {}),
       ...(thread
         ? {
             activeSessionId: activeSeg?.sessionId || rootId,
@@ -314,8 +442,8 @@ export function createAppServer(opts = {}) {
       projectKey: proj.projectKey,
       projectCwd: proj.projectCwd,
       projectWorkspacePaths: proj.projectWorkspacePaths,
-      acpTitle: s.acpTitle || s.title,
-      title: meta.customTitle || s.title,
+      acpTitle: resolvedAcpTitle,
+      title: meta.customTitle || resolvedAcpTitle,
       hasCustomTitle: Boolean(meta.customTitle),
       archived: Boolean(meta.archived),
       archivedAt: meta.archivedAt || null,
@@ -328,7 +456,7 @@ export function createAppServer(opts = {}) {
   }
 
   function resolveSessionModelDisplay({ loaded, provider, modelState } = {}) {
-    const optsList = loaded?.transcript?.configOptions || [];
+    const optsList = loaded?.transcript?.configOptions || loaded?.configOptions || [];
     const modelOpt = optsList.find((o) => o.category === "model" || o.id === "model");
     const thoughtOpt = optsList.find(
       (o) => o.category === "thought_level" || o.id === "thought_level" || o.id === "effort",
@@ -603,6 +731,45 @@ export function createAppServer(opts = {}) {
     };
   }
 
+  function formatForkTitle(sourceTitle = "") {
+    const base = String(sourceTitle || "").trim() || "Conversation";
+    const out = /\(fork\)$/i.test(base) ? base : `${base} (fork)`;
+    return out.slice(0, 160);
+  }
+
+  function prependForkHistoryIfAny(sessionId, page, { hasBefore = false } = {}) {
+    if (!page || !sessionId) return page;
+    const forkRec = threadStore.getFork(sessionId);
+    if (!forkRec) return page;
+    const forkedFrom = {
+      sessionId: forkRec.parentSessionId,
+      title: forkRec.parentTitle,
+      provider: forkRec.parentProvider,
+      forkMode: forkRec.forkMode,
+      estTokens: forkRec.estTokens || 0,
+      seedConsumed: Boolean(forkRec.seedConsumed),
+      forkedAt: forkRec.forkedAt,
+    };
+    if (forkRec.forkMode !== "context_seeded" || hasBefore) {
+      return { ...page, forkMode: forkRec.forkMode, forkedFrom };
+    }
+    const existing = Array.isArray(page.messages) ? page.messages : [];
+    if (existing.length && String(existing[0]?.id || "").startsWith("fork:")) {
+      return { ...page, forkMode: forkRec.forkMode, forkedFrom };
+    }
+    const snap = threadStore.readForkSnapshot(sessionId);
+    const banner = threadStore.buildForkBannerMessage(forkRec);
+    const prefix = banner ? [...snap, banner] : [...snap];
+    const combined = [...prefix, ...existing];
+    return {
+      ...page,
+      messages: combined,
+      totalMessages: Math.max(Number(page.totalMessages || 0), combined.length),
+      forkMode: forkRec.forkMode,
+      forkedFrom,
+    };
+  }
+
   async function buildUnifiedHistoryPage(thread, { rawCwd = "", limit = DEFAULT_PAGE_LIMIT } = {}) {
     const activeSeg = threadStore.getActiveSegment(thread.threadId);
     const stitchedMessages = [];
@@ -623,7 +790,7 @@ export function createAppServer(opts = {}) {
 
     const activeLoaded = registry.getLoadedSession(activeSeg.sessionId, activeSeg.provider);
     const rootProvider = thread.segments[0]?.provider || "agy";
-    const proj = projectStore.resolveForSession({
+    const proj = resolveSessionProject({
       sessionId: thread.threadId,
       cwd: rawCwd || thread.cwd || "",
       provider: rootProvider,
@@ -650,35 +817,37 @@ export function createAppServer(opts = {}) {
         }))
       : [];
 
-    return applyChatMetaToSession({
-      source: activeLoaded ? "memory" : "stitched",
-      hasDiskHistory: true,
-      acpAttached: Boolean(activeLoaded),
-      sessionId: thread.threadId,
-      activeSessionId: activeSeg.sessionId,
-      provider: activeSeg.provider,
-      activeProvider: activeSeg.provider,
-      activeModelId: activeSeg.modelId || null,
-      cwd: proj.cwd,
-      title: activeLoaded?.transcript?.title || "Conversation",
-      messages: stitchedMessages,
-      totalMessages: stitchedMessages.length,
-      startIndex: 0,
-      endIndex: stitchedMessages.length,
-      nextBefore: 0,
-      hasMore: false,
-      configOptions: activeLoaded?.transcript?.configOptions || [],
-      availableCommands: activeLoaded?.transcript?.availableCommands || [],
-      usage: activeLoaded?.transcript?.usage || null,
-      modelState: activeModelState,
-      awaitingProceed: Boolean(activeLoaded?.awaitingProceed),
-      busy: Boolean(activeLoaded?.busy),
-      busyStartedAt: activeLoaded?.busy ? activeLoaded.busyStartedAt : null,
-      pendingPermissions,
-      pendingQuestions,
-      queuedMessages,
-      thread: threadStore.serializePublicThread(thread),
-    });
+    return applyChatMetaToSession(
+      prependForkHistoryIfAny(thread.threadId, {
+        source: activeLoaded ? "memory" : "stitched",
+        hasDiskHistory: true,
+        acpAttached: Boolean(activeLoaded),
+        sessionId: thread.threadId,
+        activeSessionId: activeSeg.sessionId,
+        provider: activeSeg.provider,
+        activeProvider: activeSeg.provider,
+        activeModelId: activeSeg.modelId || null,
+        cwd: proj.cwd,
+        title: activeLoaded?.transcript?.title || "Conversation",
+        messages: stitchedMessages,
+        totalMessages: stitchedMessages.length,
+        startIndex: 0,
+        endIndex: stitchedMessages.length,
+        nextBefore: 0,
+        hasMore: false,
+        configOptions: activeLoaded?.transcript?.configOptions || [],
+        availableCommands: activeLoaded?.transcript?.availableCommands || [],
+        usage: activeLoaded?.transcript?.usage || null,
+        modelState: activeModelState,
+        awaitingProceed: Boolean(activeLoaded?.awaitingProceed),
+        busy: Boolean(activeLoaded?.busy),
+        busyStartedAt: activeLoaded?.busy ? activeLoaded.busyStartedAt : null,
+        pendingPermissions,
+        pendingQuestions,
+        queuedMessages,
+        thread: threadStore.serializePublicThread(thread),
+      }),
+    );
   }
 
   function computeAgyStepCostForHandoff(sessionId, evt, seg, loaded) {
@@ -702,12 +871,150 @@ export function createAppServer(opts = {}) {
     };
   }
 
+  const titleWatchTimers = new Map();
+  const lastBroadcastTitles = new Map();
+  let serverShuttingDown = false;
+
+  function clearTitleWatch(rootId) {
+    const entry = titleWatchTimers.get(rootId);
+    if (entry?.timer) clearTimeout(entry.timer);
+    titleWatchTimers.delete(rootId);
+  }
+
+  function clearAllTitleWatches() {
+    for (const entry of titleWatchTimers.values()) {
+      if (entry?.timer) clearTimeout(entry.timer);
+    }
+    titleWatchTimers.clear();
+  }
+
+  function broadcastSessionTitleUpdate(rootId, activeSessionId, provider, title) {
+    const clean = String(title || "").trim();
+    if (!clean || isGenericSessionTitle(clean)) return false;
+    if (chatMetaStore.get(rootId).customTitle) {
+      clearTitleWatch(rootId);
+      return true;
+    }
+    const prevBroadcast = lastBroadcastTitles.get(rootId);
+    const liveLoaded = registry.getLoadedSession(activeSessionId, provider);
+    const prevLocal = liveLoaded?.title || "";
+    if (prevBroadcast === clean && prevLocal === clean) {
+      clearTitleWatch(rootId);
+      return true;
+    }
+    registry.setSessionLocalTitle(activeSessionId, clean, provider);
+    lastBroadcastTitles.set(rootId, clean);
+    clearTitleWatch(rootId);
+    const payload = {
+      type: "session_update",
+      updateKind: "session_info",
+      sessionId: rootId,
+      ...(activeSessionId !== rootId ? { segmentSessionId: activeSessionId } : {}),
+      provider,
+      title: clean,
+      busy: Boolean(liveLoaded?.busy),
+      busyStartedAt: liveLoaded?.busy ? (liveLoaded.busyStartedAt || null) : null,
+    };
+    for (const client of acpClients) {
+      if (!client.ws.closed) {
+        client.ws.sendJson(payload);
+      }
+    }
+    return true;
+  }
+
+  function checkAndBroadcastSessionTitle(rootId, activeSessionId, provider) {
+    if (!rootId || serverShuttingDown) return false;
+    if (chatMetaStore.get(rootId).customTitle) {
+      clearTitleWatch(rootId);
+      return true;
+    }
+    if (provider === "agy") {
+      const dbTitle = projectStore.getSessionTitle(rootId);
+      if (!isGenericSessionTitle(dbTitle)) {
+        return broadcastSessionTitleUpdate(rootId, activeSessionId, "agy", dbTitle);
+      }
+    }
+    return false;
+  }
+
+  function scheduleTitleWatch(rootId, activeSessionId, provider) {
+    if (!rootId || serverShuttingDown) return;
+    if (chatMetaStore.get(rootId).customTitle) {
+      clearTitleWatch(rootId);
+      return;
+    }
+    if (checkAndBroadcastSessionTitle(rootId, activeSessionId, provider)) return;
+    if (titleWatchTimers.has(rootId)) return;
+
+    const delays = provider === "agy" ? [1500, 4000, 9000, 16000] : [1500];
+    let step = 0;
+
+    const scheduleNext = () => {
+      if (serverShuttingDown || step >= delays.length) {
+        titleWatchTimers.delete(rootId);
+        return;
+      }
+      const waitMs = delays[step++];
+      const timer = setTimeout(() => {
+        if (serverShuttingDown) {
+          titleWatchTimers.delete(rootId);
+          return;
+        }
+        if (chatMetaStore.get(rootId).customTitle) {
+          titleWatchTimers.delete(rootId);
+          return;
+        }
+        if (provider === "agy") {
+          if (checkAndBroadcastSessionTitle(rootId, activeSessionId, "agy")) return;
+          scheduleNext();
+          return;
+        }
+        titleWatchTimers.delete(rootId);
+        const bridge = registry.getProvider?.(provider);
+        if (bridge && typeof bridge.listSessions === "function") {
+          bridge
+            .listSessions()
+            .then((list) => {
+              if (serverShuttingDown) return;
+              const match = (list || []).find((item) => item?.sessionId === activeSessionId);
+              if (match && !isGenericSessionTitle(match.title)) {
+                broadcastSessionTitleUpdate(rootId, activeSessionId, provider, match.title);
+              }
+            })
+            .catch(() => {});
+        }
+      }, waitMs);
+      timer.unref?.();
+      titleWatchTimers.set(rootId, { timer, step });
+    };
+
+    scheduleNext();
+  }
+
   registry.on("session_event", (evt) => {
     const thread = evt?.sessionId ? threadStore.getThread(evt.sessionId) : null;
     if (!thread) {
+      const evtSid = evt?.sessionId || "";
+      const evtProv = evt?.provider || (evtSid ? registry.resolveProviderId(evtSid) : "agy");
+      if (evtSid && evt.updateKind === "session_info" && !isGenericSessionTitle(evt.title)) {
+        lastBroadcastTitles.set(evtSid, String(evt.title).trim());
+        clearTitleWatch(evtSid);
+      }
       for (const client of acpClients) {
         if (client.ws.closed) continue;
         client.ws.sendJson(evt);
+      }
+      if (
+        evtSid &&
+        ((evt.type === "session_update" && evt.updateKind === "user_message") || evt.type === "turn_done")
+      ) {
+        const curTitle = evt.title || registry.getLoadedSession(evtSid, evtProv)?.title || "";
+        if (isGenericSessionTitle(curTitle) && !chatMetaStore.get(evtSid).customTitle) {
+          if (evtProv === "agy" || evt.type === "turn_done") {
+            scheduleTitleWatch(evtSid, evtSid, evtProv);
+          }
+        }
       }
       return;
     }
@@ -715,8 +1022,14 @@ export function createAppServer(opts = {}) {
     const segIdx = threadStore.getSegmentIndex(evt.sessionId);
     const seg = thread.segments[segIdx];
     const segProvider = evt.provider || seg?.provider || "agy";
+    const rootProv = thread.segments[0]?.provider || segProvider;
     let updatedBanner = null;
     let updatedThreadPublic = null;
+
+    if (evt.updateKind === "session_info" && !isGenericSessionTitle(evt.title)) {
+      lastBroadcastTitles.set(thread.threadId, String(evt.title).trim());
+      clearTitleWatch(thread.threadId);
+    }
 
     if (evt.type === "turn_done") {
       const loaded = registry.getLoadedSession(evt.sessionId, segProvider);
@@ -779,10 +1092,20 @@ export function createAppServer(opts = {}) {
         });
       }
     }
+    if ((evt.type === "session_update" && evt.updateKind === "user_message") || evt.type === "turn_done") {
+      const curTitle = evt.title || registry.getLoadedSession(evt.sessionId, segProvider)?.title || "";
+      if (isGenericSessionTitle(curTitle) && !chatMetaStore.get(thread.threadId).customTitle) {
+        if (rootProv === "agy") {
+          scheduleTitleWatch(thread.threadId, thread.threadId, "agy");
+        } else if (evt.type === "turn_done") {
+          scheduleTitleWatch(thread.threadId, evt.sessionId, segProvider);
+        }
+      }
+    }
   });
 
   transcriptWatcher.on("disk_update", ({ sessionId, page }) => {
-    // Live streaming ACP turn owns main text/tool stream, but sync mid-turn compactions & usage from disk
+    // Live streaming ACP turn owns main text/tool stream, but sync mid-turn compactions, titles & usage from disk
     const thread = threadStore.getThread(sessionId);
     const activeSeg = thread ? threadStore.getActiveSegment(thread.threadId) : null;
     if (thread && activeSeg && activeSeg.sessionId !== sessionId) {
@@ -790,6 +1113,7 @@ export function createAppServer(opts = {}) {
     }
     const segIdx = activeSeg ? activeSeg.segmentIndex : 0;
     const outSessionId = thread ? thread.threadId : sessionId;
+    checkAndBroadcastSessionTitle(outSessionId, sessionId, "agy");
     const liveSess = acp.getLoadedSession(sessionId);
     if (liveSess?.busy) {
       acp.syncLiveDiskProgress(sessionId, page);
@@ -802,7 +1126,18 @@ export function createAppServer(opts = {}) {
         defaultCfg: currentConfig,
       });
     const meta = chatMetaStore.get(outSessionId);
-    const proj = projectStore.resolveForSession({ sessionId: outSessionId, cwd: page?.cwd || thread?.cwd || "", provider: "agy" });
+    const proj = resolveSessionProject({ sessionId: outSessionId, cwd: page?.cwd || thread?.cwd || "", provider: "agy" });
+    const dbTitle = projectStore.getSessionTitle(outSessionId);
+    const resolvedTitle =
+      meta.customTitle ||
+      (!isGenericSessionTitle(dbTitle)
+        ? dbTitle
+        : !isGenericSessionTitle(liveSess?.title)
+          ? liveSess.title
+          : page?.title || "Conversation");
+    if (!meta.customTitle && !isGenericSessionTitle(dbTitle)) {
+      acp.setSessionLocalTitle(sessionId, dbTitle);
+    }
     const rawPageMessages =
       acp.applyLiveTurnDurations?.(sessionId, Array.isArray(page?.messages) ? page.messages : []) ||
       (Array.isArray(page?.messages) ? page.messages : []);
@@ -821,7 +1156,7 @@ export function createAppServer(opts = {}) {
           projectKey: proj.projectKey,
           projectCwd: proj.projectCwd,
           projectWorkspacePaths: proj.projectWorkspacePaths,
-          title: meta.customTitle || page.title,
+          title: resolvedTitle,
           hasCustomTitle: Boolean(meta.customTitle),
           archived: Boolean(meta.archived),
           archivedAt: meta.archivedAt || null,
@@ -1091,7 +1426,11 @@ export function createAppServer(opts = {}) {
           result = await registry.deleteSession(sessionId, hintProvider);
         }
         try {
-          chatMetaStore.update(thread?.threadId || sessionId, { title: null, archived: false });
+          const cleanId = thread?.threadId || sessionId;
+          clearTitleWatch(cleanId);
+          lastBroadcastTitles.delete(cleanId);
+          chatMetaStore.update(cleanId, { title: null, archived: false });
+          threadStore.deleteFork(cleanId);
         } catch {
           // Ignore if no AgyRemote metadata entry or ID format differs
         }
@@ -1158,7 +1497,7 @@ export function createAppServer(opts = {}) {
           return;
         }
         const provider = registry.resolveProviderId(sessionId, hintProvider);
-        const proj = projectStore.resolveForSession({ sessionId, cwd: rawCwd, provider });
+        const proj = resolveSessionProject({ sessionId, cwd: rawCwd, provider });
         const cwd = proj.cwd;
 
         if (!hasBefore || provider !== "agy") {
@@ -1171,12 +1510,18 @@ export function createAppServer(opts = {}) {
             sendJson(
               res,
               200,
-              applyChatMetaToSession({
-                source: "memory",
-                hasDiskHistory: true,
-                provider,
-                ...memPage,
-              }),
+              applyChatMetaToSession(
+                prependForkHistoryIfAny(
+                  sessionId,
+                  {
+                    source: "memory",
+                    hasDiskHistory: true,
+                    provider,
+                    ...memPage,
+                  },
+                  { hasBefore },
+                ),
+              ),
               {},
               req,
             );
@@ -1189,31 +1534,49 @@ export function createAppServer(opts = {}) {
           sendJson(
             res,
             200,
-            applyChatMetaToSession({
-              source: "missing",
-              provider,
-              acpAttached: Boolean(loadedOther),
-              hasDiskHistory: false,
-              sessionId,
-              cwd,
-              messages: [],
-              totalMessages: 0,
-              startIndex: 0,
-              endIndex: 0,
-              nextBefore: 0,
-              hasMore: false,
-              modelState: null,
-              awaitingProceed: false,
-            }),
+            applyChatMetaToSession(
+              prependForkHistoryIfAny(
+                sessionId,
+                {
+                  source: "missing",
+                  provider,
+                  acpAttached: Boolean(loadedOther),
+                  hasDiskHistory: false,
+                  sessionId,
+                  cwd,
+                  messages: [],
+                  totalMessages: 0,
+                  startIndex: 0,
+                  endIndex: 0,
+                  nextBefore: 0,
+                  hasMore: false,
+                  modelState: null,
+                  awaitingProceed: false,
+                },
+                { hasBefore },
+              ),
+            ),
             {},
             req,
           );
           return;
         }
 
-        const diskPage = readTranscriptPageFromDisk(sessionId, { cwd, limit, before });
+        const loadedBeforeDisk = acp.getLoadedSession(sessionId);
+        const diskDbTitle = projectStore.getSessionTitle(sessionId);
+        const resolvedDiskTitle = !isGenericSessionTitle(diskDbTitle)
+          ? diskDbTitle
+          : !isGenericSessionTitle(loadedBeforeDisk?.title)
+            ? loadedBeforeDisk.title
+            : undefined;
+        const diskPage = readTranscriptPageFromDisk(sessionId, {
+          cwd,
+          ...(resolvedDiskTitle ? { title: resolvedDiskTitle } : {}),
+          limit,
+          before,
+        });
         if (diskPage) {
-          const loaded = acp.getLoadedSession(sessionId);
+          const loaded = loadedBeforeDisk;
           const modelState =
             loaded?.modelState ||
             acp.chatModelStore.resolve(sessionId, diskPage.modelHints || null, {
@@ -1226,14 +1589,20 @@ export function createAppServer(opts = {}) {
           sendJson(
             res,
             200,
-            applyChatMetaToSession({
-              ...diskPage,
-              messages: diskMessages,
-              provider: "agy",
-              acpAttached: Boolean(loaded),
-              modelState,
-              awaitingProceed: Boolean(loaded?.awaitingProceed),
-            }),
+            applyChatMetaToSession(
+              prependForkHistoryIfAny(
+                sessionId,
+                {
+                  ...diskPage,
+                  messages: diskMessages,
+                  provider: "agy",
+                  acpAttached: Boolean(loaded),
+                  modelState,
+                  awaitingProceed: Boolean(loaded?.awaitingProceed),
+                },
+                { hasBefore },
+              ),
+            ),
             {},
             req,
           );
@@ -1247,22 +1616,28 @@ export function createAppServer(opts = {}) {
         sendJson(
           res,
           200,
-          applyChatMetaToSession({
-            source: "missing",
-            provider: "agy",
-            acpAttached: Boolean(loadedMissing),
-            hasDiskHistory: false,
-            sessionId,
-            cwd,
-            messages: [],
-            totalMessages: 0,
-            startIndex: 0,
-            endIndex: 0,
-            nextBefore: 0,
-            hasMore: false,
-            modelState: missingModelState,
-            awaitingProceed: Boolean(loadedMissing?.awaitingProceed),
-          }),
+          applyChatMetaToSession(
+            prependForkHistoryIfAny(
+              sessionId,
+              {
+                source: "missing",
+                provider: "agy",
+                acpAttached: Boolean(loadedMissing),
+                hasDiskHistory: false,
+                sessionId,
+                cwd,
+                messages: [],
+                totalMessages: 0,
+                startIndex: 0,
+                endIndex: 0,
+                nextBefore: 0,
+                hasMore: false,
+                modelState: missingModelState,
+                awaitingProceed: Boolean(loadedMissing?.awaitingProceed),
+              },
+              { hasBefore },
+            ),
+          ),
         );
         return;
       }
@@ -1278,7 +1653,7 @@ export function createAppServer(opts = {}) {
         const targetProvider = body.targetProvider === "opencode" ? "opencode" : "agy";
         const mode = typeof body.mode === "string" && body.mode.trim() ? body.mode.trim() : "balanced";
         const rawCwd = typeof body.cwd === "string" && body.cwd.trim() ? expandHome(body.cwd) : "";
-        const proj = projectStore.resolveForSession({
+        const proj = resolveSessionProject({
           sessionId: target.threadId,
           cwd: rawCwd || existingThread?.cwd || "",
           provider: existingThread ? existingThread.segments[0]?.provider || "agy" : fromProvider,
@@ -1405,7 +1780,7 @@ export function createAppServer(opts = {}) {
         return;
       }
 
-      const sessMatch = /^\/api\/sessions\/([^/]+)\/(resume|load|config|model-state|proceed|prompt|cancel|close)$/.exec(pathname);
+      const sessMatch = /^\/api\/sessions\/([^/]+)\/(resume|load|config|model-state|proceed|prompt|cancel|close|fork)$/.exec(pathname);
       if (sessMatch && method === "POST") {
         const reqSessionId = decodeURIComponent(sessMatch[1]);
         const action = sessMatch[2];
@@ -1519,7 +1894,7 @@ export function createAppServer(opts = {}) {
             }
 
             const existingThread = target.thread;
-            const rootProj = projectStore.resolveForSession({
+            const rootProj = resolveSessionProject({
               sessionId: target.threadId,
               cwd: pendingSwitch.cwd || existingThread?.cwd || "",
               provider: existingThread ? existingThread.segments[0]?.provider || "agy" : curProv,
@@ -1747,6 +2122,17 @@ export function createAppServer(opts = {}) {
             return;
           }
 
+          const forkRec = threadStore.getFork(sessionId);
+          let forkEnvelope = null;
+          if (forkRec && forkRec.forkMode === "context_seeded" && !forkRec.seedConsumed) {
+            const brief = threadStore.readForkBrief(sessionId);
+            if (brief) {
+              forkEnvelope = wrapHandoffEnvelope(brief, {
+                fromProvider: forkRec.parentProvider || "agy",
+                toProvider: forkRec.provider || "agy",
+              });
+            }
+          }
           const result = await registry.sendPrompt(
             sessionId,
             {
@@ -1754,10 +2140,219 @@ export function createAppServer(opts = {}) {
               attachments: Array.isArray(body.attachments) ? body.attachments : [],
               forcePhase: body.forcePhase || null,
               queueIfBusy: Boolean(body.queueIfBusy),
+              ...(forkEnvelope ? { handoffEnvelope: forkEnvelope } : {}),
             },
             target.activeProvider || body.provider || null,
           );
+          if (forkEnvelope) {
+            threadStore.consumeForkSeed(sessionId);
+          }
           sendJson(res, 202, result);
+          return;
+        }
+        if (action === "fork") {
+          const body = await readJsonBody(req);
+          const existingThread = target.thread;
+          const activeSeg = existingThread ? threadStore.getActiveSegment(existingThread.threadId) : null;
+          const sourceProv =
+            activeSeg?.provider ||
+            body.provider ||
+            registry.resolveProviderId(sessionId, null);
+          const loadedSrc = registry.getLoadedSession(sessionId, sourceProv);
+          if (loadedSrc?.busy) {
+            sendJson(res, 409, { error: "Wait for the current turn to finish before forking" });
+            return;
+          }
+
+          const rawCwd = typeof body.cwd === "string" && body.cwd.trim() ? expandHome(body.cwd) : "";
+          const proj = resolveSessionProject({
+            sessionId: target.threadId,
+            cwd: rawCwd || existingThread?.cwd || loadedSrc?.cwd || "",
+            provider: existingThread ? existingThread.segments[0]?.provider || "agy" : sourceProv,
+          });
+          const isFolderlessParent =
+            !rawCwd &&
+            !proj.cwd &&
+            (proj.projectKey === "__unassigned__" ||
+              (Boolean(proj.projectId) && !proj.projectCwd && !(proj.projectWorkspacePaths?.length)));
+          const forkCwd = isFolderlessParent
+            ? ""
+            : rawCwd || proj.cwd || existingThread?.cwd || loadedSrc?.cwd || "";
+          const srcMeta = chatMetaStore.get(target.threadId);
+          const rawSrcTitle =
+            srcMeta.customTitle ||
+            loadedSrc?.title ||
+            loadedSrc?.transcript?.title ||
+            (typeof body.sourceTitle === "string" ? body.sourceTitle.trim() : "");
+          const sourceTitle = rawSrcTitle || "Conversation";
+          const forkTitle =
+            typeof body.title === "string" && body.title.trim()
+              ? body.title.trim().slice(0, 160)
+              : formatForkTitle(sourceTitle);
+          const extraDirs = Array.isArray(existingThread?.additionalDirectories)
+            ? existingThread.additionalDirectories
+            : Array.isArray(loadedSrc?.additionalDirectories)
+              ? loadedSrc.additionalDirectories
+              : [];
+
+          if (!existingThread && registry.canProviderFork(sourceProv)) {
+            const forked = await registry.forkSession({
+              sessionId,
+              cwd: forkCwd || undefined,
+              provider: sourceProv,
+            });
+            chatMetaStore.update(forked.sessionId, { title: forkTitle });
+            registry.setSessionLocalTitle(forked.sessionId, forkTitle, sourceProv);
+            const effSrcTitle = rawSrcTitle || forked.title || "Conversation";
+            const savedForkCwd = isFolderlessParent ? "" : forkCwd || forked.cwd || "";
+            threadStore.saveFork({
+              sessionId: forked.sessionId,
+              provider: sourceProv,
+              parentSessionId: target.threadId,
+              parentTitle: effSrcTitle,
+              parentProvider: sourceProv,
+              cwd: savedForkCwd,
+              projectId: proj.projectId,
+              projectName: proj.projectName,
+              projectKey: proj.projectKey,
+              projectCwd: proj.projectCwd,
+              projectWorkspacePaths: proj.projectWorkspacePaths,
+              forkMode: "native",
+            });
+            sendJson(
+              res,
+              201,
+              applyChatMetaToSession(
+                prependForkHistoryIfAny(forked.sessionId, {
+                  ...forked,
+                  cwd: savedForkCwd,
+                  title: forkTitle,
+                  provider: sourceProv,
+                  forkMode: "native",
+                }),
+              ),
+            );
+            return;
+          }
+
+          let sourceMessages = [];
+          if (existingThread) {
+            const rawCache = new Map();
+            for (let i = 0; i < existingThread.segments.length; i++) {
+              const seg = existingThread.segments[i];
+              if (i > 0) {
+                const banner = threadStore.buildSwitchBannerMessage(seg, i);
+                if (banner) sourceMessages.push(banner);
+              }
+              const { messages: segMsgs } = await fetchSlicedSegment(seg, {
+                limit: MAX_PAGE_LIMIT,
+                loadIfMissing: true,
+                rawCache,
+              });
+              sourceMessages.push(...segMsgs);
+            }
+          } else {
+            const collected = await collectSegmentMessages(
+              { sessionId, provider: sourceProv, cwd: forkCwd },
+              { limit: MAX_PAGE_LIMIT, loadIfMissing: true },
+            );
+            sourceMessages = collected.messages || [];
+          }
+
+          if (!sourceMessages.length) {
+            sendJson(res, 400, { error: "Cannot fork an empty conversation" });
+            return;
+          }
+
+          let sourceModelState = null;
+          let sourceOpenCodeModel;
+          let sourceOpenCodeEffort;
+          let sourceOpenCodeMode;
+          if (sourceProv === "agy") {
+            sourceModelState =
+              loadedSrc?.modelState ||
+              acp.chatModelStore?.resolve?.(sessionId, null, { defaultCfg: currentConfig }) ||
+              null;
+          } else {
+            const ocOpts = loadedSrc?.transcript?.configOptions || loadedSrc?.configOptions || [];
+            const findOpt = (cat, alt) =>
+              ocOpts.find((o) => o.category === cat || o.id === cat || (alt && o.id === alt))?.currentValue;
+            sourceOpenCodeModel = findOpt("model") || undefined;
+            sourceOpenCodeEffort = findOpt("thought_level", "effort") || undefined;
+            sourceOpenCodeMode = findOpt("mode") || undefined;
+          }
+
+          const latestAgySeg = existingThread
+            ? threadStore.getLatestSegmentForProvider(existingThread.threadId, "agy")
+            : sourceProv === "agy"
+              ? { sessionId }
+              : null;
+          const artifacts = latestAgySeg
+            ? discoverSessionArtifacts(latestAgySeg.sessionId, { geminiRoot: opts.geminiRoot })
+            : [];
+          const defaultArtNames = artifacts.filter((a) => a.defaultSelected).map((a) => a.name);
+          const artContents = latestAgySeg
+            ? readSessionArtifactsContent(latestAgySeg.sessionId, defaultArtNames, { geminiRoot: opts.geminiRoot })
+            : [];
+          const gitSummary = forkCwd ? await getGitSummary(forkCwd) : null;
+          const fromModelLabel = resolveSessionModelDisplay({
+            loaded: loadedSrc,
+            provider: sourceProv,
+            modelState: sourceModelState,
+          });
+          const mode = typeof body.mode === "string" && body.mode.trim() ? body.mode.trim() : "balanced";
+          const built = buildHandoffBrief({
+            fromProvider: sourceProv,
+            toProvider: sourceProv,
+            fromModelLabel,
+            toModelLabel: fromModelLabel,
+            cwd: forkCwd,
+            additionalDirectories: extraDirs,
+            gitSummary,
+            messages: sourceMessages,
+            artifacts: artContents,
+            mode,
+            isFork: true,
+            sourceTitle,
+          });
+
+          const created = await registry.createSession({
+            provider: sourceProv,
+            cwd: forkCwd || undefined,
+            additionalDirectories: extraDirs,
+            modelState: sourceModelState,
+            model: sourceOpenCodeModel,
+            effort: sourceOpenCodeEffort,
+            mode: sourceOpenCodeMode,
+          });
+          chatMetaStore.update(created.sessionId, { title: forkTitle });
+          registry.setSessionLocalTitle(created.sessionId, forkTitle, sourceProv);
+          threadStore.saveFork({
+            sessionId: created.sessionId,
+            provider: sourceProv,
+            parentSessionId: target.threadId,
+            parentTitle: sourceTitle,
+            parentProvider: sourceProv,
+            cwd: forkCwd,
+            projectId: proj.projectId,
+            projectName: proj.projectName,
+            projectKey: proj.projectKey,
+            projectCwd: proj.projectCwd,
+            projectWorkspacePaths: proj.projectWorkspacePaths,
+            mode,
+            forkMode: "context_seeded",
+            briefMarkdown: built.markdown,
+            snapshotMessages: sourceMessages,
+            estTokens: built.stats.estTokens,
+          });
+          const combinedPage = prependForkHistoryIfAny(created.sessionId, {
+            ...created,
+            cwd: isFolderlessParent ? "" : forkCwd || created.cwd,
+            title: forkTitle,
+            provider: sourceProv,
+            forkMode: "context_seeded",
+          });
+          sendJson(res, 201, applyChatMetaToSession(combinedPage));
           return;
         }
         if (action === "cancel") {
@@ -2034,7 +2629,7 @@ export function createAppServer(opts = {}) {
         let projectLabel = "";
         let noWorkspace = hasCwdParam && !rawCwd;
         if (target.threadId) {
-          const proj = projectStore.resolveForSession({
+          const proj = resolveSessionProject({
             sessionId: target.threadId,
             cwd: rawCwd || target.thread?.cwd || "",
             provider: target.thread ? target.thread.segments[0]?.provider || "agy" : provider,
@@ -2057,6 +2652,7 @@ export function createAppServer(opts = {}) {
           serverInfo,
           provider,
           threadSummary: target.thread ? threadStore.serializePublicThread(target.thread) : null,
+          forkInfo: target.threadId ? threadStore.getFork(target.threadId) : null,
         });
         env.usageSummary =
           sessionId && provider === "agy"
@@ -2086,7 +2682,7 @@ export function createAppServer(opts = {}) {
         const cwd = hasCwdParam ? urlObj.searchParams.get("cwd") || "" : currentConfig.defaultCwd;
         const sessionId = urlObj.searchParams.get("sessionId") || "";
         const relDir = urlObj.searchParams.get("path") || "";
-        const tree = await getFileTree(cwd, sessionId, relDir);
+        const tree = await getFileTree(cwd, sessionId, relDir, { geminiRoot: opts.geminiRoot });
         sendJson(res, 200, tree);
         return;
       }
@@ -2097,8 +2693,37 @@ export function createAppServer(opts = {}) {
         const sessionId = urlObj.searchParams.get("sessionId") || "";
         const relPath = urlObj.searchParams.get("path") || "";
         const source = urlObj.searchParams.get("source") || "workspace";
-        const fileData = readWorkspaceFile(cwd, sessionId, relPath, source);
+        const fileData = readWorkspaceFile(cwd, sessionId, relPath, source, {
+          geminiRoot: opts.geminiRoot,
+        });
         sendJson(res, 200, fileData);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/workspace/raw") {
+        const hasCwdParam = urlObj.searchParams.has("cwd");
+        const cwd = hasCwdParam ? urlObj.searchParams.get("cwd") || "" : currentConfig.defaultCwd;
+        const sessionId = urlObj.searchParams.get("sessionId") || "";
+        const relPath = urlObj.searchParams.get("path") || "";
+        const source = urlObj.searchParams.get("source") || "workspace";
+        const thread = sessionId ? threadStore.getThread(sessionId) : null;
+        const artSessionId = thread
+          ? threadStore.getLatestSegmentForProvider(thread.threadId, "agy")?.sessionId || sessionId
+          : sessionId;
+        const img = readWorkspaceImageRaw(cwd, artSessionId, relPath, source, {
+          geminiRoot: opts.geminiRoot,
+        });
+        const headers = {
+          "Content-Type": img.mimeType,
+          "Content-Length": img.data.length,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        };
+        if (img.mimeType === "image/svg+xml") {
+          headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
+        }
+        res.writeHead(200, headers);
+        res.end(img.data);
         return;
       }
 
@@ -2267,7 +2892,7 @@ export function createAppServer(opts = {}) {
     client.provider = resolvedProvider;
     client.segmentIndex = target.segmentIndex || 0;
     if (cleanNext && resolvedProvider === "agy") {
-      const proj = projectStore.resolveForSession({
+      const proj = resolveSessionProject({
         sessionId: target.threadId || cleanNext,
         cwd: nextCwd || target.thread?.cwd || "",
         provider: resolvedProvider,
@@ -2376,6 +3001,8 @@ export function createAppServer(opts = {}) {
   });
 
   async function shutdown() {
+    serverShuttingDown = true;
+    clearAllTitleWatches();
     transcriptWatcher.closeAll();
     swarmWatcher.closeAll();
     wsHub.closeAll();

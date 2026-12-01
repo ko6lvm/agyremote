@@ -1,6 +1,13 @@
 package org.ko6lvm.agyremote.shared.ui
 
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -58,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -206,9 +214,9 @@ fun AgyRemoteApp(
                 NewChatDialog(
                     projects = state.projects,
                     workspaces = state.workspaces,
-                    onCreate = { prov, cwd ->
+                    onCreate = { prov, cwd, extraDirs ->
                         store.openView(AppView.Chat)
-                        store.createNewSession(provider = prov, cwd = cwd)
+                        store.createNewSession(provider = prov, cwd = cwd, additionalDirectories = extraDirs)
                     },
                     onDismiss = { showNewChatDialog = false },
                 )
@@ -1002,6 +1010,8 @@ private fun SidebarContent(
         ) {
             state.groupedProjectSessions.forEach { group ->
                 val isCollapsed = collapsedProjects[group.key] == true
+                val hasHiddenBusy = isCollapsed && group.sessions.any { it.busy }
+                val hasHiddenUnread = isCollapsed && group.sessions.any { it.sessionId in state.unreadSessionIds }
                 item(key = "hdr-${group.key}") {
                     Row(
                         modifier = Modifier
@@ -1033,6 +1043,11 @@ private fun SidebarContent(
                             fontFamily = fonts.mono,
                             color = palette.textMuted,
                         )
+                        if (hasHiddenBusy) {
+                            BusyPulseDot(color = palette.green)
+                        } else if (hasHiddenUnread) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(palette.accent))
+                        }
                     }
                 }
                 if (!isCollapsed) {
@@ -1129,6 +1144,39 @@ private fun SidebarContent(
 }
 
 @Composable
+private fun BusyPulseDot(color: Color) {
+    val transition = rememberInfiniteTransition(label = "busyHalo")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "busyHaloProgress",
+    )
+    Box(
+        modifier = Modifier.size(13.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(13.dp)) {
+            val coreRadius = 3.5.dp.toPx()
+            val haloAlpha = if (progress <= 0.8f) 0.65f * (1f - progress / 0.8f) else 0f
+            if (haloAlpha > 0.01f) {
+                val scale = 0.65f + (1.9f - 0.65f) * (progress / 0.8f).coerceAtMost(1f)
+                val ringRadius = (coreRadius + 2.dp.toPx()) * scale * 0.65f
+                drawCircle(
+                    color = color.copy(alpha = haloAlpha),
+                    radius = ringRadius.coerceAtMost(size.minDimension / 2f),
+                    style = Stroke(width = 1.5.dp.toPx()),
+                )
+            }
+            drawCircle(color = color, radius = coreRadius)
+        }
+    }
+}
+
+@Composable
 private fun SessionRow(
     session: SessionSummary,
     selected: Boolean,
@@ -1174,7 +1222,7 @@ private fun SessionRow(
             }
         }
         if (session.busy) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(palette.green))
+            BusyPulseDot(color = palette.green)
         } else if (unread) {
             Box(Modifier.size(7.dp).clip(CircleShape).background(palette.accent))
         }
@@ -1279,9 +1327,17 @@ private fun ChatPane(
         }
     }
 
-    val lastMsgRole = state.activeMessages.lastOrNull()?.role
+    val lastMsg = state.activeMessages.lastOrNull()
+    val lastMsgRole = lastMsg?.role
+    val lastMsgId = lastMsg?.id
+    LaunchedEffect(state.activeMessages.size, lastMsgId) {
+        if (lastMsgRole == "user" && state.activeMessages.isNotEmpty()) {
+            val targetIdx = (state.activeMessages.size + if (active?.busy == true) 2 else 1)
+            listState.animateScrollToItem(targetIdx)
+        }
+    }
     LaunchedEffect(state.activeMessages.size, lastMsgTailLen, active?.busy) {
-        if ((isNearBottom || lastMsgRole == "user") && (state.activeMessages.isNotEmpty() || active?.busy == true)) {
+        if (isNearBottom && lastMsgRole != "user" && (state.activeMessages.isNotEmpty() || active?.busy == true)) {
             val targetIdx = (state.activeMessages.size + if (active?.busy == true) 2 else 1)
             listState.scrollToItem(targetIdx)
         }
@@ -1415,6 +1471,9 @@ private fun ChatPane(
                 )
             } else {
                 val msgGap = if (densityMode == DensityMode.Compact) 12.dp else 20.dp
+                val sessionFallbackChecklist = remember(state.activeMessages, state.activeChecklist) {
+                    resolveFallbackChecklist(state.activeMessages, state.activeChecklist)
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -1455,7 +1514,7 @@ private fun ChatPane(
                                 expandThinking = state.expandThinking,
                                 isStreaming = active.busy && idx == state.activeMessages.lastIndex,
                                 isLastAssistant = isLastAsst,
-                                fallbackChecklist = if (isLastAsst) state.activeChecklist else null,
+                                fallbackChecklist = if (isLastAsst) sessionFallbackChecklist else null,
                                 onOpenSwarmBoard = onOpenSwarmBoard,
                             )
                         }

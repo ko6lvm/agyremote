@@ -225,9 +225,11 @@ function createMockUsageEnv(initialSearch = "") {
     ["models", "false"],
     ["export", "false"],
   ]) {
-    const b = makeEl("BUTTON", "", ["usage-tab-btn"]);
+    const id = `usage-tab-${tab}`;
+    const b = makeEl("BUTTON", id, ["usage-tab-btn"]);
     b.dataset.usageTab = tab;
     b.setAttribute("aria-selected", sel);
+    elementsById.set(id, b);
     byClass["usage-tab-btn"].push(b);
   }
   for (const s of ["30m", "1h", "5h", "24h", "7d"]) {
@@ -249,9 +251,12 @@ function createMockUsageEnv(initialSearch = "") {
 
   let historyUrl = initialSearch ? `/${initialSearch}` : "/";
   const timers = [];
+  const docBody = makeEl("BODY", "body");
+  let execCopyCount = 0;
   const win = {
     document: {
       hidden: false,
+      body: docBody,
       getElementById: (id) => elementsById.get(id) || null,
       querySelectorAll: (sel) => {
         if (sel.startsWith(".") && byClass[sel.slice(1)]) {
@@ -263,6 +268,13 @@ function createMockUsageEnv(initialSearch = "") {
       createElementNS: (_ns, tag) => makeEl(tag),
       createTextNode: (t) => makeText(t),
       createDocumentFragment: () => Object.assign(makeEl("#FRAG"), { nodeType: 11 }),
+      execCommand(cmd) {
+        if (cmd === "copy") {
+          execCopyCount += 1;
+          return true;
+        }
+        return false;
+      },
       addEventListener(t, fn) {
         if (!listenersDoc.has(t)) listenersDoc.set(t, []);
         listenersDoc.get(t).push(fn);
@@ -321,6 +333,7 @@ function createMockUsageEnv(initialSearch = "") {
     elementsById,
     byClass,
     getHistoryUrl: () => historyUrl,
+    getExecCopyCount: () => execCopyCount,
     cleanup() {
       for (const id of timers) clearTimeout(id);
     },
@@ -497,13 +510,21 @@ test("AgyUsage renderBurnHistogram renders SVG bars, interactive readout, and ac
 
     const svg = fig.querySelector("svg");
     assert.ok(svg);
+    const chartWrap = fig.querySelector(".usage-histogram-chart-wrap");
+    assert.ok(chartWrap);
+    assert.equal(chartWrap.getAttribute("role"), "region");
+    assert.equal(chartWrap.tabIndex, 0);
     const barGroups = fig.querySelectorAll(".usage-histogram-bar-group");
     assert.equal(barGroups.length, 2);
-    barGroups[0].dispatchEvent({ type: "focus" });
+    barGroups[0].dispatchEvent({ type: "click" });
     const readout = fig.querySelector(".usage-histogram-readout");
     assert.ok(readout.textContent.includes("3 calls"));
     assert.ok(readout.textContent.includes("Gemini $1.25"));
 
+    const bucketWrap = fig.querySelector(".usage-bucket-table-wrap");
+    assert.ok(bucketWrap);
+    assert.equal(bucketWrap.getAttribute("role"), "region");
+    assert.equal(bucketWrap.tabIndex, 0);
     const tableRows = fig.querySelectorAll("tbody")[0].querySelectorAll("tr");
     assert.equal(tableRows.length, 1);
 
@@ -742,22 +763,51 @@ test("AgyUsage createUsageController drives Overview, Models & Rates, Export, De
     openBtns[0].click();
     assert.deepEqual(openedChats, ["chat-uuid-1234"]);
 
-    // Models & Rates tab renders grouped model rows + rate card table
-    env.byClass["usage-tab-btn"][1].click();
-    assert.equal(contentEl.querySelectorAll(".usage-group-row").length, 1);
-    assert.equal(contentEl.querySelectorAll(".usage-child-row").length, 2);
+    // Models & Rates tab renders grouped model rows with accessible disclosure button + rate card table
+    env.byClass["usage-tab-btn"][0].dispatchEvent({ type: "keydown", key: "ArrowRight" });
+    assert.equal(contentEl.getAttribute("aria-labelledby"), "usage-tab-models");
+    assert.equal(env.byClass["usage-tab-btn"][1].tabIndex, 0);
+    assert.equal(env.byClass["usage-tab-btn"][0].tabIndex, -1);
+    const groupRows = contentEl.querySelectorAll(".usage-group-row");
+    assert.equal(groupRows.length, 1);
+    assert.equal(groupRows[0].getAttribute("role"), null);
+    const modelDisclosureBtns = groupRows[0].querySelectorAll(".usage-disclosure-btn");
+    assert.equal(modelDisclosureBtns.length, 1);
+    assert.equal(modelDisclosureBtns[0].getAttribute("aria-expanded"), "false");
+    const modelChildren = contentEl.querySelectorAll(".usage-child-row");
+    assert.equal(modelChildren.length, 2);
+    assert.equal(modelChildren[0].hidden, true);
+    modelDisclosureBtns[0].click();
+    assert.equal(modelDisclosureBtns[0].getAttribute("aria-expanded"), "true");
+    assert.equal(modelChildren[0].hidden, false);
 
-    // API & Export tab generates /api/usage/export?format=csv and json links
-    env.byClass["usage-tab-btn"][2].click();
+    // API & Export tab generates /api/usage/export?format=csv and json links and supports non-HTTPS clipboard fallback
+    env.byClass["usage-tab-btn"][1].dispatchEvent({ type: "keydown", key: "ArrowRight" });
+    assert.equal(contentEl.getAttribute("aria-labelledby"), "usage-tab-export");
     const exportLinks = contentEl.querySelectorAll(".usage-export-link");
     assert.equal(exportLinks.length, 2);
     assert.ok(exportLinks[0].href.startsWith("/api/usage/export?format=csv&"));
     assert.ok(exportLinks[1].href.startsWith("/api/usage/export?format=json&"));
+    const origClipboard = env.win.navigator.clipboard;
+    env.win.navigator.clipboard = undefined;
+    try {
+      const copyBtns = contentEl.querySelectorAll(".usage-copy-btn");
+      assert.equal(copyBtns.length, 2);
+      copyBtns[0].click();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(env.getExecCopyCount(), 1);
+    } finally {
+      env.win.navigator.clipboard = origClipboard;
+    }
 
-    // Chat detail dialog opens and populates steps
+    // Chat detail dialog opens and populates steps with accessible scroll regions
     await controller.openChatDetail("chat-uuid-1234");
     assert.equal(env.elementsById.get("usage-chat-dialog").open, true);
     assert.equal(env.elementsById.get("btn-usage-chat-open").hidden, false);
+    const stepsScroll = env.elementsById.get("usage-chat-dialog-body").querySelector(".usage-steps-scroll");
+    assert.ok(stepsScroll);
+    assert.equal(stepsScroll.getAttribute("role"), "region");
+    assert.equal(stepsScroll.tabIndex, 0);
 
     // Calibration dialog submits PUT /api/usage/config with collapsed projects + nicknames + caps
     await controller.openCalibrationDialog();
@@ -783,4 +833,49 @@ test("AgyUsage createUsageController drives Overview, Models & Rates, Export, De
   } finally {
     env.cleanup();
   }
+});
+
+test("Usage & Quota HTML and CSS enforce unified scrolling, dialog scroll containment, ARIA semantics, and mobile safety", () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const css = fs.readFileSync(path.join(ROOT_DIR, "public/styles.css"), "utf8");
+
+  // 1. HTML structure & accessibility invariants (cleaned up from QuotaTracker inheritance)
+  const usageSectionMatch = /<section id="view-usage"[\s\S]*?<\/section>/.exec(html);
+  assert.ok(usageSectionMatch, "expected #view-usage section");
+  const usageHtml = usageSectionMatch[0];
+  assert.ok(usageHtml.includes('aria-labelledby="usage-view-title"'));
+  assert.ok(usageHtml.includes('<h1 id="usage-view-title"'));
+  assert.ok(usageHtml.includes('<div id="usage-scroll" class="usage-scroll">'));
+  assert.ok(
+    usageHtml.indexOf('id="usage-scroll"') < usageHtml.indexOf('class="usage-controls"') &&
+      usageHtml.indexOf('class="usage-controls"') < usageHtml.indexOf('id="usage-tab-content"'),
+    "usage-controls and usage-tab-content must live inside the unified #usage-scroll container",
+  );
+  assert.ok(usageHtml.includes('id="usage-tab-content" class="usage-body" role="tabpanel"'));
+  assert.ok(usageHtml.includes('id="usage-error-banner" class="callout danger" role="alert"'));
+  assert.ok(usageHtml.includes('id="usage-auto-refresh" class="ui-switch usage-switch-sm" type="checkbox" role="switch"'));
+  assert.ok(usageHtml.includes('id="usage-search" type="search" placeholder="Filter chats... (/)" aria-label='));
+  assert.equal(usageHtml.includes('<label class="usage-search-box" aria-label='), false);
+  assert.ok(usageHtml.includes('aria-label="Gemini 5-hour quota window"'));
+  assert.ok(usageHtml.includes('aria-label="Claude weekly quota window"'));
+  assert.equal(usageHtml.includes('id="btn-usage-sidebar-toggle" class="icon-btn mobile-only"'), false);
+
+  // 2. CSS scrolling & flex-shrink collapse prevention invariants
+  const usageScrollRule = /\.usage-scroll\s*\{[\s\S]*?\}/.exec(css)?.[0] || "";
+  assert.ok(usageScrollRule.includes("overflow-y: auto;"));
+  assert.ok(usageScrollRule.includes("min-height: 0;"));
+  assert.ok(usageScrollRule.includes("overscroll-behavior: contain;"));
+
+  const usageBodyRule = /\.usage-body\s*\{[\s\S]*?\}/.exec(css)?.[0] || "";
+  assert.ok(usageBodyRule.includes("display: grid;"), ".usage-body must use grid so overflow:clip/hidden cards cannot flex-shrink");
+  assert.ok(usageBodyRule.includes("grid-template-columns: minmax(0, 1fr);"));
+  assert.ok(usageBodyRule.includes("container: usage-body / inline-size;"));
+
+  assert.ok(css.includes(".ui-dialog-wide[open] > form,\n.ui-dialog-medium[open] > form {"));
+  assert.ok(css.includes(".dialog-body-scroll > * {\n  flex-shrink: 0;"));
+  assert.ok(css.includes(".callout.danger {"));
+  assert.ok(css.includes("@container usage-body (inline-size < 900px)"));
+  assert.ok(css.includes("@container usage-body (inline-size < 780px)"));
+  assert.ok(css.includes("@media (max-height: 520px)"));
+  assert.ok(css.includes(".usage-cal-field .ui-input,\n.usage-cal-field .ui-select {\n  min-width: 0;"));
 });

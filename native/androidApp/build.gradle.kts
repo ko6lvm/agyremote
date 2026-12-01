@@ -39,8 +39,8 @@ android {
         applicationId = "org.ko6lvm.agyremote"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 13)
-        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.4.6"
+        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 14)
+        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.4.7"
     }
 
     signingConfigs {

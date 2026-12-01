@@ -213,13 +213,22 @@ class AgyApiClient(
     suspend fun createSession(
         provider: String = "agy",
         cwd: String = "",
+        additionalDirectories: List<String> = emptyList(),
         model: String? = null,
         effort: String? = null,
     ): CreateSessionResponse {
         val resp = httpClient.post("$baseUrl/api/sessions") {
             applyCommonHeaders(authenticated = true)
             contentType(ContentType.Application.Json)
-            setBody(CreateSessionRequest(provider = provider, cwd = cwd, model = model, effort = effort))
+            setBody(
+                CreateSessionRequest(
+                    provider = provider,
+                    cwd = cwd,
+                    additionalDirectories = additionalDirectories,
+                    model = model,
+                    effort = effort,
+                ),
+            )
         }
         return decodeOrThrow(resp)
     }

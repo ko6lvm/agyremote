@@ -53,6 +53,8 @@ import org.ko6lvm.agyremote.shared.model.QueuedMessage
 import org.ko6lvm.agyremote.shared.model.QuotaResponse
 import org.ko6lvm.agyremote.shared.model.ServerInfo
 import org.ko6lvm.agyremote.shared.model.ServerSettings
+import org.ko6lvm.agyremote.shared.model.TurnMetrics
+import org.ko6lvm.agyremote.shared.model.isGenericSessionTitle
 import org.ko6lvm.agyremote.shared.model.SessionHistoryResponse
 import org.ko6lvm.agyremote.shared.model.SessionSummary
 import org.ko6lvm.agyremote.shared.model.SlashCommandItem
@@ -132,7 +134,18 @@ data class InspectorState(
     val loadingListeners: Boolean = false,
     val selectedBrowserPort: Int? = null,
     val browserPath: String = "/",
-)
+) {
+    fun clearedForSessionSwitch(): InspectorState = copy(
+        environment = null,
+        changes = null,
+        rootTree = emptyList(),
+        treeNoWorkspace = false,
+        folderChildren = emptyMap(),
+        openFile = null,
+        openFileHighlightLines = null,
+        swarm = null,
+    )
+}
 
 data class UsageUiState(
     val window: String = "24h",
@@ -292,6 +305,27 @@ data class AgyAppState(
 
     val activePendingQuestions: List<PendingQuestion>
         get() = pendingQuestions.filter { it.sessionId.isBlank() || it.sessionId == activeSessionId }
+
+    fun withClearedActiveSession(nextSessionId: String? = null): AgyAppState = copy(
+        activeSessionId = nextSessionId,
+        activeMessages = emptyList(),
+        activeHasMore = false,
+        activeNextBefore = null,
+        activeConfigOptions = emptyList(),
+        activeAvailableCommands = emptyList(),
+        activeModelState = null,
+        activeUsage = null,
+        activeChecklist = null,
+        awaitingProceed = false,
+        queuedMessages = emptyList(),
+        activeCompacting = false,
+        activeAcpAttached = false,
+        attachingSession = false,
+        loadingHistory = false,
+        loadingEarlier = false,
+        stagedHandoff = null,
+        inspector = inspector.clearedForSessionSwitch(),
+    )
 }
 
 class AgyAppStore(
@@ -457,7 +491,11 @@ class AgyAppStore(
                 api?.close()
                 api = client
                 _state.update {
-                    it.copy(
+                    val switchingHostOrMissing =
+                        (it.baseUrl.isNotBlank() && it.baseUrl != client.baseUrl) ||
+                            (it.activeSessionId != null && boot.sessions.none { s -> s.sessionId == it.activeSessionId })
+                    val base = if (switchingHostOrMissing) it.withClearedActiveSession(null) else it
+                    base.copy(
                         authenticated = true,
                         connecting = false,
                         biometricLocked = false,
@@ -971,7 +1009,7 @@ class AgyAppStore(
                 storage.save(persisted)
                 upsertSavedProfile(persisted)
                 _state.update {
-                    it.copy(
+                    it.withClearedActiveSession(null).copy(
                         authenticated = true,
                         connecting = false,
                         biometricLocked = false,
@@ -1066,23 +1104,10 @@ class AgyAppStore(
         val session = _state.value.sessions.firstOrNull { it.sessionId == sessionId }
         cancelPendingTailPatch()
         _state.update {
-            it.copy(
-                activeSessionId = sessionId,
-                activeAcpAttached = false,
-                attachingSession = false,
+            it.withClearedActiveSession(nextSessionId = sessionId).copy(
                 unreadSessionIds = it.unreadSessionIds - sessionId,
                 loadingHistory = true,
                 errorMessage = null,
-                stagedHandoff = null,
-                inspector = it.inspector.copy(
-                    environment = null,
-                    changes = null,
-                    rootTree = emptyList(),
-                    folderChildren = emptyMap(),
-                    openFile = null,
-                    openFileHighlightLines = null,
-                    swarm = null,
-                ),
             )
         }
         socketClient.subscribe(sessionId, session?.cwd.orEmpty(), session?.provider)
@@ -1184,39 +1209,49 @@ class AgyAppStore(
         }
     }
 
-    fun createNewSession(provider: String = "agy", cwd: String = "", model: String? = null, effort: String? = null) {
+    fun createNewSession(
+        provider: String = "agy",
+        cwd: String = "",
+        additionalDirectories: List<String> = emptyList(),
+        model: String? = null,
+        effort: String? = null,
+    ) {
         val currentApi = api ?: return
         scope.launch {
             runCatching {
-                currentApi.createSession(provider = provider, cwd = cwd, model = model, effort = effort)
+                currentApi.createSession(
+                    provider = provider,
+                    cwd = cwd,
+                    additionalDirectories = additionalDirectories,
+                    model = model,
+                    effort = effort,
+                )
             }.onSuccess { created ->
                 refreshSessions()
+                cancelPendingTailPatch()
                 val summary = SessionSummary(
                     sessionId = created.sessionId,
                     title = created.title.ifBlank { "New conversation" },
                     cwd = created.cwd,
                     provider = created.provider,
-                    projectName = created.cwd.substringAfterLast('/').ifBlank { "Unassigned" },
+                    projectKey = created.projectKey,
+                    projectName = created.projectName.ifBlank { created.cwd.substringAfterLast('/').ifBlank { "Unassigned" } },
                     canDelete = created.provider == "opencode",
                 )
                 _state.update { st ->
                     val merged = if (st.sessions.any { it.sessionId == summary.sessionId }) st.sessions else listOf(summary) + st.sessions
-                    st.copy(
+                    st.withClearedActiveSession(nextSessionId = created.sessionId).copy(
                         sessions = merged,
-                        activeSessionId = created.sessionId,
-                        activeMessages = emptyList(),
-                        activeHasMore = false,
-                        activeNextBefore = null,
                         activeConfigOptions = created.configOptions,
                         activeModelState = created.modelState,
-                        awaitingProceed = false,
-                        queuedMessages = emptyList(),
                         activeAcpAttached = true,
-                        attachingSession = false,
                         errorMessage = null,
                     )
                 }
                 socketClient.subscribe(created.sessionId, created.cwd, created.provider)
+                if (_state.value.inspector.visible) {
+                    refreshActiveInspectorTab()
+                }
             }.onFailure { err ->
                 _state.update { it.copy(errorMessage = err.message ?: "Failed to create chat") }
             }
@@ -1268,14 +1303,14 @@ class AgyAppStore(
             runCatching {
                 currentApi.deleteSession(sessionId = sessionId, provider = provider)
             }.onSuccess {
+                if (_state.value.activeSessionId == sessionId) {
+                    cancelPendingTailPatch()
+                }
                 _state.update { st ->
                     val nextSessions = st.sessions.filterNot { it.sessionId == sessionId }
                     val clearingActive = st.activeSessionId == sessionId
-                    st.copy(
-                        sessions = nextSessions,
-                        activeSessionId = if (clearingActive) null else st.activeSessionId,
-                        activeMessages = if (clearingActive) emptyList() else st.activeMessages,
-                    )
+                    val base = if (clearingActive) st.withClearedActiveSession(nextSessionId = null) else st
+                    base.copy(sessions = nextSessions)
                 }
             }.onFailure { err ->
                 _state.update { it.copy(errorMessage = err.message ?: "Delete failed") }
@@ -1288,12 +1323,29 @@ class AgyAppStore(
         scope.launch {
             runCatching { currentApi.listSessions() }.onSuccess { resp ->
                 _state.update { st ->
+                    val prevById = st.sessions.associateBy { it.sessionId }
+                    val reconciledResp = resp.sessions.map { incoming ->
+                        val prev = prevById[incoming.sessionId]
+                        if (prev == null) incoming
+                        else {
+                            val keepLocalTitle =
+                                !incoming.hasCustomTitle &&
+                                    isGenericSessionTitle(incoming.title) &&
+                                    !isGenericSessionTitle(prev.title)
+                            val keepBusy = incoming.busy || prev.busy
+                            incoming.copy(
+                                title = if (keepLocalTitle) prev.title else incoming.title,
+                                busy = keepBusy,
+                                busyStartedAt = if (keepBusy) (incoming.busyStartedAt ?: prev.busyStartedAt) else null,
+                            )
+                        }
+                    }
                     val activeId = st.activeSessionId
                     val activeExisting = activeId?.let { id -> st.sessions.firstOrNull { it.sessionId == id } }
-                    val merged = if (activeExisting != null && resp.sessions.none { it.sessionId == activeId }) {
-                        listOf(activeExisting) + resp.sessions
+                    val merged = if (activeExisting != null && reconciledResp.none { it.sessionId == activeId }) {
+                        listOf(activeExisting) + reconciledResp
                     } else {
-                        resp.sessions
+                        reconciledResp
                     }
                     st.copy(sessions = merged, projects = resp.projects)
                 }
@@ -1466,7 +1518,18 @@ class AgyAppStore(
                 }
                 val updatedSessions = cur.sessions.map { s ->
                     if (s.sessionId == sid) {
+                        val incomingTitle = history.title.trim()
+                        val nextTitle = if (
+                            !s.hasCustomTitle &&
+                            incomingTitle.isNotEmpty() &&
+                            (!isGenericSessionTitle(incomingTitle) || isGenericSessionTitle(s.title))
+                        ) {
+                            incomingTitle
+                        } else {
+                            s.title
+                        }
                         s.copy(
+                            title = nextTitle,
                             busy = history.busy,
                             busyStartedAt = if (history.busy) (history.busyStartedAt ?: s.busyStartedAt) else null,
                             provider = history.provider.ifBlank { s.provider },
@@ -1641,6 +1704,7 @@ class AgyAppStore(
         if (trimmed.isEmpty() && attachments.isEmpty()) return
         val currentApi = api ?: return
         val stSnapshot = _state.value
+        if (stSnapshot.sendingPrompt && !queueIfBusy) return
         val sid = stSnapshot.activeSessionId ?: return
         val session = stSnapshot.activeSession
         val wasBusy = session?.busy == true
@@ -1664,14 +1728,43 @@ class AgyAppStore(
             )
         }
         val needsAttach = pendingSwitch == null && !wasAttached
+        val willOptimisticInsert = pendingSwitch == null && !queueIfBusy && !wasBusy
+        val optimisticNow = currentEpochMillis()
+        val displayAttachments = attachments.map { att ->
+            att.name.ifBlank { att.path?.substringAfterLast('/').orEmpty().ifBlank { "attachment" } }
+        }
+        val optimisticMsg = if (willOptimisticInsert) {
+            TurnMessage(
+                id = "optimistic-$optimisticNow",
+                role = "user",
+                text = trimmed.ifBlank { "(Attached context)" },
+                attachments = displayAttachments,
+            )
+        } else {
+            null
+        }
 
-        _state.update {
-            it.copy(
+        _state.update { st ->
+            val nextMsgs = if (optimisticMsg != null && st.activeSessionId == sid) {
+                st.activeMessages + optimisticMsg
+            } else {
+                st.activeMessages
+            }
+            val nextSessions = if (optimisticMsg != null) {
+                st.sessions.map { s ->
+                    if (s.sessionId == sid) s.copy(busy = true, busyStartedAt = s.busyStartedAt ?: optimisticNow) else s
+                }
+            } else {
+                st.sessions
+            }
+            st.copy(
                 sendingPrompt = true,
                 attachingSession = needsAttach,
                 draftText = "",
                 pendingAttachments = emptyList(),
                 stagedHandoff = null,
+                activeMessages = nextMsgs,
+                sessions = nextSessions,
                 errorMessage = null,
             )
         }
@@ -1685,10 +1778,23 @@ class AgyAppStore(
                         provider = session?.provider,
                     )
                     applyReconciledHistory(sid, resumed.copy(acpAttached = true))
-                    _state.update { it.copy(attachingSession = false) }
+                    if (optimisticMsg != null) {
+                        _state.update { st ->
+                            val hasOpt = st.activeMessages.any { it.id == optimisticMsg.id }
+                            st.copy(
+                                attachingSession = false,
+                                activeMessages = if (st.activeSessionId == sid && !hasOpt) st.activeMessages + optimisticMsg else st.activeMessages,
+                                sessions = st.sessions.map { s ->
+                                    if (s.sessionId == sid) s.copy(busy = true, busyStartedAt = s.busyStartedAt ?: optimisticNow) else s
+                                },
+                            )
+                        }
+                    } else {
+                        _state.update { it.copy(attachingSession = false) }
+                    }
                 }
 
-                val effectiveBusy = _state.value.sessions.firstOrNull { it.sessionId == sid }?.busy == true
+                val effectiveBusy = if (optimisticMsg != null) false else (_state.value.sessions.firstOrNull { it.sessionId == sid }?.busy == true)
                 val shouldQueue = pendingSwitch == null && (queueIfBusy || effectiveBusy)
                 try {
                     currentApi.sendPrompt(
@@ -1756,6 +1862,7 @@ class AgyAppStore(
                             activeConfigOptions = if (isCurrent && parsed.configOptions != null) parsed.configOptions else st.activeConfigOptions,
                             activeAvailableCommands = if (isCurrent && parsed.availableCommands != null) parsed.availableCommands else st.activeAvailableCommands,
                             activeModelState = if (isCurrent && parsed.modelState != null) parsed.modelState else st.activeModelState,
+                            activeChecklist = if (isCurrent) null else st.activeChecklist,
                         )
                     }
                     if (_state.value.activeSessionId == sid) {
@@ -1763,9 +1870,13 @@ class AgyAppStore(
                     }
                 } else if (parsed?.queued == true) {
                     _state.update { st ->
+                        val cleanedMsgs = if (optimisticMsg != null && st.activeSessionId == sid) {
+                            st.activeMessages.filterNot { it.id == optimisticMsg.id }
+                        } else st.activeMessages
                         st.copy(
                             sendingPrompt = false,
                             attachingSession = false,
+                            activeMessages = cleanedMsgs,
                             activeAcpAttached = if (st.activeSessionId == sid) true else st.activeAcpAttached,
                             queuedMessages = if (st.activeSessionId == sid && parsed.queuedMessages != null) {
                                 parsed.queuedMessages
@@ -1774,13 +1885,26 @@ class AgyAppStore(
                     }
                 } else {
                     _state.update { st ->
+                        val isCurrent = st.activeSessionId == sid
+                        val serverUserMsg = parsed?.userMessage
+                        val nextMsgs = if (isCurrent && serverUserMsg != null) {
+                            upsertUserMessage(st.activeMessages, serverUserMsg)
+                        } else {
+                            st.activeMessages
+                        }
+                        val nextBusy = parsed?.busy ?: true
                         st.copy(
                             sendingPrompt = false,
                             attachingSession = false,
-                            activeAcpAttached = if (st.activeSessionId == sid) true else st.activeAcpAttached,
+                            activeMessages = nextMsgs,
+                            activeCompacting = if (isCurrent && parsed?.compacting != null) parsed.compacting else st.activeCompacting,
+                            activeAcpAttached = if (isCurrent) true else st.activeAcpAttached,
                             sessions = st.sessions.map { s ->
                                 if (s.sessionId == sid) {
-                                    s.copy(busy = true, busyStartedAt = s.busyStartedAt ?: currentEpochMillis())
+                                    s.copy(
+                                        busy = nextBusy,
+                                        busyStartedAt = if (nextBusy) (parsed?.busyStartedAt ?: s.busyStartedAt ?: currentEpochMillis()) else null,
+                                    )
                                 } else s
                             },
                         )
@@ -1797,12 +1921,18 @@ class AgyAppStore(
             }.onFailure { err ->
                 val isNotLoaded = err is AgyApiException && err.statusCode == 404
                 _state.update { st ->
+                    val rolledBackMsgs = if (optimisticMsg != null && st.activeSessionId == sid) {
+                        st.activeMessages.filterNot { it.id == optimisticMsg.id }
+                    } else {
+                        st.activeMessages
+                    }
                     st.copy(
                         sendingPrompt = false,
                         attachingSession = false,
-                        draftText = trimmed,
-                        pendingAttachments = attachments,
+                        draftText = if (st.draftText.isBlank()) trimmed else st.draftText,
+                        pendingAttachments = if (st.pendingAttachments.isEmpty()) attachments else st.pendingAttachments,
                         stagedHandoff = staged,
+                        activeMessages = rolledBackMsgs,
                         activeAcpAttached = if (st.activeSessionId == sid && isNotLoaded) false else st.activeAcpAttached,
                         sessions = st.sessions.map { s ->
                             if (s.sessionId == sid) s.copy(busy = wasBusy, busyStartedAt = prevBusyStartedAt) else s
@@ -2224,9 +2354,41 @@ class AgyAppStore(
         return turnIdRe.matchEntire(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()
     }
 
+    internal fun upsertUserMessage(existing: List<TurnMessage>, serverMsg: TurnMessage): List<TurnMessage> {
+        if (serverMsg.id.isNotBlank()) {
+            val exactIdx = existing.indexOfLast { it.id == serverMsg.id }
+            if (exactIdx >= 0) {
+                return existing.toMutableList().apply { set(exactIdx, serverMsg) }
+            }
+        }
+        val normText = serverMsg.text.trim()
+        val optIdx = existing.indexOfLast {
+            it.role == "user" && it.id.startsWith("optimistic-") && it.text.trim() == normText
+        }
+        if (optIdx >= 0) {
+            return existing.toMutableList().apply { set(optIdx, serverMsg) }
+        }
+        return existing + serverMsg
+    }
+
+    private fun mergeAssistantMetrics(prev: TurnMessage?, next: TurnMessage): TurnMessage {
+        if (prev == null || next.role != "assistant") return next
+        val nextDur = next.durationMs ?: prev.durationMs
+        val nextTtft = next.ttftMs ?: prev.ttftMs ?: prev.turnMetrics?.ttftMs
+        val nextTm = when {
+            next.turnMetrics != null && next.turnMetrics.ttftMs == null && nextTtft != null ->
+                next.turnMetrics.copy(ttftMs = nextTtft)
+            next.turnMetrics != null -> next.turnMetrics
+            prev.turnMetrics != null -> prev.turnMetrics
+            nextTtft != null -> TurnMetrics(ttftMs = nextTtft)
+            else -> null
+        }
+        return next.copy(durationMs = nextDur, ttftMs = nextTtft, turnMetrics = nextTm)
+    }
+
     /**
      * Merges a reconciled or disk-updated tail page into existing loaded messages without dropping
-     * paginated earlier turns, and preserves live durationMs when disk turns omit it.
+     * paginated earlier turns, and preserves live durationMs, ttftMs, and turnMetrics when disk turns omit them.
      */
     internal fun mergeReconciledMessages(
         existing: List<TurnMessage>,
@@ -2234,10 +2396,11 @@ class AgyAppStore(
         segmentPrefix: String = "",
     ): List<TurnMessage> {
         if (incoming.isEmpty()) return existing
-        val durationById = existing
-            .filter { it.id.isNotBlank() && it.durationMs != null }
-            .associate { it.id to it.durationMs!! }
+        val prevById = existing
+            .filter { it.id.isNotBlank() }
+            .associateBy { it.id }
 
+        val prevTailLiveAsst = existing.lastOrNull { it.role == "assistant" && it.id.startsWith("msg-") }
         val minIncomingTurn = incoming.mapNotNull { extractTurnNumber(it.id, segmentPrefix) }.minOrNull()
         val incomingIds = incoming.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } }.toSet()
 
@@ -2257,12 +2420,11 @@ class AgyAppStore(
             emptyList()
         }
 
-        val enrichedIncoming = incoming.map { msg ->
-            if (msg.durationMs == null && msg.id.isNotBlank() && msg.id in durationById) {
-                msg.copy(durationMs = durationById[msg.id])
-            } else {
-                msg
-            }
+        val lastIncomingAsstIdx = incoming.indexOfLast { it.role == "assistant" }
+        val enrichedIncoming = incoming.mapIndexed { idx, msg ->
+            val matchedPrev = msg.id.takeIf { it.isNotBlank() }?.let { prevById[it] }
+                ?: if (idx == lastIncomingAsstIdx) prevTailLiveAsst else null
+            mergeAssistantMetrics(matchedPrev, msg)
         }
         return preservedEarlier + enrichedIncoming
     }
@@ -2278,17 +2440,16 @@ class AgyAppStore(
         _state.update { st ->
             if (st.activeSessionId != sessionId) st
             else {
-                val existingIdx = st.activeMessages.indexOfLast { it.id.isNotBlank() && it.id == incomingSingle.id }
-                val updated = if (existingIdx >= 0) {
-                    val prev = st.activeMessages[existingIdx]
-                    val merged = if (incomingSingle.durationMs == null && prev.durationMs != null) {
-                        incomingSingle.copy(durationMs = prev.durationMs)
-                    } else {
-                        incomingSingle
-                    }
-                    st.activeMessages.toMutableList().apply { set(existingIdx, merged) }
+                val updated = if (incomingSingle.role == "user") {
+                    upsertUserMessage(st.activeMessages, incomingSingle)
                 } else {
-                    st.activeMessages + incomingSingle
+                    val existingIdx = st.activeMessages.indexOfLast { it.id.isNotBlank() && it.id == incomingSingle.id }
+                    if (existingIdx >= 0) {
+                        val merged = mergeAssistantMetrics(st.activeMessages[existingIdx], incomingSingle)
+                        st.activeMessages.toMutableList().apply { set(existingIdx, merged) }
+                    } else {
+                        st.activeMessages + incomingSingle
+                    }
                 }
                 st.copy(activeMessages = updated)
             }
@@ -2330,10 +2491,20 @@ class AgyAppStore(
                 _state.update { st ->
                     val updatedSessions = st.sessions.map { s ->
                         if (s.sessionId == sid || s.activeSessionId == sid) {
+                            val incomingTitle = event.title?.trim().orEmpty()
+                            val nextTitle = if (
+                                !s.hasCustomTitle &&
+                                incomingTitle.isNotEmpty() &&
+                                (!isGenericSessionTitle(incomingTitle) || isGenericSessionTitle(s.title))
+                            ) {
+                                incomingTitle
+                            } else {
+                                s.title
+                            }
                             s.copy(
                                 busy = event.busy ?: s.busy,
                                 busyStartedAt = if (event.busy == false) null else (event.busyStartedAt ?: s.busyStartedAt),
-                                title = if (!s.hasCustomTitle && !event.title.isNullOrBlank()) event.title.trim() else s.title,
+                                title = nextTitle,
                             )
                         } else s
                     }
@@ -2386,10 +2557,22 @@ class AgyAppStore(
 
             "disk_update" -> {
                 val sid = event.sessionId ?: return
-                val isBusy = _state.value.sessions.firstOrNull { it.sessionId == sid }?.busy == true
-                // Mirror web app.js:13588 — never overwrite live streaming messages while busy
-                if (isBusy) return
                 val page = event.page
+                val incomingTitle = page?.title?.trim().orEmpty()
+                if (incomingTitle.isNotEmpty() && !isGenericSessionTitle(incomingTitle)) {
+                    _state.update { st ->
+                        st.copy(
+                            sessions = st.sessions.map { s ->
+                                if ((s.sessionId == sid || s.activeSessionId == sid) && !s.hasCustomTitle) {
+                                    s.copy(title = incomingTitle)
+                                } else s
+                            },
+                        )
+                    }
+                }
+                val isBusy = _state.value.sessions.firstOrNull { it.sessionId == sid }?.busy == true
+                // Mirror web app.js — never overwrite live streaming messages while busy
+                if (isBusy) return
                 val msgs = page?.messages ?: event.messages
                 if (sid == _state.value.activeSessionId && !msgs.isNullOrEmpty()) {
                     _state.update { st ->
@@ -2431,6 +2614,7 @@ class AgyAppStore(
                         activeConfigOptions = if (isCurrent && event.configOptions != null) event.configOptions else st.activeConfigOptions,
                         activeAvailableCommands = if (isCurrent && event.availableCommands != null) event.availableCommands else st.activeAvailableCommands,
                         activeModelState = if (isCurrent && event.modelState != null) event.modelState else st.activeModelState,
+                        activeChecklist = if (isCurrent) null else st.activeChecklist,
                         stagedHandoff = if (isCurrent) null else st.stagedHandoff,
                     )
                 }
@@ -2469,17 +2653,17 @@ class AgyAppStore(
                 val stBefore = _state.value
                 stBefore.pendingPermissions.filter { it.sessionId == sid }.forEach { notifier.cancelNotification(it.requestId) }
                 stBefore.pendingQuestions.filter { it.sessionId == sid }.forEach { notifier.cancelNotification(it.requestId) }
+                if (stBefore.activeSessionId == sid) {
+                    cancelPendingTailPatch()
+                }
                 _state.update { st ->
                     val clearingActive = st.activeSessionId == sid
-                    st.copy(
+                    val base = if (clearingActive) st.withClearedActiveSession(nextSessionId = null) else st
+                    base.copy(
                         sessions = st.sessions.filterNot { it.sessionId == sid },
                         unreadSessionIds = st.unreadSessionIds - sid,
                         pendingPermissions = st.pendingPermissions.filterNot { it.sessionId == sid },
                         pendingQuestions = st.pendingQuestions.filterNot { it.sessionId == sid },
-                        activeSessionId = if (clearingActive) null else st.activeSessionId,
-                        activeMessages = if (clearingActive) emptyList() else st.activeMessages,
-                        queuedMessages = if (clearingActive) emptyList() else st.queuedMessages,
-                        stagedHandoff = if (clearingActive) null else st.stagedHandoff,
                     )
                 }
                 updateKeepAliveService()
@@ -2551,8 +2735,23 @@ class AgyAppStore(
                 _state.update { st ->
                     val updatedSessions = if (sid != null) {
                         st.sessions.map { s ->
-                            if (s.sessionId == sid || s.activeSessionId == sid) s.copy(busy = event.busy ?: false, busyStartedAt = event.busyStartedAt)
-                            else s
+                            if (s.sessionId == sid || s.activeSessionId == sid) {
+                                val incomingTitle = event.title?.trim().orEmpty()
+                                val nextTitle = if (
+                                    !s.hasCustomTitle &&
+                                    incomingTitle.isNotEmpty() &&
+                                    (!isGenericSessionTitle(incomingTitle) || isGenericSessionTitle(s.title))
+                                ) {
+                                    incomingTitle
+                                } else {
+                                    s.title
+                                }
+                                s.copy(
+                                    title = nextTitle,
+                                    busy = event.busy ?: false,
+                                    busyStartedAt = event.busyStartedAt,
+                                )
+                            } else s
                         }
                     } else st.sessions
                     val isCurrent = matchesSession(st, sid)
@@ -2562,11 +2761,11 @@ class AgyAppStore(
                         when {
                             !reconciled.isNullOrEmpty() -> mergeReconciledMessages(st.activeMessages, reconciled)
                             tail != null -> {
-                                val enriched = if (tail.durationMs == null && event.durationMs != null) {
-                                    tail.copy(durationMs = event.durationMs)
-                                } else {
-                                    tail
-                                }
+                                val enriched = tail.copy(
+                                    durationMs = tail.durationMs ?: event.durationMs,
+                                    ttftMs = tail.ttftMs ?: event.ttftMs ?: event.turnMetrics?.ttftMs,
+                                    turnMetrics = tail.turnMetrics ?: event.turnMetrics,
+                                )
                                 val idx = st.activeMessages.indexOfLast { it.id.isNotBlank() && it.id == enriched.id }
                                 if (idx >= 0) st.activeMessages.toMutableList().apply { set(idx, enriched) }
                                 else st.activeMessages + enriched

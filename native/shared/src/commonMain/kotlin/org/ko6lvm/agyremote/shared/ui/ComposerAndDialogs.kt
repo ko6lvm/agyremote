@@ -78,6 +78,7 @@ import org.ko6lvm.agyremote.shared.model.ProviderCatalogModel
 import org.ko6lvm.agyremote.shared.model.ProviderCatalogResponse
 import org.ko6lvm.agyremote.shared.model.SessionSummary
 import org.ko6lvm.agyremote.shared.model.WorkspaceEntry
+import org.ko6lvm.agyremote.shared.model.buildNewChatChoices
 import org.ko6lvm.agyremote.shared.net.WsConnectionState
 import org.ko6lvm.agyremote.shared.pickAttachmentFile
 import org.ko6lvm.agyremote.shared.state.AgyAppState
@@ -1374,19 +1375,17 @@ fun HandoffPreviewDialog(
 fun NewChatDialog(
     projects: List<ProjectInfo>,
     workspaces: List<WorkspaceEntry>,
-    onCreate: (provider: String, cwd: String) -> Unit,
+    onCreate: (provider: String, cwd: String, additionalDirectories: List<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
     var provider by remember { mutableStateOf("agy") }
     val choices = remember(projects, workspaces) {
-        val fromProjects = projects.filter { it.cwd.isNotBlank() }.map { it.name.ifBlank { it.cwd } to it.cwd }
-        val fromWs = workspaces.filter { it.path.isNotBlank() }.map { it.name.ifBlank { it.displayPath } to it.path }
-        val merged = (fromProjects + fromWs).distinctBy { it.second }
-        merged + ("Unassigned (no folder)" to "")
+        buildNewChatChoices(projects, workspaces)
     }
-    var selectedCwd by remember(choices) { mutableStateOf(choices.firstOrNull()?.second ?: "") }
+    var selectedKey by remember(choices) { mutableStateOf(choices.firstOrNull()?.key ?: "") }
+    val selectedChoice = choices.firstOrNull { it.key == selectedKey } ?: choices.firstOrNull()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1404,19 +1403,19 @@ fun NewChatDialog(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(choices) { (label, cwd) ->
-                        val sel = cwd == selectedCwd
+                    items(choices, key = { it.key }) { choice ->
+                        val sel = choice.key == selectedChoice?.key
                         Surface(
                             color = if (sel) palette.bgSurfaceHover else palette.bgCanvas,
                             shape = RoundedCornerShape(9.dp),
                             border = BorderStroke(1.dp, if (sel) palette.accent else palette.borderSubtle),
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).clickable { selectedCwd = cwd },
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).clickable { selectedKey = choice.key },
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                Text(label, fontSize = 13.sp, fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal, color = palette.textPrimary)
-                                if (cwd.isNotBlank()) {
+                                Text(choice.label, fontSize = 13.sp, fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal, color = palette.textPrimary)
+                                if (choice.displayPath.isNotBlank()) {
                                     Text(
-                                        text = cwd,
+                                        text = choice.displayPath,
                                         fontSize = 11.sp,
                                         fontFamily = fonts.mono,
                                         color = palette.textMuted,
@@ -1435,8 +1434,11 @@ fun NewChatDialog(
                 text = "Create",
                 accentFill = true,
                 onClick = {
-                    onCreate(provider, selectedCwd)
-                    onDismiss()
+                    val chosen = selectedChoice
+                    if (chosen != null) {
+                        onCreate(provider, chosen.cwd, chosen.additionalDirectories)
+                        onDismiss()
+                    }
                 },
             )
         },

@@ -33,7 +33,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "AgyRemote"
-            packageVersion = "0.4.6"
+            packageVersion = "0.4.7"
             description = "Native desktop client for AgyRemote"
         }
     }

@@ -430,7 +430,7 @@
       doc,
       "div",
       "usage-histogram-readout mono",
-      "Hover or focus a bar to inspect bucket tokens and cost.",
+      "Hover, tap, or focus a bar to inspect bucket tokens and cost.",
     );
 
     const maxCost = Math.max(0, ...list.map((b) => Number(b.gemini_cost || 0) + Number(b.claude_cost || 0)));
@@ -440,13 +440,18 @@
       : Math.max(0.01, maxCost);
 
     const width = 960;
-    const height = 148;
-    const padL = 52;
-    const padR = 12;
+    const height = 156;
+    const padL = 56;
+    const padR = 14;
     const padT = 10;
-    const padB = 24;
+    const padB = 26;
     const plotW = width - padL - padR;
     const plotH = height - padT - padB;
+
+    const chartWrap = el(doc, "div", "usage-histogram-chart-wrap");
+    chartWrap.setAttribute("role", "region");
+    chartWrap.setAttribute("aria-label", `Burn histogram over ${spanLabel}`);
+    chartWrap.tabIndex = 0;
 
     const svg = svgEl(doc, "svg", {
       viewBox: `0 0 ${width} ${height}`,
@@ -469,10 +474,10 @@
       );
       const tick = svgEl(doc, "text", {
         x: padL - 6,
-        y: y + 3,
+        y: y + 4,
         "text-anchor": "end",
         fill: "var(--text-muted)",
-        "font-size": 10,
+        "font-size": 11,
         "font-family": "var(--font-mono)",
       });
       tick.textContent = useTokensScale ? fmtCompactTokens(maxVal * frac) : fmtUsd(maxVal * frac);
@@ -573,6 +578,7 @@
       };
       group.addEventListener("mouseenter", showReadout);
       group.addEventListener("focus", showReadout);
+      group.addEventListener("click", showReadout);
       svg.appendChild(group);
 
       if (idx % labelStep === 0 || idx === n - 1) {
@@ -581,7 +587,7 @@
           y: height - 6,
           "text-anchor": idx === n - 1 ? "end" : "middle",
           fill: "var(--text-muted)",
-          "font-size": 10,
+          "font-size": 11,
           "font-family": "var(--font-mono)",
         });
         lbl.textContent = b.label;
@@ -599,54 +605,79 @@
     );
     details.appendChild(summary);
 
-    const tableWrap = el(doc, "div", "usage-table-wrap usage-bucket-table-wrap");
-    const table = el(doc, "table", "usage-table mono tabular");
-    const cap = el(doc, "caption", "sr-only", "Time bucketed token and cost breakdown");
-    table.appendChild(cap);
+    if (!activeBuckets.length) {
+      details.appendChild(el(doc, "div", "usage-empty-note", "No active buckets in this time window."));
+    } else {
+      const tableWrap = el(doc, "div", "usage-table-wrap usage-bucket-table-wrap");
+      tableWrap.setAttribute("role", "region");
+      tableWrap.setAttribute("aria-label", "Active time buckets");
+      tableWrap.tabIndex = 0;
+      const table = el(doc, "table", "usage-table mono tabular");
+      const cap = el(doc, "caption", "sr-only", "Time bucketed token and cost breakdown");
+      table.appendChild(cap);
 
-    const thead = el(doc, "thead");
-    const trHead = el(doc, "tr");
-    for (const [h, isNum] of [
-      ["Bucket", false],
-      ["Calls", true],
-      ["Input", true],
-      ["Cache Read", true],
-      ["Output", true],
-      ["Gemini $", true],
-      ["Claude $", true],
-    ]) {
-      const th = el(doc, "th", isNum ? "is-num" : "", h);
-      th.scope = "col";
-      trHead.appendChild(th);
+      const thead = el(doc, "thead");
+      const trHead = el(doc, "tr");
+      for (const [h, isNum] of [
+        ["Bucket", false],
+        ["Calls", true],
+        ["Input", true],
+        ["Cache Read", true],
+        ["Output", true],
+        ["Gemini $", true],
+        ["Claude $", true],
+      ]) {
+        const th = el(doc, "th", isNum ? "is-num" : "", h);
+        th.scope = "col";
+        trHead.appendChild(th);
+      }
+      thead.appendChild(trHead);
+      table.appendChild(thead);
+
+      const tbody = el(doc, "tbody");
+      for (const b of activeBuckets) {
+        const tr = el(doc, "tr");
+        const cells = [
+          [b.label, false],
+          [fmtInt(b.calls), true],
+          [fmtInt(b.input_tokens), true],
+          [fmtInt(b.cache_read_tokens), true],
+          [fmtInt(b.output_tokens), true],
+          [fmtUsd(b.gemini_cost), true],
+          [fmtUsd(b.claude_cost), true],
+        ];
+        cells.forEach(([txt, isNum], i) => {
+          const cell = el(doc, i === 0 ? "th" : "td", isNum ? "is-num" : "", txt);
+          if (i === 0) cell.scope = "row";
+          tr.appendChild(cell);
+        });
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      tableWrap.appendChild(table);
+      details.appendChild(tableWrap);
     }
-    thead.appendChild(trHead);
-    table.appendChild(thead);
 
-    const tbody = el(doc, "tbody");
-    for (const b of activeBuckets) {
-      const tr = el(doc, "tr");
-      const cells = [
-        [b.label, false],
-        [fmtInt(b.calls), true],
-        [fmtInt(b.input_tokens), true],
-        [fmtInt(b.cache_read_tokens), true],
-        [fmtInt(b.output_tokens), true],
-        [fmtUsd(b.gemini_cost), true],
-        [fmtUsd(b.claude_cost), true],
-      ];
-      cells.forEach(([txt, isNum], i) => {
-        const cell = el(doc, i === 0 ? "th" : "td", isNum ? "is-num" : "", txt);
-        if (i === 0) cell.scope = "row";
-        tr.appendChild(cell);
-      });
-      tbody.appendChild(tr);
-    }
-    table.appendChild(tbody);
-    tableWrap.appendChild(table);
-    details.appendChild(tableWrap);
-
-    figure.append(header, svg, readout, details);
+    chartWrap.appendChild(svg);
+    figure.append(header, chartWrap, readout, details);
     return figure;
+  }
+
+  async function writeClipboardText(win, doc, text) {
+    if (win?.navigator?.clipboard?.writeText) {
+      await win.navigator.clipboard.writeText(text);
+      return;
+    }
+    const ta = doc.createElement("textarea");
+    ta.value = String(text ?? "");
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    doc.body?.appendChild?.(ta);
+    ta.select?.();
+    const ok = typeof doc.execCommand === "function" ? doc.execCommand("copy") : false;
+    ta.remove?.();
+    if (!ok) throw new Error("Clipboard unavailable");
   }
 
   function installDialogBackdropFallback(win, doc) {
@@ -940,7 +971,12 @@
 
     function syncControlsFromState() {
       for (const btn of tabBtns) {
-        btn.setAttribute("aria-selected", String(btn.dataset?.usageTab === state.tab));
+        const isSelected = btn.dataset?.usageTab === state.tab;
+        btn.setAttribute("aria-selected", String(isSelected));
+        btn.tabIndex = isSelected ? 0 : -1;
+        if (isSelected && tabContentEl && btn.id) {
+          tabContentEl.setAttribute("aria-labelledby", btn.id);
+        }
       }
       for (const btn of presetBtns) {
         btn.setAttribute("aria-pressed", String(btn.dataset?.usageSince === state.since));
@@ -991,7 +1027,9 @@
         : liveQuota?.refreshing
           ? " · syncing agy /quota..."
           : "";
-      scanStatusEl.textContent = `${scan.transcript_count} transcripts scanned in ${scan.scan_ms}ms · ${fmtLocalTime(scan.scanned_at)}${syncMeta}`;
+      const statusText = `${scan.transcript_count} transcripts scanned in ${scan.scan_ms}ms · ${fmtLocalTime(scan.scanned_at)}${syncMeta}`;
+      scanStatusEl.textContent = statusText;
+      scanStatusEl.title = statusText;
     }
 
     function renderChrome() {
@@ -1039,6 +1077,7 @@
               : item;
           const btn = el(doc, "button", `usage-window-card${active ? " is-active" : ""}`);
           btn.type = "button";
+          btn.setAttribute("aria-pressed", String(active));
           btn.addEventListener("click", () => setSince(w));
 
           const top = el(doc, "div", "usage-window-card-top");
@@ -1245,6 +1284,9 @@
         );
         row.type = "button";
         row.disabled = !isLiveActive;
+        if (isLiveActive) {
+          row.setAttribute("aria-pressed", String(isSelected));
+        }
         if (isLiveActive && bucket) {
           const modeDesc = includeCache
             ? "Spend & implied cap include discounted cache reads (input + cache reads + output)"
@@ -1287,6 +1329,7 @@
         );
 
         const track = el(doc, "div", "usage-progress-track");
+        track.setAttribute("aria-hidden", "true");
         const fill = el(doc, "div", `usage-progress-fill is-${quotaTone(ratio)}`);
         fill.style.width = `${Math.min(100, pctUsed).toFixed(1)}%`;
         track.appendChild(fill);
@@ -1790,163 +1833,169 @@
       modHead.append(h2Mod, modRight);
       modSection.appendChild(modHead);
 
-      const wrap = el(doc, "div", "usage-table-wrap");
-      wrap.setAttribute("role", "region");
-      wrap.setAttribute("aria-labelledby", "usage-models-heading");
-      wrap.tabIndex = 0;
+      if (!groups.length) {
+        modSection.appendChild(
+          el(doc, "div", "usage-empty-note", "No token-bearing model calls match this time window and filter."),
+        );
+      } else {
+        const wrap = el(doc, "div", "usage-table-wrap");
+        wrap.setAttribute("role", "region");
+        wrap.setAttribute("aria-labelledby", "usage-models-heading");
+        wrap.tabIndex = 0;
 
-      const table = el(doc, "table", "usage-table");
-      table.appendChild(el(doc, "caption", "sr-only", "Token and cost breakdown by model"));
-      const thead = el(doc, "thead");
-      const trH = el(doc, "tr");
-      for (const [label, right] of [
-        ["Model", false],
-        ["Pool", false],
-        ["Calls", true],
-        ["Input", true],
-        ["Cache Read", true],
-        ["Output", true],
-        ["Total Tokens", true],
-        ["Est. $", true],
-      ]) {
-        const th = el(doc, "th", right ? "is-num" : "", label);
-        th.scope = "col";
-        trH.appendChild(th);
-      }
-      thead.appendChild(trH);
-      table.appendChild(thead);
+        const table = el(doc, "table", "usage-table");
+        table.appendChild(el(doc, "caption", "sr-only", "Token and cost breakdown by model"));
+        const thead = el(doc, "thead");
+        const trH = el(doc, "tr");
+        for (const [label, right] of [
+          ["Model", false],
+          ["Pool", false],
+          ["Calls", true],
+          ["Input", true],
+          ["Cache Read", true],
+          ["Output", true],
+          ["Total Tokens", true],
+          ["Est. $", true],
+        ]) {
+          const th = el(doc, "th", right ? "is-num" : "", label);
+          th.scope = "col";
+          trH.appendChild(th);
+        }
+        thead.appendChild(trH);
+        table.appendChild(thead);
 
-      const tbody = el(doc, "tbody");
-      for (const grp of groups) {
-        if (!grp.hasEffortTiers) {
-          const m = grp.children[0];
-          const tr = el(doc, "tr");
+        const tbody = el(doc, "tbody");
+        for (const grp of groups) {
+          if (!grp.hasEffortTiers) {
+            const m = grp.children[0];
+            const tr = el(doc, "tr");
+            const tdModel = el(doc, "td", "mono");
+            tdModel.append(
+              el(doc, "div", "is-strong", grp.baseModel),
+              el(doc, "div", "usage-muted-xs", grp.family),
+            );
+            const tdPool = el(doc, "td");
+            tdPool.appendChild(poolBadge(doc, grp.pool));
+            const tdTot = el(doc, "td", "is-num mono tabular is-strong", fmtCompactTokens(m.total_tokens));
+            tdTot.title = `${fmtInt(m.total_tokens)} tokens`;
+            tr.append(
+              tdModel,
+              tdPool,
+              el(doc, "td", "is-num mono tabular", fmtInt(m.calls)),
+              el(doc, "td", "is-num mono tabular", fmtInt(m.input_tokens)),
+              el(doc, "td", "is-num mono tabular usage-muted-cell", fmtInt(m.cache_read_tokens)),
+              el(doc, "td", "is-num mono tabular", fmtInt(m.output_tokens)),
+              tdTot,
+              el(
+                doc,
+                "td",
+                `is-num mono tabular is-strong ${m.priced ? "" : "usage-muted-cell"}`,
+                m.priced ? fmtUsd(m.cost_usd) : "unpriced",
+              ),
+            );
+            tbody.appendChild(tr);
+            continue;
+          }
+
+          let expanded = false;
+          const headerTr = el(doc, "tr", "usage-group-row");
+
           const tdModel = el(doc, "td", "mono");
-          tdModel.append(
-            el(doc, "div", "is-strong", grp.baseModel),
-            el(doc, "div", "usage-muted-xs", grp.family),
+          const modelCellWrap = el(doc, "div", "usage-chat-cell-wrap");
+          const toggleBtn = el(doc, "button", "icon-btn icon-btn-xs usage-disclosure-btn");
+          toggleBtn.type = "button";
+          toggleBtn.setAttribute("aria-expanded", "false");
+          toggleBtn.setAttribute("aria-label", `Toggle effort breakdown for ${grp.baseModel}`);
+          const iconWrap = el(doc, "span", "usage-disclosure-chevron is-collapsed");
+          iconWrap.appendChild(createIcon(doc, "chevronDown", 12));
+          toggleBtn.appendChild(iconWrap);
+          const modelTextCol = el(doc, "div", "usage-chat-content");
+          const titleWrap = el(doc, "div", "usage-chat-title-row");
+          const tierCountLabel = grp.children.length === 1 ? "1 tier" : `${grp.children.length} tiers`;
+          titleWrap.append(
+            el(doc, "span", "is-strong", grp.baseModel),
+            el(doc, "span", "usage-muted-xs", `(${tierCountLabel})`),
           );
+          modelTextCol.append(titleWrap, el(doc, "div", "usage-muted-xs", grp.family));
+          modelCellWrap.append(toggleBtn, modelTextCol);
+          tdModel.appendChild(modelCellWrap);
+
           const tdPool = el(doc, "td");
           tdPool.appendChild(poolBadge(doc, grp.pool));
-          const tdTot = el(doc, "td", "is-num mono tabular is-strong", fmtCompactTokens(m.total_tokens));
-          tdTot.title = `${fmtInt(m.total_tokens)} tokens`;
-          tr.append(
+          const tdTot = el(doc, "td", "is-num mono tabular is-strong", fmtCompactTokens(grp.total_tokens));
+          tdTot.title = `${fmtInt(grp.total_tokens)} tokens`;
+
+          headerTr.append(
             tdModel,
             tdPool,
-            el(doc, "td", "is-num mono tabular", fmtInt(m.calls)),
-            el(doc, "td", "is-num mono tabular", fmtInt(m.input_tokens)),
-            el(doc, "td", "is-num mono tabular usage-muted-cell", fmtInt(m.cache_read_tokens)),
-            el(doc, "td", "is-num mono tabular", fmtInt(m.output_tokens)),
+            el(doc, "td", "is-num mono tabular is-strong", fmtInt(grp.calls)),
+            el(doc, "td", "is-num mono tabular is-strong", fmtInt(grp.input_tokens)),
+            el(doc, "td", "is-num mono tabular usage-muted-cell", fmtInt(grp.cache_read_tokens)),
+            el(doc, "td", "is-num mono tabular is-strong", fmtInt(grp.output_tokens)),
             tdTot,
             el(
               doc,
               "td",
-              `is-num mono tabular is-strong ${m.priced ? "" : "usage-muted-cell"}`,
-              m.priced ? fmtUsd(m.cost_usd) : "unpriced",
+              `is-num mono tabular is-strong ${grp.priced ? "" : "usage-muted-cell"}`,
+              grp.priced ? fmtUsd(grp.cost_usd) : "unpriced",
             ),
           );
-          tbody.appendChild(tr);
-          continue;
+
+          const childRows = grp.children.map((child) => {
+            const effort = child.effort ?? splitModelEffort(child.model).effort ?? child.model;
+            const childTr = el(doc, "tr", "usage-child-row");
+            childTr.hidden = true;
+            const childModelTd = el(doc, "td", "usage-child-model-cell mono", effort);
+            childModelTd.title = child.model;
+            const childTot = el(doc, "td", "is-num mono tabular", fmtCompactTokens(child.total_tokens));
+            childTot.title = `${fmtInt(child.total_tokens)} tokens`;
+            childTr.append(
+              childModelTd,
+              el(doc, "td", "", ""),
+              el(doc, "td", "is-num mono tabular", fmtInt(child.calls)),
+              el(doc, "td", "is-num mono tabular", fmtInt(child.input_tokens)),
+              el(doc, "td", "is-num mono tabular usage-muted-cell", fmtInt(child.cache_read_tokens)),
+              el(doc, "td", "is-num mono tabular", fmtInt(child.output_tokens)),
+              childTot,
+              el(
+                doc,
+                "td",
+                `is-num mono tabular ${child.priced ? "is-strong" : "usage-muted-cell"}`,
+                child.priced ? fmtUsd(child.cost_usd) : "unpriced",
+              ),
+            );
+            return childTr;
+          });
+
+          const setExpanded = (next) => {
+            expanded = next;
+            toggleBtn.setAttribute("aria-expanded", String(expanded));
+            iconWrap.classList.toggle("is-collapsed", !expanded);
+            for (const cr of childRows) cr.hidden = !expanded;
+          };
+          const toggleGroup = () => {
+            setExpanded(!expanded);
+            syncModelExpandAll?.();
+          };
+          toggleBtn.addEventListener("click", (e) => {
+            e.stopPropagation?.();
+            toggleGroup();
+          });
+          headerTr.addEventListener("click", toggleGroup);
+          modelToggles.push({ isExpanded: () => expanded, setExpanded });
+          tbody.append(headerTr, ...childRows);
         }
 
-        let expanded = false;
-        const headerTr = el(doc, "tr", "usage-group-row");
-        headerTr.tabIndex = 0;
-        headerTr.setAttribute("role", "button");
-        headerTr.setAttribute("aria-expanded", "false");
+        if (modelToggles.length > 0) {
+          const ctrl = createExpandAllButton(doc, modelToggles);
+          syncModelExpandAll = ctrl.sync;
+          modRight.prepend(ctrl.btn);
+        }
 
-        const tdModel = el(doc, "td", "mono");
-        const modelCellWrap = el(doc, "div", "usage-chat-cell-wrap");
-        const iconWrap = el(doc, "span", "usage-disclosure-chevron is-collapsed");
-        iconWrap.appendChild(createIcon(doc, "chevronDown", 12));
-        const modelTextCol = el(doc, "div", "usage-chat-content");
-        const titleWrap = el(doc, "div", "usage-chat-title-row");
-        const tierCountLabel = grp.children.length === 1 ? "1 tier" : `${grp.children.length} tiers`;
-        titleWrap.append(
-          el(doc, "span", "is-strong", grp.baseModel),
-          el(doc, "span", "usage-muted-xs", `(${tierCountLabel})`),
-        );
-        modelTextCol.append(titleWrap, el(doc, "div", "usage-muted-xs", grp.family));
-        modelCellWrap.append(iconWrap, modelTextCol);
-        tdModel.appendChild(modelCellWrap);
-
-        const tdPool = el(doc, "td");
-        tdPool.appendChild(poolBadge(doc, grp.pool));
-        const tdTot = el(doc, "td", "is-num mono tabular is-strong", fmtCompactTokens(grp.total_tokens));
-        tdTot.title = `${fmtInt(grp.total_tokens)} tokens`;
-
-        headerTr.append(
-          tdModel,
-          tdPool,
-          el(doc, "td", "is-num mono tabular is-strong", fmtInt(grp.calls)),
-          el(doc, "td", "is-num mono tabular is-strong", fmtInt(grp.input_tokens)),
-          el(doc, "td", "is-num mono tabular usage-muted-cell", fmtInt(grp.cache_read_tokens)),
-          el(doc, "td", "is-num mono tabular is-strong", fmtInt(grp.output_tokens)),
-          tdTot,
-          el(
-            doc,
-            "td",
-            `is-num mono tabular is-strong ${grp.priced ? "" : "usage-muted-cell"}`,
-            grp.priced ? fmtUsd(grp.cost_usd) : "unpriced",
-          ),
-        );
-
-        const childRows = grp.children.map((child) => {
-          const effort = child.effort ?? splitModelEffort(child.model).effort ?? child.model;
-          const childTr = el(doc, "tr", "usage-child-row");
-          childTr.hidden = true;
-          const childModelTd = el(doc, "td", "usage-child-model-cell mono", effort);
-          childModelTd.title = child.model;
-          const childTot = el(doc, "td", "is-num mono tabular", fmtCompactTokens(child.total_tokens));
-          childTot.title = `${fmtInt(child.total_tokens)} tokens`;
-          childTr.append(
-            childModelTd,
-            el(doc, "td", "", ""),
-            el(doc, "td", "is-num mono tabular", fmtInt(child.calls)),
-            el(doc, "td", "is-num mono tabular", fmtInt(child.input_tokens)),
-            el(doc, "td", "is-num mono tabular usage-muted-cell", fmtInt(child.cache_read_tokens)),
-            el(doc, "td", "is-num mono tabular", fmtInt(child.output_tokens)),
-            childTot,
-            el(
-              doc,
-              "td",
-              `is-num mono tabular ${child.priced ? "is-strong" : "usage-muted-cell"}`,
-              child.priced ? fmtUsd(child.cost_usd) : "unpriced",
-            ),
-          );
-          return childTr;
-        });
-
-        const setExpanded = (next) => {
-          expanded = next;
-          headerTr.setAttribute("aria-expanded", String(expanded));
-          iconWrap.classList.toggle("is-collapsed", !expanded);
-          for (const cr of childRows) cr.hidden = !expanded;
-        };
-        const toggleGroup = () => {
-          setExpanded(!expanded);
-          syncModelExpandAll?.();
-        };
-        headerTr.addEventListener("click", toggleGroup);
-        headerTr.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            toggleGroup();
-          }
-        });
-        modelToggles.push({ isExpanded: () => expanded, setExpanded });
-        tbody.append(headerTr, ...childRows);
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        modSection.appendChild(wrap);
       }
-
-      if (modelToggles.length > 0) {
-        const ctrl = createExpandAllButton(doc, modelToggles);
-        syncModelExpandAll = ctrl.sync;
-        modRight.prepend(ctrl.btn);
-      }
-
-      table.appendChild(tbody);
-      wrap.appendChild(table);
-      modSection.appendChild(wrap);
       nodes.push(modSection);
 
       // Rate Cards Table
@@ -2028,7 +2077,7 @@
         copyBtn.append(createIcon(doc, "copy", 13), copyLabel);
         copyBtn.addEventListener("click", async () => {
           try {
-            await win.navigator.clipboard.writeText(cmdText);
+            await writeClipboardText(win, doc, cmdText);
             copyLabel.textContent = "Copied";
             win.setTimeout(() => {
               copyLabel.textContent = "Copy";
@@ -2070,6 +2119,7 @@
       if (chatDialogSubtitle) chatDialogSubtitle.textContent = cid;
       if (chatDialogOpenBtn) chatDialogOpenBtn.hidden = true;
       if (chatDialogBody) {
+        chatDialogBody.scrollTop = 0;
         chatDialogBody.replaceChildren(el(doc, "p", "usage-muted-sm mono", "Scanning step timeline..."));
       }
       chatDialog.showModal?.();
@@ -2106,9 +2156,11 @@
       }
       if (chatDialogTitle) chatDialogTitle.textContent = detail.title;
       if (chatDialogSubtitle) {
-        chatDialogSubtitle.textContent = detail.is_collapsed_project
+        const subtitleText = detail.is_collapsed_project
           ? `${isTitleGroup ? "Collapsed group" : "Collapsed project"}${isTitleGroup && detail.project_name ? ` · ${detail.project_name}` : ""} · first step ${fmtLocalTime(detail.first_ts)} · cutoff ${fmtLocalTime(detail.window.cutoff)}`
           : `${detail.project_name ? `${detail.project_name} · ` : ""}${detail.cid} · first step ${fmtLocalTime(detail.first_ts)} · cutoff ${fmtLocalTime(detail.window.cutoff)}`;
+        chatDialogSubtitle.textContent = subtitleText;
+        chatDialogSubtitle.title = subtitleText;
       }
 
       const bodyNodes = [];
@@ -2201,13 +2253,18 @@
       if (detailModels.length > 0) {
         const modWrap = el(doc, "div", "usage-card usage-table-section");
         const modBar = el(doc, "div", "usage-section-head");
+        const h2DetailModels = el(doc, "h2", "usage-card-title", `Models in Window (${detailModels.length})`);
+        h2DetailModels.id = "usage-detail-models-heading";
         modBar.append(
-          el(doc, "h2", "usage-card-title", `Models in Window (${detailModels.length})`),
+          h2DetailModels,
           el(doc, "span", "usage-muted-xs mono", "Aggregated by model / effort"),
         );
         modWrap.appendChild(modBar);
 
         const mScroll = el(doc, "div", "usage-table-wrap");
+        mScroll.setAttribute("role", "region");
+        mScroll.setAttribute("aria-labelledby", "usage-detail-models-heading");
+        mScroll.tabIndex = 0;
         const mTable = el(doc, "table", "usage-table usage-table-compact mono tabular");
         const mHead = el(doc, "thead");
         const mTrH = el(doc, "tr");
@@ -2259,6 +2316,8 @@
 
       const stepWrap = el(doc, "div", "usage-card usage-table-section");
       const stepHeadBar = el(doc, "div", "usage-section-head");
+      const h2DetailSteps = el(doc, "h2", "usage-card-title", `Steps in Window (${(detail.steps || []).length})`);
+      h2DetailSteps.id = "usage-detail-steps-heading";
       const rightMeta = el(doc, "div", "usage-section-head-right");
       if (hasGroups) {
         const ctrl = createExpandAllButton(doc, groupToggles);
@@ -2268,13 +2327,20 @@
       rightMeta.appendChild(
         el(doc, "span", "usage-muted-xs mono", detail.steps_truncated ? "Showing latest 400 steps" : "Newest first"),
       );
-      stepHeadBar.append(
-        el(doc, "h2", "usage-card-title", `Steps in Window (${(detail.steps || []).length})`),
-        rightMeta,
-      );
+      stepHeadBar.append(h2DetailSteps, rightMeta);
       stepWrap.appendChild(stepHeadBar);
 
+      if (!entries.length) {
+        stepWrap.appendChild(el(doc, "div", "usage-empty-note", "No steps recorded in this window."));
+        bodyNodes.push(stepWrap);
+        if (chatDialogBody) chatDialogBody.replaceChildren(...bodyNodes);
+        return;
+      }
+
       const tScroll = el(doc, "div", "usage-table-wrap usage-steps-scroll");
+      tScroll.setAttribute("role", "region");
+      tScroll.setAttribute("aria-labelledby", "usage-detail-steps-heading");
+      tScroll.tabIndex = 0;
       const table = el(doc, "table", "usage-table usage-table-compact mono tabular");
       table.appendChild(el(doc, "caption", "sr-only", "Chronological steps inside selected window"));
       const thead = el(doc, "thead");
@@ -2380,9 +2446,6 @@
         }
         let expanded = false;
         const headerTr = el(doc, "tr", "usage-group-row");
-        headerTr.tabIndex = 0;
-        headerTr.setAttribute("role", "button");
-        headerTr.setAttribute("aria-expanded", "false");
 
         const tsTd = el(doc, "td", "usage-muted-cell", fmtLocalTime(entry.lastTs));
         tsTd.title = `${fmtLocalTime(entry.firstTs)} -> ${fmtLocalTime(entry.lastTs)}`;
@@ -2394,12 +2457,17 @@
 
         const modelTd = el(doc, "td", "");
         const modelWrap = el(doc, "div", "usage-chat-cell-wrap");
+        const toggleBtn = el(doc, "button", "icon-btn icon-btn-xs usage-disclosure-btn");
+        toggleBtn.type = "button";
+        toggleBtn.setAttribute("aria-expanded", "false");
+        toggleBtn.setAttribute("aria-label", `Toggle ${entry.steps.length} grouped ${entry.modelLabel} steps`);
         const iconWrap = el(doc, "span", "usage-disclosure-chevron is-collapsed");
         iconWrap.appendChild(createIcon(doc, "chevronDown", 12));
+        toggleBtn.appendChild(iconWrap);
         const modelSpan = el(doc, "span", "is-strong");
         modelSpan.appendChild(renderModelLabel(doc, entry.modelLabel));
         modelWrap.append(
-          iconWrap,
+          toggleBtn,
           modelSpan,
           el(doc, "span", "usage-muted-xs", `(${fmtInt(entry.steps.length)} steps)`),
         );
@@ -2422,7 +2490,7 @@
         });
         const setExpanded = (next) => {
           expanded = next;
-          headerTr.setAttribute("aria-expanded", String(expanded));
+          toggleBtn.setAttribute("aria-expanded", String(expanded));
           iconWrap.classList.toggle("is-collapsed", !expanded);
           for (const cr of childRows) cr.hidden = !expanded;
         };
@@ -2430,13 +2498,11 @@
           setExpanded(!expanded);
           syncExpandAllLabel?.();
         };
-        headerTr.addEventListener("click", toggleGroup);
-        headerTr.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            toggleGroup();
-          }
+        toggleBtn.addEventListener("click", (e) => {
+          e.stopPropagation?.();
+          toggleGroup();
         });
+        headerTr.addEventListener("click", toggleGroup);
         groupToggles.push({ isExpanded: () => expanded, setExpanded });
         tbody.append(headerTr, ...childRows);
       }
@@ -2764,7 +2830,10 @@
     }
 
     async function syncLiveQuotaNow() {
-      if (syncQuotaBtn) syncQuotaBtn.disabled = true;
+      if (syncQuotaBtn) {
+        syncQuotaBtn.disabled = true;
+        syncQuotaBtn.classList.add("spinning");
+      }
       if (syncQuotaLabel) syncQuotaLabel.textContent = "Syncing...";
       try {
         const prevActiveId = getActiveLiveBucketId();
@@ -2787,7 +2856,10 @@
       } catch (err) {
         showError(err.message);
       } finally {
-        if (syncQuotaBtn) syncQuotaBtn.disabled = false;
+        if (syncQuotaBtn) {
+          syncQuotaBtn.disabled = false;
+          syncQuotaBtn.classList.remove("spinning");
+        }
         if (syncQuotaLabel) syncQuotaLabel.textContent = "Sync /quota";
       }
     }
@@ -2823,17 +2895,37 @@
       }
     }
 
-    function bindEvents() {
-      for (const btn of tabBtns) {
-        btn.addEventListener("click", () => {
-          const nextTab = btn.dataset?.usageTab;
-          if (!VALID_TABS.has(nextTab) || nextTab === state.tab) return;
-          state.tab = nextTab;
-          syncControlsFromState();
-          syncUrl();
-          renderActiveTab();
-        });
+    function activateTab(nextTab, { focus = false } = {}) {
+      if (!VALID_TABS.has(nextTab)) return;
+      const changed = nextTab !== state.tab;
+      state.tab = nextTab;
+      syncControlsFromState();
+      if (focus) {
+        const activeBtn = tabBtns.find((b) => b.dataset?.usageTab === nextTab);
+        activeBtn?.focus?.();
       }
+      if (!changed) return;
+      syncUrl();
+      renderActiveTab();
+    }
+
+    function bindEvents() {
+      tabBtns.forEach((btn, idx) => {
+        btn.addEventListener("click", () => {
+          activateTab(btn.dataset?.usageTab);
+        });
+        btn.addEventListener("keydown", (e) => {
+          if (!tabBtns.length) return;
+          let nextIdx = null;
+          if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabBtns.length;
+          else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabBtns.length) % tabBtns.length;
+          else if (e.key === "Home") nextIdx = 0;
+          else if (e.key === "End") nextIdx = tabBtns.length - 1;
+          if (nextIdx === null) return;
+          e.preventDefault();
+          activateTab(tabBtns[nextIdx]?.dataset?.usageTab, { focus: true });
+        });
+      });
 
       for (const btn of presetBtns) {
         btn.addEventListener("click", () => {

@@ -11,6 +11,8 @@ import { ChatMetaStore } from "../lib/chat_meta.js";
 import {
   AntigravityProjectStore,
   extractProjectFolderUris,
+  isEphemeralTempPath,
+  isGenericSessionTitle,
   parseWorkspaceUris,
   uriToFsPath,
 } from "../lib/projects.js";
@@ -629,6 +631,231 @@ test("AntigravityProjectStore resolves non-agy provider sessions via workspace f
     assert.equal(res.projectName, "agyremote");
     assert.equal(res.cwd, dirAgy);
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("AntigravityProjectStore.getProjectById returns live defensive copies and excludes default-cli-project", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-proj-by-id-"));
+  try {
+    const projectsDir = path.join(tmp, "config", "projects");
+    const geminiRoot = path.join(tmp, "antigravity-cli");
+    const dirKsf = path.join(tmp, "Projects");
+    const dirSub = path.join(dirKsf, "sub");
+    fs.mkdirSync(dirSub, { recursive: true });
+
+    writeProjectJson(projectsDir, "proj-ksf.json", {
+      id: "proj-ksf",
+      name: "ksf",
+      projectResources: { resources: [{ folderUri: pathToFileURL(dirKsf).href }] },
+    });
+    writeProjectJson(projectsDir, "default-cli-project.json", {
+      id: "default-cli-project",
+      name: "CLI Project",
+      projectResources: {},
+    });
+
+    const store = new AntigravityProjectStore({ geminiRoot, projectsDir });
+    const p1 = store.getProjectById("proj-ksf");
+    assert.deepEqual(p1, { id: "proj-ksf", name: "ksf", workspacePaths: [dirKsf] });
+
+    // Mutating returned array does not mutate store cache
+    p1.workspacePaths.push("/tmp/mutated");
+    assert.deepEqual(store.getProjectById("proj-ksf").workspacePaths, [dirKsf]);
+
+    // Excludes default-cli-project and unknown/empty IDs
+    assert.equal(store.getProjectById("default-cli-project"), null);
+    assert.equal(store.getProjectById("unknown-id"), null);
+    assert.equal(store.getProjectById(""), null);
+
+    // Automatically reflects updated project JSON on disk
+    writeProjectJson(projectsDir, "proj-ksf.json", {
+      id: "proj-ksf",
+      name: "ksf-renamed",
+      projectResources: { resources: [{ folderUri: pathToFileURL(dirKsf).href }, { folderUri: pathToFileURL(dirSub).href }] },
+    });
+    assert.deepEqual(store.getProjectById("proj-ksf"), {
+      id: "proj-ksf",
+      name: "ksf-renamed",
+      workspacePaths: [dirKsf, dirSub],
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("isEphemeralTempPath and listProjects annotate cwdExists and isTemp accurately", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-proj-tmp-"));
+  const outsideTmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-ext-probe-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const projectsDir = path.join(fakeHome, ".gemini", "config", "projects");
+    const geminiRoot = path.join(fakeHome, ".gemini", "antigravity-cli");
+    const dirAgy = path.join(fakeHome, "Projects", "agyremote");
+    const missingTmp = path.join(os.tmpdir(), "agy-elicit-probe-vanished-9999");
+    fs.mkdirSync(dirAgy, { recursive: true });
+
+    assert.equal(isEphemeralTempPath(outsideTmp, [fakeHome]), true);
+    assert.equal(isEphemeralTempPath(missingTmp, [fakeHome]), true);
+    assert.equal(isEphemeralTempPath(dirAgy, [fakeHome]), false);
+    assert.equal(isEphemeralTempPath("/var/tmp/ephemeral-dir", ["/home/example"]), true);
+
+    writeProjectJson(projectsDir, "proj-agy.json", {
+      id: "proj-agy",
+      name: "agyremote",
+      projectResources: { resources: [{ folderUri: pathToFileURL(dirAgy).href }] },
+    });
+    writeProjectJson(projectsDir, "proj-ci.json", {
+      id: "proj-ci",
+      name: "gclc-ci-auto",
+      projectResources: {},
+    });
+
+    const store = new AntigravityProjectStore({ geminiRoot, projectsDir, homeDir: fakeHome });
+    const catalog = store.listProjects([
+      {
+        sessionId: "s-agy",
+        projectId: "proj-agy",
+        projectKey: "proj-agy",
+        projectName: "agyremote",
+        projectCwd: dirAgy,
+        projectWorkspacePaths: [dirAgy],
+        updatedAt: "2026-12-01T10:00:00Z",
+      },
+      {
+        sessionId: "s-tmp-missing",
+        projectId: "",
+        projectKey: `ws:${missingTmp}`,
+        projectName: "agy-elicit-probe-vanished-9999",
+        projectCwd: missingTmp,
+        projectWorkspacePaths: [missingTmp, dirAgy],
+        updatedAt: "2026-12-01T09:00:00Z",
+      },
+      {
+        sessionId: "s-tmp-live",
+        projectId: "",
+        projectKey: `ws:${outsideTmp}`,
+        projectName: path.basename(outsideTmp),
+        projectCwd: outsideTmp,
+        projectWorkspacePaths: [outsideTmp],
+        updatedAt: "2026-12-01T08:00:00Z",
+      },
+    ]);
+
+    const byKey = new Map(catalog.map((p) => [p.key, p]));
+    assert.equal(byKey.get("proj-agy").cwdExists, true);
+    assert.equal(byKey.get("proj-agy").isTemp, false);
+    assert.equal(byKey.get("proj-ci").cwdExists, false);
+    assert.equal(byKey.get("proj-ci").isTemp, false);
+    assert.equal(byKey.get(`ws:${missingTmp}`).cwdExists, false);
+    assert.equal(byKey.get(`ws:${missingTmp}`).isTemp, true);
+    assert.equal(byKey.get(`ws:${outsideTmp}`).cwdExists, true);
+    assert.equal(byKey.get(`ws:${outsideTmp}`).isTemp, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outsideTmp, { recursive: true, force: true });
+  }
+});
+
+test("isGenericSessionTitle and getSessionTitle resolve live SQLite conversation titles and detect updates", () => {
+  assert.equal(isGenericSessionTitle(""), true);
+  assert.equal(isGenericSessionTitle("New conversation"), true);
+  assert.equal(isGenericSessionTitle("Conversation"), true);
+  assert.equal(isGenericSessionTitle("Untitled conversation"), true);
+  assert.equal(isGenericSessionTitle("Fix sidebar pulsing dot"), false);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-proj-title-"));
+  try {
+    const geminiRoot = path.join(tmp, "antigravity-cli");
+    const projectsDir = path.join(tmp, "projects");
+    createSyntheticSummaryDb(geminiRoot, [
+      { cid: "cid-new", title: "", workspaceUris: "[]", projectId: "" },
+      { cid: "cid-named", title: "Initial Title", workspaceUris: "[]", projectId: "" },
+    ]);
+    const store = new AntigravityProjectStore({ geminiRoot, projectsDir });
+    assert.equal(store.getSessionTitle("cid-new"), "");
+    assert.equal(store.getSessionTitle("cid-named"), "Initial Title");
+
+    // Simulate Antigravity writing an auto-generated title into conversation_summaries.db
+    const db = new DatabaseSync(path.join(geminiRoot, "conversation_summaries.db"));
+    db.prepare("UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?").run(
+      "Generated Sidebar Title",
+      "cid-new",
+    );
+    db.close();
+    const dbPath = path.join(geminiRoot, "conversation_summaries.db");
+    const future = new Date(Date.now() + 2000);
+    fs.utimesSync(dbPath, future, future);
+
+    assert.equal(store.getSessionTitle("cid-new"), "Generated Sidebar Title");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("createAppServer enriches /api/sessions with live busy/busyStartedAt and DB-resolved title", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-srv-busy-title-"));
+  let app = null;
+  try {
+    const cfgDir = path.join(tmp, "cfg");
+    const geminiRoot = path.join(tmp, "antigravity-cli");
+    const projectsDir = path.join(tmp, "projects");
+    const dirAgy = path.join(tmp, "Projects", "agyremote");
+    fs.mkdirSync(dirAgy, { recursive: true });
+    createSyntheticSummaryDb(geminiRoot, [
+      { cid: "s-busy", title: "Live SQLite Title", workspaceUris: JSON.stringify([pathToFileURL(dirAgy).href]), projectId: "" },
+    ]);
+
+    const auth = new AuthStore({ configDir: cfgDir });
+    const { token } = auth.createSession("test");
+    const chatMetaStore = new ChatMetaStore({ configDir: cfgDir });
+    const fakeAcp = new EventEmitter();
+    fakeAcp.getStatus = () => ({ connected: true, running: true });
+    fakeAcp.listSessions = async () => [
+      { sessionId: "s-busy", cwd: dirAgy, title: "New conversation", updatedAt: "2026-12-01T12:00:00Z" },
+    ];
+    fakeAcp.getSessionPage = () => null;
+    fakeAcp.getLoadedSession = (sid) =>
+      sid === "s-busy"
+        ? { sessionId: "s-busy", title: "New conversation", busy: true, busyStartedAt: 1764538800000 }
+        : null;
+    fakeAcp.syncTranscriptFromDiskPage = () => false;
+    fakeAcp.setSessionLocalTitle = () => true;
+    fakeAcp.chatModelStore = { resolve: () => ({ kind: "single", model: "gemini-4-neon", effort: "high", userMode: "default" }) };
+    fakeAcp.shutdown = async () => {};
+
+    const fakeWatcher = new EventEmitter();
+    fakeWatcher.subscribe = () => {};
+    fakeWatcher.unsubscribe = () => {};
+    fakeWatcher.closeAll = () => {};
+
+    app = createAppServer({
+      host: "127.0.0.1",
+      port: 0,
+      configDir: cfgDir,
+      geminiRoot,
+      projectsDir,
+      auth,
+      chatMetaStore,
+      acpBridge: fakeAcp,
+      transcriptWatcher: fakeWatcher,
+      terminalManager: { shutdownAll() {} },
+    });
+    await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+    const res = await fetch(`${base}/api/sessions`, {
+      headers: { Cookie: `${COOKIE_NAME}=${token}` },
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    const row = data.sessions.find((s) => s.sessionId === "s-busy");
+    assert.ok(row);
+    assert.equal(row.busy, true);
+    assert.equal(row.busyStartedAt, 1764538800000);
+    assert.equal(row.title, "Live SQLite Title");
+  } finally {
+    if (app) await app.shutdown();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

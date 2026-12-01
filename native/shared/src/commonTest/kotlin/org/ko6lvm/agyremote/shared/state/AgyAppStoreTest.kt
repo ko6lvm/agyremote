@@ -21,13 +21,17 @@ import org.ko6lvm.agyremote.shared.BackgroundKeepAliveController
 import org.ko6lvm.agyremote.shared.HostStateStorage
 import org.ko6lvm.agyremote.shared.NativeNotificationEvent
 import org.ko6lvm.agyremote.shared.PlatformNotifier
+import org.ko6lvm.agyremote.shared.model.ChecklistStep
+import org.ko6lvm.agyremote.shared.model.LiveChecklist
 import org.ko6lvm.agyremote.shared.model.NormalizedBlock
 import org.ko6lvm.agyremote.shared.model.PermissionOption
 import org.ko6lvm.agyremote.shared.model.PersistedAppPreferences
 import org.ko6lvm.agyremote.shared.model.PersistedHostState
 import org.ko6lvm.agyremote.shared.model.SessionSummary
 import org.ko6lvm.agyremote.shared.model.TurnMessage
+import org.ko6lvm.agyremote.shared.model.TurnMetrics
 import org.ko6lvm.agyremote.shared.model.WsEnvelope
+import org.ko6lvm.agyremote.shared.model.isGenericSessionTitle
 import org.ko6lvm.agyremote.shared.net.AcpSocketClient
 import org.ko6lvm.agyremote.shared.net.AgyApiClient
 import org.ko6lvm.agyremote.shared.net.AgyJson
@@ -415,6 +419,204 @@ class AgyAppStoreTest {
             assertTrue(store.state.value.activeAcpAttached)
             assertEquals(1, store.state.value.activeMessages.size)
             assertEquals("Loaded from OpenCode", store.state.value.activeMessages.first().text)
+        } finally {
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun buildNewChatChoices_mergesWorkspacesFiltersTempAndDeduplicatesMultiFolderProjects() {
+        val projects = listOf(
+            org.ko6lvm.agyremote.shared.model.ProjectInfo(
+                key = "proj-ioniq5",
+                id = "proj-ioniq5",
+                name = "ioniq5",
+                cwd = "/home/u/Projects/hmg-phone-profiles",
+                cwdExists = true,
+                isTemp = false,
+                workspacePaths = listOf("/home/u/Projects/hmg-phone-profiles", "/home/u/Projects/hmg-aa-ev"),
+            ),
+            org.ko6lvm.agyremote.shared.model.ProjectInfo(
+                key = "ws:/home/u/general",
+                id = "",
+                name = "general",
+                cwd = "/home/u/general",
+                cwdExists = true,
+                isTemp = false,
+                workspacePaths = listOf("/home/u/general", "/home/u"),
+            ),
+            org.ko6lvm.agyremote.shared.model.ProjectInfo(
+                key = "ws:/tmp/agy-elicit-probe-e52EGv",
+                id = "",
+                name = "agy-elicit-probe-e52EGv",
+                cwd = "/tmp/agy-elicit-probe-e52EGv",
+                cwdExists = false,
+                isTemp = true,
+                workspacePaths = listOf("/tmp/agy-elicit-probe-e52EGv"),
+            ),
+            org.ko6lvm.agyremote.shared.model.ProjectInfo(
+                key = "ws:/tmp/legacy-tmp",
+                id = "",
+                name = "legacy-tmp",
+                cwd = "/tmp/legacy-tmp",
+            ),
+            org.ko6lvm.agyremote.shared.model.ProjectInfo(
+                key = "proj-ci",
+                id = "proj-ci",
+                name = "gclc-ci-auto",
+                cwd = "",
+                cwdExists = false,
+            ),
+        )
+        val workspaces = listOf(
+            org.ko6lvm.agyremote.shared.model.WorkspaceEntry(path = "/home/u", label = "~"),
+            org.ko6lvm.agyremote.shared.model.WorkspaceEntry(path = "/home/u/Projects/DXoIP", label = "~/Projects/DXoIP"),
+            org.ko6lvm.agyremote.shared.model.WorkspaceEntry(path = "/home/u/Projects/hmg-aa-ev", label = "~/Projects/hmg-aa-ev"),
+            org.ko6lvm.agyremote.shared.model.WorkspaceEntry(path = "/tmp/stray-ws", label = "/tmp/stray-ws"),
+        )
+
+        val choices = org.ko6lvm.agyremote.shared.model.buildNewChatChoices(projects, workspaces)
+        assertEquals(listOf("ioniq5", "general", "Home (~)", "DXoIP"), choices.map { it.label })
+        assertEquals(listOf("/home/u/Projects/hmg-aa-ev"), choices[0].additionalDirectories)
+        assertEquals(emptyList(), choices[1].additionalDirectories)
+        assertEquals("~/Projects/DXoIP", choices[3].displayPath)
+    }
+
+    @Test
+    fun optimisticSendDedupGenericTitleProtectionAndTurnMetricsMerge() {
+        assertTrue(isGenericSessionTitle("New conversation"))
+        assertTrue(isGenericSessionTitle("Conversation"))
+        assertFalse(isGenericSessionTitle("Fix sidebar title sync"))
+
+        val scope = TestScope(StandardTestDispatcher())
+        val store = AgyAppStore(
+            storage = MemoryStorage(),
+            scope = scope,
+            socketClient = AcpSocketClient(scope),
+            terminalSocketClient = TerminalSocketClient(scope),
+            notifier = RecordingNotifier(),
+            keepAlive = RecordingKeepAlive(),
+        )
+
+        // Idempotent deduplication of optimistic user message with server-assigned ID
+        val seeded = listOf(TurnMessage(id = "optimistic-123", role = "user", text = "Hello world"))
+        val deduped = store.upsertUserMessage(seeded, TurnMessage(id = "msg-1", role = "user", text = "Hello world"))
+        assertEquals(1, deduped.size)
+        assertEquals("msg-1", deduped[0].id)
+
+        // Preserves live ttftMs & turnMetrics when disk transcript reconciles
+        val liveTail = listOf(
+            TurnMessage(id = "msg-1", role = "user", text = "Hello"),
+            TurnMessage(
+                id = "msg-2",
+                role = "assistant",
+                durationMs = 5100L,
+                ttftMs = 900L,
+                turnMetrics = TurnMetrics(ttftMs = 900L, totalTokens = 12000L, outputTokens = 300L),
+            ),
+        )
+        val diskTurn = listOf(
+            TurnMessage(id = "turn-0-m-0", role = "user", text = "Hello"),
+            TurnMessage(
+                id = "turn-0-m-1",
+                role = "assistant",
+                durationMs = 5000L,
+                turnMetrics = TurnMetrics(inputTokens = 2000L, cacheReadTokens = 10000L, outputTokens = 300L, totalTokens = 12300L, steps = 2),
+            ),
+        )
+        val merged = store.mergeReconciledMessages(liveTail, diskTurn)
+        assertEquals(2, merged.size)
+        assertEquals(900L, merged[1].ttftMs)
+        assertEquals(900L, merged[1].turnMetrics?.ttftMs)
+        assertEquals(12300L, merged[1].turnMetrics?.totalTokens)
+    }
+
+    @Test
+    fun sessionTransitions_clearActiveChecklistAndPerSessionState() = runBlocking {
+        val storage = MemoryStorage().apply {
+            saved = PersistedHostState(baseUrl = "https://agy.ko6lvm.org", token = "tok", sid = "sid1", expiresAt = 0L)
+        }
+        val http = mockHttpClient { method, path ->
+            when ("$method $path") {
+                "GET /api/bootstrap" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"version":"0.3.15","sessions":[{"sessionId":"s-old","title":"AgyRemote work","cwd":"/home/u/Projects/agyremote","provider":"agy","busy":false},{"sessionId":"s-other","title":"Other chat","cwd":"/home/u/general","provider":"agy","busy":false}]}""",
+                )
+                "GET /api/sessions" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"sessions":[{"sessionId":"s-new","title":"New conversation","cwd":"/home/u/general","provider":"agy","busy":false},{"sessionId":"s-old","title":"AgyRemote work","cwd":"/home/u/Projects/agyremote","provider":"agy","busy":false},{"sessionId":"s-other","title":"Other chat","cwd":"/home/u/general","provider":"agy","busy":false}]}""",
+                )
+                "GET /api/sessions/s-old/history" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"sessionId":"s-old","provider":"agy","source":"disk","acpAttached":true,"hasDiskHistory":true,"availableCommands":[{"name":"plan","description":"Plan"}],"usage":{"contextTokens":12000,"maxTokens":200000},"liveChecklist":{"title":"Current Turn Plan","expanded":false,"steps":[{"title":"Old step 1","status":"done"},{"title":"Old step 2","status":"done"}]},"messages":[{"id":"m-1","role":"assistant","text":"Finished old work"}]}""",
+                )
+                "POST /api/sessions" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"sessionId":"s-new","title":"New conversation","cwd":"/home/u/general","provider":"agy","projectName":"general","configOptions":[]}""",
+                )
+                "GET /api/sessions/s-other/history" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"sessionId":"s-other","provider":"agy","source":"disk","acpAttached":false,"hasDiskHistory":true,"messages":[{"id":"o-1","role":"assistant","text":"Hello other"}]}""",
+                )
+                else -> Pair(HttpStatusCode.NotFound, """{"error":"unexpected $method $path"}""")
+            }
+        }
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = AgyAppStore(
+                storage = storage,
+                scope = storeScope,
+                apiFactory = { url, token, headers -> AgyApiClient(url, token, headers, httpClient = http) },
+                socketClient = AcpSocketClient(storeScope, httpClient = http),
+                terminalSocketClient = TerminalSocketClient(storeScope, httpClient = http),
+                notifier = RecordingNotifier(),
+                keepAlive = RecordingKeepAlive(),
+            )
+            awaitUntil { store.state.value.authenticated }
+
+            // 1. Open s-old: populates activeChecklist, activeUsage, and activeAvailableCommands
+            store.selectSession("s-old")
+            awaitUntil { store.state.value.activeSessionId == "s-old" && !store.state.value.loadingHistory }
+            assertEquals("Current Turn Plan", store.state.value.activeChecklist?.title)
+            assertEquals(2, store.state.value.activeChecklist?.steps?.size)
+            assertNotNull(store.state.value.activeUsage)
+            assertEquals(1, store.state.value.activeAvailableCommands.size)
+
+            // 2. Create a brand-new chat: must clear previous chat's activeChecklist, usage, commands, and messages
+            store.createNewSession(provider = "agy", cwd = "/home/u/general")
+            awaitUntil { store.state.value.activeSessionId == "s-new" }
+            assertNull(store.state.value.activeChecklist, "New chat must not inherit previous session's Turn Plan")
+            assertNull(store.state.value.activeUsage)
+            assertTrue(store.state.value.activeAvailableCommands.isEmpty())
+            assertTrue(store.state.value.activeMessages.isEmpty())
+
+            // 3. Populate liveChecklist on s-new via WS, then switch to s-other: checklist must clear immediately
+            store.applyWsEvent(
+                WsEnvelope(
+                    type = "session_update",
+                    sessionId = "s-new",
+                    liveChecklist = LiveChecklist(title = "Current Turn Plan", steps = listOf(ChecklistStep("New step", "in_progress"))),
+                ),
+            )
+            assertEquals(1, store.state.value.activeChecklist?.steps?.size)
+
+            store.selectSession("s-other")
+            assertNull(store.state.value.activeChecklist, "Switching sessions must clear activeChecklist before history loads")
+            awaitUntil { store.state.value.activeSessionId == "s-other" && !store.state.value.loadingHistory }
+            assertNull(store.state.value.activeChecklist)
+
+            // 4. Populate liveChecklist on s-other, then delete active session via WS: checklist must clear
+            store.applyWsEvent(
+                WsEnvelope(
+                    type = "session_update",
+                    sessionId = "s-other",
+                    liveChecklist = LiveChecklist(title = "Current Turn Plan", steps = listOf(ChecklistStep("Temp", "done"))),
+                ),
+            )
+            assertNotNull(store.state.value.activeChecklist)
+            store.applyWsEvent(WsEnvelope(type = "session_deleted", sessionId = "s-other"))
+            assertNull(store.state.value.activeSessionId)
+            assertNull(store.state.value.activeChecklist)
         } finally {
             storeScope.cancel()
         }

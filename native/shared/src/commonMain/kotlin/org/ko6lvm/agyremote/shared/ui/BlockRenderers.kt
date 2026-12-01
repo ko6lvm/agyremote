@@ -13,13 +13,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -38,11 +41,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,8 +78,8 @@ import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
 
 /**
  * Mirrors `isActivityBlock()` in public/app.js:
- * Consecutive thinking/reads/commands/subagents/generic-tool blocks collapse into one
- * low-verbosity `.activity-group`, while prose, edit, plan_mode, checklist, question,
+ * Consecutive thinking/reads/commands/edit/subagents/generic-tool blocks collapse into one
+ * low-verbosity `.activity-group`, while prose, plan_mode, checklist, question,
  * compaction, and provider_switch stay standalone outside activity runs.
  */
 sealed class BlockCluster {
@@ -214,6 +219,28 @@ data class TurnFlowAndChecklist(
 )
 
 /**
+ * Mirrors getMessageChecklistContext() in public/app.js:3893-3909:
+ * Only attach session-level liveChecklist as a fallback on the last assistant message
+ * when no assistant message in the conversation already contains a checklist block.
+ * Prevents a prior turn's liveChecklist ("Current Turn Plan") from duplicating onto
+ * later assistant turns that did not emit update_steps.
+ */
+fun resolveFallbackChecklist(
+    messages: List<TurnMessage>,
+    liveChecklist: LiveChecklist?,
+): LiveChecklist? {
+    if (liveChecklist == null || liveChecklist.steps.isEmpty()) return null
+    val anyMsgHasChecklist = messages.any { m ->
+        m.role != "user" &&
+            m.role != "compaction" &&
+            m.role != "provider_switch" &&
+            m.role != "fork_banner" &&
+            m.blocks.any { it.type == "checklist" && it.steps.isNotEmpty() }
+    }
+    return if (anyMsgHasChecklist) null else liveChecklist
+}
+
+/**
  * Mirrors buildAssistantChildSpecs() in public/app.js:4284-4414:
  * Strips checklist blocks from the middle of a turn (so they don't fragment activity runs)
  * and attaches the final checklist (or session liveChecklist on the last assistant message)
@@ -264,6 +291,122 @@ fun formatChecklistSummary(steps: List<ChecklistStep>): String {
     return parts.joinToString(" · ")
 }
 
+const val USER_COLLAPSE_MIN_LINES = 12
+const val USER_COLLAPSE_MIN_CHARS = 700
+const val USER_COLLAPSE_PREVIEW_LINES = 8
+const val USER_COLLAPSE_PREVIEW_CHARS = 480
+
+data class UserCollapseInfo(
+    val collapsible: Boolean,
+    val lineCount: Int,
+    val charCount: Int,
+)
+
+fun getUserCollapseInfo(rawText: String): UserCollapseInfo {
+    val norm = rawText.replace("\r\n", "\n").replace('\r', '\n').trim()
+    val lineCount = if (norm.isEmpty()) 0 else norm.count { it == '\n' } + 1
+    val charCount = norm.length
+    return UserCollapseInfo(
+        collapsible = lineCount >= USER_COLLAPSE_MIN_LINES || charCount >= USER_COLLAPSE_MIN_CHARS,
+        lineCount = lineCount,
+        charCount = charCount,
+    )
+}
+
+fun buildUserPreviewMarkdown(rawText: String): String {
+    val norm = rawText.replace("\r\n", "\n").replace('\r', '\n').trim()
+    if (norm.isEmpty()) return ""
+    val lines = norm.split("\n")
+    var preview = lines.take(USER_COLLAPSE_PREVIEW_LINES).joinToString("\n")
+    var truncated = lines.size > USER_COLLAPSE_PREVIEW_LINES
+    if (preview.length > USER_COLLAPSE_PREVIEW_CHARS) {
+        var cut = preview.take(USER_COLLAPSE_PREVIEW_CHARS)
+        val lastBreak = maxOf(cut.lastIndexOf('\n'), cut.lastIndexOf(' '))
+        if (lastBreak > (USER_COLLAPSE_PREVIEW_CHARS * 6) / 10) {
+            cut = cut.take(lastBreak)
+        }
+        preview = cut.trimEnd()
+        truncated = true
+    }
+    var openFence: String? = null
+    val fenceRe = Regex("^\\s*(```+|~~~+)")
+    for (ln in preview.split("\n")) {
+        val m = fenceRe.find(ln)
+        if (m != null) {
+            val token = m.groupValues[1]
+            if (openFence == null) openFence = token
+            else if (openFence[0] == token[0] && token.length >= openFence.length) openFence = null
+        }
+    }
+    if (openFence != null) {
+        return "$preview\n$openFence"
+    }
+    return if (truncated) "$preview…" else preview
+}
+
+data class TurnMetricsView(
+    val durationLabel: String,
+    val inlineExtras: List<String>,
+    val detailText: String,
+    val hasDetailToggle: Boolean,
+)
+
+fun formatTtftShort(ms: Long?): String {
+    val v = ms?.takeIf { it > 0 } ?: return ""
+    return if (v < 1000L) "${v}ms" else formatDurationShort(v)
+}
+
+fun formatTurnCostShort(usd: Double?): String {
+    val v = usd?.takeIf { it.isFinite() && it > 0.0 } ?: return ""
+    if (v < 0.005) return "<$0.01"
+    if (v < 1.0) return "$${formatDecimal(v, 3).trimEnd('0').trimEnd('.')}"
+    return "$${formatDecimal(v, 2)}"
+}
+
+fun buildTurnMetricsView(message: TurnMessage): TurnMetricsView {
+    val durationLabel = message.durationMs?.takeIf { it > 0 }?.let { formatDurationShort(it) }.orEmpty()
+    val tm = message.turnMetrics
+    val ttftMs = message.ttftMs?.takeIf { it > 0 } ?: tm?.ttftMs?.takeIf { it > 0 }
+    val ttftLabel = formatTtftShort(ttftMs)
+    val totalTokLabel = tm?.totalTokens?.takeIf { it > 0 }?.let { formatTokensCompact(it) }.orEmpty()
+    val outTokLabel = tm?.outputTokens?.takeIf { it > 0 }?.let { formatTokensCompact(it) }.orEmpty()
+    val speedLabel = tm?.outputTokPerSec?.takeIf { it > 0 }?.let { "$it tok/s" }.orEmpty()
+
+    val inlineExtras = buildList {
+        if (ttftLabel.isNotEmpty()) add("TTFT $ttftLabel")
+        if (totalTokLabel.isNotEmpty()) add("$totalTokLabel tok")
+        if (outTokLabel.isNotEmpty()) add("$outTokLabel out")
+        if (speedLabel.isNotEmpty()) add(speedLabel)
+    }
+
+    val detailParts = buildList {
+        if (durationLabel.isNotEmpty()) add("Total $durationLabel")
+        if (ttftLabel.isNotEmpty()) add("TTFT $ttftLabel")
+        tm?.inputTokens?.takeIf { it > 0 }?.let { add("In ${formatTokensCompact(it)}") }
+        tm?.cacheReadTokens?.takeIf { it > 0 }?.let { cr ->
+            val pct = tm.cacheHitPct?.let { " ($it%)" }.orEmpty()
+            add("Cache ${formatTokensCompact(cr)}$pct")
+        }
+        if (outTokLabel.isNotEmpty()) add("Out $outTokLabel")
+        if (totalTokLabel.isNotEmpty()) add("Total $totalTokLabel")
+        tm?.contextTokens?.takeIf { it > 0 && it != tm.totalTokens }?.let {
+            add("Ctx ${formatTokensCompact(it)}")
+        }
+        tm?.steps?.takeIf { it > 1 }?.let { add("$it steps") }
+        if (speedLabel.isNotEmpty()) add(speedLabel)
+        val cost = formatTurnCostShort(tm?.estCostUsd)
+        if (cost.isNotEmpty()) add("~$cost")
+    }
+
+    val hasDetailToggle = tm != null && detailParts.size > (if (durationLabel.isNotEmpty()) 1 else 0)
+    return TurnMetricsView(
+        durationLabel = durationLabel,
+        inlineExtras = inlineExtras,
+        detailText = detailParts.joinToString(" · "),
+        hasDetailToggle = hasDetailToggle,
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MessageItemView(
@@ -282,6 +425,12 @@ fun MessageItemView(
         "user" -> {
             var copiedUser by remember(message.id) { mutableStateOf(false) }
             val trimmedUser = message.text.trim()
+            val collapseInfo = remember(trimmedUser) { getUserCollapseInfo(trimmedUser) }
+            var userExpanded by remember(message.id) { mutableStateOf(!collapseInfo.collapsible) }
+            val renderedMarkdown = remember(trimmedUser, userExpanded, collapseInfo.collapsible) {
+                if (!collapseInfo.collapsible || userExpanded) trimmedUser
+                else buildUserPreviewMarkdown(trimmedUser)
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(
                     color = palette.bgUserBubble,
@@ -332,25 +481,61 @@ fun MessageItemView(
                         }
                         if (trimmedUser.isNotEmpty()) {
                             MarkdownView(
-                                markdown = trimmedUser,
+                                markdown = renderedMarkdown,
                                 baseFontSize = 14.5.sp,
                                 onOpenFileLink = onOpenFile,
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
-                            ) {
-                                Icon(
-                                    imageVector = if (copiedUser) AgyIcons.Check else AgyIcons.Copy,
-                                    contentDescription = "Copy prompt",
-                                    tint = if (copiedUser) palette.green else palette.textMuted,
+                            if (collapseInfo.collapsible) {
+                                HorizontalDivider(color = palette.borderSubtle)
+                                val collapsedLabel = if (collapseInfo.lineCount >= USER_COLLAPSE_MIN_LINES) {
+                                    "▾ Show all · ${collapseInfo.lineCount} lines"
+                                } else {
+                                    "▾ Show more · ${formatTokensCompact(collapseInfo.charCount.toLong())} chars"
+                                }
+                                Row(
                                     modifier = Modifier
-                                        .size(13.dp)
-                                        .clickable {
-                                            copyToClipboard(trimmedUser)
-                                            copiedUser = true
-                                        },
-                                )
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { userExpanded = !userExpanded }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = if (userExpanded) "▴ Show less" else collapsedLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.textSecondary,
+                                    )
+                                    Icon(
+                                        imageVector = if (copiedUser) AgyIcons.Check else AgyIcons.Copy,
+                                        contentDescription = "Copy prompt",
+                                        tint = if (copiedUser) palette.green else palette.textMuted,
+                                        modifier = Modifier
+                                            .size(13.dp)
+                                            .clickable {
+                                                copyToClipboard(trimmedUser)
+                                                copiedUser = true
+                                            },
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    Icon(
+                                        imageVector = if (copiedUser) AgyIcons.Check else AgyIcons.Copy,
+                                        contentDescription = "Copy prompt",
+                                        tint = if (copiedUser) palette.green else palette.textMuted,
+                                        modifier = Modifier
+                                            .size(13.dp)
+                                            .clickable {
+                                                copyToClipboard(trimmedUser)
+                                                copiedUser = true
+                                            },
+                                    )
+                                }
                             }
                         }
                     }
@@ -463,46 +648,92 @@ fun MessageItemView(
                 }
 
                 // Bottom assistant actions footer (.msg-actions-assistant) — hidden while streaming
-                val dur = message.durationMs?.takeIf { it > 0 }
-                if (!isStreaming && (dur != null || copyableProse.isNotBlank())) {
-                    Row(
+                val metricsView = remember(message.durationMs, message.ttftMs, message.turnMetrics) {
+                    buildTurnMetricsView(message)
+                }
+                val hasMetrics = metricsView.durationLabel.isNotEmpty() || metricsView.inlineExtras.isNotEmpty()
+                var metricsDetailOpen by remember(message.id) { mutableStateOf(false) }
+                if (!isStreaming && (hasMetrics || copyableProse.isNotBlank())) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (dur != null) {
-                            Text(
-                                text = formatDurationShort(dur),
-                                fontSize = 11.5.sp,
-                                fontFamily = fonts.mono,
-                                color = palette.textMuted,
-                            )
-                        } else {
-                            Box(Modifier.size(1.dp))
-                        }
-                        if (copyableProse.isNotBlank()) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        copyToClipboard(copyableProse)
-                                        copiedMsg = true
-                                    }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (copiedMsg) AgyIcons.Check else AgyIcons.Copy,
-                                    contentDescription = "Copy response",
-                                    tint = if (copiedMsg) palette.green else palette.textMuted,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                if (copiedMsg) {
-                                    Text("Copied", fontSize = 11.sp, color = palette.green)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            if (hasMetrics) {
+                                val inlineText = buildList {
+                                    if (metricsView.durationLabel.isNotEmpty()) add(metricsView.durationLabel)
+                                    addAll(metricsView.inlineExtras)
+                                }.joinToString(" · ")
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .then(
+                                            if (metricsView.hasDetailToggle) {
+                                                Modifier.clickable { metricsDetailOpen = !metricsDetailOpen }
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .padding(horizontal = 2.dp, vertical = 1.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = inlineText,
+                                        fontSize = 11.5.sp,
+                                        fontFamily = fonts.mono,
+                                        color = palette.textMuted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
+                            } else {
+                                Box(Modifier.size(1.dp))
+                            }
+                            if (copyableProse.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            copyToClipboard(copyableProse)
+                                            copiedMsg = true
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (copiedMsg) AgyIcons.Check else AgyIcons.Copy,
+                                        contentDescription = "Copy response",
+                                        tint = if (copiedMsg) palette.green else palette.textMuted,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    if (copiedMsg) {
+                                        Text("Copied", fontSize = 11.sp, color = palette.green)
+                                    }
+                                }
+                            }
+                        }
+                        if (metricsDetailOpen && metricsView.detailText.isNotEmpty()) {
+                            Surface(
+                                color = palette.bgSurface,
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, palette.borderSubtle),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = metricsView.detailText,
+                                    fontSize = 11.sp,
+                                    fontFamily = fonts.mono,
+                                    color = palette.textMuted,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
                             }
                         }
                     }
@@ -831,6 +1062,15 @@ fun NormalizedBlockView(
         "edit" -> {
             var expanded by remember(stableKey, verbosity) { mutableStateOf(verbosity == "verbose") }
             val fileLabel = block.file.ifBlank { block.path.ifBlank { "file" } }
+            val displayFile = remember(fileLabel) { truncatePathTail(fileLabel, 40) }
+            val diffLines = remember(block.lines, block.diff) {
+                if (block.lines.isNotEmpty()) block.lines else parseUnifiedDiffFallback(block.diff)
+            }
+            val editDotColor = when {
+                block.status == "failed" || block.status == "error" -> palette.red
+                block.status.isNotBlank() && block.status != "completed" && block.status != "done" -> palette.amber
+                else -> palette.green
+            }
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
@@ -844,29 +1084,53 @@ fun NormalizedBlockView(
                         imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
                         contentDescription = null,
                         tint = palette.textMuted,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(editDotColor))
+                    Text(
+                        text = "Edited",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textSecondary,
+                        maxLines = 1,
                     )
                     Text(
-                        text = "Edited $fileLabel",
+                        text = displayFile,
                         fontSize = 12.5.sp,
-                        fontFamily = fonts.mono,
-                        color = palette.textPrimary,
+                        color = palette.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     if (block.range.isNotBlank()) {
-                        Text(block.range, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                        Text(
+                            text = block.range,
+                            fontSize = 11.5.sp,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                        )
                     }
-                    if (block.addCount > 0) {
-                        Text("+${block.addCount}", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.green)
+                    if (block.addCount > 0 || block.delCount == 0) {
+                        Text(
+                            text = "+${block.addCount}",
+                            fontSize = 11.5.sp,
+                            fontFamily = fonts.mono,
+                            color = palette.green,
+                            maxLines = 1,
+                        )
                     }
-                    if (block.delCount > 0) {
-                        Text("-${block.delCount}", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.red)
+                    if (block.delCount > 0 || block.addCount == 0) {
+                        Text(
+                            text = "-${block.delCount}",
+                            fontSize = 11.5.sp,
+                            fontFamily = fonts.mono,
+                            color = palette.red,
+                            maxLines = 1,
+                        )
                     }
                 }
-                if (expanded && block.lines.isNotEmpty()) {
-                    DiffLinesCard(lines = block.lines)
+                if (expanded && diffLines.isNotEmpty()) {
+                    DiffLinesCard(lines = diffLines)
                 }
             }
         }
@@ -1180,6 +1444,60 @@ private fun CommandRow(
     }
 }
 
+/**
+ * Mirrors truncatePathTail() in public/app.js:636-646 so long workspace paths keep their
+ * filename + immediate parent visible on narrow mobile screens.
+ */
+fun truncatePathTail(rawPath: String, maxChars: Int = 42): String {
+    val clean = rawPath.trim()
+    if (clean.length <= maxChars) return clean
+    val keep = (maxChars - 1).coerceAtLeast(8)
+    val tail = clean.takeLast(keep)
+    val slashIdx = tail.indexOf('/')
+    if (slashIdx in 1..8 && tail.length - slashIdx >= 12) {
+        return "…${tail.substring(slashIdx)}"
+    }
+    return "…$tail"
+}
+
+/**
+ * Fallback parser when an edit block carries raw unified diff text without pre-split DiffLines.
+ */
+fun parseUnifiedDiffFallback(diff: String): List<DiffLine> {
+    if (diff.isBlank()) return emptyList()
+    val out = ArrayList<DiffLine>()
+    var oldLn = 0
+    var newLn = 0
+    val hunkRe = Regex("""^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@""")
+    for (raw in diff.replace("\r\n", "\n").split('\n')) {
+        if (raw.startsWith("+++") || raw.startsWith("---")) continue
+        val hm = hunkRe.find(raw)
+        if (hm != null) {
+            oldLn = hm.groupValues[1].toIntOrNull() ?: 1
+            newLn = hm.groupValues[2].toIntOrNull() ?: 1
+            out.add(DiffLine(kind = "hunk", sig = " ", text = raw))
+            continue
+        }
+        when {
+            raw.startsWith('+') -> {
+                out.add(DiffLine(kind = "add", newLn = if (newLn > 0) JsonPrimitive(newLn++) else null, sig = "+", text = raw.drop(1)))
+            }
+            raw.startsWith('-') -> {
+                out.add(DiffLine(kind = "del", oldLn = if (oldLn > 0) JsonPrimitive(oldLn++) else null, sig = "-", text = raw.drop(1)))
+            }
+            raw.startsWith(' ') -> {
+                val o = if (oldLn > 0) JsonPrimitive(oldLn++) else null
+                val n = if (newLn > 0) JsonPrimitive(newLn++) else null
+                out.add(DiffLine(kind = "ctx", oldLn = o, newLn = n, sig = " ", text = raw.drop(1)))
+            }
+            raw.isNotEmpty() -> {
+                out.add(DiffLine(kind = "ctx", sig = " ", text = raw))
+            }
+        }
+    }
+    return out
+}
+
 @Composable
 fun DiffLinesCard(
     lines: List<DiffLine>,
@@ -1187,38 +1505,115 @@ fun DiffLinesCard(
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
+    val lnDigits = remember(lines) {
+        lines.maxOfOrNull { maxOf(it.oldLineStr.length, it.newLineStr.length) }?.coerceAtLeast(3) ?: 3
+    }
+    val gutterColor = palette.textMuted.copy(alpha = 0.75f)
+    val gutterBorder = palette.borderSubtle
     Surface(
         color = palette.bgCode,
-        shape = RoundedCornerShape(9.dp),
-        border = BorderStroke(1.dp, palette.border),
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, palette.borderSubtle),
         modifier = modifier.fillMaxWidth().padding(top = 4.dp),
     ) {
-        Box(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                lines.forEach { ln ->
-                    val bg = when (ln.kind) {
-                        "add" -> palette.diffAddBg
-                        "del" -> palette.diffDelBg
-                        "hunk" -> palette.bgSidebar
-                        else -> palette.bgCode
-                    }
-                    val fg = when (ln.kind) {
-                        "add" -> palette.green
-                        "del" -> palette.red
-                        "hunk" -> palette.textMuted
-                        else -> palette.textPrimary
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(bg)
-                            .padding(horizontal = 8.dp, vertical = 1.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(ln.oldLineStr.padStart(4), fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.textMuted)
-                        Text(ln.newLineStr.padStart(4), fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.textMuted)
-                        Text(ln.sig, fontSize = 11.5.sp, fontFamily = fonts.mono, color = fg)
-                        Text(ln.text, fontSize = 11.5.sp, fontFamily = fonts.mono, color = fg)
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val viewportMinWidth = maxWidth
+            Box(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = viewportMinWidth)
+                        .width(IntrinsicSize.Max)
+                        .padding(vertical = 4.dp),
+                ) {
+                    lines.forEach { ln ->
+                        val bg = when (ln.kind) {
+                            "add" -> palette.diffAddBg
+                            "del" -> palette.diffDelBg
+                            else -> palette.bgCode
+                        }
+                        val sigFg = when (ln.kind) {
+                            "add" -> palette.green
+                            "del" -> palette.red
+                            else -> palette.textMuted
+                        }
+                        val codeFg = when (ln.kind) {
+                            "add" -> palette.green
+                            "del" -> palette.red
+                            "hunk" -> palette.textMuted
+                            else -> palette.textPrimary
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(bg)
+                                .padding(end = 10.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text(
+                                text = ln.oldLineStr.padStart(lnDigits),
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                                fontFamily = fonts.mono,
+                                color = gutterColor,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .drawBehind {
+                                        val stroke = 1.dp.toPx()
+                                        val x = size.width - stroke / 2f
+                                        drawLine(
+                                            color = gutterBorder,
+                                            start = Offset(x, 0f),
+                                            end = Offset(x, size.height),
+                                            strokeWidth = stroke,
+                                        )
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
+                            Text(
+                                text = ln.newLineStr.padStart(lnDigits),
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                                fontFamily = fonts.mono,
+                                color = gutterColor,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .drawBehind {
+                                        val stroke = 1.dp.toPx()
+                                        val x = size.width - stroke / 2f
+                                        drawLine(
+                                            color = gutterBorder,
+                                            start = Offset(x, 0f),
+                                            end = Offset(x, size.height),
+                                            strokeWidth = stroke,
+                                        )
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
+                            Text(
+                                text = ln.sig.ifEmpty { " " },
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                                fontFamily = fonts.mono,
+                                color = sigFg,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(start = 6.dp, end = 4.dp, top = 1.dp, bottom = 1.dp),
+                            )
+                            Text(
+                                text = ln.text.replace("\r", ""),
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                                fontFamily = fonts.mono,
+                                color = codeFg,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(vertical = 1.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1805,12 +2200,6 @@ data class WorkingPhase(
     val detail: String = "",
     val kind: String = "working",
 )
-
-private fun truncatePathTail(raw: String, maxLen: Int): String {
-    val clean = raw.trim()
-    if (clean.length <= maxLen) return clean
-    return "…${clean.takeLast((maxLen - 1).coerceAtLeast(1))}"
-}
 
 /**
  * Mirrors deriveWorkingPhase() in public/app.js:4772-4857 1:1.

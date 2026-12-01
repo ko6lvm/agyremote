@@ -64,7 +64,11 @@ test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM I
       replaceChildren(...nodes) { this.childNodes = [...nodes]; this.childElementCount = this.childNodes.length; },
       focus() {},
       select() {},
-      scrollTo() {},
+      scrollTo(opts) {
+        if (!el._scrollToCalls) el._scrollToCalls = [];
+        el._scrollToCalls.push(opts);
+        if (opts && typeof opts.top === "number") el.scrollTop = opts.top;
+      },
       scrollIntoView() {},
       getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
       matches() { return false; },
@@ -383,7 +387,11 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       replaceChildren(...nodes) { el.childNodes = []; wireParent(el, nodes); },
       focus() {},
       select() {},
-      scrollTo() {},
+      scrollTo(opts) {
+        if (!el._scrollToCalls) el._scrollToCalls = [];
+        el._scrollToCalls.push(opts);
+        if (opts && typeof opts.top === "number") el.scrollTop = opts.top;
+      },
       scrollIntoView() {},
       getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
       matches() { return false; },
@@ -1025,7 +1033,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.structuredClone = structuredClone;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, renderSwarmPane, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, renderSwarmPane, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
 
@@ -2225,11 +2233,12 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     const chatMenuMatch = /id="chat-item-menu"[\s\S]*?<\/div>\s*<\/div>/.exec(indexHtml);
     assert.ok(chatMenuMatch);
     assert.ok(chatMenuMatch[0].includes('id="chat-menu-rename"'));
+    assert.ok(chatMenuMatch[0].includes('id="chat-menu-fork"'));
     assert.ok(chatMenuMatch[0].includes('id="chat-menu-archive-icon"'));
     assert.ok(chatMenuMatch[0].includes('id="chat-menu-restore-icon"'));
     assert.ok(chatMenuMatch[0].includes('id="chat-menu-archive-label"'));
     assert.ok(chatMenuMatch[0].includes('id="chat-menu-delete"'));
-    assert.equal(chatMenuMatch[0].match(/class="menu-item-icon"/g)?.length, 4);
+    assert.equal(chatMenuMatch[0].match(/class="menu-item-icon"/g)?.length, 5);
 
     const chatArchBtn = getEl("chat-menu-archive");
     const chatArchIcon = getEl("chat-menu-archive-icon");
@@ -3163,7 +3172,10 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         messages: [],
       };
       const ocCmds = ex.getAvailableSlashCommands();
-      assert.deepEqual(ocCmds, [{ name: "/help", desc: "OpenCode help" }]);
+      assert.deepEqual(
+        Array.from(ocCmds, (c) => c.name),
+        ["/help", "/fork"],
+      );
       assert.equal(ex.getKnownSlashCommandSet().has("/fallen-review"), false);
     } finally {
       win.fetch = origEnvSkillFetch;
@@ -3274,6 +3286,555 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(liveDurSess.messages.length, 2);
     assert.equal(liveDurSess.messages[1].id, "turn-0-m-1");
     assert.equal(liveDurSess.messages[1].durationMs, 8400);
+
+    // 30. Safe Markdown image rendering, URL/extension filtering, and Files pane image preview
+    ex.state.activeChatId = "s-img-test";
+    ex.state.activeSession = {
+      sessionId: "s-img-test",
+      provider: "agy",
+      cwd: "/repo",
+      messages: [],
+    };
+    const imgMd = [
+      '![Chart](https://cdn.example.com/chart.png "Quarterly")',
+      "",
+      "![Rel](./img/ui.png)",
+      "",
+      "![Art](artifacts/diagram.png)",
+      "",
+      "![Abs](file:///repo/a.png)",
+      "",
+      "![Data](data:image/png;base64,iVBORw0KGgo=)",
+      "",
+      "[![Badge](badge.png)](https://ci.example.com)",
+      "",
+      '<img src="docs/logo.png" alt="Logo" width="240" onerror="alert(1)">',
+    ].join("\n");
+    const imgFrag = ex.renderMarkdownToFragment(imgMd, {
+      baseFilePath: "docs/guide.md",
+      baseFileSource: "workspace",
+    });
+    const imgs = imgFrag.querySelectorAll("img");
+    assert.equal(imgs.length, 7);
+
+    // Remote HTTPS image with referrerPolicy and link wrapper
+    assert.equal(imgs[0].src, "https://cdn.example.com/chart.png");
+    assert.equal(imgs[0].alt, "Chart");
+    assert.equal(imgs[0].title, "Quarterly");
+    assert.equal(imgs[0].referrerPolicy, "no-referrer");
+    assert.equal(imgs[0].loading, "lazy");
+    assert.equal(imgs[0].parentNode?.classList?.contains("md-image-link"), true);
+
+    // Workspace-relative resolved against docs/guide.md
+    assert.ok(imgs[1].src.startsWith("/api/workspace/raw?"));
+    assert.ok(imgs[1].src.includes("path=docs%2Fimg%2Fui.png"));
+    assert.ok(imgs[1].src.includes("source=workspace"));
+
+    // Artifacts path
+    assert.ok(imgs[2].src.includes("path=artifacts%2Fdiagram.png"));
+    assert.ok(imgs[2].src.includes("source=artifacts"));
+
+    // file:// URI routed to raw endpoint
+    assert.ok(imgs[3].src.includes("path=file%3A%2F%2F%2Frepo%2Fa.png"));
+
+    // Safe raster data URL rendered without outer anchor link
+    assert.equal(imgs[4].src, "data:image/png;base64,iVBORw0KGgo=");
+    assert.equal(imgs[4].parentNode?.classList?.contains("md-image-wrap"), true);
+
+    // Clickable badge [![Badge](badge.png)](url) has no nested <a>
+    const badgeLink = imgs[5].parentNode?.parentNode;
+    assert.equal(badgeLink?.tagName, "A");
+    assert.equal(badgeLink?.href, "https://ci.example.com");
+    assert.equal(imgs[5].parentNode?.tagName, "SPAN");
+
+    // HTML <img> sanitizes width/alt and ignores onerror
+    assert.ok(imgs[6].src.includes("path=docs%2Fdocs%2Flogo.png"));
+    assert.equal(imgs[6].alt, "Logo");
+    assert.equal(imgs[6].style.maxWidth, "240px");
+    assert.equal(imgs[6].getAttribute("onerror"), null);
+
+    // Artifact .md relative image resolves under artifacts/
+    const artMdFrag = ex.renderMarkdownToFragment("![Plot](plot.webp)", {
+      baseFilePath: "artifacts/notes/spec.md",
+      baseFileSource: "artifacts",
+    });
+    const artImgs = artMdFrag.querySelectorAll("img");
+    assert.equal(artImgs.length, 1);
+    assert.ok(artImgs[0].src.includes("path=artifacts%2Fnotes%2Fplot.webp"));
+    assert.ok(artImgs[0].src.includes("source=artifacts"));
+
+    // Broken image error event shows fallback cleanly
+    imgs[0].dispatchEvent({ type: "error" });
+    assert.equal(imgs[0].parentNode?.parentNode?.classList?.contains("is-broken"), true);
+    assert.equal(imgs[0].parentNode?.parentNode?.querySelectorAll(".md-image-fallback").length, 1);
+
+    // Unsafe schemes, SVG data URLs, non-image local files, and traversal past root produce 0 <img> nodes
+    const unsafeMd = [
+      "![x](javascript:alert(1))",
+      "![x](data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=)",
+      "![x](data:text/html;base64,PGh0bWw+)",
+      "![x](/etc/passwd)",
+      "![x](server.js)",
+      "![x](../../secret.png)",
+      '<img src="javascript:alert(1)">',
+    ].join("\n");
+    const unsafeFrag = ex.renderMarkdownToFragment(unsafeMd, {
+      baseFilePath: "docs/guide.md",
+      baseFileSource: "workspace",
+    });
+    assert.equal(unsafeFrag.querySelectorAll("img").length, 0);
+    assert.equal(ex.renderMarkdownToFragment("![x](../outside.png)").querySelectorAll("img").length, 0);
+
+    // Files pane renders kind="image" preview and passes baseFilePath for .md previews
+    const prevInspTab = ex.state.activeInspectorTab;
+    ex.state.activeInspectorTab = "files";
+    ex.state.treeCache.set("/repo", {
+      sessionId: "s-img-test",
+      nodes: [
+        { type: "file", name: "shot.png", path: "assets/shot.png", source: "workspace", kind: "image" },
+        { type: "file", name: "README.md", path: "docs/README.md", source: "workspace", kind: "markdown" },
+      ],
+      dirNodes: new Map(),
+    });
+    ex.state.fileContentCache.set("s-img-test:/repo:assets/shot.png", {
+      path: "assets/shot.png",
+      source: "workspace",
+      kind: "image",
+      mimeType: "image/png",
+      size: 1234,
+      binary: true,
+      content: "",
+    });
+    ex.state.activeFilePath = "assets/shot.png";
+    ex.state.fileViewMode = "preview";
+    ex.renderFilesPane();
+    const inspContent = getEl("inspector-content");
+    const prevImg = inspContent.querySelectorAll(".file-preview-img")[0];
+    assert.ok(prevImg);
+    assert.ok(prevImg.src.includes("path=assets%2Fshot.png"));
+    assert.match(inspContent.querySelectorAll(".file-image-meta")[0]?.textContent || "", /image\/png · 1234 bytes/);
+
+    ex.state.fileContentCache.set("s-img-test:/repo:docs/README.md", {
+      path: "docs/README.md",
+      source: "workspace",
+      kind: "markdown",
+      binary: false,
+      content: "![Shot](images/pic.png)",
+    });
+    ex.state.activeFilePath = "docs/README.md";
+    ex.renderFilesPane();
+    const mdPrevImgs = inspContent.querySelectorAll(".artifact-doc")[0]?.querySelectorAll("img") || [];
+    assert.equal(mdPrevImgs.length, 1);
+    assert.ok(mdPrevImgs[0].src.includes("path=docs%2Fimages%2Fpic.png"));
+    ex.state.activeInspectorTab = prevInspTab;
+
+    // 32. /fork slash command, sidebar Fork menu, .fork-banner hydration, and disk merge boundary
+    assert.equal(ex.getKnownSlashCommandSet().has("/fork"), true);
+    for (const prov of ["agy", "opencode"]) {
+      ex.state.draftNewChat = false;
+      ex.state.activeSession = {
+        sessionId: `s-fork-slash-${prov}`,
+        provider: prov,
+        cwd: "/repo",
+        availableCommands: prov === "opencode" ? [{ name: "/help", desc: "Help" }] : [],
+        messages: [{ id: "m1", role: "user", text: "Start" }],
+      };
+      const cmds = ex.getAvailableSlashCommands();
+      assert.ok(cmds.some((c) => c.name === "/fork"));
+    }
+
+    const origForkFetch = win.fetch;
+    let forkCounter = 0;
+    try {
+      win.fetch = async (url, init = {}) => {
+        const uObj = new URL(url, "http://127.0.0.1");
+        if (init.method === "POST" && uObj.pathname.endsWith("/fork")) {
+          const parsedBody = JSON.parse(init.body || "{}");
+          win.__fetchLog.push({ method: init.method || "GET", url, body: parsedBody });
+          const newId = `s-forked-${++forkCounter}`;
+          return {
+            ok: true,
+            status: 201,
+            text: async () =>
+              JSON.stringify({
+                sessionId: newId,
+                provider: parsedBody.provider || "agy",
+                cwd: "/repo",
+                title: "Origin (fork)",
+                acpAttached: true,
+                forkMode: parsedBody.provider === "opencode" ? "native" : "context_seeded",
+                forkedFrom: { sessionId: "s-origin", title: "Origin", provider: parsedBody.provider || "agy" },
+                messages: [
+                  { id: "fork:m1", role: "user", text: "Seeded prompt" },
+                  {
+                    id: "fork:banner",
+                    role: "fork_banner",
+                    parentTitle: "Origin",
+                    forkMode: parsedBody.provider === "opencode" ? "native" : "context_seeded",
+                    estTokens: 320,
+                    briefMarkdown: "# Conversation Fork Context\n\nDetails",
+                  },
+                ],
+                configOptions: [],
+                availableCommands: [],
+                pendingPermissions: [],
+                pendingQuestions: [],
+                queuedMessages: [],
+              }),
+          };
+        }
+        return origForkFetch(url, init);
+      };
+
+      const originSess = {
+        sessionId: "s-origin",
+        provider: "agy",
+        cwd: "/repo",
+        title: "Origin",
+        busy: false,
+        messages: [{ id: "m1", role: "user", text: "Seeded prompt" }],
+        configOptions: [],
+        availableCommands: [],
+        pendingPermissions: [],
+        pendingQuestions: [],
+        queuedMessages: [],
+      };
+      ex.state.sessions = [originSess];
+      ex.state.draftNewChat = false;
+      ex.state.activeChatId = "s-origin";
+      ex.state.activeSession = originSess;
+      win.__fetchLog.length = 0;
+
+      // Typing `/fork explore option B` forks and sends follow-up prompt in the new fork (without sending `/fork` to prompt)
+      await ex.sendPromptText("/fork explore option B");
+      const forkCall = win.__fetchLog.find((r) => r.method === "POST" && r.url === "/api/sessions/s-origin/fork");
+      assert.ok(forkCall);
+      assert.equal(
+        win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions/s-origin/prompt"),
+        false,
+      );
+      const followUpCall = win.__fetchLog.find((r) => r.method === "POST" && r.url === "/api/sessions/s-forked-1/prompt");
+      assert.equal(followUpCall?.body?.text, "explore option B");
+      assert.equal(ex.state.activeChatId, "s-forked-1");
+
+      // buildMessageEl renders .fork-banner and lazily hydrates brief markdown on toggle
+      const forkBannerMsg = ex.state.activeSession.messages.find((m) => m.role === "fork_banner");
+      assert.ok(forkBannerMsg);
+      const forkBannerEl = ex.buildMessageEl(forkBannerMsg, { sessionId: "s-forked-1" });
+      assert.equal(forkBannerEl.classList.contains("fork-banner"), true);
+      assert.match(forkBannerEl.textContent, /Forked from Origin/);
+      forkBannerEl.open = true;
+      forkBannerEl.dispatchEvent({ type: "toggle" });
+      assert.match(forkBannerEl.querySelectorAll(".provider-switch-brief")[0]?.textContent || "", /Conversation Fork Context/);
+
+      // mergeDiskPageIntoSession preserves fork:* + fork_banner prefix while replacing trailing msg-* live turns with turn-*
+      const seededSess = {
+        sessionId: "s-fork-merge",
+        provider: "agy",
+        busy: false,
+        messages: [
+          { id: "fork:m1", role: "user", text: "Seeded prompt" },
+          { id: "fork:banner", role: "fork_banner", parentTitle: "Origin", forkMode: "context_seeded", estTokens: 320 },
+          { id: "msg-1", role: "user", text: "explore option B" },
+          { id: "msg-2", role: "assistant", blocks: [{ type: "prose", markdown: "Exploring..." }], durationMs: 900 },
+        ],
+      };
+      ex.mergeDiskPageIntoSession(seededSess, {
+        source: "disk",
+        messages: [
+          { id: "turn-0-m-0", role: "user", text: "explore option B" },
+          { id: "turn-0-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "Explored B." }] },
+        ],
+      });
+      assert.deepEqual(
+        Array.from(seededSess.messages, (m) => m.id),
+        ["fork:m1", "fork:banner", "turn-0-m-0", "turn-0-m-1"],
+      );
+      assert.equal(seededSess.messages[3].durationMs, 900);
+    } finally {
+      win.fetch = origForkFetch;
+    }
+
+    // 33. Pipe tables preserve pipes inside inline code, escaped pipes, and normalize row column counts
+    const tableMd = [
+      "| Proto Path | Name (Ours) | What We Actually Pass | Live vs. Static | Confidence |",
+      "|---|---|---|---|---|",
+      "| **`3.7[]`** | `drivetrain_loss` | **`loss = 200 + 25·v + 0.055·|P|`** W | Static | **Strong** |",
+      "| a \\| b | ``c | d`` | short |",
+      "| `1` | `2` | `3` | `4` | `5` | `excess-6` |",
+    ].join("\n");
+    const tableFrag = ex.renderMarkdownToFragment(tableMd);
+    const tbl = tableFrag.querySelectorAll(".md-table")[0];
+    assert.ok(tbl);
+    assert.equal(tbl.querySelectorAll("th").length, 5);
+    const bodyRows = tbl.querySelectorAll("tbody")[0]?.querySelectorAll("tr") || [];
+    assert.equal(bodyRows.length, 3);
+    for (const tr of bodyRows) {
+      assert.equal(tr.querySelectorAll("td").length, 5);
+    }
+    const r0Cells = bodyRows[0].querySelectorAll("td");
+    assert.match(r0Cells[2].textContent, /loss = 200 \+ 25·v \+ 0\.055·\|P\| W/);
+    assert.equal(r0Cells[3].textContent, "Static");
+    assert.equal(r0Cells[4].textContent, "Strong");
+
+    const r1Cells = bodyRows[1].querySelectorAll("td");
+    assert.equal(r1Cells[0].textContent, "a | b");
+    assert.equal(r1Cells[1].textContent, "c | d");
+    assert.equal(r1Cells[2].textContent, "short");
+    assert.equal(r1Cells[3].textContent, "");
+    assert.equal(r1Cells[4].textContent, "");
+
+    assert.deepEqual(Array.from(ex.parseTableCells("| `open | next |")), ["`open", "next"]);
+    assert.deepEqual(Array.from(ex.parseTableCells("| a | tail \\|")), ["a", "tail |"]);
+
+    // 34. New Chat picker merges uncovered workspaces, filters /tmp & missing dirs, and isolates ad-hoc ws:* extra paths
+    ex.state.workspaceFilter = "all";
+    ex.state.projects = [
+      {
+        id: "proj-agy",
+        key: "proj-agy",
+        name: "agyremote",
+        cwd: "/home/u/Projects/agyremote",
+        cwdExists: true,
+        isTemp: false,
+        workspacePaths: ["/home/u/Projects/agyremote"],
+        count: 4,
+      },
+      {
+        id: "proj-ioniq5",
+        key: "proj-ioniq5",
+        name: "ioniq5",
+        cwd: "/home/u/Projects/hmg-phone-profiles",
+        cwdExists: true,
+        isTemp: false,
+        workspacePaths: ["/home/u/Projects/hmg-phone-profiles", "/home/u/Projects/hmg-aa-ev"],
+        count: 10,
+      },
+      {
+        id: "",
+        key: "ws:/home/u/general",
+        name: "general",
+        cwd: "/home/u/general",
+        cwdExists: true,
+        isTemp: false,
+        workspacePaths: ["/home/u/general", "/home/u/Projects/agyremote", "/home/u"],
+        count: 2,
+      },
+      {
+        id: "",
+        key: "ws:/tmp/agy-elicit-probe-e52EGv",
+        name: "agy-elicit-probe-e52EGv",
+        cwd: "/tmp/agy-elicit-probe-e52EGv",
+        cwdExists: false,
+        isTemp: true,
+        workspacePaths: ["/tmp/agy-elicit-probe-e52EGv", "/home/u/Projects/agyremote"],
+        count: 1,
+      },
+      {
+        id: "",
+        key: "ws:/tmp/legacy-no-flags",
+        name: "legacy-no-flags",
+        cwd: "/tmp/legacy-no-flags",
+        workspacePaths: ["/tmp/legacy-no-flags"],
+        count: 1,
+      },
+      {
+        id: "proj-ci",
+        key: "proj-ci",
+        name: "gclc-ci-auto",
+        cwd: "",
+        cwdExists: false,
+        isTemp: false,
+        workspacePaths: [],
+        count: 1,
+      },
+    ];
+    ex.state.workspaces = [
+      { path: "/home/u", label: "~" },
+      { path: "/home/u/Projects/agyremote", label: "~/Projects/agyremote" },
+      { path: "/home/u/Projects/DXoIP", label: "~/Projects/DXoIP" },
+      { path: "/home/u/Projects/hmg-aa-ev", label: "~/Projects/hmg-aa-ev" },
+      { path: "/home/u/Projects/hmg-ep-ar", label: "~/Projects/hmg-ep-ar" },
+      { path: "/tmp/stray-ws", label: "/tmp/stray-ws" },
+    ];
+    ex.renderWorkspaceFilterMenu();
+    const wsDatalistVals = getEl("workspace-datalist")
+      .querySelectorAll("option")
+      .map((o) => o.value);
+    assert.equal(wsDatalistVals.includes("/tmp/stray-ws"), false);
+    assert.ok(wsDatalistVals.includes("~/Projects/DXoIP"));
+
+    ex.openNewChatDraft();
+    const mergedCards = getEl("message-list").querySelectorAll(".draft-project-card");
+    const mergedNames = mergedCards.map((c) => c.querySelectorAll(".draft-project-name")[0].textContent);
+    const mergedPaths = mergedCards.map((c) => c.querySelectorAll(".draft-project-path")[0].textContent);
+    assert.deepEqual(mergedNames, ["agyremote", "ioniq5", "general", "Home (~)", "DXoIP", "hmg-ep-ar"]);
+    assert.equal(mergedNames.includes("agy-elicit-probe-e52EGv"), false);
+    assert.equal(mergedNames.includes("legacy-no-flags"), false);
+    assert.equal(mergedNames.includes("stray-ws"), false);
+    assert.equal(mergedNames.includes("hmg-aa-ev"), false);
+    assert.equal(mergedPaths[2], "~/general"); // ad-hoc ws:* must NOT display "+2 more" leaked dirs
+
+    // Clicking ad-hoc ws:/home/u/general must NOT attach leaked secondary directories
+    win.__fetchLog.length = 0;
+    mergedCards[2].dispatchEvent({ type: "click", stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 25));
+    const genCreateReq = win.__fetchLog.find((r) => r.method === "POST" && r.url === "/api/sessions");
+    assert.ok(genCreateReq);
+    assert.deepEqual(genCreateReq.body, {
+      cwd: "/home/u/general",
+      additionalDirectories: [],
+    });
+
+    // 25. New-chat optimistic send + smooth scroll, multi-message flushTailPatch, auto sidebar busy/title sync,
+    // long human message autocollapse, and inline assistant TTFT/token footer metrics
+    assert.equal(stylesCss.includes("mask-image"), false);
+
+    // 25a. Sidebar pulsing dot & title update automatically via WS even for non-cached sessions
+    ex.state.sessions = [
+      { sessionId: "s-uncached", cwd: "/home/u/Projects/agyremote", title: "New conversation", updatedAt: "2026-12-01T10:00:00Z", archived: false, busy: false },
+      { sessionId: "s-multi", cwd: "/home/u/Projects/agyremote", title: "Multi frame chat", updatedAt: "2026-12-01T09:00:00Z", archived: false, busy: false },
+    ];
+    ex.state.loadedCache.delete("s-uncached");
+    ex.state.workspaceFilter = "all";
+    ex.state.providerFilter = "all";
+    ex.state.searchQuery = "";
+    ex.renderChatList();
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-busy-dot").length, 0);
+
+    // Non-user_message WS update flipping busy:true must render .chat-busy-dot WITHOUT manual renderChatList()
+    fakeWs.emitMessage({ sessionId: "s-uncached", type: "session_update", updateKind: "thinking", busy: true, busyStartedAt: Date.now() });
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-busy-dot").length, 1);
+
+    // session_info update must immediately update sidebar title and generic "Conversation" must never clobber it
+    fakeWs.emitMessage({ sessionId: "s-uncached", type: "session_update", updateKind: "session_info", title: "Auto-Named Chat", busy: true });
+    assert.equal(ex.state.sessions[0].title, "Auto-Named Chat");
+    assert.ok(getEl("chat-list").textContent.includes("Auto-Named Chat"));
+    fakeWs.emitMessage({ sessionId: "s-uncached", type: "session_update", updateKind: "session_info", title: "Conversation", busy: false });
+    assert.equal(ex.state.sessions[0].title, "Auto-Named Chat");
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-busy-dot").length, 0);
+
+    // 25b. Multi-message flushTailPatch: user_message + assistant prose arriving in the SAME frame both mount,
+    // and user send triggers smooth scroll even when scrolled up (dist >= 90px)
+    const multiSess = {
+      sessionId: "s-multi",
+      cwd: "/home/u/Projects/agyremote",
+      title: "Multi frame chat",
+      busy: false,
+      acpAttached: true,
+      messages: [{ id: "turn-0-m-0", role: "user", text: "Old prompt" }],
+      pendingPermissions: [],
+      pendingQuestions: [],
+      queuedMessages: [],
+    };
+    ex.state.loadedCache.set("s-multi", multiSess);
+    ex.state.activeChatId = "s-multi";
+    ex.state.activeSession = multiSess;
+    ex.renderMessages({ preserveScroll: false });
+    const msgScrollEl = getEl("message-scroll");
+    msgScrollEl.scrollHeight = 1600;
+    msgScrollEl.clientHeight = 500;
+    msgScrollEl.scrollTop = 200; // scrolled far up (dist = 900 >= 90)
+    msgScrollEl._scrollToCalls = [];
+
+    fakeWs.emitMessage({
+      sessionId: "s-multi",
+      type: "session_update",
+      updateKind: "user_message",
+      tailMessage: { id: "msg-2", role: "user", text: "Fresh follow-up" },
+      messageCount: 2,
+      busy: true,
+      busyStartedAt: Date.now(),
+    });
+    fakeWs.emitMessage({
+      sessionId: "s-multi",
+      type: "session_update",
+      updateKind: "prose",
+      tailMessage: { id: "msg-3", role: "assistant", blocks: [{ type: "prose", markdown: "Instant reply" }] },
+      messageCount: 3,
+      busy: true,
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    const mountedIds = getEl("message-list").childNodes.map((n) => n?.dataset?.msgId).filter(Boolean);
+    assert.deepEqual(mountedIds, ["turn-0-m-0", "msg-2", "msg-3"]);
+    assert.ok(msgScrollEl._scrollToCalls.some((c) => c?.behavior === "smooth"));
+
+    // 25c. Optimistic send deduplicates cleanly with server userMessage without duplicating bubbles
+    ex.upsertUserMessageOnSession(multiSess, { id: "msg-opt-test", role: "user", text: "Hello optimistic" });
+    multiSess.messages.push({ id: "optimistic-1", _optimistic: true, role: "user", text: "Dedup me" });
+    ex.upsertUserMessageOnSession(multiSess, { id: "msg-99", role: "user", text: "Dedup me" });
+    assert.equal(multiSess.messages.filter((m) => m.text === "Dedup me").length, 1);
+    assert.equal(multiSess.messages.find((m) => m.text === "Dedup me")?.id, "msg-99");
+
+    // 25d. Long human message (logdump) autocollapses, toggles expand/collapse, and Copy still copies full text
+    const longLog = Array.from({ length: 24 }, (_, i) => `[INFO] line ${i + 1}: build output entry`).join("\n");
+    assert.equal(ex.getUserCollapseInfo(longLog).collapsible, true);
+    assert.equal(ex.getUserCollapseInfo("Short question").collapsible, false);
+    const fencedLog = "```log\n" + longLog + "\n```";
+    assert.ok(ex.buildUserPreviewMarkdown(fencedLog).trimEnd().endsWith("```"));
+
+    const longUserEl = ex.buildMessageEl(
+      { id: "u-log-1", role: "user", text: longLog },
+      { sessionId: "s-multi" },
+    );
+    assert.ok(longUserEl.classList.contains("is-collapsible"));
+    assert.ok(longUserEl.classList.contains("is-collapsed"));
+    const collapseBtn = longUserEl.querySelectorAll(".msg-user-collapse-btn")[0];
+    assert.ok(collapseBtn);
+    assert.equal(collapseBtn.textContent, "▾ Show all · 24 lines");
+    assert.equal(longUserEl.querySelectorAll(".msg-user-prose")[0].textContent.includes("line 24"), false);
+
+    // Copy while collapsed copies full text
+    const logCopyBtn = longUserEl.querySelectorAll(".msg-copy-btn")[0];
+    logCopyBtn.dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(copiedTexts[copiedTexts.length - 1], longLog);
+
+    // Clicking Show all expands full log; clicking Show less collapses again
+    collapseBtn.dispatchEvent({ type: "click" });
+    assert.equal(longUserEl.classList.contains("is-collapsed"), false);
+    assert.equal(collapseBtn.textContent, "▴ Show less");
+    assert.ok(longUserEl.querySelectorAll(".msg-user-prose")[0].textContent.includes("line 24"));
+    collapseBtn.dispatchEvent({ type: "click" });
+    assert.equal(longUserEl.classList.contains("is-collapsed"), true);
+
+    // 25e. Inline assistant footer renders duration + TTFT + tokens + tok/s inline and toggles breakdown on click
+    const metricsAsstEl = ex.buildMessageEl(
+      {
+        id: "a-metrics-1",
+        role: "assistant",
+        durationMs: 4200,
+        ttftMs: 850,
+        turnMetrics: {
+          ttftMs: 850,
+          inputTokens: 4000,
+          cacheReadTokens: 16000,
+          outputTokens: 280,
+          totalTokens: 20280,
+          contextTokens: 20280,
+          steps: 1,
+          cacheHitPct: 80,
+          outputTokPerSec: 84,
+          estCostUsd: 0.0186,
+        },
+        blocks: [{ type: "prose", markdown: "Measured answer." }],
+      },
+      { sessionId: "s-multi", isLastAssistant: true, isStreaming: false },
+    );
+    const mFooter = metricsAsstEl.querySelectorAll(".msg-actions-assistant")[0];
+    const mBtn = mFooter.querySelectorAll(".msg-metrics-inline")[0];
+    assert.ok(mBtn);
+    assert.ok(mBtn.textContent.includes("4.2s"));
+    assert.ok(mBtn.textContent.includes("TTFT 850ms"));
+    assert.ok(mBtn.textContent.includes("20.3K tok"));
+    assert.ok(mBtn.textContent.includes("280 out"));
+    assert.ok(mBtn.textContent.includes("84 tok/s"));
+    assert.equal(mFooter.querySelectorAll(".msg-metrics-detail").length, 0);
+    mBtn.dispatchEvent({ type: "click" });
+    const detailRow = mFooter.querySelectorAll(".msg-metrics-detail")[0];
+    assert.ok(detailRow);
+    assert.ok(detailRow.textContent.includes("Cache 16K (80%)"));
+    assert.ok(detailRow.textContent.includes("~$0.019"));
   } finally {
     for (const id of timers) clearTimeout(id);
   }

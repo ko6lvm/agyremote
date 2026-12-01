@@ -398,107 +398,113 @@
       </section>
 
       <!-- Usage & Quota Analytics View -->
-      <section id="view-usage" class="view-usage" aria-label="Usage and Quota Analytics" hidden>
+      <section id="view-usage" class="view-usage" aria-labelledby="usage-view-title" hidden>
         <header class="usage-header">
           <div class="usage-header-left">
-            <button id="btn-usage-sidebar-toggle" class="icon-btn mobile-only" type="button" aria-label="Toggle conversations sidebar">
+            <button id="btn-usage-sidebar-toggle" class="icon-btn" type="button" aria-label="Toggle conversations sidebar">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>
               </svg>
             </button>
-            <button id="btn-usage-back" class="back-btn" type="button">
+            <button id="btn-usage-back" class="back-btn" type="button" aria-label="Back to chat">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="m15 18-6-6 6-6"/>
               </svg>
-              <span>Back to chat</span>
+              <span class="usage-back-label">Back to chat</span>
             </button>
             <div class="usage-title-stack">
-              <h1 tabindex="-1">Usage &amp; Quota</h1>
+              <h1 id="usage-view-title" tabindex="-1">Usage &amp; Quota</h1>
               <span id="usage-scan-status" class="usage-scan-status mono tabular truncate">Scanning transcripts...</span>
             </div>
           </div>
           <div class="usage-header-actions">
-            <button id="btn-usage-sync-quota" class="secondary-btn btn-xs" type="button">
+            <button id="btn-usage-sync-quota" class="secondary-btn btn-xs usage-action-btn" type="button" title="Run native agy /quota probe">
               <svg class="sync-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
               </svg>
               <span id="label-usage-sync-quota">Sync /quota</span>
             </button>
-            <button id="btn-usage-calibrate" class="secondary-btn btn-xs" type="button">Config &amp; Collapse</button>
-            <button id="btn-usage-refresh" class="secondary-btn btn-xs" type="button">Refresh</button>
-            <label class="usage-auto-label">
-              <input id="usage-auto-refresh" class="ui-switch usage-switch-sm" type="checkbox">
+            <button id="btn-usage-calibrate" class="secondary-btn btn-xs usage-action-btn" type="button" title="Configure pricing schedule, fallback quota caps, and collapsed projects">Config &amp; Collapse</button>
+            <button id="btn-usage-refresh" class="secondary-btn btn-xs usage-action-btn" type="button">Refresh</button>
+            <label class="usage-auto-label" for="usage-auto-refresh">
+              <input id="usage-auto-refresh" class="ui-switch usage-switch-sm" type="checkbox" role="switch">
               <span>Auto 30s</span>
             </label>
           </div>
         </header>
 
-        <div class="usage-controls">
-          <div class="usage-controls-row">
-            <div class="usage-btn-group" role="group" aria-label="Rolling time window presets">
-              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="30m" aria-pressed="false">30m</button>
-              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="1h" aria-pressed="false">1h</button>
-              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="5h" aria-pressed="false">5h</button>
-              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="24h" aria-pressed="true">24h</button>
-              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="7d" aria-pressed="false">7d</button>
+        <div id="usage-scroll" class="usage-scroll">
+          <div class="usage-controls">
+            <div class="usage-controls-row usage-controls-time">
+              <div class="usage-window-groups">
+                <div class="usage-btn-group" role="group" aria-label="Rolling time window presets">
+                  <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="30m" aria-pressed="false">30m</button>
+                  <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="1h" aria-pressed="false">1h</button>
+                  <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="5h" aria-pressed="false">5h</button>
+                  <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="24h" aria-pressed="true">24h</button>
+                  <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="7d" aria-pressed="false">7d</button>
+                </div>
+
+                <div class="usage-btn-group" role="group" aria-label="Live quota window filters">
+                  <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="gemini-5h" aria-label="Gemini 5-hour quota window" aria-pressed="false" disabled>G 5h</button>
+                  <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="gemini-weekly" aria-label="Gemini weekly quota window" aria-pressed="false" disabled>G Wk</button>
+                  <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="3p-5h" aria-label="Claude 5-hour quota window" aria-pressed="false" disabled>C 5h</button>
+                  <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="3p-weekly" aria-label="Claude weekly quota window" aria-pressed="false" disabled>C Wk</button>
+                </div>
+              </div>
+
+              <form id="usage-custom-since-form" class="usage-since-form">
+                <input id="usage-custom-since" class="ui-input mono usage-since-input" type="text" placeholder="Since (e.g. 2h, 3d, ISO)" aria-label="Custom since timestamp or relative duration" autocomplete="off" spellcheck="false">
+                <input id="usage-datetime-picker" class="ui-input usage-dt-input" type="datetime-local" aria-label="Pick local start time">
+                <button type="submit" class="secondary-btn btn-xs usage-apply-btn">Apply</button>
+              </form>
             </div>
 
-            <div class="usage-btn-group" role="group" aria-label="Live quota window filters">
-              <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="gemini-5h" aria-pressed="false" disabled>G 5h</button>
-              <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="gemini-weekly" aria-pressed="false" disabled>G Wk</button>
-              <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="3p-5h" aria-pressed="false" disabled>C 5h</button>
-              <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="3p-weekly" aria-pressed="false" disabled>C Wk</button>
-            </div>
+            <div class="usage-controls-row usage-controls-filters">
+              <div class="usage-tabbar" role="tablist" aria-label="Usage analytics sections">
+                <button id="usage-tab-overview" type="button" class="usage-tab-btn" role="tab" aria-selected="true" aria-controls="usage-tab-content" tabindex="0" data-usage-tab="overview">Overview</button>
+                <button id="usage-tab-models" type="button" class="usage-tab-btn" role="tab" aria-selected="false" aria-controls="usage-tab-content" tabindex="-1" data-usage-tab="models">Models &amp; Rates</button>
+                <button id="usage-tab-export" type="button" class="usage-tab-btn" role="tab" aria-selected="false" aria-controls="usage-tab-content" tabindex="-1" data-usage-tab="export">API &amp; Export</button>
+              </div>
 
-            <form id="usage-custom-since-form" class="usage-since-form">
-              <input id="usage-custom-since" class="ui-input mono usage-since-input" type="text" placeholder="Since (e.g. 2h, 2026-11-28)" aria-label="Custom since timestamp or relative duration">
-              <input id="usage-datetime-picker" class="ui-input usage-dt-input" type="datetime-local" aria-label="Pick local start time">
-              <button type="submit" class="secondary-btn btn-xs">Apply</button>
-            </form>
-          </div>
+              <div class="usage-filters-right">
+                <div class="usage-search-box">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+                  </svg>
+                  <input id="usage-search" type="search" placeholder="Filter chats... (/)" aria-label="Filter chats by title, project, or ID" autocomplete="off">
+                </div>
 
-          <div class="usage-controls-row">
-            <div class="usage-tabbar" role="tablist" aria-label="Usage analytics sections">
-              <button type="button" class="usage-tab-btn" role="tab" aria-selected="true" data-usage-tab="overview">Overview</button>
-              <button type="button" class="usage-tab-btn" role="tab" aria-selected="false" data-usage-tab="models">Models &amp; Rates</button>
-              <button type="button" class="usage-tab-btn" role="tab" aria-selected="false" data-usage-tab="export">API &amp; Export</button>
-            </div>
+                <div class="usage-select-pair">
+                  <select id="usage-project-select" class="ui-select usage-filter-select" aria-label="Filter by project">
+                    <option value="all">Project: All</option>
+                  </select>
 
-            <div class="usage-filters-right">
-              <label class="usage-search-box" aria-label="Search chats by title, project, or ID">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
-                </svg>
-                <input id="usage-search" type="search" placeholder="Filter chats... (/)">
-              </label>
+                  <select id="usage-pool-select" class="ui-select usage-filter-select" aria-label="Filter by model pool">
+                    <option value="all">Pool: All</option>
+                    <option value="gemini">Pool: Gemini</option>
+                    <option value="claude">Pool: Claude</option>
+                    <option value="untagged">Pool: Untagged</option>
+                  </select>
+                </div>
 
-              <select id="usage-project-select" class="ui-select usage-filter-select" aria-label="Filter by project">
-                <option value="all">Project: All</option>
-              </select>
-
-              <select id="usage-pool-select" class="ui-select usage-filter-select" aria-label="Filter by model pool">
-                <option value="all">Pool: All</option>
-                <option value="gemini">Pool: Gemini</option>
-                <option value="claude">Pool: Claude</option>
-                <option value="untagged">Pool: Untagged</option>
-              </select>
-
-              <div class="usage-btn-group" role="group" aria-label="Subagent grouping mode">
-                <button type="button" class="usage-seg-btn usage-group-btn" data-usage-group="grouped" aria-pressed="true">Grouped</button>
-                <button type="button" class="usage-seg-btn usage-group-btn" data-usage-group="flat" aria-pressed="false">Flat</button>
+                <div class="usage-btn-group" role="group" aria-label="Subagent grouping mode">
+                  <button type="button" class="usage-seg-btn usage-group-btn" data-usage-group="grouped" aria-pressed="true">Grouped</button>
+                  <button type="button" class="usage-seg-btn usage-group-btn" data-usage-group="flat" aria-pressed="false">Flat</button>
+                </div>
               </div>
             </div>
+
+            <div class="usage-meta-bar">
+              <span id="usage-cutoff-label" class="usage-muted-sm mono"></span>
+              <span class="usage-muted-xs mono usage-shortcuts-hint">Keys: / search · r refresh · 1–5 windows</span>
+            </div>
+            <div id="usage-error-banner" class="callout danger" role="alert" hidden></div>
           </div>
 
-          <div class="usage-meta-bar">
-            <span id="usage-cutoff-label" class="usage-muted-sm mono"></span>
-            <span class="usage-muted-xs mono usage-shortcuts-hint">Keys: / search · r refresh · 1–5 windows</span>
-          </div>
-          <div id="usage-error-banner" class="callout danger" hidden></div>
-          <div id="usage-live-announcer" class="sr-only" role="status" aria-live="polite"></div>
+          <div id="usage-tab-content" class="usage-body" role="tabpanel" aria-labelledby="usage-tab-overview"></div>
         </div>
-
-        <div id="usage-tab-content" class="usage-body"></div>
+        <div id="usage-live-announcer" class="sr-only" role="status" aria-live="polite"></div>
       </section>
 
       <!-- Settings View -->
@@ -974,6 +980,12 @@
         </svg>
         <span>Rename</span>
       </button>
+      <button id="chat-menu-fork" type="button">
+        <svg class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M6 9v6"/><path d="M18 9a6 6 0 0 1-6 6H6"/>
+        </svg>
+        <span>Fork</span>
+      </button>
       <button id="chat-menu-archive" type="button">
         <svg id="chat-menu-archive-icon" class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/>
@@ -1020,11 +1032,11 @@
     <div class="dialog-header">
       <div class="usage-dialog-title-wrap">
         <h2 id="usage-chat-dialog-title">Chat Usage Details</h2>
-        <p id="usage-chat-dialog-subtitle" class="usage-dialog-subtitle mono truncate"></p>
+        <p id="usage-chat-dialog-subtitle" class="usage-dialog-subtitle mono"></p>
       </div>
       <div class="usage-dialog-header-actions">
         <button id="btn-usage-chat-open" type="button" class="secondary-btn btn-xs" hidden>Open in chat</button>
-        <button id="btn-close-usage-chat-dialog" type="button" class="icon-btn" aria-label="Close dialog">
+        <button id="btn-close-usage-chat-dialog" type="button" class="icon-btn" aria-label="Close dialog" autofocus>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 6L6 18M6 6l12 12"/>
           </svg>
@@ -1048,7 +1060,7 @@
       <div class="dialog-body dialog-body-scroll">
         <div class="usage-cal-field">
           <label class="setting-label" for="usage-cfg-pricing-mode">Pricing schedule</label>
-          <select id="usage-cfg-pricing-mode" class="ui-select">
+          <select id="usage-cfg-pricing-mode" class="ui-select" autofocus>
             <option value="auto">Auto (date-aware intro/standard)</option>
             <option value="intro">Force intro pricing</option>
             <option value="standard">Force standard pricing</option>
@@ -1058,15 +1070,15 @@
         <div class="usage-cal-caps-grid">
           <div class="usage-cal-field">
             <label class="setting-label" for="usage-cfg-g5h">Gemini 5h fallback cap ($)</label>
-            <input id="usage-cfg-g5h" class="ui-input mono" type="number" step="0.01" min="0.01" placeholder="100">
+            <input id="usage-cfg-g5h" class="ui-input mono" type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="100">
           </div>
           <div class="usage-cal-field">
             <label class="setting-label" for="usage-cfg-gwk">Gemini weekly fallback cap ($)</label>
-            <input id="usage-cfg-gwk" class="ui-input mono" type="number" step="0.01" min="0.01" placeholder="160">
+            <input id="usage-cfg-gwk" class="ui-input mono" type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="160">
           </div>
           <div class="usage-cal-field">
             <label class="setting-label" for="usage-cfg-cwk">Claude weekly fallback cap ($)</label>
-            <input id="usage-cfg-cwk" class="ui-input mono" type="number" step="0.01" min="0.01" placeholder="Optional">
+            <input id="usage-cfg-cwk" class="ui-input mono" type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="Optional">
           </div>
         </div>
 
