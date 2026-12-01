@@ -110,7 +110,7 @@ jobs:
             exit 0
           fi
           APP_ID="${FIREBASE_APP_ID:-1:632787190946:android:c0aa15c3358344ab2243fb}"
-          GROUPS="${FIREBASE_GROUPS:-main-beta}"
+          TARGET_GROUPS="${FIREBASE_GROUPS:-main-beta}"
           CRED_FILE="$RUNNER_TEMP/firebase-sa.json"
           NOTES_FILE="$RUNNER_TEMP/firebase-release-notes.txt"
           trap 'rm -f "$CRED_FILE" "$NOTES_FILE"' EXIT
@@ -126,7 +126,7 @@ jobs:
             echo "No Android APK found to distribute" >&2
             exit 1
           fi
-          echo "Distributing APK: $APK_PATH"
+          echo "Distributing APK: $APK_PATH (groups: $TARGET_GROUPS)"
 
           {
             echo "Branch: ${GITHUB_REF_NAME} (${GITHUB_SHA::7})"
@@ -136,5 +136,5 @@ jobs:
 
           npx --yes firebase-tools appdistribution:distribute "$APK_PATH" \
             --app "$APP_ID" \
-            --groups "$GROUPS" \
+            --groups "$TARGET_GROUPS" \
             --release-notes-file "$NOTES_FILE"
