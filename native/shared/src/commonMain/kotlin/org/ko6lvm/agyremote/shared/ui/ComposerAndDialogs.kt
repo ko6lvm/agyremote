@@ -100,6 +100,7 @@ import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
 fun ComposerArea(
     state: AgyAppState,
     isCompact: Boolean,
+    slashMenuDismissed: Boolean = false,
     onDraftChange: (String) -> Unit,
     onAddAttachment: (PromptAttachment) -> Unit,
     onOpenWorkspaceFilePicker: () -> Unit,
@@ -137,14 +138,12 @@ fun ComposerArea(
     }
 
     // Filter slash commands when draft starts with '/' (single token)
-    val slashMatches = remember(state.draftText, state.mergedSlashCommands) {
-        val raw = state.draftText
-        if (raw.startsWith("/") && !raw.contains(" ") && !raw.contains("\n")) {
-            val q = raw.lowercase()
-            state.mergedSlashCommands.filter { it.name.lowercase().startsWith(q) }.take(8)
-        } else {
-            emptyList()
-        }
+    val slashMatches = remember(state.draftText, state.mergedSlashCommands, slashMenuDismissed) {
+        computeSlashMatches(
+            draftText = state.draftText,
+            commands = state.mergedSlashCommands,
+            dismissedForDraft = if (slashMenuDismissed) state.draftText else null,
+        )
     }
 
     Box(

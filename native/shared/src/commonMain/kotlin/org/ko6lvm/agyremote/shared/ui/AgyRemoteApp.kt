@@ -3,8 +3,10 @@ package org.ko6lvm.agyremote.shared.ui
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -66,6 +68,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -82,6 +85,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.ko6lvm.agyremote.shared.BackSwipeEdge
+import org.ko6lvm.agyremote.shared.BrowserBackController
+import org.ko6lvm.agyremote.shared.PlatformPredictiveBackHandler
 import org.ko6lvm.agyremote.shared.createBiometricAuthHelper
 import org.ko6lvm.agyremote.shared.currentEpochMillis
 import org.ko6lvm.agyremote.shared.defaultDeviceName
@@ -482,17 +488,114 @@ private fun WorkspaceShell(
     var sidebarWidthDp by remember { mutableFloatStateOf(264f) }
     var inspectorWidthDp by remember { mutableFloatStateOf(440f) }
     val density = LocalDensity.current
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val browserBackController = remember { BrowserBackController() }
+
+    var slashMenuDismissedForDraft by remember(state.activeSessionId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.draftText) {
+        if (slashMenuDismissedForDraft != null && slashMenuDismissedForDraft != state.draftText) {
+            slashMenuDismissedForDraft = null
+        }
+    }
+    val slashMenuVisible = remember(state.activeSessionId, state.draftText, state.mergedSlashCommands, slashMenuDismissedForDraft) {
+        state.activeSession != null && computeSlashMatches(
+            draftText = state.draftText,
+            commands = state.mergedSlashCommands,
+            dismissedForDraft = slashMenuDismissedForDraft,
+        ).isNotEmpty()
+    }
+
+    var backSwipeProgress by remember { mutableFloatStateOf(0f) }
+    var backSwipeEdge by remember { mutableStateOf(BackSwipeEdge.Left) }
+    var backSwipeCancelling by remember { mutableStateOf(false) }
+    val animatedBackProgress by animateFloatAsState(
+        targetValue = backSwipeProgress,
+        animationSpec = if (backSwipeCancelling) tween(durationMillis = 140) else snap(),
+        label = "predictiveBackProgress",
+    )
+    val maxBackShiftPx = with(density) { 16.dp.toPx() }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isCompact = maxWidth < 780.dp
+        val backAction = resolveBackAction(
+            BackNavigationSnapshot(
+                authenticated = state.authenticated,
+                biometricLocked = state.biometricLocked,
+                drawerOpen = isCompact && drawerState.isOpen,
+                activeView = state.activeView,
+                inspectorVisible = state.inspector.visible,
+                inspectorTab = state.inspector.activeTab,
+                inspectorHasOpenFile = state.inspector.openFile != null,
+                browserCanGoBack = browserBackController.canGoBack,
+                slashMenuVisible = slashMenuVisible,
+            ),
+        )
+        LaunchedEffect(backAction) {
+            backSwipeCancelling = false
+            backSwipeProgress = 0f
+        }
+        PlatformPredictiveBackHandler(
+            enabled = backAction != BackAction.DelegateToSystemOrDrawer,
+            onProgress = { progress, edge ->
+                if (backAction.supportsPredictiveShift) {
+                    backSwipeCancelling = false
+                    backSwipeEdge = edge
+                    backSwipeProgress = progress
+                }
+            },
+            onCancel = {
+                if (backSwipeProgress > 0f) {
+                    backSwipeCancelling = true
+                    backSwipeProgress = 0f
+                }
+            },
+            onBack = {
+                backSwipeCancelling = false
+                backSwipeProgress = 0f
+                when (backAction) {
+                    BackAction.DelegateToSystemOrDrawer -> Unit
+                    BackAction.ReturnToChat -> store.openView(AppView.Chat)
+                    BackAction.BrowserGoBack -> {
+                        if (!browserBackController.goBack()) {
+                            store.toggleInspector(false)
+                        }
+                    }
+                    BackAction.CloseWorkspaceFile -> store.closeWorkspaceFile()
+                    BackAction.CloseInspector -> store.toggleInspector(false)
+                    BackAction.DismissSlashMenu -> {
+                        slashMenuDismissedForDraft = state.draftText
+                    }
+                }
+            },
+        )
+
+        val viewPredictiveModifier = Modifier.predictiveBackShift(
+            active = backAction == BackAction.ReturnToChat,
+            progress = animatedBackProgress,
+            edge = backSwipeEdge,
+            maxShiftPx = maxBackShiftPx,
+        )
+        val inspectorPredictiveModifier = Modifier.predictiveBackShift(
+            active = backAction == BackAction.CloseInspector,
+            progress = animatedBackProgress,
+            edge = backSwipeEdge,
+            maxShiftPx = maxBackShiftPx,
+        )
+        val openFilePredictiveModifier = Modifier.predictiveBackShift(
+            active = backAction == BackAction.CloseWorkspaceFile,
+            progress = animatedBackProgress,
+            edge = backSwipeEdge,
+            maxShiftPx = maxBackShiftPx,
+        )
+
         if (isCompact) {
-            val drawerState = rememberDrawerState(DrawerValue.Closed)
-            val scope = rememberCoroutineScope()
             ModalNavigationDrawer(
                 drawerState = drawerState,
-                gesturesEnabled = !state.inspector.visible,
+                gesturesEnabled = !(state.activeView == AppView.Chat && state.inspector.visible),
                 drawerContent = {
                     ModalDrawerSheet(
+                        drawerState = drawerState,
                         modifier = Modifier.width(296.dp),
                         drawerContainerColor = palette.bgSidebar,
                     ) {
@@ -559,6 +662,9 @@ private fun WorkspaceShell(
                         onRefreshListeners = store::refreshBrowserListeners,
                         onSelectBrowserPort = store::selectBrowserPort,
                         onSetBrowserPath = store::setBrowserPath,
+                        browserBackController = browserBackController,
+                        openFileModifier = openFilePredictiveModifier,
+                        modifier = inspectorPredictiveModifier,
                     )
                 } else {
                     MainCenterArea(
@@ -567,6 +673,8 @@ private fun WorkspaceShell(
                         isCompact = true,
                         showMenuButton = true,
                         biometricAvailable = biometricAvailable,
+                        slashMenuDismissed = slashMenuDismissedForDraft == state.draftText,
+                        secondaryViewModifier = viewPredictiveModifier,
                         onOpenMenu = { scope.launch { drawerState.open() } },
                         onRenameActive = { state.activeSession?.let { renamingSession = it } },
                         onArchiveActive = { state.activeSession?.let { store.setSessionArchived(it.sessionId, !it.archived) } },
@@ -629,6 +737,8 @@ private fun WorkspaceShell(
                         isCompact = false,
                         showMenuButton = true,
                         biometricAvailable = biometricAvailable,
+                        slashMenuDismissed = slashMenuDismissedForDraft == state.draftText,
+                        secondaryViewModifier = viewPredictiveModifier,
                         onOpenMenu = onToggleSidebarDesktop,
                         onRenameActive = { state.activeSession?.let { renamingSession = it } },
                         onArchiveActive = { state.activeSession?.let { store.setSessionArchived(it.sessionId, !it.archived) } },
@@ -677,6 +787,9 @@ private fun WorkspaceShell(
                             onRefreshListeners = store::refreshBrowserListeners,
                             onSelectBrowserPort = store::selectBrowserPort,
                             onSetBrowserPath = store::setBrowserPath,
+                            browserBackController = browserBackController,
+                            openFileModifier = openFilePredictiveModifier,
+                            modifier = inspectorPredictiveModifier,
                         )
                     }
                 }
@@ -761,6 +874,22 @@ private fun WorkspaceShell(
     }
 }
 
+private fun Modifier.predictiveBackShift(
+    active: Boolean,
+    progress: Float,
+    edge: BackSwipeEdge,
+    maxShiftPx: Float,
+): Modifier {
+    if (!active || progress <= 0.001f) return this
+    val dir = if (edge == BackSwipeEdge.Right) -1f else 1f
+    val scale = 1f - 0.015f * progress
+    return this.graphicsLayer {
+        translationX = dir * maxShiftPx * progress
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
 @Composable
 private fun MainCenterArea(
     state: AgyAppState,
@@ -768,6 +897,8 @@ private fun MainCenterArea(
     isCompact: Boolean,
     showMenuButton: Boolean,
     biometricAvailable: Boolean,
+    slashMenuDismissed: Boolean,
+    secondaryViewModifier: Modifier,
     onOpenMenu: () -> Unit,
     onRenameActive: () -> Unit,
     onArchiveActive: () -> Unit,
@@ -776,49 +907,54 @@ private fun MainCenterArea(
     onOpenWorkspaceFilePicker: () -> Unit,
 ) {
     when (state.activeView) {
-        AppView.Usage -> UsageScreen(
-            state = state,
-            showMenuButton = showMenuButton,
-            onOpenMenu = onOpenMenu,
-            onBackToChat = { store.openView(AppView.Chat) },
-            onRefresh = { sync -> store.refreshUsageDashboard(forceQuotaSync = sync) },
-            onSelectWindow = store::setUsageWindow,
-            onSelectPool = store::setUsagePool,
-            onSelectProject = store::setUsageProject,
-            onSelectGroup = store::setUsageGroup,
-            onSelectSort = store::setUsageSort,
-            onSearchChange = store::setUsageSearch,
-            onToggleIncludeCache = store::toggleUsageIncludeCache,
-            onOpenChatDetail = store::openUsageChatDetail,
-            onCloseChatDetail = store::closeUsageChatDetail,
-            onSaveCalibration = store::saveUsageCalibration,
-            onExport = store::exportUsageToClipboard,
-        )
+        AppView.Usage -> Box(modifier = Modifier.fillMaxSize().then(secondaryViewModifier)) {
+            UsageScreen(
+                state = state,
+                showMenuButton = showMenuButton,
+                onOpenMenu = onOpenMenu,
+                onBackToChat = { store.openView(AppView.Chat) },
+                onRefresh = { sync -> store.refreshUsageDashboard(forceQuotaSync = sync) },
+                onSelectWindow = store::setUsageWindow,
+                onSelectPool = store::setUsagePool,
+                onSelectProject = store::setUsageProject,
+                onSelectGroup = store::setUsageGroup,
+                onSelectSort = store::setUsageSort,
+                onSearchChange = store::setUsageSearch,
+                onToggleIncludeCache = store::toggleUsageIncludeCache,
+                onOpenChatDetail = store::openUsageChatDetail,
+                onCloseChatDetail = store::closeUsageChatDetail,
+                onSaveCalibration = store::saveUsageCalibration,
+                onExport = store::exportUsageToClipboard,
+            )
+        }
 
-        AppView.Settings -> SettingsScreen(
-            state = state,
-            showMenuButton = showMenuButton,
-            biometricAvailable = biometricAvailable,
-            onOpenMenu = onOpenMenu,
-            onBackToChat = { store.openView(AppView.Chat) },
-            onSetTheme = store::setThemeMode,
-            onSetDensity = store::setDensityMode,
-            onSetVerbosity = store::setVerbosity,
-            onSetExpandThinking = store::setExpandThinking,
-            onSetEnterToSend = store::setEnterToSend,
-            onSetBiometric = store::setBiometricLockEnabled,
-            onSetKeepAlive = store::setBackgroundKeepAliveEnabled,
-            onSaveServerSettings = store::saveServerSettings,
-            onResetServerSettings = store::resetServerSettings,
-            onRevokeAuthSession = store::revokeActiveAuthSession,
-            onRotatePassword = store::rotateServerPassword,
-            onRefresh = store::refreshSettings,
-        )
+        AppView.Settings -> Box(modifier = Modifier.fillMaxSize().then(secondaryViewModifier)) {
+            SettingsScreen(
+                state = state,
+                showMenuButton = showMenuButton,
+                biometricAvailable = biometricAvailable,
+                onOpenMenu = onOpenMenu,
+                onBackToChat = { store.openView(AppView.Chat) },
+                onSetTheme = store::setThemeMode,
+                onSetDensity = store::setDensityMode,
+                onSetVerbosity = store::setVerbosity,
+                onSetExpandThinking = store::setExpandThinking,
+                onSetEnterToSend = store::setEnterToSend,
+                onSetBiometric = store::setBiometricLockEnabled,
+                onSetKeepAlive = store::setBackgroundKeepAliveEnabled,
+                onSaveServerSettings = store::saveServerSettings,
+                onResetServerSettings = store::resetServerSettings,
+                onRevokeAuthSession = store::revokeActiveAuthSession,
+                onRotatePassword = store::rotateServerPassword,
+                onRefresh = store::refreshSettings,
+            )
+        }
 
         AppView.Chat -> ChatPane(
             state = state,
             isCompact = isCompact,
             showMenuButton = showMenuButton,
+            slashMenuDismissed = slashMenuDismissed,
             onOpenMenu = onOpenMenu,
             onRenameActive = onRenameActive,
             onArchiveActive = onArchiveActive,
@@ -1276,6 +1412,7 @@ private fun ChatPane(
     state: AgyAppState,
     isCompact: Boolean,
     showMenuButton: Boolean,
+    slashMenuDismissed: Boolean,
     onOpenMenu: () -> Unit,
     onRenameActive: () -> Unit,
     onArchiveActive: () -> Unit,
@@ -1566,6 +1703,7 @@ private fun ChatPane(
             ComposerArea(
                 state = state,
                 isCompact = isCompact,
+                slashMenuDismissed = slashMenuDismissed,
                 onDraftChange = onDraftChange,
                 onAddAttachment = onAddAttachment,
                 onOpenWorkspaceFilePicker = onOpenWorkspaceFilePicker,

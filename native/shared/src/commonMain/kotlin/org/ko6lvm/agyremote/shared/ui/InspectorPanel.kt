@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.ko6lvm.agyremote.shared.BrowserBackController
 import org.ko6lvm.agyremote.shared.PlatformBrowserView
 import org.ko6lvm.agyremote.shared.copyToClipboard
 import org.ko6lvm.agyremote.shared.model.FileTreeNode
@@ -106,6 +108,8 @@ fun InspectorPanel(
     onRefreshListeners: () -> Unit,
     onSelectBrowserPort: (Int) -> Unit,
     onSetBrowserPath: (String) -> Unit,
+    browserBackController: BrowserBackController? = null,
+    openFileModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalAgyPalette.current
@@ -206,6 +210,7 @@ fun InspectorPanel(
                     onRefreshFolder = onRefreshFileTree,
                     onOpenFile = onOpenFile,
                     onCloseFile = onCloseFile,
+                    openFileModifier = openFileModifier,
                 )
 
                 InspectorTab.Swarm -> SwarmTabView(
@@ -228,6 +233,7 @@ fun InspectorPanel(
                     onRefreshListeners = onRefreshListeners,
                     onSelectPort = onSelectBrowserPort,
                     onSetPath = onSetBrowserPath,
+                    browserBackController = browserBackController,
                 )
             }
         }
@@ -660,6 +666,7 @@ private fun FilesTabView(
     onRefreshFolder: (String) -> Unit,
     onOpenFile: (String, String) -> Unit,
     onCloseFile: () -> Unit,
+    openFileModifier: Modifier = Modifier,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
@@ -669,7 +676,7 @@ private fun FilesTabView(
     val openFile = insp.openFile
     if (openFile != null) {
         var rawMode by remember(openFile.path) { mutableStateOf(false) }
-        Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.fillMaxSize().then(openFileModifier).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1233,6 +1240,7 @@ private fun BrowserTabView(
     onRefreshListeners: () -> Unit,
     onSelectPort: (Int) -> Unit,
     onSetPath: (String) -> Unit,
+    browserBackController: BrowserBackController? = null,
 ) {
     val palette = LocalAgyPalette.current
     val insp = state.inspector
@@ -1332,12 +1340,15 @@ private fun BrowserTabView(
         }
 
         if (proxyUrl != null) {
-            PlatformBrowserView(
-                url = proxyUrl,
-                bearerToken = state.bearerToken,
-                extraHeaders = state.extraHeaders,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
+            key(selectedPort) {
+                PlatformBrowserView(
+                    url = proxyUrl,
+                    bearerToken = state.bearerToken,
+                    extraHeaders = state.extraHeaders,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    backController = browserBackController,
+                )
+            }
         } else {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(

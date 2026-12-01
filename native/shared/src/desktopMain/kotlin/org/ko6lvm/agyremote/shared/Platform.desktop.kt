@@ -49,7 +49,7 @@ actual fun createPlatformHttpClient(block: HttpClientConfig<*>.() -> Unit): Http
 
 actual fun platformUserAgent(): String {
     val os = System.getProperty("os.name") ?: "Desktop"
-    return "AgyRemote-Desktop/0.4.7 ($os)"
+    return "AgyRemote-Desktop/0.4.8 ($os)"
 }
 
 actual fun defaultDeviceName(): String {
@@ -226,11 +226,20 @@ actual fun createBackgroundKeepAliveController(): BackgroundKeepAliveController 
     }
 
 @Composable
+actual fun PlatformPredictiveBackHandler(
+    enabled: Boolean,
+    onProgress: (progress: Float, edge: BackSwipeEdge) -> Unit,
+    onCancel: () -> Unit,
+    onBack: () -> Unit,
+) = Unit
+
+@Composable
 actual fun PlatformBrowserView(
     url: String,
     bearerToken: String,
     extraHeaders: Map<String, String>,
     modifier: Modifier,
+    backController: BrowserBackController?,
 ) {
     val palette = LocalAgyPalette.current
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

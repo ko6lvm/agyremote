@@ -9,6 +9,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -25,9 +26,18 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.net.HttpURLConnection
 import java.net.URL
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlin.coroutines.cancellation.CancellationException
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.cio.CIO
@@ -71,7 +81,7 @@ actual fun createPlatformHttpClient(block: HttpClientConfig<*>.() -> Unit): Http
     }
 
 actual fun platformUserAgent(): String =
-    "AgyRemote-Android/0.4.7 (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
+    "AgyRemote-Android/0.4.8 (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
 
 actual fun defaultDeviceName(): String {
     val model = Build.MODEL?.trim().orEmpty()
@@ -387,12 +397,61 @@ actual fun createBackgroundKeepAliveController(): BackgroundKeepAliveController 
     }
 
 @Composable
+actual fun PlatformPredictiveBackHandler(
+    enabled: Boolean,
+    onProgress: (progress: Float, edge: BackSwipeEdge) -> Unit,
+    onCancel: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val currentOnProgress by rememberUpdatedState(onProgress)
+    val currentOnCancel by rememberUpdatedState(onCancel)
+    val currentOnBack by rememberUpdatedState(onBack)
+
+    PredictiveBackHandler(enabled = enabled) { progressFlow ->
+        try {
+            progressFlow.collect { event ->
+                val edge = if (event.swipeEdge == BackEventCompat.EDGE_RIGHT) {
+                    BackSwipeEdge.Right
+                } else {
+                    BackSwipeEdge.Left
+                }
+                currentOnProgress(event.progress.coerceIn(0f, 1f), edge)
+            }
+            currentOnBack()
+        } catch (e: CancellationException) {
+            currentOnCancel()
+            throw e
+        }
+    }
+}
+
+@Composable
 actual fun PlatformBrowserView(
     url: String,
     bearerToken: String,
     extraHeaders: Map<String, String>,
     modifier: Modifier,
+    backController: BrowserBackController?,
 ) {
+    val currentBackController by rememberUpdatedState(backController)
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(backController, webViewRef) {
+        val view = webViewRef
+        if (backController != null && view != null) {
+            backController.attach(canGoBackInitial = view.canGoBack()) {
+                if (view.canGoBack()) {
+                    view.goBack()
+                }
+                backController.updateCanGoBack(view.canGoBack())
+            }
+        }
+        onDispose {
+            backController?.detach()
+        }
+    }
+
     val authHeaders = buildMap {
         putAll(extraHeaders)
         if (bearerToken.isNotBlank()) put("Authorization", "Bearer $bearerToken")
@@ -433,6 +492,21 @@ actual fun PlatformBrowserView(
                         view?.let { syncSessionCookie(it) }
                         view?.loadUrl(target, authHeaders)
                         return true
+                    }
+
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        currentBackController?.updateCanGoBack(view?.canGoBack() == true)
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        currentBackController?.updateCanGoBack(view?.canGoBack() == true)
+                    }
+
+                    override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                        super.doUpdateVisitedHistory(view, url, isReload)
+                        currentBackController?.updateCanGoBack(view?.canGoBack() == true)
                     }
 
                     override fun shouldInterceptRequest(
@@ -478,14 +552,19 @@ actual fun PlatformBrowserView(
                         }.getOrNull()
                     }
                 }
+                lastLoadedUrl = url
                 loadUrl(url, authHeaders)
+                webViewRef = this
             }
         },
         update = { webView ->
+            webViewRef = webView
             syncSessionCookie(webView)
-            if (webView.url != url) {
+            if (lastLoadedUrl != url) {
+                lastLoadedUrl = url
                 webView.loadUrl(url, authHeaders)
             }
+            currentBackController?.updateCanGoBack(webView.canGoBack())
         },
     )
 }

@@ -119,7 +119,7 @@ WantedBy=default.target
 
 ## Native Clients (Android & Desktop)
 
-The optional `native/` workspace builds Kotlin Multiplatform (`Kotlin 2.4.21`, `Compose Multiplatform 1.11.1`, `Ktor 3.6.2`) clients for JVM Desktop (`Dmg`/`Msi`/`Deb` + runnable JAR) and Android (`minSdk 26`, `targetSdk 35`, `compileSdk 36`). See [NATIVE_GUIDE.md](NATIVE_GUIDE.md) for the Android/Desktop editing map, version-bump checklist, and platform gotchas, and [.github/workflows/native.yml](.github/workflows/native.yml) for the 3-job CI workflow (`node-backend-and-web`, `native-desktop-and-tests`, `native-android`, including signed Firebase App Distribution uploads).
+The optional `native/` workspace builds Kotlin Multiplatform (`Kotlin 2.4.21`, `Compose Multiplatform 1.11.1`, `Ktor 3.6.2`) clients for JVM Desktop (`Dmg`/`Msi`/`Deb` + runnable JAR) and Android (`minSdk 26`, `targetSdk 35`, `compileSdk 36`, with full universal Back button & Android predictive back-swipe navigation across drawers, Usage/Settings, Workspace Inspector, file previews, localhost `WebView` history, and slash-command menus). See [NATIVE_GUIDE.md](NATIVE_GUIDE.md) for the Android/Desktop editing map, version-bump checklist, and platform gotchas, and [.github/workflows/native.yml](.github/workflows/native.yml) for the 3-job CI workflow (`node-backend-and-web`, `native-desktop-and-tests`, `native-android`, including signed Firebase App Distribution uploads).
 
 ```bash
 # Run shared KMP unit tests and build the Desktop JAR (Android SDK not required)
@@ -137,6 +137,6 @@ Optional release signing and version overrides supported by [native/androidApp/b
 # Runs 21 zero-dependency JS test files (99 test cases across syntax, backend modules, Multi-ACP routing, conversation forking & project inheritance, neutral ACP spawn cwd, unified thread handoffs, live title/busy/TTFT/token metrics, HTTP/WS APIs, safe image serving/rendering, and mock-DOM UI behavior)
 npm test
 
-# Runs 6 Kotlin Multiplatform commonTest suites (36 @Test cases across API client, store, Markdown parser, URL normalizer, terminal buffer, and block grouping/diffs/autocollapse/metrics)
+# Runs 7 Kotlin Multiplatform commonTest suites (42 @Test cases across API client, store, Markdown parser, URL normalizer, terminal buffer, universal back navigation, and block grouping/diffs/autocollapse/metrics)
 cd native && ./gradlew -PenableAndroid=false :shared:desktopTest
 ```
