@@ -25,13 +25,46 @@ class BlockGroupingTest {
         assertEquals(3, clusters.size)
         val act = assertIs<BlockCluster.ActivityRun>(clusters[0])
         assertEquals(3, act.blocks.size)
-        assertEquals("Explored 2 files · Ran 1 command", summarizeActivityRun(act.blocks.map { it.first }))
+        assertEquals("Thought · Explored 2 files · Ran 1 command", summarizeActivityRun(act.blocks.map { it.first }))
 
         val plan = assertIs<BlockCluster.Standalone>(clusters[1])
         assertEquals("plan_mode", plan.block.type)
 
         val prose = assertIs<BlockCluster.Standalone>(clusters[2])
         assertEquals("prose", prose.block.type)
+    }
+
+    @Test
+    fun collapsesEditsIntoActivityRunWithDiffStatsAndStatus() {
+        val blocks = listOf(
+            NormalizedBlock(type = "reads", items = listOf(JsonObject(mapOf("file" to JsonPrimitive("lib/acp_bridge.js"))))),
+            NormalizedBlock(type = "edit", file = "lib/acp_bridge.js", addCount = 87, delCount = 9, status = "completed"),
+            NormalizedBlock(type = "edit", file = "lib/acp_bridge.js", addCount = 4, delCount = 1, status = "completed"),
+            NormalizedBlock(type = "commands", items = listOf(JsonObject(mapOf("command" to JsonPrimitive("npm test"), "exitCode" to JsonPrimitive(0))))),
+            NormalizedBlock(type = "prose", markdown = "Updated."),
+        )
+
+        val clusters = groupMessageBlocks(blocks)
+        assertEquals(2, clusters.size)
+        val act = assertIs<BlockCluster.ActivityRun>(clusters[0])
+        assertEquals(4, act.blocks.size)
+
+        val details = summarizeActivityRunDetails(act.blocks.map { it.first })
+        assertEquals("Explored 1 file · Ran 1 command · Edited 2 files", details.label)
+        assertEquals("done", details.status)
+        assertEquals(2, details.editFiles)
+        assertEquals(91, details.addTotal)
+        assertEquals(10, details.delTotal)
+
+        // Pending / failed status propagates from edit blocks too
+        val pendingDetails = summarizeActivityRunDetails(
+            listOf(NormalizedBlock(type = "edit", file = "a.kt", addCount = 1, status = "in_progress")),
+        )
+        assertEquals("pending", pendingDetails.status)
+        val failedDetails = summarizeActivityRunDetails(
+            listOf(NormalizedBlock(type = "edit", file = "a.kt", status = "failed")),
+        )
+        assertEquals("failed", failedDetails.status)
     }
 
     @Test

@@ -82,11 +82,19 @@ sealed class BlockCluster {
     data class ActivityRun(val blocks: List<Pair<NormalizedBlock, Int>>) : BlockCluster()
 }
 
+data class ActivityRunSummary(
+    val label: String,
+    val status: String = "done",
+    val editFiles: Int = 0,
+    val addTotal: Int = 0,
+    val delTotal: Int = 0,
+)
+
 fun isActivityBlock(block: NormalizedBlock): Boolean {
     if (block.type == "tool" && (block.name == "exit_plan_mode" || block.name == "enter_plan_mode")) {
         return false
     }
-    return block.type in setOf("thinking", "reads", "commands", "subagents", "tool")
+    return block.type in setOf("thinking", "reads", "commands", "edit", "subagents", "tool")
 }
 
 fun groupMessageBlocks(blocks: List<NormalizedBlock>): List<BlockCluster> {
@@ -112,30 +120,92 @@ fun groupMessageBlocks(blocks: List<NormalizedBlock>): List<BlockCluster> {
     return result
 }
 
-fun summarizeActivityRun(blocks: List<NormalizedBlock>): String {
+/**
+ * Mirrors summarizeActivityRun() in public/app.js:3702-3760 1:1.
+ */
+fun summarizeActivityRunDetails(blocks: List<NormalizedBlock>): ActivityRunSummary {
+    var thoughtCount = 0
     var readCount = 0
     var cmdCount = 0
+    var editCount = 0
+    var addTotal = 0
+    var delTotal = 0
     var subCount = 0
     var toolCount = 0
-    var thoughtCount = 0
+    var hasFail = false
+    var hasRun = false
+
     for (b in blocks) {
         when (b.type) {
-            "reads" -> readCount += b.items.size.coerceAtLeast(1)
-            "commands" -> cmdCount += b.items.size.coerceAtLeast(1)
-            "subagents" -> subCount += b.items.size.coerceAtLeast(1)
             "thinking" -> if (b.text.isNotBlank()) thoughtCount += 1
-            "tool" -> toolCount += 1
+            "reads" -> {
+                val items = b.items.mapNotNull { it as? JsonObject }
+                readCount += b.items.size.coerceAtLeast(1)
+                if (items.any { it["status"]?.jsonPrimitive?.contentOrNull == "failed" }) hasFail = true
+                if (items.any { it["status"]?.jsonPrimitive?.contentOrNull == "in_progress" }) hasRun = true
+            }
+            "commands" -> {
+                val items = b.items.mapNotNull { it as? JsonObject }
+                cmdCount += b.items.size.coerceAtLeast(1)
+                if (items.any {
+                        val ec = it["exitCode"]?.jsonPrimitive?.intOrNull
+                        ec != null && ec != 0
+                    }
+                ) {
+                    hasFail = true
+                }
+                if (items.any {
+                        val ec = it["exitCode"]?.jsonPrimitive?.intOrNull
+                        val st = it["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        ec == null && st != "done" && st != "completed" && st != "failed"
+                    }
+                ) {
+                    hasRun = true
+                }
+            }
+            "edit" -> {
+                editCount += 1
+                addTotal += b.addCount.coerceAtLeast(0)
+                delTotal += b.delCount.coerceAtLeast(0)
+                if (b.status == "failed") hasFail = true
+                else if (b.status.isNotBlank() && b.status != "completed" && b.status != "done") hasRun = true
+            }
+            "tool" -> {
+                toolCount += 1
+                if (b.status == "failed") hasFail = true
+                else if (b.status == "pending" || b.status == "in_progress") hasRun = true
+            }
+            "subagents" -> {
+                val items = b.items.mapNotNull { it as? JsonObject }
+                subCount += b.items.size.coerceAtLeast(1)
+                if (items.any { it["status"]?.jsonPrimitive?.contentOrNull == "failed" }) hasFail = true
+                if (items.any { it["status"]?.jsonPrimitive?.contentOrNull == "running" }) hasRun = true
+            }
         }
     }
+
     val parts = buildList {
+        if (thoughtCount > 0) add(if (thoughtCount == 1) "Thought" else "$thoughtCount thoughts")
         if (readCount > 0) add("Explored $readCount ${if (readCount == 1) "file" else "files"}")
         if (cmdCount > 0) add("Ran $cmdCount ${if (cmdCount == 1) "command" else "commands"}")
-        if (subCount > 0) add("$subCount ${if (subCount == 1) "subagent" else "subagents"}")
+        if (editCount > 0) add("Edited $editCount ${if (editCount == 1) "file" else "files"}")
         if (toolCount > 0) add("$toolCount ${if (toolCount == 1) "tool" else "tools"}")
-        if (isEmpty() && thoughtCount > 0) add("Thought process")
+        if (subCount > 0) add("$subCount ${if (subCount == 1) "subagent" else "subagents"}")
     }
-    return parts.joinToString(" · ").ifBlank { "Activity (${blocks.size})" }
+    return ActivityRunSummary(
+        label = parts.joinToString(" · ").ifBlank { "Activity (${blocks.size})" },
+        status = when {
+            hasFail -> "failed"
+            hasRun -> "pending"
+            else -> "done"
+        },
+        editFiles = editCount,
+        addTotal = addTotal,
+        delTotal = delTotal,
+    )
 }
+
+fun summarizeActivityRun(blocks: List<NormalizedBlock>): String = summarizeActivityRunDetails(blocks).label
 
 data class TurnFlowAndChecklist(
     val flowBlocks: List<NormalizedBlock>,
@@ -365,8 +435,9 @@ fun MessageItemView(
                                 )
                             }
                             is BlockCluster.ActivityRun -> {
+                                val startIdx = cluster.blocks.firstOrNull()?.second ?: cIdx
                                 ActivityGroupView(
-                                    stableKey = "${message.id}-act-$cIdx",
+                                    stableKey = "${message.id}-act-$startIdx",
                                     blocks = cluster.blocks,
                                     onOpenFile = onOpenFile,
                                     verbosity = verbosity,
@@ -451,8 +522,14 @@ private fun ActivityGroupView(
     onOpenSwarmBoard: (() -> Unit)?,
 ) {
     val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
     var expanded by remember(stableKey) { mutableStateOf(false) }
-    val summary = remember(blocks) { summarizeActivityRun(blocks.map { it.first }) }
+    val summary = remember(blocks) { summarizeActivityRunDetails(blocks.map { it.first }) }
+    val dotColor = when (summary.status) {
+        "failed" -> palette.red
+        "pending" -> palette.amber
+        else -> palette.green
+    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -469,13 +546,33 @@ private fun ActivityGroupView(
                 tint = palette.textMuted,
                 modifier = Modifier.size(14.dp),
             )
+            Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
             Text(
-                text = summary,
+                text = summary.label,
                 fontSize = 12.5.sp,
                 color = palette.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            if (summary.editFiles > 0) {
+                if (summary.addTotal > 0 || summary.delTotal == 0) {
+                    Text(
+                        text = "+${summary.addTotal}",
+                        fontSize = 11.5.sp,
+                        fontFamily = fonts.mono,
+                        color = palette.green,
+                    )
+                }
+                if (summary.delTotal > 0 || summary.addTotal == 0) {
+                    Text(
+                        text = "-${summary.delTotal}",
+                        fontSize = 11.5.sp,
+                        fontFamily = fonts.mono,
+                        color = palette.red,
+                    )
+                }
+            }
         }
         if (expanded) {
             Column(
@@ -487,7 +584,7 @@ private fun ActivityGroupView(
                 blocks.forEach { (blk, idx) ->
                     NormalizedBlockView(
                         block = blk,
-                        stableKey = "$stableKey-$idx-${blk.type}",
+                        stableKey = blk.toolCallId.ifBlank { blk.id.ifBlank { "$stableKey-$idx-${blk.type}" } },
                         onOpenFile = onOpenFile,
                         verbosity = verbosity,
                         expandThinking = expandThinking,
@@ -534,7 +631,10 @@ fun NormalizedBlockView(
             var expanded by remember(stableKey, verbosity, expandThinking) { mutableStateOf(defaultOpen) }
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expanded = !expanded }
+                        .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -548,6 +648,7 @@ fun NormalizedBlockView(
                         text = "Thought process",
                         fontSize = 12.5.sp,
                         color = palette.textMuted,
+                        modifier = Modifier.weight(1f),
                     )
                 }
                 if (expanded) {
@@ -568,7 +669,10 @@ fun NormalizedBlockView(
             val summaryText = if (count == 1) "Explored 1 file" else "Explored $count files"
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expanded = !expanded }
+                        .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -578,7 +682,12 @@ fun NormalizedBlockView(
                         tint = palette.textMuted,
                         modifier = Modifier.size(13.dp),
                     )
-                    Text(summaryText, fontSize = 12.5.sp, color = palette.textMuted)
+                    Text(
+                        text = summaryText,
+                        fontSize = 12.5.sp,
+                        color = palette.textMuted,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
                 if (expanded) {
                     Column(
