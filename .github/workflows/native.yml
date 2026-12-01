@@ -92,19 +92,25 @@ jobs:
             native/androidApp/build/outputs/apk/**/*.apk
             native/androidApp/build/outputs/bundle/**/*.aab
       - name: Setup Node.js for Firebase App Distribution
-        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && secrets.FIREBASE_SERVICE_ACCOUNT_KEY != '' }}
+        if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
         uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Distribute Android APK to Firebase App Distribution
-        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && secrets.FIREBASE_SERVICE_ACCOUNT_KEY != '' }}
+        if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
         shell: bash
         env:
-          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID || '1:632787190946:android:c0aa15c3358344ab2243fb' }}
-          FIREBASE_GROUPS: ${{ vars.FIREBASE_GROUPS || 'main-beta' }}
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          FIREBASE_GROUPS: ${{ vars.FIREBASE_GROUPS }}
           FIREBASE_SERVICE_ACCOUNT_KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_KEY }}
         run: |
           set -euo pipefail
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT_KEY" ]; then
+            echo "Skipping Firebase App Distribution (FIREBASE_SERVICE_ACCOUNT_KEY not set)"
+            exit 0
+          fi
+          APP_ID="${FIREBASE_APP_ID:-1:632787190946:android:c0aa15c3358344ab2243fb}"
+          GROUPS="${FIREBASE_GROUPS:-main-beta}"
           CRED_FILE="$RUNNER_TEMP/firebase-sa.json"
           NOTES_FILE="$RUNNER_TEMP/firebase-release-notes.txt"
           trap 'rm -f "$CRED_FILE" "$NOTES_FILE"' EXIT
@@ -129,6 +135,6 @@ jobs:
           } | head -c 16000 > "$NOTES_FILE"
 
           npx --yes firebase-tools appdistribution:distribute "$APK_PATH" \
-            --app "$FIREBASE_APP_ID" \
-            --groups "$FIREBASE_GROUPS" \
+            --app "$APP_ID" \
+            --groups "$GROUPS" \
             --release-notes-file "$NOTES_FILE"
