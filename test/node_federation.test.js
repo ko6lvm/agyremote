@@ -13,6 +13,7 @@ import {
   findExecutableBinary,
   isExecutableFile,
   loadConfig,
+  resolveOpenCodeBinary,
 } from "../lib/config.js";
 import {
   fsPathToFileUri,
@@ -1186,6 +1187,20 @@ test("Milestone 2: Hub <-> Spoke HTTP/binary tunnel, live node_events, remote in
     assert.equal(createdSess.nodeId, pairCode.nodeId);
     assert.ok(createdSess.projectKey.startsWith(`node:${pairCode.nodeId}:`));
 
+    // Verify stale inventory_update without the brand-new session cannot wipe Hub ownership (_pinnedSessions),
+    // and Spoke getSpokeInventory() includes all loaded bridge sessions even before listSessions() disk index catches up.
+    hubApp.nodeRegistry._setNodeInventory(pairCode.nodeId, {
+      sessions: [{ sessionId: seededCid, cwd: spokeProjRoot, title: "Spoke Seeded Chat" }],
+      loadedSessions: [],
+    });
+    assert.equal(hubApp.nodeRegistry.resolveSessionNode("sp-new-1"), pairCode.nodeId);
+
+    spokeMockAcp.loadedSessions.set("ephemeral-loaded-9", { sessionId: "ephemeral-loaded-9", cwd: spokeProjRoot });
+    const freshSpokeInv = await spokeAgent.spokeServer.getSpokeInventory();
+    assert.ok(freshSpokeInv.loadedSessions.includes("ephemeral-loaded-9"));
+    assert.ok(freshSpokeInv.loadedSessions.includes("sp-new-1"));
+    spokeMockAcp.loadedSessions.delete("ephemeral-loaded-9");
+
     hubWs.sendJson({ type: "subscribe", sessionId: "sp-new-1", cwd: spokeProjRoot, nodeId: pairCode.nodeId });
 
     const promptRes = await fetch(`${hubBaseUrl}/api/sessions/sp-new-1/prompt`, {
@@ -1696,6 +1711,180 @@ test("Hub restarts cleanly with pre-existing persisted spoke inventory_json and 
   } finally {
     await hubApp1?.shutdown();
     await hubApp2?.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Multi-node machineConfig opencodeDetected is non-spoofable, spoke prompt thread switch registers activeSessionId, and disabled handoff target returns 503", async () => {
+  const root = makeTempDir("agy-node-switch-");
+  const hubCfg = path.join(root, "hub-cfg");
+  const hubGemini = path.join(root, "hub-gemini");
+  const hubProjects = path.join(root, "hub-proj");
+  const spokeCfg = path.join(root, "spoke-cfg");
+  const spokeGemini = path.join(root, "spoke-gemini");
+  const spokeProjects = path.join(root, "spoke-proj");
+  const spokeWorkDir = path.join(root, "win-repo");
+  fs.mkdirSync(spokeWorkDir, { recursive: true });
+  fs.mkdirSync(spokeCfg, { recursive: true });
+  fs.writeFileSync(
+    path.join(spokeCfg, "config.json"),
+    JSON.stringify({ opencodeBin: path.join(root, "missing-opencode"), opencodeEnabled: false }),
+    "utf8",
+  );
+
+  const agyHub = new EventEmitter();
+  agyHub.getStatus = () => ({ provider: "agy", enabled: true, connected: true, version: "1.5.24" });
+  agyHub.listSessions = async () => [];
+  agyHub.getSessionPage = () => null;
+  agyHub.getLoadedSession = () => null;
+  agyHub.shutdown = async () => {};
+
+  const hubApp = createAppServer({
+    host: "127.0.0.1",
+    port: 0,
+    configDir: hubCfg,
+    homeDir: root,
+    geminiRoot: hubGemini,
+    projectsDir: hubProjects,
+    statuslinePaths: [],
+    acpBridge: agyHub,
+    enableOpenCodeInTest: false,
+    terminalManager: { shutdownAll() {} },
+  });
+
+  const agySpoke = new EventEmitter();
+  agySpoke.isEnabled = () => true;
+  agySpoke.getStatus = () => ({ provider: "agy", enabled: true, connected: true, version: "1.5.24" });
+  agySpoke.listSessions = async () => [
+    { sessionId: "sp-agy-root", provider: "agy", cwd: spokeWorkDir, title: "Spoke Root", updatedAt: new Date().toISOString() },
+  ];
+  agySpoke.getSessionPage = (sid) =>
+    sid === "sp-agy-root" ? { source: "memory", messages: [{ id: "m-0", role: "user", text: "Hi" }], totalMessages: 1 } : null;
+  agySpoke.getLoadedSession = (sid) =>
+    sid === "sp-agy-root" ? { sessionId: sid, provider: "agy", cwd: spokeWorkDir, busy: false, transcript: { messages: [] } } : null;
+  agySpoke.sendPrompt = async (sid) => ({ ok: true, sessionId: sid, busy: true });
+  agySpoke.shutdown = async () => {};
+
+  const ocSpoke = new EventEmitter();
+  ocSpoke.isEnabled = () => true;
+  ocSpoke.getStatus = () => ({ provider: "opencode", enabled: true, connected: true, version: "2.4.2" });
+  ocSpoke.listSessions = async () => [];
+  ocSpoke.getLoadedSession = (sid) =>
+    sid === "sp-oc-seg1" ? { sessionId: sid, provider: "opencode", cwd: spokeWorkDir, busy: true, transcript: { messages: [] } } : null;
+  ocSpoke.createSession = async () => ({
+    sessionId: "sp-oc-seg1",
+    provider: "opencode",
+    cwd: spokeWorkDir,
+    configOptions: [],
+    availableCommands: [],
+  });
+  ocSpoke.sendPrompt = async (sid, opts) => ({
+    ok: true,
+    sessionId: sid,
+    busy: true,
+    userMessage: { id: "msg-1", role: "user", text: opts.text },
+  });
+  ocSpoke.shutdown = async () => {};
+
+  let spoke = null;
+  try {
+    await new Promise((resolve) => hubApp.server.listen(0, "127.0.0.1", resolve));
+    const hubPort = hubApp.server.address().port;
+    const hubUrl = `http://127.0.0.1:${hubPort}`;
+    const cookie = await loginHubCookie(hubUrl, "admin");
+
+    // 1. Local Hub with disabled OpenCode rejects handoff/preview with 503
+    const previewDisabledRes = await fetch(`${hubUrl}/api/sessions/local-any/handoff/preview`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ targetProvider: "opencode" }),
+    });
+    assert.equal(previewDisabledRes.status, 503);
+
+    // 2. Pair spoke reporting opencodeDetected: false; Hub PATCH cannot spoof opencodeDetected
+    const pair = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "WinPC" }),
+      })
+    ).json();
+
+    const prevPairEnv = process.env.AGYREMOTE_PAIR_CODE;
+    process.env.AGYREMOTE_PAIR_CODE = pair.code;
+    try {
+      await runPairCli(["--pair", "--hub", hubUrl, "--label", "WinPC"], {
+        configDir: spokeCfg,
+      });
+    } finally {
+      if (prevPairEnv === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
+      else process.env.AGYREMOTE_PAIR_CODE = prevPairEnv;
+    }
+
+    spoke = new SpokeAgent({
+      configDir: spokeCfg,
+      geminiRoot: spokeGemini,
+      projectsDir: spokeProjects,
+      homeDir: root,
+      statuslinePaths: [],
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: agySpoke,
+          opencodeBridge: ocSpoke,
+          enableOpenCodeInTest: true,
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+    await spoke.start();
+
+    await waitFor(() => hubApp.nodeRegistry.listNodes().find((n) => n.id === pair.nodeId)?.online);
+    await waitFor(() => hubApp.nodeRegistry.resolveSessionNode("sp-agy-root") === pair.nodeId);
+
+    const nodesBeforePatch = await (
+      await fetch(`${hubUrl}/api/nodes`, { headers: { Cookie: cookie } })
+    ).json();
+    const pcBefore = nodesBeforePatch.nodes.find((n) => n.id === pair.nodeId);
+    const expectedDetected = isExecutableFile(resolveOpenCodeBinary(path.join(root, "missing-opencode")));
+    assert.equal(pcBefore?.machineConfig?.opencodeDetected, expectedDetected);
+
+    const spoofRes = await (
+      await fetch(`${hubUrl}/api/nodes/${encodeURIComponent(pair.nodeId)}`, {
+        method: "PATCH",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          machineConfig: { opencodeDetected: !expectedDetected, defaultCwd: spokeWorkDir },
+        }),
+      })
+    ).json();
+    assert.equal(spoofRes.node?.machineConfig?.opencodeDetected, expectedDetected);
+    assert.equal(spoofRes.node?.machineConfig?.defaultCwd, spokeWorkDir);
+
+    // 3. Forwarded spoke prompt backend switch registers activeSessionId on Hub NodeRegistry & prefixes userMessage
+    const switchPromptRes = await fetch(
+      `${hubUrl}/api/sessions/sp-agy-root/prompt?nodeId=${encodeURIComponent(pair.nodeId)}`,
+      {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: "Switch to spoke OpenCode",
+          provider: "agy",
+          pendingSwitch: { targetProvider: "opencode", cwd: spokeWorkDir, model: "opencode/free" },
+        }),
+      },
+    );
+    assert.equal(switchPromptRes.status, 202);
+    const switchBody = await switchPromptRes.json();
+    assert.equal(switchBody.switched, true);
+    assert.equal(switchBody.sessionId, "sp-agy-root");
+    assert.equal(switchBody.activeSessionId, "sp-oc-seg1");
+    assert.equal(switchBody.userMessage?.id, "seg1:msg-1");
+    assert.equal(hubApp.nodeRegistry.resolveSessionNode("sp-oc-seg1"), pair.nodeId);
+  } finally {
+    await spoke?.shutdown();
+    await hubApp.shutdown();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -2136,3 +2136,189 @@ test("AcpBridge.sendPrompt returns userMessage + busy, measures live TTFT/turnMe
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("AcpBridge terminates child on initialize failure, cleans up failed createSession, and cancels timed-out prompt", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-term-"));
+
+  try {
+    // 1. Initialize failure terminates spawned child and clears this.proc cleanly
+    let initFailChild = null;
+    let initFailExitCount = 0;
+    const initFailBridge = new AcpBridge(
+      () => ({ defaultCwd: tmpDir, agyBin: "/bin/echo", allowlist: [] }),
+      {
+        providerId: "opencode",
+        useAntigravityModelState: false,
+        useDiskTranscripts: false,
+        configDir: tmpDir,
+        idleSessionTtlMs: 0,
+        spawnFn() {
+          const child = new EventEmitter();
+          initFailChild = child;
+          child.pid = 91919;
+          child.killed = false;
+          child.exitCode = null;
+          child.signalCode = null;
+          child.stdin = new PassThrough();
+          child.stdout = new PassThrough();
+          child.stderr = new PassThrough();
+          child.kill = (sig = "SIGTERM") => {
+            child.killed = true;
+            setTimeout(() => {
+              child.signalCode = sig;
+              child.emit("exit", null, sig);
+            }, 10);
+          };
+          const inRl = readline.createInterface({ input: child.stdin });
+          inRl.on("line", (line) => {
+            const msg = JSON.parse(line);
+            if (msg.method === "initialize") {
+              child.stdout.write(
+                JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Init boom" } }) + "\n",
+              );
+            }
+          });
+          return child;
+        },
+      },
+    );
+    let initStatuses = [];
+    initFailBridge.on("status", (st) => initStatuses.push(st));
+    await assert.rejects(() => initFailBridge.ensureStarted(), /Init boom/);
+    assert.equal(initFailChild?.killed, true);
+    assert.equal(initFailBridge.proc, null);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(initStatuses.length, 1);
+    initStatuses = initStatuses.filter(Boolean);
+    void initFailExitCount;
+    await initFailBridge.shutdown();
+
+    // 2. Failed post-create config rolls back loadedSessions and sends session/close
+    const sentMsgs = [];
+    let permOutcomeSent = null;
+    const turnBridge = new AcpBridge(
+      () => ({ defaultCwd: tmpDir, agyBin: "/bin/echo", allowlist: [] }),
+      {
+        providerId: "opencode",
+        useAntigravityModelState: false,
+        useDiskTranscripts: false,
+        configDir: tmpDir,
+        promptIdleTimeoutMs: 45,
+        idleSessionTtlMs: 0,
+        spawnFn() {
+          const child = new EventEmitter();
+          child.pid = 92929;
+          child.killed = false;
+          child.stdin = new PassThrough();
+          child.stdout = new PassThrough();
+          child.stderr = new PassThrough();
+          child.kill = () => {
+            child.killed = true;
+            child.emit("exit", 0, "SIGTERM");
+          };
+          const inRl = readline.createInterface({ input: child.stdin });
+          inRl.on("line", (line) => {
+            if (!line.trim()) return;
+            const msg = JSON.parse(line);
+            sentMsgs.push(msg);
+            if (msg.id !== undefined && !msg.method && msg.result?.outcome) {
+              permOutcomeSent = msg.result.outcome;
+              return;
+            }
+            if (msg.method === "initialize") {
+              child.stdout.write(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: { protocolVersion: 1, agentInfo: { name: "Mock", version: "1.0" } },
+                }) + "\n",
+              );
+            } else if (msg.method === "session/new") {
+              child.stdout.write(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    sessionId: `ses-new-${msg.id}`,
+                    configOptions: [{ id: "model", category: "model", currentValue: "m1", options: [{ value: "m1" }, { value: "m2" }] }],
+                  },
+                }) + "\n",
+              );
+            } else if (msg.method === "session/set_config_option") {
+              if (msg.params?.value === "bad-model") {
+                child.stdout.write(
+                  JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "Bad model" } }) + "\n",
+                );
+              } else {
+                child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\n");
+              }
+            } else if (msg.method === "session/close") {
+              child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\n");
+            }
+          });
+          return child;
+        },
+      },
+    );
+
+    try {
+      await turnBridge.ensureStarted();
+      const origApply = turnBridge._applyGenericConfigSelections.bind(turnBridge);
+      let failOnce = true;
+      turnBridge._applyGenericConfigSelections = async (sess, opts) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("Config apply boom");
+        }
+        return origApply(sess, opts);
+      };
+      await assert.rejects(
+        () => turnBridge.createSession({ cwd: tmpDir, model: "bad-model" }),
+        /Config apply boom/,
+      );
+      assert.equal(turnBridge.loadedSessions.size, 0);
+      assert.ok(sentMsgs.some((m) => m.method === "session/close"));
+
+      // 3. Inactivity timeout on sendPrompt notifies session/cancel and clears lingering permissions on error
+      const okSess = await turnBridge.createSession({ cwd: tmpDir });
+      const turnEvents = [];
+      turnBridge.on("session_event", (ev) => turnEvents.push(ev));
+      const permPromiseErr = { sessionId: okSess.sessionId, rpcId: 991, options: [] };
+      await turnBridge.sendPrompt(okSess.sessionId, { text: "hang on timeout" });
+      await waitFor(() => turnEvents.some((e) => e.type === "turn_error"));
+      assert.ok(sentMsgs.some((m) => m.method === "session/cancel" && m.params?.sessionId === okSess.sessionId));
+      // Simulate a prompt turn that fails while a permission entry was left open -> cleaned up on catch
+      turnBridge.pendingPermissions.set("stale-perm-1", permPromiseErr);
+      turnBridge._writeRpc = (obj) => {
+        sentMsgs.push(obj);
+        if (obj.method === "session/prompt") {
+          setTimeout(() => {
+            const entry = [...turnBridge.pendingRpc.values()].find((p) => p.method === "session/prompt");
+            if (entry) {
+              turnBridge.pendingRpc.delete(entry.id);
+              clearTimeout(entry.timer);
+              entry.reject(new Error("Worker crashed mid-turn"));
+            }
+          }, 15);
+        }
+      };
+      await turnBridge.sendPrompt(okSess.sessionId, { text: "fail with open perm" });
+      await waitFor(() => turnEvents.some((e) => e.type === "turn_error" && /Worker crashed/.test(e.error || "")));
+      assert.equal(turnBridge.pendingPermissions.has("stale-perm-1"), false);
+      void permOutcomeSent;
+    } finally {
+      await turnBridge.shutdown();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+async function waitFor(pred, timeoutMs = 2000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await pred()) return true;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error("Timed out in acp_bridge test");
+}

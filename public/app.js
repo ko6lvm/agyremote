@@ -820,12 +820,142 @@ function getActiveProvider() {
   return "agy";
 }
 
+function getProviderTargetNodeId() {
+  if (state.draftNewChat) {
+    if (state.draftProject) return getSessionNodeId(state.draftProject);
+    if (state.draftDeviceFilter && state.draftDeviceFilter !== "all") {
+      return state.draftDeviceFilter;
+    }
+    return "all";
+  }
+  return getActiveNodeId();
+}
+
+function getProviderStatusForNode(providerId = "opencode", nodeId = getProviderTargetNodeId()) {
+  if (!nodeId || nodeId === "local" || nodeId === "all") {
+    if (providerId === "agy") return state.providers?.agy || state.acpStatus || {};
+    return state.providers?.opencode || {};
+  }
+  return getNodeById(nodeId)?.providers?.[providerId] || {};
+}
+
+function getOpenCodeAvailabilityForNode(nodeId = getProviderTargetNodeId()) {
+  if (nodeId === "all") {
+    if (getOpenCodeAvailabilityForNode("local").available) {
+      return { available: true, enabled: true, detected: true, connected: true, reason: "", nodeId: "all" };
+    }
+    for (const n of state.nodes || []) {
+      if (n?.online && getOpenCodeAvailabilityForNode(n.id).available) {
+        return { available: true, enabled: true, detected: true, connected: true, reason: "", nodeId: "all" };
+      }
+    }
+    return {
+      available: false,
+      enabled: false,
+      detected: false,
+      connected: false,
+      reason: "opencode acp not available on any online device",
+      nodeId: "all",
+    };
+  }
+
+  if (!nodeId || nodeId === "local") {
+    const oc = state.providers?.opencode || {};
+    const connected = Boolean(oc.connected);
+    const enabled = Boolean(state.settings?.opencodeEnabled || oc.enabled || connected);
+    const detected =
+      typeof state.settings?.opencodeDetected === "boolean"
+        ? state.settings.opencodeDetected
+        : typeof oc.detected === "boolean"
+          ? oc.detected
+          : null;
+    const missingErr =
+      !connected &&
+      typeof oc.lastError === "string" &&
+      /ENOENT|not found|not recognized|cannot find/i.test(oc.lastError);
+    const hostLabel = getLocalNodeLabel();
+    if (connected) {
+      return { available: true, enabled: true, detected: true, connected: true, reason: "", nodeId: "local" };
+    }
+    if (detected === false || missingErr) {
+      return {
+        available: false,
+        enabled,
+        detected: false,
+        connected: false,
+        reason: `opencode acp not installed on ${hostLabel}`,
+        nodeId: "local",
+      };
+    }
+    if (!enabled) {
+      return {
+        available: false,
+        enabled: false,
+        detected,
+        connected: false,
+        reason: "Enable OpenCode in Settings -> ACP & Quota",
+        nodeId: "local",
+      };
+    }
+    return { available: true, enabled: true, detected, connected: false, reason: "", nodeId: "local" };
+  }
+
+  const hostLabel = getNodeLabel(nodeId);
+  if (!isNodeOnline(nodeId)) {
+    return {
+      available: false,
+      enabled: false,
+      detected: null,
+      connected: false,
+      reason: `${hostLabel} is offline`,
+      nodeId,
+    };
+  }
+  const node = getNodeById(nodeId);
+  const oc = node?.providers?.opencode || {};
+  const mc = node?.machineConfig || {};
+  const connected = Boolean(oc.connected);
+  const enabled = Boolean(oc.enabled || connected || mc.opencodeEnabled);
+  const detected =
+    typeof mc.opencodeDetected === "boolean"
+      ? mc.opencodeDetected
+      : typeof oc.detected === "boolean"
+        ? oc.detected
+        : null;
+  const missingErr =
+    !connected &&
+    typeof oc.lastError === "string" &&
+    /ENOENT|not found|not recognized|cannot find/i.test(oc.lastError);
+  if (connected) {
+    return { available: true, enabled: true, detected: true, connected: true, reason: "", nodeId };
+  }
+  if (detected === false || missingErr) {
+    return {
+      available: false,
+      enabled,
+      detected: false,
+      connected: false,
+      reason: `opencode acp not installed on ${hostLabel}`,
+      nodeId,
+    };
+  }
+  if (!enabled) {
+    return {
+      available: false,
+      enabled: false,
+      detected,
+      connected: false,
+      reason: `opencode acp not available on ${hostLabel}`,
+      nodeId,
+    };
+  }
+  return { available: true, enabled: true, detected, connected: false, reason: "", nodeId };
+}
+
 function isOpenCodeAvailable() {
-  return Boolean(
-    state.settings?.opencodeEnabled ||
-      state.providers?.opencode?.connected ||
-      state.sessions.some((s) => (s.provider || "agy") === "opencode"),
-  );
+  if (getOpenCodeAvailabilityForNode("local").available) return true;
+  if ((state.nodes || []).some((n) => getOpenCodeAvailabilityForNode(n?.id).available)) return true;
+  return state.sessions.some((s) => (s.provider || "agy") === "opencode");
 }
 
 function syncProviderFilterUI() {
@@ -846,24 +976,34 @@ function syncProviderFilterUI() {
   }
 }
 
-function getProviderCatalogKey(providerId = "opencode", nodeId = getActiveNodeId()) {
-  return !nodeId || nodeId === "local" ? providerId : `${nodeId}:${providerId}`;
+function getProviderCatalogKey(providerId = "opencode", nodeId = null) {
+  const raw = nodeId ?? getProviderTargetNodeId();
+  const nid = !raw || raw === "all" ? "local" : raw;
+  return nid === "local" ? providerId : `${nid}:${providerId}`;
 }
 
 const providerCatalogInFlight = new Map();
 async function ensureProviderCatalog(providerId = "opencode", { force = false } = {}) {
   if (providerId !== "opencode") return null;
-  const nodeId = getActiveNodeId();
+  const rawNode = getProviderTargetNodeId();
+  const nodeId = rawNode === "all" ? "local" : rawNode;
   if (nodeId !== "local" && !isNodeOnline(nodeId)) return null;
   const cacheKey = getProviderCatalogKey(providerId, nodeId);
+  const ocAvail = getOpenCodeAvailabilityForNode(nodeId);
+  if (!ocAvail.available) {
+    state.providerCatalogErrors[cacheKey] =
+      ocAvail.reason || "OpenCode ACP is not available on this host";
+    syncComposerControls();
+    return null;
+  }
   const cached = state.providerCatalogs[cacheKey];
   if (!force && cached?.configOptions?.length) return cached;
   if (providerCatalogInFlight.has(cacheKey)) return providerCatalogInFlight.get(cacheKey);
 
   delete state.providerCatalogErrors[cacheKey];
-  delete state.providerCatalogErrors[providerId];
+  const reqCwd = nodeId !== "local" && state.draftNewChat && !state.draftProject ? "" : getActiveCwd();
   const url = appendNodeIdQuery(
-    `/api/providers/${encodeURIComponent(providerId)}/catalog?cwd=${encodeURIComponent(getActiveCwd())}`,
+    `/api/providers/${encodeURIComponent(providerId)}/catalog?cwd=${encodeURIComponent(reqCwd)}`,
     nodeId,
   );
   const p = apiFetch(url)
@@ -872,7 +1012,6 @@ async function ensureProviderCatalog(providerId = "opencode", { force = false } 
       if (cat && Array.isArray(cat.configOptions) && cat.configOptions.length) {
         state.providerCatalogs[cacheKey] = cat;
         delete state.providerCatalogErrors[cacheKey];
-        delete state.providerCatalogErrors[providerId];
         const mOpt = getOpenCodeOptionByKind(cat.configOptions, "model");
         if (!state.openCodeDraftModel) {
           state.openCodeDraftModel =
@@ -895,7 +1034,6 @@ async function ensureProviderCatalog(providerId = "opencode", { force = false } 
           cat?.error ||
           (cat?.enabled === false ? "OpenCode is disabled in Settings" : "No OpenCode models available");
         state.providerCatalogErrors[cacheKey] = errMsg;
-        state.providerCatalogErrors[providerId] = errMsg;
         syncComposerControls();
       }
       return cat;
@@ -904,7 +1042,6 @@ async function ensureProviderCatalog(providerId = "opencode", { force = false } 
       providerCatalogInFlight.delete(cacheKey);
       const errMsg = err?.message || "Failed to load OpenCode models";
       state.providerCatalogErrors[cacheKey] = errMsg;
-      state.providerCatalogErrors[providerId] = errMsg;
       syncComposerControls();
       return null;
     })
@@ -957,7 +1094,12 @@ function getOpenCodeActiveValues(opts) {
   const modelOpt = getOpenCodeOptionByKind(opts, "model");
   const effortOpt = getOpenCodeOptionByKind(opts, "effort");
   const modeOpt = getOpenCodeOptionByKind(opts, "mode");
-  if (state.activeSession && !state.draftNewChat && !isSwitchingToProvider("opencode")) {
+  if (
+    state.activeSession &&
+    state.activeSession.provider === "opencode" &&
+    !state.draftNewChat &&
+    !isSwitchingToProvider("opencode")
+  ) {
     const hasSessionOpts =
       Array.isArray(state.activeSession.configOptions) && state.activeSession.configOptions.length > 0;
     const threadSegs = state.activeSession.thread?.segments;
@@ -1130,8 +1272,10 @@ function renderAcpStatus() {
   renderSidebarNodesStatus();
   if (composerFootnoteEl) {
     const activeProv = getActiveProvider();
-    const provStatus = activeProv === "opencode" ? oc : st;
+    const targetNodeId = getProviderTargetNodeId();
+    const provStatus = getProviderStatusForNode(activeProv, targetNodeId);
     const provBinLabel = activeProv === "opencode" ? "opencode acp" : "agy acp";
+    const hostLabel = targetNodeId === "local" || targetNodeId === "all" ? "local" : getNodeLabel(targetNodeId);
     if (state.creatingNewChat) {
       composerFootnoteEl.textContent = `Starting ${provBinLabel} worker for ${state.creatingNewChat.name || "project"}...`;
     } else if (state.draftNewChat && !state.activeSession) {
@@ -1154,7 +1298,7 @@ function renderAcpStatus() {
       const fallbackName = activeProv === "opencode" ? "OpenCode" : "Antigravity ACP";
       composerFootnoteEl.textContent = `Connected to ${provStatus.name || fallbackName} ${provStatus.version || ""} (worker attached)`.trim();
     } else {
-      composerFootnoteEl.textContent = provStatus.lastError || `Waiting for local ${provBinLabel} daemon...`;
+      composerFootnoteEl.textContent = provStatus.lastError || `Waiting for ${hostLabel} ${provBinLabel} daemon...`;
     }
   }
 }
@@ -1379,12 +1523,13 @@ function setupMenuPopovers() {
       trigger.setAttribute("aria-expanded", String(isOpen));
       if (isOpen) {
         positionPopoverFallback(popover, trigger);
+        const ocCatKey = getProviderCatalogKey("opencode");
         if (
           popover.id === "model-menu" &&
           getActiveProvider() === "opencode" &&
           !getOpenCodeConfigOptions().length
         ) {
-          ensureProviderCatalog("opencode", { force: Boolean(state.providerCatalogErrors?.opencode) });
+          ensureProviderCatalog("opencode", { force: Boolean(state.providerCatalogErrors?.[ocCatKey]) });
           syncComposerControls();
         }
         const searchInp =
@@ -1621,10 +1766,13 @@ async function updateActiveModelState(patch, toastMsg = "") {
       showToast(`${getNodeLabel(sess.nodeId)} is offline`);
       return;
     }
-    const res = await apiFetch(`/api/sessions/${encodeURIComponent(sess.sessionId)}/model-state`, {
-      method: "POST",
-      body: { ...patch, cwd: sess.cwd },
-    });
+    const res = await apiFetch(
+      appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sess.sessionId)}/model-state`, getSessionNodeId(sess)),
+      {
+        method: "POST",
+        body: { ...patch, cwd: sess.cwd },
+      },
+    );
     if (res.meta) {
       mergeSessionMeta(sess, res.meta);
     } else {
@@ -1696,6 +1844,14 @@ async function handleMenuSelection(popover, btn) {
   if (kind === "provider") {
     const nextProv = val === "opencode" ? "opencode" : "agy";
     const sess = state.activeSession;
+    const targetNodeId = sess && !state.draftNewChat ? getSessionNodeId(sess) : getProviderTargetNodeId();
+    if (nextProv === "opencode") {
+      const ocAvail = getOpenCodeAvailabilityForNode(targetNodeId);
+      if (!ocAvail.available) {
+        showToast(ocAvail.reason || "OpenCode ACP is not available on this host");
+        return;
+      }
+    }
     if (!sess || state.draftNewChat) {
       state.draftProvider = nextProv;
       if (nextProv === "opencode") {
@@ -1720,20 +1876,31 @@ async function handleMenuSelection(popover, btn) {
     }
     if (!Array.isArray(sess.messages) || sess.messages.length === 0) {
       const oldId = sess.sessionId;
+      const oldNodeId = getSessionNodeId(sess);
       const oldCwd = sess.cwd || "";
       const oldExtra = Array.isArray(sess.additionalDirectories) ? [...sess.additionalDirectories] : [];
-      state.pendingBackendSwitch = null;
-      state.draftProvider = nextProv;
       if (nextProv === "opencode") {
         await ensureProviderCatalog("opencode");
       }
+      const created = await createAndOpenNewChat(oldCwd, oldExtra, {
+        nodeId: oldNodeId,
+        providerOverride: nextProv,
+      });
+      if (!created) return;
+      state.pendingBackendSwitch = null;
+      state.draftProvider = nextProv;
       if (curSessProv === "opencode") {
-        apiFetch(`/api/sessions/${encodeURIComponent(oldId)}?provider=opencode`, { method: "DELETE" }).catch(() => {});
+        apiFetch(
+          appendNodeIdQuery(`/api/sessions/${encodeURIComponent(oldId)}?provider=opencode`, oldNodeId),
+          { method: "DELETE" },
+        ).catch(() => {});
       } else {
-        apiFetch(`/api/sessions/${encodeURIComponent(oldId)}/close`, { method: "POST", body: {} }).catch(() => {});
+        apiFetch(
+          appendNodeIdQuery(`/api/sessions/${encodeURIComponent(oldId)}/close`, oldNodeId),
+          { method: "POST", body: {} },
+        ).catch(() => {});
       }
       removeDeletedSessionFromState(oldId);
-      await createAndOpenNewChat(oldCwd, oldExtra);
       return;
     }
     stageBackendSwitch(nextProv);
@@ -1770,10 +1937,13 @@ async function handleMenuSelection(popover, btn) {
         const attached = await ensureSessionAttached(sess);
         if (!attached) return;
       }
-      const res = await apiFetch(`/api/sessions/${encodeURIComponent(sess.sessionId)}/config`, {
-        method: "POST",
-        body: { configId, value: val, provider: "opencode", cwd: sess.cwd || "" },
-      });
+      const res = await apiFetch(
+        appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sess.sessionId)}/config`, getSessionNodeId(sess)),
+        {
+          method: "POST",
+          body: { configId, value: val, provider: "opencode", cwd: sess.cwd || "" },
+        },
+      );
       if (Array.isArray(res?.configOptions) && res.configOptions.length > 0) {
         sess.configOptions = res.configOptions;
       }
@@ -2094,10 +2264,13 @@ function renderOrchestratorComposerBars(sess, ms, modelOpt) {
     goBtn.addEventListener("click", async () => {
       goBtn.disabled = true;
       try {
-        await apiFetch(`/api/sessions/${encodeURIComponent(sess.sessionId)}/proceed`, {
-          method: "POST",
-          body: { cwd: sess.cwd },
-        });
+        await apiFetch(
+          appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sess.sessionId)}/proceed`, getSessionNodeId(sess)),
+          {
+            method: "POST",
+            body: { cwd: sess.cwd },
+          },
+        );
         sess.awaitingProceed = false;
         if (sess.modelState?.orchestrator) {
           sess.modelState.orchestrator.phase = "execute";
@@ -2276,19 +2449,25 @@ async function refreshHandoffPreview({ forceRegenerate = false } = {}) {
   renderHandoffStageBar();
   const targetMeta = getPendingSwitchTargetMeta(sw);
   try {
-    const res = await apiFetch(`/api/sessions/${encodeURIComponent(sw.sessionId)}/handoff/preview`, {
-      method: "POST",
-      body: {
-        fromProvider: sw.fromProvider,
-        targetProvider: sw.toProvider,
-        targetModel: targetMeta.model,
-        targetEffort: targetMeta.effort,
-        toModelLabel: targetMeta.toModelLabel,
-        mode: sw.mode || "balanced",
-        cwd: sw.targetCwd || "",
-        artifactNames: sw.selectedArtifacts,
+    const swNodeId = getSessionNodeId(
+      state.loadedCache.get(sw.sessionId) || state.sessions.find((s) => s.sessionId === sw.sessionId),
+    );
+    const res = await apiFetch(
+      appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sw.sessionId)}/handoff/preview`, swNodeId),
+      {
+        method: "POST",
+        body: {
+          fromProvider: sw.fromProvider,
+          targetProvider: sw.toProvider,
+          targetModel: targetMeta.model,
+          targetEffort: targetMeta.effort,
+          toModelLabel: targetMeta.toModelLabel,
+          mode: sw.mode || "balanced",
+          cwd: sw.targetCwd || "",
+          artifactNames: sw.selectedArtifacts,
+        },
       },
-    });
+    );
     if (seq !== handoffPreviewSeq || state.pendingBackendSwitch !== sw) return null;
     sw.loading = false;
     sw.stats = res.stats || null;
@@ -2323,6 +2502,18 @@ function stageBackendSwitch(targetProvider) {
     cancelPendingBackendSwitch();
     return;
   }
+  const sessNodeId = getSessionNodeId(sess);
+  if (targetProvider === "opencode") {
+    const ocAvail = getOpenCodeAvailabilityForNode(sessNodeId);
+    if (!ocAvail.available) {
+      showToast(ocAvail.reason || "OpenCode ACP is not available on this host");
+      return;
+    }
+  }
+  const fallbackCwd =
+    sessNodeId === "local"
+      ? state.settings.defaultCwd || ""
+      : getNodeById(sessNodeId)?.machineConfig?.defaultCwd || "";
   state.pendingBackendSwitch = {
     sessionId: sess.sessionId,
     fromProvider,
@@ -2336,7 +2527,7 @@ function stageBackendSwitch(targetProvider) {
     costEstimate: null,
     artifacts: [],
     selectedArtifacts: null,
-    targetCwd: sess.cwd || state.settings.defaultCwd || "",
+    targetCwd: sess.cwd || fallbackCwd,
     needsWorkspacePick: !sess.cwd && targetProvider === "opencode",
     error: null,
   };
@@ -2375,7 +2566,15 @@ function syncHandoffDialogControls() {
     const showCwd = Boolean(sw.toProvider === "opencode" && !state.activeSession?.cwd);
     handoffCwdRowEl.hidden = !showCwd;
     if (showCwd) {
-      const wsOpts = buildDraftProjectOptions();
+      const sessNodeId = getSessionNodeId(state.activeSession);
+      const prevDraftFilter = state.draftDeviceFilter;
+      state.draftDeviceFilter = sessNodeId;
+      let wsOpts = [];
+      try {
+        wsOpts = buildDraftProjectOptions();
+      } finally {
+        state.draftDeviceFilter = prevDraftFilter;
+      }
       const optsFrag = document.createDocumentFragment();
       for (const p of wsOpts) {
         const opt = document.createElement("option");
@@ -2384,10 +2583,14 @@ function syncHandoffDialogControls() {
         opt.selected = p.cwd === sw.targetCwd;
         optsFrag.appendChild(opt);
       }
-      if (!wsOpts.length && state.settings.defaultCwd) {
+      const fallbackCwd =
+        sessNodeId === "local"
+          ? state.settings.defaultCwd || ""
+          : getNodeById(sessNodeId)?.machineConfig?.defaultCwd || "";
+      if (!wsOpts.length && fallbackCwd) {
         const opt = document.createElement("option");
-        opt.value = state.settings.defaultCwd;
-        opt.textContent = contractPath(state.settings.defaultCwd);
+        opt.value = fallbackCwd;
+        opt.textContent = contractPath(fallbackCwd);
         optsFrag.appendChild(opt);
       }
       handoffCwdSelectEl.replaceChildren(optsFrag);
@@ -2495,7 +2698,12 @@ handoffContextFormEl?.addEventListener("submit", (e) => {
 
 function renderProviderDropdown() {
   const activeProvider = getActiveProvider();
-  const showProviderPill = isOpenCodeAvailable() || activeProvider === "opencode";
+  const targetNodeId = getProviderTargetNodeId();
+  const ocAvail = getOpenCodeAvailabilityForNode(targetNodeId);
+  const showProviderPill =
+    isOpenCodeAvailable() ||
+    activeProvider === "opencode" ||
+    (Array.isArray(state.nodes) && state.nodes.length > 0);
   if (providerDropdownWrapEl) {
     providerDropdownWrapEl.hidden = !showProviderPill;
   }
@@ -2504,16 +2712,30 @@ function renderProviderDropdown() {
   }
   const sess = state.activeSession && !state.draftNewChat ? state.activeSession : null;
   const busyLocked = Boolean(sess?.busy);
+  const ocUnavailableLock = activeProvider === "agy" && !ocAvail.available;
+  const triggerDisabled = busyLocked || ocUnavailableLock;
   const hasHistory = Boolean(sess && Array.isArray(sess.messages) && sess.messages.length > 0);
   const curSessProv = sess?.provider || "agy";
   if (providerTriggerEl) {
-    providerTriggerEl.disabled = busyLocked;
-    providerTriggerEl.classList.toggle("is-locked", busyLocked);
+    providerTriggerEl.disabled = triggerDisabled;
+    providerTriggerEl.classList.toggle("is-locked", triggerDisabled);
+    providerTriggerEl.classList.toggle("is-unavailable", !busyLocked && ocUnavailableLock);
     providerTriggerEl.title = busyLocked
       ? "Wait for the active turn to finish before switching backends"
-      : sess
-        ? "Switch backend for this conversation"
-        : "Choose agent backend for new conversation";
+      : ocUnavailableLock
+        ? ocAvail.reason || "opencode acp not available on this host"
+        : sess
+          ? "Switch backend for this conversation"
+          : "Choose agent backend for new conversation";
+  }
+  if (triggerDisabled) {
+    try {
+      if (providerMenuEl?.matches?.(":popover-open")) {
+        providerMenuEl.hidePopover();
+      }
+    } catch {
+      // Ignore unsupported environments
+    }
   }
   if (!providerMenuGroup) return;
   if (busyLocked) {
@@ -2532,8 +2754,9 @@ function renderProviderDropdown() {
     b.setAttribute("role", "menuitemradio");
     b.setAttribute("aria-checked", String(activeProvider === item.value));
     b.dataset.value = item.value;
-    if (item.value === "opencode" && !isOpenCodeAvailable()) {
+    if (item.value === "opencode" && !ocAvail.available) {
       b.disabled = true;
+      b.classList.add("is-disabled");
     }
     const col = document.createElement("span");
     col.className = "menu-item-col";
@@ -2542,8 +2765,8 @@ function renderProviderDropdown() {
     t.textContent = item.title;
     const d = document.createElement("span");
     d.className = "menu-item-desc";
-    if (item.value === "opencode" && !isOpenCodeAvailable()) {
-      d.textContent = "Enable in Settings -> ACP & Quota";
+    if (item.value === "opencode" && !ocAvail.available) {
+      d.textContent = ocAvail.reason || "opencode acp not available on this host";
     } else if (hasHistory && item.value !== curSessProv) {
       d.textContent = "Switch here with context handoff";
     } else {
@@ -2571,8 +2794,10 @@ function renderOpenCodeModelMenu(modelOpt, activeModelVal) {
   if (!allOpts.length) {
     const empty = document.createElement("div");
     empty.className = "model-picker-empty";
-    const errMsg = state.providerCatalogErrors?.opencode || state.providers?.opencode?.lastError || "";
-    if (errMsg && !providerCatalogInFlight.has("opencode")) {
+    const ocCatKey = getProviderCatalogKey("opencode");
+    const ocStatus = getProviderStatusForNode("opencode");
+    const errMsg = state.providerCatalogErrors?.[ocCatKey] || ocStatus?.lastError || "";
+    if (errMsg && !providerCatalogInFlight.has(ocCatKey)) {
       const msgEl = document.createElement("span");
       msgEl.className = "model-picker-empty-msg";
       msgEl.textContent = errMsg;
@@ -2878,7 +3103,12 @@ function syncOpenCodeComposerControls() {
 function syncComposerControls() {
   renderProviderDropdown();
   if (getActiveProvider() === "opencode") {
-    if (!getOpenCodeConfigOptions().length && !state.providerCatalogErrors?.opencode) {
+    const ocCatKey = getProviderCatalogKey("opencode");
+    if (
+      !getOpenCodeConfigOptions().length &&
+      !state.providerCatalogErrors?.[ocCatKey] &&
+      getOpenCodeAvailabilityForNode().available
+    ) {
       ensureProviderCatalog("opencode");
     }
     syncOpenCodeComposerControls();
@@ -3570,9 +3800,13 @@ chatMenuDeleteEl?.addEventListener("click", async () => {
     return;
   }
   try {
-    await apiFetch(`/api/sessions/${encodeURIComponent(sid)}?provider=opencode`, {
-      method: "DELETE",
-    });
+    const delNodeId = getSessionNodeId(target);
+    await apiFetch(
+      appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sid)}?provider=opencode`, delNodeId),
+      {
+        method: "DELETE",
+      },
+    );
     removeDeletedSessionFromState(sid);
     showToast("Conversation deleted");
   } catch (err) {
@@ -5354,7 +5588,10 @@ async function loadOlderMessages() {
   const beforeCursor = sess.nextBefore ?? sess.startIndex;
   try {
     const older = await apiFetch(
-      `/api/sessions/${encodeURIComponent(sid)}/history?cwd=${encodeURIComponent(sess.cwd)}&limit=${PAGE_LIMIT}&before=${encodeURIComponent(beforeCursor)}`,
+      appendNodeIdQuery(
+        `/api/sessions/${encodeURIComponent(sid)}/history?cwd=${encodeURIComponent(sess.cwd)}&limit=${PAGE_LIMIT}&before=${encodeURIComponent(beforeCursor)}`,
+        getSessionNodeId(sess),
+      ),
     );
     if (state.activeChatId !== sid) return;
     const prevIds = new Set(sess.messages.map((m) => m.id));
@@ -6126,6 +6363,13 @@ async function startDraftChatInProject(project) {
     showToast(`${project.nodeLabel || getNodeLabel(targetNodeId)} is offline`);
     return null;
   }
+  if (state.draftProvider === "opencode") {
+    const ocAvail = getOpenCodeAvailabilityForNode(targetNodeId);
+    if (!ocAvail.available) {
+      showToast(ocAvail.reason || `OpenCode ACP is not available on ${project.nodeLabel || getNodeLabel(targetNodeId)}`);
+      return null;
+    }
+  }
   state.creatingNewChat = {
     key: project.key || project.cwd,
     name: project.name || contractPath(project.cwd),
@@ -6157,6 +6401,13 @@ function openNewChatDraft({ project = null } = {}) {
   state.activeSession = null;
   state.activeFilePath = null;
   state.activeChangeId = null;
+  const targetDraftNode = project ? getSessionNodeId(project) : state.draftDeviceFilter || "all";
+  if (
+    state.draftProvider === "opencode" &&
+    !getOpenCodeAvailabilityForNode(targetDraftNode).available
+  ) {
+    state.draftProvider = "agy";
+  }
   renderHandoffStageBar();
   resetEnvStateForSessionSwitch();
   refreshSwarm({ force: true });
@@ -6232,10 +6483,22 @@ function renderNewChatDraftStage() {
     draftFilterBar.setAttribute("aria-label", "Filter projects by device");
     state.draftDeviceFilter = renderDeviceFilterBar(draftFilterBar, state.draftDeviceFilter, (nextId) => {
       state.draftDeviceFilter = nextId;
+      if (state.draftProvider === "opencode" && !getOpenCodeAvailabilityForNode(nextId).available) {
+        state.draftProvider = "agy";
+      }
+      syncComposerControls();
+      renderAcpStatus();
       renderMessages({ preserveScroll: false });
     });
   } else {
     state.draftDeviceFilter = "all";
+  }
+
+  if (
+    state.draftProvider === "opencode" &&
+    !getOpenCodeAvailabilityForNode(state.draftDeviceFilter || "all").available
+  ) {
+    state.draftProvider = "agy";
   }
 
   const grid = document.createElement("div");
@@ -6247,12 +6510,18 @@ function renderNewChatDraftStage() {
     const card = document.createElement("button");
     card.type = "button";
     card.className = "draft-project-card";
+    const projNodeId = proj.nodeId || "local";
     const isThisCreating = Boolean(creatingKey && creatingKey === proj.key);
     const isProjOffline = Boolean(proj.nodeId && proj.nodeId !== "local" && !proj.nodeOnline);
-    card.disabled = Boolean(state.creatingNewChat || isProjOffline);
-    if (isProjOffline) {
+    const projOcAvail =
+      state.draftProvider === "opencode" ? getOpenCodeAvailabilityForNode(projNodeId) : null;
+    const isProjNoOpenCode = Boolean(!isProjOffline && projOcAvail && !projOcAvail.available);
+    card.disabled = Boolean(state.creatingNewChat || isProjOffline || isProjNoOpenCode);
+    if (isProjOffline || isProjNoOpenCode) {
       card.classList.add("is-offline-node");
-      card.title = `${proj.nodeLabel || getNodeLabel(proj.nodeId)} is offline — reconnects automatically when awake`;
+      card.title = isProjOffline
+        ? `${proj.nodeLabel || getNodeLabel(proj.nodeId)} is offline — reconnects automatically when awake`
+        : projOcAvail.reason || `opencode acp not available on ${proj.nodeLabel || getNodeLabel(projNodeId)}`;
     }
     if (isThisCreating) {
       card.classList.add("is-creating");
@@ -6278,14 +6547,15 @@ function renderNewChatDraftStage() {
     let badgeText = "";
     if (isThisCreating) badgeText = "Starting worker...";
     else if (isProjOffline) badgeText = "Offline";
+    else if (isProjNoOpenCode) badgeText = "No OpenCode";
     else if (proj.isFiltered) badgeText = "Filtered";
     else if (proj.count > 0) badgeText = `${proj.count} ${proj.count === 1 ? "chat" : "chats"}`;
 
+    let badge = null;
     if (badgeText) {
-      const badge = document.createElement("span");
+      badge = document.createElement("span");
       badge.className = "draft-project-badge tabular";
       badge.textContent = badgeText;
-      head.appendChild(badge);
     }
 
     const pathEl = document.createElement("span");
@@ -6295,6 +6565,7 @@ function renderNewChatDraftStage() {
       extraCount > 0 ? `${contractPath(proj.cwd)} +${extraCount} more` : contractPath(proj.cwd);
 
     card.append(head, pathEl);
+    if (badge) card.appendChild(badge);
     card.addEventListener("click", () => startDraftChatInProject(proj));
     grid.appendChild(card);
   }
@@ -6322,21 +6593,38 @@ function renderNewChatDraftStage() {
     deviceSel.className = "ui-select draft-custom-device";
     deviceSel.setAttribute("aria-label", "Target device");
     deviceSel.disabled = Boolean(state.creatingNewChat);
+    const isOcDraft = state.draftProvider === "opencode";
+    const localOcAvail = isOcDraft ? getOpenCodeAvailabilityForNode("local") : null;
+    const localDisabled = Boolean(localOcAvail && !localOcAvail.available);
     const localOpt = document.createElement("option");
     localOpt.value = "local";
-    localOpt.textContent = getLocalNodeLabel();
+    localOpt.disabled = localDisabled;
+    localOpt.textContent = localDisabled ? `${getLocalNodeLabel()} (no OpenCode)` : getLocalNodeLabel();
     deviceSel.appendChild(localOpt);
     for (const n of state.nodes) {
       const opt = document.createElement("option");
       opt.value = n.id;
-      opt.disabled = !n.online;
-      opt.textContent = n.online ? (n.label || n.id) : `${n.label || n.id} (offline)`;
+      const nOcAvail = isOcDraft && n.online ? getOpenCodeAvailabilityForNode(n.id) : null;
+      const nNoOc = Boolean(nOcAvail && !nOcAvail.available);
+      opt.disabled = !n.online || nNoOc;
+      opt.textContent = !n.online
+        ? `${n.label || n.id} (offline)`
+        : nNoOc
+          ? `${n.label || n.id} (no OpenCode)`
+          : n.label || n.id;
       deviceSel.appendChild(opt);
     }
+    const canUseNode = (nid) => {
+      if (nid !== "local" && !isNodeOnline(nid)) return false;
+      if (isOcDraft && !getOpenCodeAvailabilityForNode(nid).available) return false;
+      return true;
+    };
     const preferredNode =
-      state.draftDeviceFilter && state.draftDeviceFilter !== "all" && isNodeOnline(state.draftDeviceFilter)
+      state.draftDeviceFilter && state.draftDeviceFilter !== "all" && canUseNode(state.draftDeviceFilter)
         ? state.draftDeviceFilter
-        : "local";
+        : canUseNode("local")
+          ? "local"
+          : state.nodes.find((n) => canUseNode(n.id))?.id || "local";
     deviceSel.value = preferredNode;
     deviceSel.addEventListener("change", syncCustomInputPlaceholder);
   }
@@ -13582,9 +13870,12 @@ function renderQueuedMessagesBar() {
     clearBtn.textContent = "Clear";
     clearBtn.addEventListener("click", async () => {
       try {
-        const res = await apiFetch(`/api/sessions/${encodeURIComponent(sess.sessionId)}/queue`, {
-          method: "DELETE",
-        });
+        const res = await apiFetch(
+          appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sess.sessionId)}/queue`, getSessionNodeId(sess)),
+          {
+            method: "DELETE",
+          },
+        );
         sess.queuedMessages = Array.isArray(res?.queuedMessages) ? res.queuedMessages : [];
         renderQueuedMessagesBar();
         syncSendButtonState();
@@ -13622,7 +13913,10 @@ function renderQueuedMessagesBar() {
       sendNowBtn.addEventListener("click", async () => {
         try {
           await apiFetch(
-            `/api/sessions/${encodeURIComponent(sess.sessionId)}/queue/${encodeURIComponent(item.id)}/send`,
+            appendNodeIdQuery(
+              `/api/sessions/${encodeURIComponent(sess.sessionId)}/queue/${encodeURIComponent(item.id)}/send`,
+              getSessionNodeId(sess),
+            ),
             { method: "POST", body: {} },
           );
         } catch (err) {
@@ -13639,7 +13933,10 @@ function renderQueuedMessagesBar() {
     editBtn.addEventListener("click", async () => {
       try {
         const res = await apiFetch(
-          `/api/sessions/${encodeURIComponent(sess.sessionId)}/queue/${encodeURIComponent(item.id)}`,
+          appendNodeIdQuery(
+            `/api/sessions/${encodeURIComponent(sess.sessionId)}/queue/${encodeURIComponent(item.id)}`,
+            getSessionNodeId(sess),
+          ),
           { method: "DELETE" },
         );
         sess.queuedMessages = Array.isArray(res?.queuedMessages) ? res.queuedMessages : [];
@@ -13672,7 +13969,10 @@ function renderQueuedMessagesBar() {
     rmBtn.addEventListener("click", async () => {
       try {
         const res = await apiFetch(
-          `/api/sessions/${encodeURIComponent(sess.sessionId)}/queue/${encodeURIComponent(item.id)}`,
+          appendNodeIdQuery(
+            `/api/sessions/${encodeURIComponent(sess.sessionId)}/queue/${encodeURIComponent(item.id)}`,
+            getSessionNodeId(sess),
+          ),
           { method: "DELETE" },
         );
         sess.queuedMessages = Array.isArray(res?.queuedMessages) ? res.queuedMessages : [];
@@ -13696,7 +13996,10 @@ async function cancelActiveTurn() {
   const sess = state.activeSession;
   if (!sess?.busy) return;
   try {
-    await apiFetch(`/api/sessions/${encodeURIComponent(sess.sessionId)}/cancel`, { method: "POST" });
+    await apiFetch(
+      appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sess.sessionId)}/cancel`, getSessionNodeId(sess)),
+      { method: "POST" },
+    );
     showToast("Cancellation requested");
   } catch (err) {
     showToast(err.message);
@@ -13984,11 +14287,30 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
     };
   }
 
-  try {
-    const res = await apiFetch(`/api/sessions/${encodeURIComponent(sess.sessionId)}/prompt`, {
+  const sendPromptUrl = appendNodeIdQuery(
+    `/api/sessions/${encodeURIComponent(sess.sessionId)}/prompt`,
+    getSessionNodeId(sess),
+  );
+  const sendPromptReq = () =>
+    apiFetch(sendPromptUrl, {
       method: "POST",
       body: promptBody,
     });
+
+  try {
+    let res;
+    try {
+      res = await sendPromptReq();
+    } catch (firstErr) {
+      const msg = String(firstErr?.message || "");
+      const isNotLoaded =
+        !isSwitchSend && (firstErr?.status === 404 || /session is not loaded/i.test(msg));
+      if (!isNotLoaded) throw firstErr;
+      sess.acpAttached = false;
+      const reattached = await ensureSessionAttached(sess);
+      if (!reattached) throw firstErr;
+      res = await sendPromptReq();
+    }
     if (textOverride === null && queueIfBusy) {
       clearComposer();
       state.attachments = [];
@@ -13996,6 +14318,38 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
     }
     if (res?.switched) {
       applyThreadSwitchedToSession(sess, res);
+      if (res?.userMessage) {
+        upsertUserMessageOnSession(sess, res.userMessage);
+      }
+      if (typeof res?.messageCount === "number") {
+        sess.totalMessages = Math.max(sess.totalMessages || 0, res.messageCount);
+      }
+      const nextBusy = typeof res?.busy === "boolean" ? res.busy : true;
+      syncBusyStartedAt(sess, nextBusy, res?.busyStartedAt);
+      sess.busy = nextBusy;
+      if (typeof res?.compacting === "boolean") sess.compacting = res.compacting;
+      if (listItem) {
+        listItem.busy = nextBusy;
+        listItem.busyStartedAt = sess.busyStartedAt;
+        listItem.updatedAt = new Date().toISOString();
+      }
+      if (state.activeChatId === sess.sessionId) {
+        syncSendButtonState();
+        renderAcpStatus();
+        scheduleTailPatch({ immediate: true, scrollMode: "smooth" });
+      }
+      renderChatList();
+      const wsNotOpen = !acpWs || acpWs.readyState !== WebSocket.OPEN;
+      if (wsNotOpen) connectAcpWebSocket();
+      window.setTimeout(() => {
+        if (
+          state.loadedCache.get(sess.sessionId) === sess &&
+          sess.busy &&
+          (sess._wsSeq || 0) === sendWsSeq
+        ) {
+          reconcileCachedSession(sess.sessionId, sess.cwd);
+        }
+      }, 600);
     } else if (res?.queued) {
       sess.queuedMessages = Array.isArray(res.queuedMessages) ? res.queuedMessages : [];
       renderQueuedMessagesBar();
@@ -15810,6 +16164,8 @@ function applyThreadSwitchedToSession(sess, payload) {
     renderHandoffStageBar();
     subscribeWsToActive();
     syncComposerControls();
+    renderAcpStatus();
+    syncSendButtonState();
     renderMessages({ preserveScroll: true });
     renderChatList();
     if (state.activeInspectorTab === "environment") refreshEnvironment({ force: true });
@@ -16239,6 +16595,13 @@ function connectAcpWebSocket() {
       }
       renderSidebarNodesStatus();
       renderSidebarDeviceFilter();
+      syncProviderFilterUI();
+      if (getProviderTargetNodeId() === evt.nodeId || state.draftNewChat) {
+        syncComposerControls();
+        renderAcpStatus();
+      } else {
+        renderProviderDropdown();
+      }
       renderChatList();
       renderQueuedMessagesBar();
       syncSendButtonState();
@@ -16446,19 +16809,41 @@ function connectAcpWebSocket() {
       }
 
       if (evt.messagesReconciled && Array.isArray(evt.reconciledMessages)) {
+        const segPref = typeof evt.segmentPrefix === "string" ? evt.segmentPrefix : "";
+        const stripSegPref = (id) => {
+          const raw = String(id || "");
+          if (!segPref) return raw;
+          return raw.startsWith(segPref) ? raw.slice(segPref.length) : "";
+        };
         let minReconciledTurn = Infinity;
         for (const m of evt.reconciledMessages) {
-          const tm = /^turn-(\d+)-m-\d+$/.exec(m?.id || "");
+          const tm = /^turn-(\d+)-m-\d+$/.exec(stripSegPref(m?.id));
           if (tm) minReconciledTurn = Math.min(minReconciledTurn, Number(tm[1]));
         }
-        const earlier =
-          Number.isFinite(minReconciledTurn) && Array.isArray(cachedSess.messages)
-            ? cachedSess.messages.filter((m) => {
-                const tm = /^turn-(\d+)-m-\d+$/.exec(m?.id || "");
-                return tm && Number(tm[1]) < minReconciledTurn;
-              })
-            : [];
-        cachedSess.messages = [...earlier, ...evt.reconciledMessages];
+        const kept = [];
+        for (const m of Array.isArray(cachedSess.messages) ? cachedSess.messages : []) {
+          const rawId = String(m?.id || "");
+          if (segPref) {
+            if (!rawId.startsWith(segPref)) {
+              kept.push(m);
+              continue;
+            }
+          } else if (m?.role === "fork_banner" || rawId.startsWith("fork:")) {
+            kept.push(m);
+            continue;
+          }
+          if (Number.isFinite(minReconciledTurn)) {
+            const tm = /^turn-(\d+)-m-\d+$/.exec(stripSegPref(rawId));
+            if (tm && Number(tm[1]) < minReconciledTurn) {
+              kept.push(m);
+            }
+          }
+        }
+        const reconciledIds = new Set(evt.reconciledMessages.map((m) => m?.id).filter(Boolean));
+        cachedSess.messages = [
+          ...kept.filter((m) => !m?.id || !reconciledIds.has(m.id)),
+          ...evt.reconciledMessages,
+        ];
         cachedSess.totalMessages = cachedSess.messages.length;
       } else if (evt.tailMessage) {
         if (evt.tailMessage.role === "user") {
@@ -16687,10 +17072,16 @@ function resumeSessionInBackground(sessionId, cwd, targetSess) {
   state.attachingSessionId = sessionId;
   renderAcpStatus();
   const provider = targetSess?.provider || (typeof sessionId === "string" && sessionId.startsWith("ses_") ? "opencode" : "agy");
-  const p = apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/resume`, {
-    method: "POST",
-    body: { cwd, provider },
-  })
+  const resNodeId = getSessionNodeId(
+    targetSess || state.sessions.find((s) => s.sessionId === sessionId),
+  );
+  const p = apiFetch(
+    appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sessionId)}/resume`, resNodeId),
+    {
+      method: "POST",
+      body: { cwd, provider },
+    },
+  )
     .then((meta) => {
       const prevCwd = targetSess?.cwd || "";
       const prevProjectKey = targetSess?.projectKey || "";
@@ -17109,7 +17500,7 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
 async function createAndOpenNewChat(
   cwdOverride = null,
   extraDirsOverride = null,
-  { initialOptimisticUserMsg = null, nodeId = null } = {},
+  { initialOptimisticUserMsg = null, nodeId = null, providerOverride = null } = {},
 ) {
   let selectedProj = null;
   if (!cwdOverride && state.workspaceFilter !== "all") {
@@ -17128,7 +17519,12 @@ async function createAndOpenNewChat(
       : selectedProj?.nodeId && selectedProj.nodeId !== "local"
         ? selectedProj.nodeId
         : "local";
-  const cwd = cwdOverride || selectedProj?.cwd || state.settings.defaultCwd;
+  const cwd =
+    cwdOverride ||
+    selectedProj?.cwd ||
+    (resolvedNodeId === "local"
+      ? state.settings.defaultCwd
+      : getNodeById(resolvedNodeId)?.machineConfig?.defaultCwd || "");
   const projExtraDirs = Array.isArray(extraDirsOverride)
     ? extraDirsOverride
     : selectedProj && Array.isArray(selectedProj.workspacePaths)
@@ -17136,13 +17532,26 @@ async function createAndOpenNewChat(
       : [];
   const additionalDirectories = [...new Set([...projExtraDirs, ...state.pendingExtraDirs])];
 
+  const provider = providerOverride || state.draftProvider || "agy";
+  if (provider === "opencode") {
+    const ocAvail = getOpenCodeAvailabilityForNode(resolvedNodeId);
+    if (!ocAvail.available) {
+      state.creatingNewChat = null;
+      showToast(ocAvail.reason || "OpenCode ACP is not available on this host");
+      return null;
+    }
+  }
+
   try {
-    const provider = state.draftProvider || "agy";
-    const createBody = { cwd, additionalDirectories };
+    const createBody = { ...(cwd ? { cwd } : {}), additionalDirectories };
     if (resolvedNodeId !== "local") createBody.nodeId = resolvedNodeId;
     if (provider !== "agy") createBody.provider = provider;
     if (provider === "opencode") {
-      const vals = getOpenCodeActiveValues(getOpenCodeConfigOptions());
+      const catKey = getProviderCatalogKey("opencode", resolvedNodeId);
+      const catOpts = Array.isArray(state.providerCatalogs[catKey]?.configOptions)
+        ? state.providerCatalogs[catKey].configOptions
+        : getOpenCodeConfigOptions();
+      const vals = getOpenCodeActiveValues(catOpts);
       if (vals.model) {
         createBody.model = vals.model;
         recordOpenCodeModelLocal(vals.model);
@@ -17254,14 +17663,17 @@ async function forkConversation(targetSession, { followUpPrompt = "", attachment
   }
   try {
     const prov = targetSession.provider || "agy";
-    const forked = await apiFetch(`/api/sessions/${encodeURIComponent(targetSession.sessionId)}/fork`, {
-      method: "POST",
-      body: {
-        provider: prov,
-        cwd: targetSession.cwd || "",
-        sourceTitle: targetSession.title || "",
+    const forked = await apiFetch(
+      appendNodeIdQuery(`/api/sessions/${encodeURIComponent(targetSession.sessionId)}/fork`, getSessionNodeId(targetSession)),
+      {
+        method: "POST",
+        body: {
+          provider: prov,
+          cwd: targetSession.cwd || "",
+          sourceTitle: targetSession.title || "",
+        },
       },
-    });
+    );
     if (!forked?.sessionId) return null;
     if (!forked.provider) forked.provider = prov;
     mergeSessionMeta(forked, forked);

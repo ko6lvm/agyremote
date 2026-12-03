@@ -845,17 +845,34 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
           cwd: reqBody?.cwd || "/home/u/Projects/agyremote",
           needsWorkspacePick: false,
         };
-      } else if (/^\/api\/sessions\/([^/]+)\/prompt$/.test(url) && method === "POST") {
-        const pApiM = /^\/api\/sessions\/([^/]+)\/prompt$/.exec(url);
+      } else if (/^\/api\/sessions\/([^/]+)\/prompt$/.test(url.split("?")[0]) && method === "POST") {
+        const cleanPromptUrl = url.split("?")[0];
+        const pApiM = /^\/api\/sessions\/([^/]+)\/prompt$/.exec(cleanPromptUrl);
         const sid = decodeURIComponent(pApiM[1]);
-        if (reqBody?.pendingSwitch) {
+        if (win.__promptNotLoadedOnce) {
+          win.__promptNotLoadedOnce = false;
+          status = 404;
+          ok = false;
+          payload = { error: "Session is not loaded" };
+        } else if (reqBody?.pendingSwitch) {
           const swTarget = reqBody.pendingSwitch.targetProvider === "opencode" ? "opencode" : "agy";
           payload = {
             ok: true,
             switched: true,
+            busy: true,
+            busyStartedAt: "2026-12-03T10:00:00Z",
             sessionId: sid,
             activeSessionId: `${swTarget}-seg-new`,
             provider: swTarget,
+            userMessage: reqBody?.text
+              ? {
+                  id: "seg1:msg-1",
+                  role: "user",
+                  text: reqBody.text,
+                  attachments: [],
+                  segmentIndex: 1,
+                }
+              : null,
             banner: {
               id: "switch-1",
               role: "provider_switch",
@@ -985,8 +1002,9 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
             ],
           };
         }
-      } else if (/^\/api\/sessions\/oc-idle-1\/resume$/.test(url) && method === "POST") {
-        payload = { sessionId: "oc-idle-1", provider: "opencode", acpAttached: true };
+      } else if (/^\/api\/sessions\/([^/]+)\/resume$/.test(url.split("?")[0]) && method === "POST") {
+        const resSid = decodeURIComponent(/^\/api\/sessions\/([^/]+)\/resume$/.exec(url.split("?")[0])[1]);
+        payload = { sessionId: resSid, provider: reqBody?.provider || "agy", acpAttached: true };
       } else if (/^\/api\/sessions\/oc-idle-1\/config$/.test(url) && method === "POST") {
         payload = {
           provider: "opencode",
@@ -1045,7 +1063,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.structuredClone = structuredClone;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, renderPairDialogResult, loadDevicesPanelData };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, renderPairDialogResult, loadDevicesPanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
 
@@ -4394,6 +4412,154 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         .some((d) => d.textContent.includes("Running v0.3.21 (usage only)")),
     );
     ex.state.deviceFilter = "all";
+
+    // Remote prompt appends ?nodeId=pc and automatically re-attaches & retries once on 404 "Session is not loaded"
+    ex.state.nodes.find((n) => n.id === "pc").online = true;
+    remoteCached.busy = false;
+    remoteCached.nodeOnline = true;
+    remoteCached.offline = false;
+    ex.state.activeChatId = "pc-1";
+    ex.state.activeSession = remoteCached;
+    win.__fetchLog.length = 0;
+    win.__promptNotLoadedOnce = true;
+    await ex.sendPromptText("retry after not loaded");
+    assert.ok(win.__fetchLog.some((f) => f.url === "/api/sessions/pc-1/resume?nodeId=pc" && f.method === "POST"));
+    const promptCalls = win.__fetchLog.filter((f) => f.url === "/api/sessions/pc-1/prompt?nodeId=pc" && f.method === "POST");
+    assert.equal(promptCalls.length, 2);
+
+    // Compact 1-per-row New Chat list layout invariants
+    const draftCss = fs.readFileSync(path.join(ROOT_DIR, "public/styles.css"), "utf8");
+    assert.ok(draftCss.includes(".draft-project-grid {\n  display: flex;\n  flex-direction: column;"));
+    assert.ok(draftCss.includes(".draft-project-card {\n  width: 100%;"));
+    assert.ok(draftCss.includes(".composer-pill-btn.is-unavailable,"));
+    assert.ok(draftCss.includes('[focusgroup~="menu"] button:disabled {'));
+
+    // Per-host OpenCode availability gating: grays out backend pill & blocks switching on hosts lacking opencode acp
+    const pcNodeEntry = ex.state.nodes.find((n) => n.id === "pc");
+    assert.ok(pcNodeEntry);
+    pcNodeEntry.online = true;
+    pcNodeEntry.providers = { agy: { enabled: true, connected: true, version: "1.5.24" }, opencode: { enabled: false, connected: false } };
+    pcNodeEntry.machineConfig = { ...(pcNodeEntry.machineConfig || {}), opencodeEnabled: false, opencodeDetected: false };
+    remoteCached.busy = false;
+    remoteCached.provider = "agy";
+    remoteCached.nodeOnline = true;
+    remoteCached.offline = false;
+    ex.state.draftNewChat = false;
+    ex.state.activeChatId = "pc-1";
+    ex.state.activeSession = remoteCached;
+    ex.syncComposerControls();
+    assert.equal(ex.getProviderTargetNodeId(), "pc");
+    assert.equal(ex.getOpenCodeAvailabilityForNode("pc").available, false);
+    assert.equal(getEl("provider-dropdown-wrap").hidden, false);
+    assert.equal(provTrigger.disabled, true);
+    assert.equal(provTrigger.classList.contains("is-unavailable"), true);
+    assert.match(provTrigger.title, /opencode acp not installed on PC/i);
+    const pcOcMenuBtn = provMenuGroup.querySelectorAll("button").find((b) => b.dataset?.value === "opencode");
+    assert.equal(pcOcMenuBtn?.disabled, true);
+    delete ex.state.providerCatalogErrors.opencode;
+    await ex.handleMenuSelection(provMenu, pcOcMenuBtn);
+    assert.equal(ex.state.pendingBackendSwitch, null);
+    assert.equal(ex.state.providerCatalogErrors.opencode, undefined);
+
+    // Returning to Hub with OpenCode enabled re-enables #provider-trigger
+    ex.state.settings.opencodeEnabled = true;
+    ex.state.settings.opencodeDetected = true;
+    ex.state.activeChatId = "s-mix-agy";
+    ex.state.activeSession = agyMixed;
+    ex.state.loadedCache.set("s-mix-agy", agyMixed);
+    ex.syncComposerControls();
+    assert.equal(provTrigger.disabled, false);
+    assert.equal(provTrigger.classList.contains("is-unavailable"), false);
+
+    // New Chat draft disables projects on hosts without opencode when OpenCode is selected, and resets draftProvider when filtering to PC
+    ex.state.projects = [
+      { id: "proj-local-oc", key: "proj-local-oc", name: "localproj", cwd: "/home/u/Projects/localproj", nodeId: "local", nodeOnline: true, chatCount: 1 },
+      { id: "proj-pc-nooc", key: "node:pc:proj-pc", name: "winproj", cwd: "C:\\Users\\ryan\\proj", nodeId: "pc", nodeLabel: "PC", nodeOnline: true, chatCount: 1 },
+    ];
+    ex.state.draftDeviceFilter = "all";
+    ex.state.draftProvider = "opencode";
+    ex.openNewChatDraft();
+    ex.renderMessages({ preserveScroll: false });
+    const ocGateDraftCards = getEl("message-list").querySelectorAll(".draft-project-card");
+    const pcDraftCard = ocGateDraftCards.find((c) => c.textContent.includes("winproj"));
+    const localDraftCard = ocGateDraftCards.find((c) => c.textContent.includes("localproj"));
+    assert.equal(localDraftCard?.disabled, false);
+    assert.equal(pcDraftCard?.disabled, true);
+    assert.match(pcDraftCard?.textContent || "", /No OpenCode/);
+    const ocDraftDeviceBtns = getEl("message-list").querySelectorAll(".draft-device-filter")[0]?.querySelectorAll("button") || [];
+    const ocDraftPcBtn = ocDraftDeviceBtns.find((b) => b.textContent.includes("PC"));
+    assert.ok(ocDraftPcBtn);
+    ocDraftPcBtn.dispatchEvent({ type: "click" });
+    assert.equal(ex.state.draftDeviceFilter, "pc");
+    assert.equal(ex.state.draftProvider, "agy");
+
+    // Empty-chat backend switch preserves original empty session if createAndOpenNewChat fails (POST /api/sessions 500)
+    const emptySwitchSess = {
+      sessionId: "empty-agy-1",
+      provider: "agy",
+      cwd: "/home/u/Projects/agyremote",
+      messages: [],
+      busy: false,
+      acpAttached: true,
+      pendingPermissions: [],
+      pendingQuestions: [],
+      queuedMessages: [],
+    };
+    ex.state.draftNewChat = false;
+    ex.state.draftProject = null;
+    ex.state.sessions.unshift({
+      sessionId: "empty-agy-1",
+      provider: "agy",
+      cwd: "/home/u/Projects/agyremote",
+      title: "New conversation",
+      updatedAt: "2026-12-03T10:00:00Z",
+    });
+    ex.state.loadedCache.set("empty-agy-1", emptySwitchSess);
+    ex.state.activeChatId = "empty-agy-1";
+    ex.state.activeSession = emptySwitchSess;
+    const origSwitchFetch = win.fetch;
+    win.__fetchLog.length = 0;
+    try {
+      win.fetch = async (url, init = {}) => {
+        const uObj = new URL(url, "http://127.0.0.1");
+        if (uObj.pathname === "/api/sessions" && (init.method || "GET") === "POST") {
+          return { ok: false, status: 500, text: async () => JSON.stringify({ error: "opencode failed to start" }) };
+        }
+        return origSwitchFetch(url, init);
+      };
+      const ocMenuItem = provMenuGroup.querySelectorAll("button").find((b) => b.dataset?.value === "opencode");
+      await ex.handleMenuSelection(provMenu, ocMenuItem);
+      assert.equal(ex.state.activeChatId, "empty-agy-1");
+      assert.equal(ex.state.sessions.some((s) => s.sessionId === "empty-agy-1"), true);
+      assert.equal(win.__fetchLog.some((r) => r.url.includes("/empty-agy-1/close")), false);
+    } finally {
+      win.fetch = origSwitchFetch;
+    }
+
+    // Stitched thread prompt switch sets busy=true + userMessage immediately, and messagesReconciled with segmentPrefix preserves prior segments
+    assert.equal(stitchRoot.busy, true);
+    assert.equal(stitchRoot.messages.some((m) => m.id === "seg1:msg-1"), true);
+    ex.state.activeChatId = "s-stitch-root";
+    ex.state.activeSession = stitchRoot;
+    stitchRoot.messages.push(
+      { id: "switch-2", role: "provider_switch", fromProvider: "opencode", toProvider: "agy" },
+      { id: "seg2:msg-5", role: "user", text: "Back to Agy" },
+    );
+    fakeWs.emitMessage({
+      type: "session_update",
+      sessionId: "s-stitch-root",
+      segmentPrefix: "seg2:",
+      messagesReconciled: true,
+      reconciledMessages: [
+        { id: "seg2:turn-1-m-0", role: "user", text: "Back to Agy", segmentIndex: 2 },
+        { id: "seg2:turn-1-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "Done." }], segmentIndex: 2 },
+      ],
+    });
+    assert.equal(stitchRoot.messages.some((m) => m.id === "switch-1"), true);
+    assert.equal(stitchRoot.messages.some((m) => m.id === "seg1:msg-1"), true);
+    assert.equal(stitchRoot.messages.some((m) => m.id === "switch-2"), true);
+    assert.equal(stitchRoot.messages.some((m) => m.id === "seg2:turn-1-m-1"), true);
+    assert.equal(stitchRoot.messages.some((m) => m.id === "seg2:msg-5"), false);
   } finally {
     for (const id of timers) clearTimeout(id);
   }

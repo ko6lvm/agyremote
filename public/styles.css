@@ -3154,6 +3154,15 @@ details.fork-banner > summary.fork-banner-head::-webkit-details-marker {
   border-color: var(--border-subtle);
 }
 
+.composer-pill-btn.is-unavailable,
+.composer-pill-btn.is-unavailable:hover {
+  opacity: 0.48;
+  color: var(--text-muted);
+  background: transparent;
+  border-color: var(--border-subtle);
+  cursor: not-allowed;
+}
+
 .send-btn {
   width: 32px;
   height: 32px;
@@ -3344,6 +3353,17 @@ details.fork-banner > summary.fork-banner-head::-webkit-details-marker {
 [focusgroup~="menu"] button:focus-visible {
   background: var(--bg-surface-hover);
   outline: none;
+}
+
+[focusgroup~="menu"] button:disabled {
+  opacity: 0.45;
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+[focusgroup~="menu"] button:disabled:hover,
+[focusgroup~="menu"] button:disabled:focus-visible {
+  background: transparent;
 }
 
 .menu-item-col {
@@ -6808,7 +6828,7 @@ body.is-resizing .inspector-resizer::after {
 
 /* Workerless New Chat Draft Stage */
 .new-chat-draft {
-  max-width: 580px;
+  max-width: 640px;
   margin: 28px auto;
   padding: 0 16px;
 }
@@ -6858,20 +6878,22 @@ body.is-resizing .inspector-resizer::after {
 }
 
 .draft-project-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .draft-project-card {
+  width: 100%;
   border: 1px solid var(--border);
   background: var(--bg-surface);
-  border-radius: 11px;
-  padding: 12px 13px;
+  border-radius: 9px;
+  padding: 7px 11px;
+  min-height: 36px;
   text-align: left;
   display: flex;
-  flex-direction: column;
-  gap: 5px;
+  align-items: center;
+  gap: 10px;
   cursor: pointer;
   color: var(--text-primary);
   transition: background-color 120ms ease, border-color 120ms ease, scale 120ms ease;
@@ -6883,7 +6905,7 @@ body.is-resizing .inspector-resizer::after {
 }
 
 .draft-project-card:active {
-  scale: 0.985;
+  scale: 0.992;
 }
 
 .draft-project-card:focus-visible {
@@ -6903,7 +6925,8 @@ body.is-resizing .inspector-resizer::after {
 .draft-project-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  flex: 0 1 auto;
   min-width: 0;
   color: var(--text-secondary);
 }
@@ -6913,7 +6936,7 @@ body.is-resizing .inspector-resizer::after {
 }
 
 .draft-project-name {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
   min-width: 0;
@@ -6928,9 +6951,12 @@ body.is-resizing .inspector-resizer::after {
   background: var(--bg-input);
   font-size: 11px;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
 .draft-project-path {
+  flex: 1 1 120px;
+  min-width: 0;
   font-size: 11.5px;
   color: var(--text-muted);
 }
@@ -9283,6 +9309,27 @@ dialog::backdrop {
 }
 
 @media (max-width: 640px) {
+  .draft-project-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 2px;
+    padding: 7px 10px;
+  }
+  .draft-project-head {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .draft-project-badge {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .draft-project-path {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    padding-inline-start: 19px;
+  }
   .ui-dialog-wide,
   .ui-dialog-medium {
     --dialog-max-h: 92dvh;

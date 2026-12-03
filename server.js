@@ -23,8 +23,10 @@ import {
   expandHome,
   extractSharedSettings,
   extractUsageQuotaConfig,
+  isExecutableFile,
   loadConfig,
   resetConfig,
+  resolveOpenCodeBinary,
   saveConfig,
   toPublicConfig,
 } from "./lib/config.js";
@@ -1225,14 +1227,21 @@ export function createAppServer(opts = {}) {
       segmentSessionId: evt.sessionId,
       activeProvider: segProvider,
     };
-    if (segIdx > 0 && evt.tailMessage && typeof evt.tailMessage === "object") {
-      const rawTailId = String(evt.tailMessage.id || "tail");
+    if (segIdx > 0) {
       const pref = `seg${segIdx}:`;
-      outEvt.tailMessage = {
-        ...evt.tailMessage,
-        id: rawTailId.startsWith(pref) ? rawTailId : `${pref}${rawTailId}`,
-        segmentIndex: segIdx,
-      };
+      outEvt.segmentPrefix = pref;
+      if (evt.tailMessage && typeof evt.tailMessage === "object") {
+        const rawTailId = String(evt.tailMessage.id || "tail");
+        outEvt.tailMessage = {
+          ...evt.tailMessage,
+          id: rawTailId.startsWith(pref) ? rawTailId : `${pref}${rawTailId}`,
+          segmentIndex: segIdx,
+        };
+      }
+      if (evt.messagesReconciled && Array.isArray(evt.reconciledMessages)) {
+        const sliced = threadStore.sliceSegmentMessages(evt.reconciledMessages, seg);
+        outEvt.reconciledMessages = threadStore.prefixSegmentMessages(sliced, segIdx);
+      }
     }
 
     for (const client of acpClients) {
@@ -1377,11 +1386,15 @@ export function createAppServer(opts = {}) {
 
   function acquireRemoteSub(client, nodeId, sessionId, cwd = "", provider = null) {
     if (!client || !nodeId || !sessionId) return;
-    if (client.remoteSub?.nodeId === nodeId && client.remoteSub?.sessionId === sessionId) {
+    if (
+      client.remoteSub?.nodeId === nodeId &&
+      client.remoteSub?.sessionId === sessionId &&
+      (client.remoteSub?.provider || null) === (provider || null)
+    ) {
       return;
     }
     releaseRemoteSub(client);
-    client.remoteSub = { nodeId, sessionId };
+    client.remoteSub = { nodeId, sessionId, provider: provider || null };
     const key = `${nodeId}\0${sessionId}`;
     const existing = remoteSubCounts.get(key);
     if (existing) {
@@ -1767,6 +1780,7 @@ export function createAppServer(opts = {}) {
             path: stripNodeIdFromQuery(urlObj),
           });
           if (forwarded.status < 400) {
+            nodeRegistry.unregisterSessionIds(targetNodeId, [sessionId]);
             nodeRegistry.deleteCachedSession(targetNodeId, sessionId);
             try {
               clearTitleWatch(sessionId);
@@ -2094,6 +2108,14 @@ export function createAppServer(opts = {}) {
         const activeSeg = existingThread ? threadStore.getActiveSegment(existingThread.threadId) : null;
         const fromProvider = activeSeg?.provider || registry.resolveProviderId(target.activeSessionId, body.fromProvider || null);
         const targetProvider = body.targetProvider === "opencode" ? "opencode" : "agy";
+        const targetBridge = registry.getProvider(targetProvider);
+        if (!targetBridge || (typeof targetBridge.isEnabled === "function" && !targetBridge.isEnabled())) {
+          const err = new Error(
+            `${targetProvider === "opencode" ? "OpenCode" : "Antigravity"} ACP is not available on this host`,
+          );
+          err.statusCode = 503;
+          throw err;
+        }
         const mode = typeof body.mode === "string" && body.mode.trim() ? body.mode.trim() : "balanced";
         const rawCwd = typeof body.cwd === "string" && body.cwd.trim() ? expandHome(body.cwd) : "";
         const proj = resolveSessionProject({
@@ -2287,6 +2309,11 @@ export function createAppServer(opts = {}) {
               );
             } else if (action === "load") {
               nodeRegistry.saveTranscriptCache(targetNodeId, reqSessionId, forwarded.data);
+            } else if (action === "prompt" && forwarded.data.switched) {
+              nodeRegistry.registerSessionIds(
+                targetNodeId,
+                [forwarded.data.sessionId, forwarded.data.activeSessionId].filter(Boolean),
+              );
             }
             sendJson(res, forwarded.status, enrichRemoteSessionPayload(targetNodeId, forwarded.data), {}, req);
           } else {
@@ -2396,6 +2423,14 @@ export function createAppServer(opts = {}) {
           if (pendingSwitch) {
             const curProv = target.activeProvider || registry.resolveProviderId(sessionId, body.provider || null);
             const targetProv = pendingSwitch.targetProvider === "opencode" ? "opencode" : "agy";
+            const targetBridge = registry.getProvider(targetProv);
+            if (!targetBridge || (typeof targetBridge.isEnabled === "function" && !targetBridge.isEnabled())) {
+              const err = new Error(
+                `${targetProv === "opencode" ? "OpenCode" : "Antigravity"} ACP is not available on this host`,
+              );
+              err.statusCode = 503;
+              throw err;
+            }
             const curLoaded = registry.getLoadedSession(sessionId, curProv);
             if (curLoaded?.busy) {
               const err = new Error("Wait for the active turn to finish before switching backends");
@@ -2616,8 +2651,21 @@ export function createAppServer(opts = {}) {
               },
               targetProv,
             );
+            const outPromptRes =
+              newSegIdx > 0 && promptRes?.userMessage && typeof promptRes.userMessage === "object"
+                ? {
+                    ...promptRes,
+                    userMessage: {
+                      ...promptRes.userMessage,
+                      id: String(promptRes.userMessage.id || "").startsWith(`seg${newSegIdx}:`)
+                        ? promptRes.userMessage.id
+                        : `seg${newSegIdx}:${promptRes.userMessage.id || "tail"}`,
+                      segmentIndex: newSegIdx,
+                    },
+                  }
+                : promptRes;
             sendJson(res, 202, {
-              ...promptRes,
+              ...outPromptRes,
               switched: true,
               reusedSession,
               sessionId: updatedThread.threadId,
@@ -3973,6 +4021,11 @@ export function createAppServer(opts = {}) {
         loadedSet.add(segSid);
       }
     }
+    for (const bridge of registry.providers?.values?.() || []) {
+      for (const sid of bridge?.loadedSessions?.keys?.() || []) {
+        if (sid) loadedSet.add(String(sid));
+      }
+    }
 
     const cwdCandidates = [];
     const seenCwds = new Set();
@@ -4064,6 +4117,7 @@ export function createAppServer(opts = {}) {
       agyBin: currentConfig.agyBin || "",
       opencodeBin: currentConfig.opencodeBin || "",
       opencodeEnabled: Boolean(currentConfig.opencodeEnabled),
+      opencodeDetected: isExecutableFile(resolveOpenCodeBinary(currentConfig.opencodeBin)),
       defaultCwd: currentConfig.defaultCwd || "",
       sandbox: Boolean(currentConfig.sandbox),
     };
