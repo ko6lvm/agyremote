@@ -187,6 +187,8 @@
     const out = [];
     let buf = [];
     let bufKey = "";
+    let bufIsMonitor = false;
+    let bufModelLabel = "";
 
     const flush = () => {
       if (buf.length === 0) return;
@@ -194,6 +196,8 @@
         out.push({ kind: "single", step: buf[0] });
         buf = [];
         bufKey = "";
+        bufIsMonitor = false;
+        bufModelLabel = "";
         return;
       }
       let inputTokens = 0;
@@ -237,7 +241,9 @@
       out.push({
         kind: "group",
         modelKey: bufKey,
-        modelLabel: bufKey,
+        modelLabel: bufModelLabel || bufKey,
+        isMonitor: bufIsMonitor,
+        monitorStage: bufIsMonitor ? Number(buf[0]?.monitor_stage || 2) : null,
         steps: buf,
         input_tokens: inputTokens,
         cache_read_tokens: cacheReadTokens,
@@ -250,19 +256,26 @@
       });
       buf = [];
       bufKey = "";
+      bufIsMonitor = false;
+      bufModelLabel = "";
     };
 
     for (const s of steps || []) {
-      if (Boolean(s.switched_from) || s.rewound_from_step != null) {
+      const isMon = Boolean(s.is_monitor || s.type === "SAFETY_MONITOR");
+      const isStage3Mon = isMon && Number(s.monitor_stage) === 3;
+      if (Boolean(s.switched_from) || s.rewound_from_step != null || isStage3Mon) {
         flush();
         out.push({ kind: "single", step: s });
         continue;
       }
-      const key = s.model || `untagged (${s.type})`;
+      const rawLabel = s.model || `untagged (${s.type})`;
+      const key = isMon ? `monitor:${Number(s.monitor_stage || 2)}:${rawLabel}` : rawLabel;
       if (buf.length > 0 && key !== bufKey) {
         flush();
       }
       bufKey = key;
+      bufIsMonitor = isMon;
+      bufModelLabel = rawLabel;
       buf.push(s);
     }
     flush();
@@ -421,6 +434,7 @@
     };
     legend.append(
       makeLegendItem("is-gemini", "Gemini $"),
+      makeLegendItem("is-monitor", "Safety Monitors $"),
       makeLegendItem("is-claude", "Claude $"),
       makeLegendItem("is-untagged", "Untagged activity"),
     );
@@ -492,6 +506,8 @@
     list.forEach((b, idx) => {
       const x = padL + idx * stepW + (stepW - barW) / 2;
       const gemCost = Number(b.gemini_cost || 0);
+      const monCost = Math.min(gemCost, Math.max(0, Number(b.monitor_cost || 0)));
+      const gemAgentCost = Math.max(0, gemCost - monCost);
       const claudeCost = Number(b.claude_cost || 0);
       const totalCost = gemCost + claudeCost;
       const totTok = Number(b.total_tokens || 0);
@@ -501,7 +517,7 @@
       const group = svgEl(doc, "g", {
         tabindex: "0",
         role: "button",
-        "aria-label": `${b.label}: ${fmtUsd(totalCost)}, ${fmtCompactTokens(totTok)} tokens, ${b.calls} calls`,
+        "aria-label": `${b.label}: ${fmtUsd(totalCost)}, ${fmtCompactTokens(totTok)} tokens, ${b.calls} calls${monCost > 0 ? `, monitors ~${fmtUsd(monCost)}` : ""}`,
         class: "usage-histogram-bar-group",
       });
 
@@ -529,11 +545,12 @@
           );
         }
       } else if (totalCost > 0) {
-        const hGem = (gemCost / maxVal) * plotH;
+        const hGemAgent = (gemAgentCost / maxVal) * plotH;
+        const hMon = (monCost / maxVal) * plotH;
         const hClaude = (claudeCost / maxVal) * plotH;
         let yCursor = padT + plotH;
-        if (gemCost > 0) {
-          const hh = Math.max(2, hGem);
+        if (gemAgentCost > 0) {
+          const hh = Math.max(2, hGemAgent);
           yCursor -= hh;
           group.appendChild(
             svgEl(doc, "rect", {
@@ -543,6 +560,20 @@
               height: hh,
               rx: 1.5,
               fill: "var(--green)",
+            }),
+          );
+        }
+        if (monCost > 0) {
+          const hh = Math.max(2, hMon);
+          yCursor -= hh;
+          group.appendChild(
+            svgEl(doc, "rect", {
+              x,
+              y: yCursor,
+              width: barW,
+              height: hh,
+              rx: 1.5,
+              fill: "var(--red)",
             }),
           );
         }
@@ -574,7 +605,11 @@
       }
 
       const showReadout = () => {
-        readout.textContent = `${fmtLocalTime(b.start)} -> ${fmtLocalTime(b.end)} | ${b.calls} calls | ${fmtCompactTokens(totTok)} tokens (in=${fmtCompactTokens(b.input_tokens)}, cache=${fmtCompactTokens(b.cache_read_tokens)}, out=${fmtCompactTokens(b.output_tokens)}) | Gemini ${fmtUsd(gemCost)} | Claude ${fmtUsd(claudeCost)}`;
+        const monPart =
+          Number(b.monitor_calls || 0) > 0 || monCost > 0
+            ? ` | Monitors ~${fmtUsd(monCost)} (${fmtInt(b.monitor_calls || 0)})`
+            : "";
+        readout.textContent = `${fmtLocalTime(b.start)} -> ${fmtLocalTime(b.end)} | ${b.calls} calls | ${fmtCompactTokens(totTok)} tokens (in=${fmtCompactTokens(b.input_tokens)}, cache=${fmtCompactTokens(b.cache_read_tokens)}, out=${fmtCompactTokens(b.output_tokens)}) | Gemini ${fmtUsd(gemCost)} | Claude ${fmtUsd(claudeCost)}${monPart}`;
       };
       group.addEventListener("mouseenter", showReadout);
       group.addEventListener("focus", showReadout);
@@ -625,6 +660,7 @@
         ["Cache Read", true],
         ["Output", true],
         ["Gemini $", true],
+        ["Monitors $", true],
         ["Claude $", true],
       ]) {
         const th = el(doc, "th", isNum ? "is-num" : "", h);
@@ -644,6 +680,7 @@
           [fmtInt(b.cache_read_tokens), true],
           [fmtInt(b.output_tokens), true],
           [fmtUsd(b.gemini_cost), true],
+          [Number(b.monitor_cost || 0) > 0 ? `~${fmtUsd(b.monitor_cost)}` : "—", true],
           [fmtUsd(b.claude_cost), true],
         ];
         cells.forEach(([txt, isNum], i) => {
@@ -738,7 +775,7 @@
     const onConfigSaved = opts.onConfigSaved || (() => {});
 
     const VALID_SORTS = new Set(["cost", "tokens", "input", "cache", "output", "calls", "recent", "title"]);
-    const VALID_POOLS = new Set(["all", "gemini", "claude", "untagged"]);
+    const VALID_POOLS = new Set(["all", "gemini", "claude", "monitors", "untagged"]);
     const VALID_TABS = new Set(["overview", "models", "export"]);
 
     const state = {
@@ -1191,6 +1228,21 @@
           `Gemini ${fmtUsd(summary.gemini_cost_usd)} · Claude ${fmtUsd(summary.claude_cost_usd)}`,
         ),
       );
+      if (Number(summary.monitor_calls || 0) > 0) {
+        const gemShare =
+          summary.gemini_cost_usd > 0
+            ? `${((Number(summary.monitor_cost_usd || 0) / summary.gemini_cost_usd) * 100).toFixed(1)}% of Gemini`
+            : "est.";
+        const monLine = el(
+          doc,
+          "div",
+          "usage-tag-line mono is-red",
+          `Safety Monitors ~${fmtUsd(summary.monitor_cost_usd || 0)} (${gemShare})`,
+        );
+        monLine.title =
+          "Estimated background safety monitor burn (sir_flash_lite + gemini-4-hydrogen-sonar) parsed from CLI/ACP logs and included in Gemini totals.";
+        cCombined.appendChild(monLine);
+      }
       if (liveQuota?.last_error) {
         cCombined.append(
           el(doc, "div", "usage-warn-sm mono", `agy stale: ${liveQuota.last_error}`),
@@ -1272,6 +1324,14 @@
         rwInfo.title =
           "Chat /rewind boundaries: extra API spend from cold-cache context re-reads when resuming from an earlier step.";
         cChats.appendChild(rwInfo);
+      }
+
+      if (Number(summary.monitor_calls || 0) > 0) {
+        const monCallsTxt = `${fmtInt(summary.monitor_calls)} safety monitors (${fmtInt(summary.monitor_s2_calls || 0)} S2 · ${fmtInt(summary.monitor_s3_calls || 0)} S3 · ~${fmtCompactTokens(summary.monitor_tokens || 0)} tok · ~${fmtUsd(summary.monitor_cost_usd || 0)})`;
+        const monInfo = el(doc, "div", "usage-tag-line mono is-red", monCallsTxt);
+        monInfo.title =
+          "Hidden background safety monitor LLM calls (Stage 2 sir_flash_lite + Stage 3 severe_internal_risks_agy / gemini-4-hydrogen-sonar) parsed from CLI/ACP logs.";
+        cChats.appendChild(monInfo);
       }
 
       summaryBar.append(cCombined, cTokens, cChats);
@@ -1358,7 +1418,11 @@
             Math.abs(bucket.implied_cap_standard_usd - bucket.implied_cap_usd) >= 0.5
               ? ` Standard (non-promo) est. cap: ~${fmtUsd(bucket.implied_cap_standard_usd)}.`
               : "";
-          row.title = `Click to filter ${label} steps since ${fmtLocalTime(bucket.window_start)}. ${modeDesc} and vary with model mix & promos.${altNote}${stdNote}`;
+          const monNote =
+            Number(bucket.monitor_calls || 0) > 0
+              ? ` Includes ~${fmtUsd(bucket.monitor_burned_usd || 0)} from ${fmtInt(bucket.monitor_calls)} safety monitor call(s) (${fmtInt(bucket.monitor_s3_calls || 0)} Stage 3).`
+              : "";
+          row.title = `Click to filter ${label} steps since ${fmtLocalTime(bucket.window_start)}. ${modeDesc} and vary with model mix & promos.${altNote}${stdNote}${monNote}`;
           row.addEventListener("click", () => setLiveBucket(bucket));
         } else if (isIdle) {
           row.title = `${poolLabel} ${label} window has not started yet (starts on your next ${poolLabel} turn).`;
@@ -1370,11 +1434,15 @@
           : secLeft !== null
             ? `${label} · ${pctLeft.toFixed(1)}% left · resets ${fmtDurationSeconds(secLeft)}`
             : `${label} · fallback estimate`;
+        const monInline =
+          !isIdle && Number(bucket?.monitor_burned_usd || 0) > 0
+            ? ` (incl. ~${fmtUsd(bucket.monitor_burned_usd)} mon)`
+            : "";
         const rightTxt = isIdle
           ? "not started"
           : bucket || hasFallbackCap
-            ? `${pctUsed.toFixed(1)}% used · ${fmtUsd(burned)} · ${capTxt}`
-            : `${fmtUsd(burned)} · ${capTxt}`;
+            ? `${pctUsed.toFixed(1)}% used · ${fmtUsd(burned)}${monInline} · ${capTxt}`
+            : `${fmtUsd(burned)}${monInline} · ${capTxt}`;
 
         rowMeta.append(
           el(doc, "span", "usage-quota-left", leftTxt),
@@ -1527,6 +1595,87 @@
       );
       nodes.push(quotaGrid);
 
+      // 3a. Safety Monitors Burn Category Card
+      const monCallsTotal = Number(summary.monitor_calls || 0);
+      if (monCallsTotal > 0 || state.pool === "monitors") {
+        const monCard = el(doc, "section", "usage-card usage-monitor-card");
+        monCard.setAttribute("aria-label", "Safety monitors burn category");
+
+        const monHead = el(doc, "div", "usage-pool-head");
+        const monHeadLeft = el(doc, "div", "usage-pool-head-left");
+        const monTitleRow = el(doc, "div", "usage-pool-title-row");
+        monTitleRow.append(
+          el(doc, "span", "usage-cell-label", `Safety Monitors Burn (${winTag})`),
+          el(doc, "span", "usage-cell-value mono tabular is-red-txt", `~${fmtUsd(summary.monitor_cost_usd || 0)}`),
+        );
+        const callShare =
+          summary.calls > 0 ? `${((monCallsTotal / summary.calls) * 100).toFixed(1)}% of all LLM calls` : "0% of calls";
+        monHeadLeft.append(
+          monTitleRow,
+          el(
+            doc,
+            "div",
+            "usage-muted-sm mono tabular",
+            `${fmtInt(monCallsTotal)} hidden calls (${callShare}) · ~${fmtCompactTokens(summary.monitor_tokens || 0)} est. tok · ${fmtCompactTokens(summary.monitor_chars || 0)} chars`,
+          ),
+        );
+
+        const monHeadRight = el(doc, "div", "usage-pool-head-right");
+        const filterMonBtn = el(
+          doc,
+          "button",
+          `secondary-btn usage-monitor-filter-btn${state.pool === "monitors" ? " is-active" : ""}`,
+          state.pool === "monitors" ? "Show all pools" : "Filter to monitors",
+        );
+        filterMonBtn.type = "button";
+        filterMonBtn.setAttribute("aria-pressed", String(state.pool === "monitors"));
+        filterMonBtn.addEventListener("click", () => {
+          state.pool = state.pool === "monitors" ? "all" : "monitors";
+          syncControlsFromState();
+          syncUrl();
+          void loadUsageOnly();
+        });
+        monHeadRight.appendChild(filterMonBtn);
+        monHead.append(monHeadLeft, monHeadRight);
+        monCard.appendChild(monHead);
+
+        const monGrid = el(doc, "div", "usage-monitor-grid mono tabular");
+        const makeStageRow = (stageLabel, modelName, detailLeft, detailRight, tip) => {
+          const r = el(doc, "div", "usage-monitor-stage-row");
+          if (tip) r.title = tip;
+          const left = el(doc, "div", "usage-monitor-stage-left");
+          left.append(
+            badge(doc, stageLabel, "red"),
+            el(doc, "span", "is-strong", modelName),
+            el(doc, "span", "usage-muted-xs", detailLeft),
+          );
+          r.append(left, el(doc, "span", "usage-quota-right", detailRight));
+          return r;
+        };
+
+        const s2Calls = Number(summary.monitor_s2_calls || 0);
+        const s3Calls = Number(summary.monitor_s3_calls || 0);
+        const s3Trig = Number(summary.monitor_s3_triggered || 0);
+        monGrid.append(
+          makeStageRow(
+            "Stage 2",
+            "sir_flash_lite",
+            "MODEL_TIER_FLASH_LITE",
+            `${fmtInt(s2Calls)} calls · ~${fmtUsd(summary.monitor_s2_cost_usd || 0)}`,
+            "Pre-check safety monitor triggered by Stage 1 agy_tool_safety flags (est. $0.10/M input, $0.40/M output)",
+          ),
+          makeStageRow(
+            "Stage 3",
+            "severe_internal_risks_agy",
+            `gemini-4-hydrogen-sonar · ${fmtInt(s3Trig)}/${fmtInt(s3Calls)} triggered`,
+            `${fmtInt(s3Calls)} calls · ~${fmtUsd(summary.monitor_s3_cost_usd || 0)}`,
+            "Full-trajectory safety review monitor billed against Gemini quota (Gemini 4 Hydrogen rate $1.50/M input, $7.50/M output)",
+          ),
+        );
+        monCard.appendChild(monGrid);
+        nodes.push(monCard);
+      }
+
       // 3b. Multi-device Sync & Spend Strip
       const nodesMeta = Array.isArray(data.nodes) ? data.nodes : [];
       if (nodesMeta.length > 1) {
@@ -1547,6 +1696,9 @@
             dot,
             doc.createTextNode(`${n.label || n.node_id} ${fmtUsd(n.cost_usd || 0)} (${syncSuffix})`),
           );
+          if (Number(n.monitor_calls || 0) > 0) {
+            item.title = `${n.label || n.node_id}: ${fmtUsd(n.cost_usd || 0)} total, incl. ~${fmtUsd(n.monitor_cost_usd || 0)} across ${fmtInt(n.monitor_calls)} safety monitor call(s)`;
+          }
           syncItems.appendChild(item);
         }
         syncStrip.appendChild(syncItems);
@@ -1707,7 +1859,11 @@
         if (row.node_id && row.node_id !== "local" && row.node_id !== "mixed" && row.node_label) {
           titleRow.appendChild(badge(doc, row.node_label, "muted"));
         }
-        if (row.is_collapsed_project) {
+        if (row.is_monitor_bucket) {
+          const monB = badge(doc, "MONITOR", "red");
+          monB.title = "Unattributed background safety monitor calls from CLI/ACP logs";
+          titleRow.appendChild(monB);
+        } else if (row.is_collapsed_project) {
           const projBadge = badge(doc, isTitleGroup ? "COLLAPSED" : "PROJECT", "muted");
           projBadge.title = isTitleGroup
             ? "Collapsed group: all chats matching this title rule aggregated into one row"
@@ -1757,6 +1913,16 @@
           rwSpan.title = "Chat /rewind boundaries (extra API spend from cold-cache re-reads)";
           titleRow.appendChild(rwSpan);
         }
+        if (Number(row.monitor_calls || 0) > 0) {
+          const monSpan = el(doc, "span", "usage-tag-inline mono is-red");
+          const s3Part = Number(row.monitor_s3_calls || 0) > 0 ? ` S3 \u00d7${fmtInt(row.monitor_s3_calls)}` : "";
+          monSpan.append(
+            el(doc, "span", "usage-tag-label", "MON"),
+            doc.createTextNode(` \u00d7${fmtInt(row.monitor_calls)}${s3Part} (~${fmtUsd(row.monitor_cost_usd || 0)})`),
+          );
+          monSpan.title = `Background safety monitors: ${fmtInt(row.monitor_s2_calls || 0)} Stage 2 (sir_flash_lite) + ${fmtInt(row.monitor_s3_calls || 0)} Stage 3 (gemini-4-hydrogen-sonar) · ~${fmtCompactTokens(row.monitor_tokens || 0)} est. tokens · ~${fmtUsd(row.monitor_cost_usd || 0)} est. cost`;
+          titleRow.appendChild(monSpan);
+        }
 
         const metaLine = el(doc, "div", "usage-chat-meta mono");
         const appendProjectChip = () => {
@@ -1783,7 +1949,11 @@
           metaLine.appendChild(projBtn);
         };
 
-        if (row.is_collapsed_project) {
+        if (row.is_monitor_bucket) {
+          const monB = badge(doc, "MONITOR", "red");
+          monB.title = "Unattributed background safety monitor calls from CLI/ACP logs";
+          titleRow.appendChild(monB);
+        } else if (row.is_collapsed_project) {
           if (isTitleGroup) {
             appendProjectChip();
             metaLine.appendChild(el(doc, "span", "", "collapsed group"));
@@ -1834,12 +2004,17 @@
         } else if (row.unpriced_tokens > 0 && row.total_cost === 0) {
           tdCost.appendChild(el(doc, "div", "usage-warn-xs", "unpriced"));
         }
+        if (Number(row.monitor_cost_usd || 0) > 0) {
+          tdCost.appendChild(
+            el(doc, "div", "usage-muted-xs is-red-txt", `mon ~${fmtUsd(row.monitor_cost_usd)}`),
+          );
+        }
 
         const tdRecent = el(doc, "td", "is-num mono usage-muted-cell", fmtRelativeAgo(row.last_active));
         tdRecent.title = fmtLocalTime(row.last_active);
 
         const tdOpen = el(doc, "td", "usage-col-open");
-        if (!row.is_collapsed_project) {
+        if (!row.is_collapsed_project && !row.is_monitor_bucket) {
           const jumpBtn = el(doc, "button", "icon-btn icon-btn-xs usage-open-chat-btn");
           jumpBtn.type = "button";
           jumpBtn.setAttribute("aria-label", `Open ${row.title} in chat`);
@@ -1863,6 +2038,9 @@
             labelSpan.appendChild(renderModelLabel(doc, m.model));
             labelSpan.title = m.model;
             childModelWrap.append(labelSpan, poolBadge(doc, m.pool));
+            if (m.is_monitor) {
+              childModelWrap.appendChild(badge(doc, "monitor", "red"));
+            }
             childModelTd.appendChild(childModelWrap);
 
             const childTot = el(doc, "td", "is-num mono tabular", fmtCompactTokens(m.total_tokens));
@@ -1974,6 +2152,9 @@
             );
             const tdPool = el(doc, "td");
             tdPool.appendChild(poolBadge(doc, grp.pool));
+            if (m.is_monitor) {
+              tdPool.append(doc.createTextNode(" "), badge(doc, "monitor", "red"));
+            }
             const tdTot = el(doc, "td", "is-num mono tabular is-strong", fmtCompactTokens(m.total_tokens));
             tdTot.title = `${fmtInt(m.total_tokens)} tokens`;
             tr.append(
@@ -2020,6 +2201,9 @@
 
           const tdPool = el(doc, "td");
           tdPool.appendChild(poolBadge(doc, grp.pool));
+          if (grp.children.some((c) => c.is_monitor)) {
+            tdPool.append(doc.createTextNode(" "), badge(doc, "monitor", "red"));
+          }
           const tdTot = el(doc, "td", "is-num mono tabular is-strong", fmtCompactTokens(grp.total_tokens));
           tdTot.title = `${fmtInt(grp.total_tokens)} tokens`;
 
@@ -2252,9 +2436,10 @@
 
     function renderChatDetail(detail) {
       const isTitleGroup = detail.is_collapsed_project && detail.cid.startsWith("collapsed:");
-      activeDetailCid = detail.is_collapsed_project ? null : detail.cid;
+      const hideOpenChat = Boolean(detail.is_collapsed_project || detail.is_monitor_bucket);
+      activeDetailCid = hideOpenChat ? null : detail.cid;
       if (chatDialogOpenBtn) {
-        chatDialogOpenBtn.hidden = Boolean(detail.is_collapsed_project);
+        chatDialogOpenBtn.hidden = hideOpenChat;
       }
       if (chatDialogTitle) chatDialogTitle.textContent = detail.title;
       if (chatDialogSubtitle) {
@@ -2299,6 +2484,19 @@
         bodyNodes.push(rwBanner);
       }
 
+      if (Number(detail.in_window.monitor_calls || 0) > 0) {
+        const mw = detail.in_window;
+        const monBanner = el(
+          doc,
+          "div",
+          "usage-detail-banner is-red",
+          `Safety monitors in window: ${fmtInt(mw.monitor_calls)} call(s) (${fmtInt(mw.monitor_s2_calls || 0)} Stage 2 flash-lite · ${fmtInt(mw.monitor_s3_calls || 0)} Stage 3 hydrogen-sonar) · ~${fmtCompactTokens(mw.monitor_tokens || 0)} est. tokens (~${fmtUsd(mw.monitor_cost_usd || 0)} est. API cost, included in totals).`,
+        );
+        monBanner.title =
+          "Hidden background safety monitor LLM calls parsed from CLI/ACP logs (~4 chars per token).";
+        bodyNodes.push(monBanner);
+      }
+
       if (detail.excluded_steps_before > 0) {
         const subject = isTitleGroup
           ? "this collapsed group has activity"
@@ -2335,6 +2533,16 @@
             `in ${fmtInt(stats.input_tokens)} · cache ${fmtInt(stats.cache_read_tokens)} · out ${fmtInt(stats.output_tokens)}`,
           ),
         );
+        if (Number(stats.monitor_calls || 0) > 0) {
+          box.appendChild(
+            el(
+              doc,
+              "div",
+              "usage-muted-xs mono tabular is-red-txt",
+              `monitors: ${fmtInt(stats.monitor_calls)} calls (${fmtInt(stats.monitor_s3_calls || 0)} S3) · ~${fmtUsd(stats.monitor_cost_usd || 0)}`,
+            ),
+          );
+        }
         return box;
       };
       comp.append(
@@ -2393,6 +2601,9 @@
           tdMod.appendChild(renderModelLabel(doc, m.model));
           const tdPool = el(doc, "td", "");
           tdPool.appendChild(poolBadge(doc, m.pool));
+          if (m.is_monitor) {
+            tdPool.append(doc.createTextNode(" "), badge(doc, "monitor", "red"));
+          }
           mTr.append(
             tdMod,
             tdPool,
@@ -2464,77 +2675,99 @@
       table.appendChild(thead);
 
       const renderStepRow = (s, nested) => {
+        const isMonitor = Boolean(s.is_monitor || s.type === "SAFETY_MONITOR");
         const isSwitch = Boolean(s.switched_from);
         const isRewind = s.rewound_from_step != null;
         const isAutoSwitch = isSwitch && s.auto_switch;
         const switchTone = isAutoSwitch ? "is-purple" : "is-amber";
-        const rowClass = isSwitch
-          ? isAutoSwitch
-            ? "usage-row-autosw"
-            : "usage-row-switch"
-          : isRewind
-            ? "usage-row-rewind"
-            : nested
-              ? "usage-child-row"
-              : "";
+        const rowClass = isMonitor
+          ? "usage-row-monitor"
+          : isSwitch
+            ? isAutoSwitch
+              ? "usage-row-autosw"
+              : "usage-row-switch"
+            : isRewind
+              ? "usage-row-rewind"
+              : nested
+                ? "usage-child-row"
+                : "";
         const tr = el(doc, "tr", rowClass);
 
-        const stepLabel =
-          !detail.is_collapsed_project && s.is_subagent
+        const stepLabel = isMonitor
+          ? s.step_index != null
+            ? `~${s.step_index}`
+            : "mon"
+          : !detail.is_collapsed_project && s.is_subagent
             ? `${s.step_index ?? "?"} (${s.agent_name || s.cid.slice(0, 6)})`
             : String(s.step_index ?? "?");
 
         const modelCell = el(doc, "td", "");
         const titleParts = [];
-        if (isRewind) {
+        if (isMonitor) {
+          const stage = Number(s.monitor_stage || 2);
           modelCell.append(
-            el(doc, "span", "usage-tag-label is-blue-txt", "REWIND"),
-            doc.createTextNode(` (from #${s.rewound_from_step})`),
+            el(doc, "span", "usage-tag-label is-red-txt", `MON S${stage}`),
+            doc.createTextNode(" "),
+            renderModelLabel(doc, s.model, s.type, false),
           );
+          if (s.monitor_reason) {
+            modelCell.appendChild(el(doc, "span", "usage-muted-xs", ` · ${s.monitor_reason}`));
+          }
           titleParts.push(
-            s.rewind_re_uncached_tokens > 0
-              ? `Rewound from step #${s.rewound_from_step} · ${fmtInt(s.rewind_re_uncached_tokens)} prompt tokens re-read uncached`
-              : `Rewound from step #${s.rewound_from_step}`,
+            `${s.monitor_name || "safety_monitor"} (Stage ${stage}) · triggered=${Boolean(s.monitor_triggered)} · ${fmtInt(s.monitor_chars || 0)} in chars / ${fmtInt(s.monitor_out_chars || 0)} out chars (~4 chars/tok)`,
           );
+        } else {
+          if (isRewind) {
+            modelCell.append(
+              el(doc, "span", "usage-tag-label is-blue-txt", "REWIND"),
+              doc.createTextNode(` (from #${s.rewound_from_step})`),
+            );
+            titleParts.push(
+              s.rewind_re_uncached_tokens > 0
+                ? `Rewound from step #${s.rewound_from_step} · ${fmtInt(s.rewind_re_uncached_tokens)} prompt tokens re-read uncached`
+                : `Rewound from step #${s.rewound_from_step}`,
+            );
+            if (isSwitch && s.model && s.switched_from) {
+              modelCell.appendChild(doc.createTextNode(" · "));
+            } else {
+              modelCell.appendChild(doc.createTextNode(" "));
+              modelCell.appendChild(renderModelLabel(doc, s.model, s.type, s.model_inferred));
+            }
+          }
           if (isSwitch && s.model && s.switched_from) {
-            modelCell.appendChild(doc.createTextNode(" · "));
-          } else {
-            modelCell.appendChild(doc.createTextNode(" "));
+            modelCell.append(
+              el(doc, "span", `usage-tag-label ${switchTone}`, isAutoSwitch ? "AUTOSW" : "SWITCH"),
+              doc.createTextNode(` ${formatSwitchModelName(s.switched_from)} -> ${formatSwitchModelName(s.model)}`),
+            );
+            if (s.re_uncached_tokens > 0) {
+              titleParts.push(
+                isAutoSwitch
+                  ? `Automated orchestrator planner <-> executor transition · ${fmtInt(s.re_uncached_tokens)} prompt tokens re-read uncached`
+                  : `${fmtInt(s.re_uncached_tokens)} prompt tokens re-read uncached`,
+              );
+            }
+          } else if (!isRewind) {
             modelCell.appendChild(renderModelLabel(doc, s.model, s.type, s.model_inferred));
           }
-        }
-        if (isSwitch && s.model && s.switched_from) {
-          modelCell.append(
-            el(doc, "span", `usage-tag-label ${switchTone}`, isAutoSwitch ? "AUTOSW" : "SWITCH"),
-            doc.createTextNode(` ${formatSwitchModelName(s.switched_from)} -> ${formatSwitchModelName(s.model)}`),
-          );
-          if (s.re_uncached_tokens > 0) {
-            titleParts.push(
-              isAutoSwitch
-                ? `Automated orchestrator planner <-> executor transition · ${fmtInt(s.re_uncached_tokens)} prompt tokens re-read uncached`
-                : `${fmtInt(s.re_uncached_tokens)} prompt tokens re-read uncached`,
-            );
-          }
-        } else if (!isRewind) {
-          modelCell.appendChild(renderModelLabel(doc, s.model, s.type, s.model_inferred));
         }
         if (titleParts.length > 0) modelCell.title = titleParts.join(" · ");
 
         const costCell = el(doc, "td", "is-num");
-        costCell.textContent = fmtUsd(s.cost_usd);
+        costCell.textContent = isMonitor ? `~${fmtUsd(s.cost_usd)}` : fmtUsd(s.cost_usd);
         if (isSwitch && s.switch_penalty_usd > 0) {
           costCell.appendChild(el(doc, "div", `usage-muted-xs ${switchTone}`, `+${fmtUsd(s.switch_penalty_usd)} cold`));
         } else if (!isSwitch && isRewind && s.rewind_penalty_usd > 0) {
           costCell.appendChild(el(doc, "div", "usage-muted-xs is-blue-txt", `+${fmtUsd(s.rewind_penalty_usd)} cold`));
         }
 
+        const estPrefix = isMonitor || s.estimated_tokens ? "~" : "";
         tr.append(
           el(doc, "td", `usage-muted-cell${nested ? " usage-child-model-cell" : ""}`, fmtLocalTime(s.ts)),
           el(doc, "td", "is-num", stepLabel),
           modelCell,
-          el(doc, "td", "is-num", fmtInt(s.input_tokens)),
+          el(doc, "td", "is-num", `${estPrefix}${fmtInt(s.input_tokens)}`),
           el(doc, "td", "is-num usage-muted-cell", fmtInt(s.cache_read_tokens)),
-          el(doc, "td", "is-num", fmtInt(s.output_tokens)),
+          el(doc, "td", "is-num", `${estPrefix}${fmtInt(s.output_tokens)}`),
           costCell,
         );
         return tr;
@@ -2547,13 +2780,13 @@
           continue;
         }
         let expanded = false;
-        const headerTr = el(doc, "tr", "usage-group-row");
+        const headerTr = el(doc, "tr", entry.isMonitor ? "usage-group-row usage-row-monitor" : "usage-group-row");
 
         const tsTd = el(doc, "td", "usage-muted-cell", fmtLocalTime(entry.lastTs));
         tsTd.title = `${fmtLocalTime(entry.firstTs)} -> ${fmtLocalTime(entry.lastTs)}`;
         const stepRange =
           entry.minStepIndex !== null && entry.maxStepIndex !== null
-            ? `${entry.minStepIndex}\u2013${entry.maxStepIndex}`
+            ? `${entry.isMonitor ? "~" : ""}${entry.minStepIndex}\u2013${entry.maxStepIndex}`
             : String(entry.steps.length);
         const stepTd = el(doc, "td", "is-num usage-muted-cell", stepRange);
 
@@ -2567,22 +2800,29 @@
         iconWrap.appendChild(createIcon(doc, "chevronDown", 12));
         toggleBtn.appendChild(iconWrap);
         const modelSpan = el(doc, "span", "is-strong");
+        if (entry.isMonitor) {
+          modelSpan.append(
+            el(doc, "span", "usage-tag-label is-red-txt", `MON S${entry.monitorStage || 2}`),
+            doc.createTextNode(" "),
+          );
+        }
         modelSpan.appendChild(renderModelLabel(doc, entry.modelLabel));
         modelWrap.append(
           toggleBtn,
           modelSpan,
-          el(doc, "span", "usage-muted-xs", `(${fmtInt(entry.steps.length)} steps)`),
+          el(doc, "span", "usage-muted-xs", `(${fmtInt(entry.steps.length)} ${entry.isMonitor ? "checks" : "steps"})`),
         );
         modelTd.appendChild(modelWrap);
 
+        const grpPrefix = entry.isMonitor ? "~" : "";
         headerTr.append(
           tsTd,
           stepTd,
           modelTd,
-          el(doc, "td", "is-num is-strong", fmtInt(entry.input_tokens)),
+          el(doc, "td", "is-num is-strong", `${grpPrefix}${fmtInt(entry.input_tokens)}`),
           el(doc, "td", "is-num usage-muted-cell", fmtInt(entry.cache_read_tokens)),
-          el(doc, "td", "is-num is-strong", fmtInt(entry.output_tokens)),
-          el(doc, "td", "is-num is-strong", fmtUsd(entry.cost_usd)),
+          el(doc, "td", "is-num is-strong", `${grpPrefix}${fmtInt(entry.output_tokens)}`),
+          el(doc, "td", "is-num is-strong", `${grpPrefix}${fmtUsd(entry.cost_usd)}`),
         );
 
         const childRows = entry.steps.map((st) => {

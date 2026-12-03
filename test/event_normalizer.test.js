@@ -378,3 +378,30 @@ test("applySessionUpdate normalizes OpenCode tool names, incremental rawInput, d
     cost: { amount: 0.0123, currency: "USD" },
   });
 });
+
+test("computeLineDiff produces small accurate hunks across 5,000-line multi-hunk edits without full-slice fallback", () => {
+  const base = Array.from({ length: 5000 }, (_, i) => `const line_${i} = ${i}; // unique token_${i}`);
+  const edited = [...base];
+  // 3 widely separated hunks across >4,800 lines (> DIFF_MAX_DP_CELLS in one span)
+  edited[100] = "const line_100 = 10001; // edited hunk 1";
+  edited.splice(2500, 1, "const line_2500 = 25001; // edited hunk 2a", "const inserted_2500b = true;");
+  edited[4901] = "const line_4900 = 49001; // edited hunk 3";
+
+  const t0 = Date.now();
+  const diff = computeLineDiff(base.join("\n"), edited.join("\n"));
+  const elapsedMs = Date.now() - t0;
+
+  assert.equal(diff.delCount, 3);
+  assert.equal(diff.addCount, 4);
+  const hunkRows = diff.lines.filter((r) => r.kind === "hunk");
+  assert.equal(hunkRows.length, 3);
+  assert.ok(diff.lines.length < 40, `Expected compact multi-hunk diff, got ${diff.lines.length} lines`);
+  assert.ok(elapsedMs < 2000, `Expected fast Patience/Myers diff, took ${elapsedMs}ms`);
+
+  // Identical files produce empty diff
+  assert.deepEqual(computeLineDiff(base.join("\n"), base.join("\n")), {
+    lines: [],
+    addCount: 0,
+    delCount: 0,
+  });
+});

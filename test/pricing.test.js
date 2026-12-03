@@ -10,13 +10,14 @@ import {
   computeStepCost,
   computeStepCostExclCache,
   describeRateCard,
+  isMonitorStep,
   pickModelRates,
   splitModelEffort,
   switchPenaltyUsd,
 } from "../lib/pricing.js";
 
-test("lib/pricing covers all 7 RATE_SPECS, intro/standard schedules, effort splitting, and pool classification", () => {
-  assert.equal(Object.keys(RATE_SPECS).length, 7);
+test("lib/pricing covers all 8 RATE_SPECS (including safety monitor Flash Lite), intro/standard schedules, effort splitting, and pool classification", () => {
+  assert.equal(Object.keys(RATE_SPECS).length, 8);
   assert.equal(EFFORT_ORDER.xhigh, 4);
   assert.equal(CARBON_STANDARD_AT_MS, Date.UTC(2026, 11, 1, 0, 0, 0));
   assert.equal(FLASH_STANDARD_AT_MS, Date.UTC(2027, 0, 1, 0, 0, 0));
@@ -30,6 +31,9 @@ test("lib/pricing covers all 7 RATE_SPECS, intro/standard schedules, effort spli
   assert.deepEqual(splitModelEffort("gemini-flash-worker-agy-low"), ["gemini-flash-worker-agy-low", null]);
 
   // Model classification & pool routing
+  assert.equal(classifyModelSpec("MODEL_TIER_FLASH_LITE").id, "gemini-flash-lite");
+  assert.equal(classifyModelSpec("sir_flash_lite").id, "gemini-flash-lite");
+  assert.equal(classifyModelSpec("gemini-4-hydrogen-sonar").id, "gemini-4-hydrogen");
   assert.equal(classifyModelSpec("gemini-flash-worker-agy").id, "gemini-4-hydrogen");
   assert.equal(classifyModelSpec("gemini-3.8-flash-high").id, "gemini-3.8-flash");
   assert.equal(classifyModelSpec("gemini-pro-orchestrator-neon").id, "gemini-4-neon");
@@ -39,6 +43,10 @@ test("lib/pricing covers all 7 RATE_SPECS, intro/standard schedules, effort spli
   assert.equal(classifyModelSpec("claude-sonnet-5-5").id, "claude-sonnet-5-5");
   assert.equal(classifyModelSpec("gpt-oss-120b-medium"), null);
 
+  assert.equal(classifyPool("MODEL_TIER_FLASH_LITE"), "gemini");
+  assert.equal(classifyPool("gemini-4-hydrogen-sonar"), "gemini");
+  assert.equal(isMonitorStep({ step_type: "SAFETY_MONITOR" }), true);
+  assert.equal(isMonitorStep({ step_type: "MODEL_CALL" }), false);
   assert.equal(classifyPool("gemini-4-neon-xhigh"), "gemini");
   assert.equal(classifyPool("claude-opus-5-5"), "claude");
   assert.equal(classifyPool("claude-custom-unknown"), "claude");
@@ -67,7 +75,10 @@ test("lib/pricing covers all 7 RATE_SPECS, intro/standard schedules, effort spli
   assert.equal(switchPenaltyUsd(null, 1_000_000), 0);
 
   const cards = describeRateCard(nov30, "auto");
-  assert.equal(cards.length, 7);
+  assert.equal(cards.length, 8);
+  const flashLiteCard = cards.find((c) => c.id === "gemini-flash-lite");
+  assert.equal(flashLiteCard.input_per_m, 0.1);
+  assert.equal(flashLiteCard.output_per_m, 0.4);
   const carbonCard = cards.find((c) => c.id === "gemini-4-carbon");
   assert.equal(carbonCard.input_per_m, 2.0);
   assert.equal(carbonCard.standard.input_per_m, 4.0);

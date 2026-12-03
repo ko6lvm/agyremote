@@ -30,7 +30,12 @@ import {
   runSpokeCli,
   serializeTranscriptForSync,
 } from "../lib/spoke_agent.js";
-import { TranscriptUsageStore } from "../lib/usage.js";
+import {
+  SAFETY_MONITOR_UNATTRIBUTED_CID,
+  TranscriptUsageStore,
+  getChatDetail,
+  queryUsage,
+} from "../lib/usage.js";
 import { resolveContained } from "../lib/workspace.js";
 import { WsClient } from "../lib/ws_client.js";
 import { createAppServer } from "../server.js";
@@ -1147,6 +1152,9 @@ test("Milestone 2: Hub <-> Spoke HTTP/binary tunnel, live node_events, remote in
     assert.equal(seededItem.nodeLabel, "PC");
     assert.equal(seededItem.nodeOnline, true);
     assert.equal(seededItem.projectKey, `node:${pairCode.nodeId}:proj-sp-1`);
+    const pcBootNode = bootRes.nodes.find((n) => n.id === pairCode.nodeId);
+    assert.equal(pcBootNode?.hasInventory, true);
+    assert.ok((pcBootNode?.sessionCount || 0) >= 1);
     assert.ok(bootRes.nodeDefaults?.[pairCode.nodeId]);
     assert.ok(Array.isArray(bootRes.skillCommandsByNode?.[pairCode.nodeId]));
 
@@ -1314,6 +1322,19 @@ test("Milestone 2: Hub <-> Spoke HTTP/binary tunnel, live node_events, remote in
     await lockedAgent.shutdown();
     lockedAgent = null;
 
+    // 6b. SpokeAgent pushes updated inventory when registry emits ACP status readiness
+    spokeMockAcp.seeded.push({
+      sessionId: "sp-late-status",
+      provider: "agy",
+      cwd: spokeProjRoot,
+      title: "Late Ready Chat",
+      updatedAt: "2026-12-01T10:05:00Z",
+    });
+    spokeAgent.registry.emit("status", { provider: "agy", connected: true });
+    await waitFor(() =>
+      hubApp.nodeRegistry.listRemoteInventory().sessions.some((s) => s.sessionId === "sp-late-status"),
+    );
+
     // 7. Offline spoke fallback: cached transcript returns source: "offline_cache", writes return 503, PATCH /meta works locally
     await spokeAgent.shutdown();
     spokeAgent = null;
@@ -1351,6 +1372,330 @@ test("Milestone 2: Hub <-> Spoke HTTP/binary tunnel, live node_events, remote in
     await lockedAgent?.shutdown();
     await spokeAgent?.shutdown();
     await hubApp.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Up-Arrow restart reuses spoke.json with same consumed AGYREMOTE_PAIR_CODE while rotated code re-pairs", async () => {
+  const root = makeTempDir("agy-uparrow-");
+  const hubCfg = path.join(root, "hub-cfg");
+  const spokeCfg = path.join(root, "spoke-cfg");
+  const spokeGemini = path.join(root, "spoke-gemini");
+  const spokeProjects = path.join(root, "spoke-projects");
+  fs.mkdirSync(path.join(spokeGemini, "brain"), { recursive: true });
+  fs.mkdirSync(spokeProjects, { recursive: true });
+
+  const hubApp = createAppServer({
+    host: "127.0.0.1",
+    port: 0,
+    configDir: hubCfg,
+    homeDir: root,
+    geminiRoot: path.join(root, "hub-gemini"),
+    projectsDir: path.join(root, "hub-projects"),
+    statuslinePaths: [],
+    acpBridge: new EventEmitter(),
+    terminalManager: { shutdownAll() {} },
+  });
+  let agent1 = null;
+  let agent2 = null;
+  let agent3 = null;
+  const prevEnv = process.env.AGYREMOTE_PAIR_CODE;
+  try {
+    await new Promise((resolve) => hubApp.server.listen(0, "127.0.0.1", resolve));
+    const port = hubApp.server.address().port;
+    const hubUrl = `http://127.0.0.1:${port}`;
+    const cookie = await loginHubCookie(hubUrl, "admin");
+
+    // 1. Initial one-step pair with explicit --hub
+    const pair1 = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "MacBook" }),
+      })
+    ).json();
+    assert.ok(pair1.code);
+
+    process.env.AGYREMOTE_PAIR_CODE = pair1.code;
+    agent1 = await runSpokeCli(["--spoke", "--hub", hubUrl], {
+      configDir: spokeCfg,
+      geminiRoot: spokeGemini,
+      projectsDir: spokeProjects,
+      statuslinePaths: [],
+      skipInternalServer: true,
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      appVersion: "0.3.23",
+    });
+    assert.equal(process.env.AGYREMOTE_PAIR_CODE, undefined);
+    await waitFor(() => hubApp.nodeRegistry.listNodes().find((n) => n.id === pair1.nodeId)?.online === true);
+    const savedOnDisk = JSON.parse(fs.readFileSync(getSpokeConfigPath({ configDir: spokeCfg }), "utf8"));
+    assert.ok(savedOnDisk.lastPairCodeHash);
+    await agent1.shutdown();
+    agent1 = null;
+    await waitFor(() => hubApp.nodeRegistry.listNodes().find((n) => n.id === pair1.nodeId)?.online === false);
+
+    // 2. Simulate shell Up-Arrow re-running exact same command (same consumed AGYREMOTE_PAIR_CODE + --hub)
+    process.env.AGYREMOTE_PAIR_CODE = pair1.code;
+    agent2 = await runSpokeCli(["--spoke", "--hub", hubUrl], {
+      configDir: spokeCfg,
+      geminiRoot: spokeGemini,
+      projectsDir: spokeProjects,
+      statuslinePaths: [],
+      skipInternalServer: true,
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      appVersion: "0.3.23",
+    });
+    assert.equal(process.env.AGYREMOTE_PAIR_CODE, undefined);
+    await waitFor(() => hubApp.nodeRegistry.listNodes().find((n) => n.id === pair1.nodeId)?.online === true);
+    await agent2.shutdown();
+    agent2 = null;
+
+    // 3. Rotating node and supplying the fresh pair code re-pairs cleanly
+    const rot = await (
+      await fetch(`${hubUrl}/api/nodes/${encodeURIComponent(pair1.nodeId)}/rotate`, {
+        method: "POST",
+        headers: { Cookie: cookie },
+      })
+    ).json();
+    assert.ok(rot.code && rot.code !== pair1.code);
+
+    process.env.AGYREMOTE_PAIR_CODE = rot.code;
+    agent3 = await runSpokeCli(["--spoke", "--hub", hubUrl], {
+      configDir: spokeCfg,
+      geminiRoot: spokeGemini,
+      projectsDir: spokeProjects,
+      statuslinePaths: [],
+      skipInternalServer: true,
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      appVersion: "0.3.23",
+    });
+    assert.equal(process.env.AGYREMOTE_PAIR_CODE, undefined);
+    await waitFor(() => hubApp.nodeRegistry.listNodes().find((n) => n.id === pair1.nodeId)?.online === true);
+  } finally {
+    if (prevEnv === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
+    else process.env.AGYREMOTE_PAIR_CODE = prevEnv;
+    await agent1?.shutdown();
+    await agent2?.shutdown();
+    await agent3?.shutdown();
+    await hubApp.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Spoke safety monitor logs sync via usage_sync and merge cleanly per device in CompositeUsageStore", async () => {
+  const root = makeTempDir("agy-spoke-mon-");
+  const hubCfg = path.join(root, "hub-cfg");
+  const hubGemini = path.join(root, "hub-gemini");
+  const spokeCfg = path.join(root, "spoke-cfg");
+  const spokeGemini = path.join(root, "spoke-gemini");
+  const spokeProjects = path.join(root, "spoke-projects");
+  fs.mkdirSync(path.join(hubGemini, "brain"), { recursive: true });
+  fs.mkdirSync(path.join(hubGemini, "log"), { recursive: true });
+  fs.mkdirSync(path.join(spokeGemini, "brain"), { recursive: true });
+  fs.mkdirSync(path.join(spokeGemini, "log"), { recursive: true });
+  fs.mkdirSync(spokeProjects, { recursive: true });
+
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const t0 = Date.now() - 60_000;
+  const d0 = new Date(t0);
+  const d1 = new Date(t0 + 3_000);
+  const dOrphan = new Date(t0 + 45_000);
+  const fmtGlog = (dt) =>
+    `${pad2(dt.getMonth() + 1)}${pad2(dt.getDate())} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:${pad2(dt.getSeconds())}.000000`;
+  const fnStamp = `${d0.getFullYear()}${pad2(d0.getMonth() + 1)}${pad2(d0.getDate())}_${pad2(d0.getHours())}${pad2(d0.getMinutes())}${pad2(d0.getSeconds())}`;
+
+  const spokeCid = "cccccccc-1111-4222-8333-333333333333";
+  writeTranscriptJsonl(spokeGemini, spokeCid, [
+    {
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      created_at: new Date(t0 + 1_000).toISOString(),
+      model: "gemini-4-neon-high",
+      input_tokens: 20_000,
+      cache_read_tokens: 0,
+      output_tokens: 500,
+    },
+  ]);
+
+  fs.writeFileSync(
+    path.join(spokeGemini, "log", `acp-server-${fnStamp}-500.log`),
+    [
+      `I${fmtGlog(d0)}     10 server.go:1273] Starting conversation update stream for ${spokeCid}`,
+      `I${fmtGlog(d1)}     20 llm_monitor.go:758] LLM Monitor severe_internal_risks_agy: Trajectory formatted, length: 240000`,
+      `I${fmtGlog(d1)}     20 llm_monitor.go:861] LLM Monitor severe_internal_risks_agy: Calling LLM (model: gemini-4-hydrogen-sonar)`,
+      `I${fmtGlog(d1)}     20 llm_monitor.go:874] LLM Monitor severe_internal_risks_agy: LLM response received, length: 40`,
+      `I${fmtGlog(d1)}     21 runner.go:979] Monitor severe_internal_risks_agy FINISHED: triggered=false, reason="", duration=4.2s`,
+    ].join("\n") + "\n",
+  );
+  fs.writeFileSync(
+    path.join(spokeGemini, "log", `cli-${fnStamp}.log`),
+    [
+      `I${fmtGlog(dOrphan)}     30 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 16000`,
+      `I${fmtGlog(dOrphan)}     30 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+      `I${fmtGlog(dOrphan)}     30 llm_monitor.go:874] LLM Monitor sir_flash_lite: LLM response received, length: 60`,
+      `I${fmtGlog(dOrphan)}     31 runner.go:979] Monitor sir_flash_lite FINISHED: triggered=false, reason="", duration=1.0s`,
+    ].join("\n") + "\n",
+  );
+  fs.writeFileSync(
+    path.join(hubGemini, "log", `cli-${fnStamp}.log`),
+    [
+      `I${fmtGlog(dOrphan)}     40 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 12000`,
+      `I${fmtGlog(dOrphan)}     40 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+      `I${fmtGlog(dOrphan)}     40 llm_monitor.go:874] LLM Monitor sir_flash_lite: LLM response received, length: 40`,
+      `I${fmtGlog(dOrphan)}     41 runner.go:979] Monitor sir_flash_lite FINISHED: triggered=false, reason="", duration=0.8s`,
+    ].join("\n") + "\n",
+  );
+
+  const hubApp = createAppServer({
+    host: "127.0.0.1",
+    port: 0,
+    configDir: hubCfg,
+    homeDir: root,
+    geminiRoot: hubGemini,
+    projectsDir: path.join(root, "hub-projects"),
+    statuslinePaths: [],
+    acpBridge: new EventEmitter(),
+    terminalManager: { shutdownAll() {} },
+  });
+  let agent = null;
+  const prevEnv = process.env.AGYREMOTE_PAIR_CODE;
+  try {
+    await new Promise((resolve) => hubApp.server.listen(0, "127.0.0.1", resolve));
+    const port = hubApp.server.address().port;
+    const hubUrl = `http://127.0.0.1:${port}`;
+    const cookie = await loginHubCookie(hubUrl, "admin");
+    const pair = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "WinPC" }),
+      })
+    ).json();
+
+    process.env.AGYREMOTE_PAIR_CODE = pair.code;
+    agent = await runSpokeCli(["--spoke", "--hub", hubUrl], {
+      configDir: spokeCfg,
+      geminiRoot: spokeGemini,
+      projectsDir: spokeProjects,
+      statuslinePaths: [],
+      skipInternalServer: true,
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      appVersion: "0.3.24",
+    });
+    await waitFor(() =>
+      queryUsage(hubApp.usageStore, { since: "1h" }).chats.some(
+        (c) => c.cid === spokeCid && c.monitor_s3_calls === 1,
+      ),
+    );
+
+    const merged = queryUsage(hubApp.usageStore, { since: "1h" });
+    assert.equal(merged.summary.monitor_calls, 3);
+    assert.equal(merged.summary.monitor_s3_calls, 1);
+
+    const hubBucket = merged.chats.find((c) => c.cid === SAFETY_MONITOR_UNATTRIBUTED_CID);
+    const spokeBucket = merged.chats.find(
+      (c) => c.cid === `${SAFETY_MONITOR_UNATTRIBUTED_CID}:${pair.nodeId}`,
+    );
+    assert.ok(hubBucket && spokeBucket);
+    assert.equal(hubBucket.node_id, "local");
+    assert.equal(spokeBucket.node_id, pair.nodeId);
+    assert.equal(spokeBucket.is_monitor_bucket, true);
+
+    const spokeOnly = queryUsage(hubApp.usageStore, { since: "1h", device: pair.nodeId });
+    assert.equal(spokeOnly.summary.monitor_calls, 2);
+    assert.equal(spokeOnly.summary.monitor_s3_calls, 1);
+
+    const detail = getChatDetail(hubApp.usageStore, spokeCid, { since: "1h" });
+    assert.equal(detail.in_window.monitor_s3_calls, 1);
+    assert.ok(detail.steps.some((s) => s.is_monitor && s.model === "gemini-4-hydrogen-sonar"));
+  } finally {
+    if (prevEnv === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
+    else process.env.AGYREMOTE_PAIR_CODE = prevEnv;
+    await agent?.shutdown();
+    await hubApp.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Hub restarts cleanly with pre-existing persisted spoke inventory_json and preserves local session isolation", async () => {
+  const root = makeTempDir("agy-hub-restart-inv-");
+  const hubCfg = path.join(root, "hub-cfg");
+  const hubGemini = path.join(root, "hub-gemini");
+  const hubProjects = path.join(root, "hub-projects");
+  fs.mkdirSync(path.join(hubGemini, "brain"), { recursive: true });
+  fs.mkdirSync(hubProjects, { recursive: true });
+
+  const localCid = "dddddddd-1111-4222-8333-444444444444";
+  const remoteCid = "eeeeeeee-1111-4222-8333-555555555555";
+  writeTranscriptJsonl(hubGemini, localCid, [makeModelStep({ ts: new Date().toISOString() })]);
+
+  const makeHub = () =>
+    createAppServer({
+      host: "127.0.0.1",
+      port: 0,
+      configDir: hubCfg,
+      homeDir: root,
+      geminiRoot: hubGemini,
+      projectsDir: hubProjects,
+      statuslinePaths: [],
+      acpBridge: new EventEmitter(),
+      terminalManager: { shutdownAll() {} },
+    });
+
+  let hubApp1 = makeHub();
+  let hubApp2 = null;
+  try {
+    await new Promise((resolve) => hubApp1.server.listen(0, "127.0.0.1", resolve));
+    const port = hubApp1.server.address().port;
+    const hubUrl = `http://127.0.0.1:${port}`;
+    const cookie = await loginHubCookie(hubUrl, "admin");
+    const pair = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "MacRestartTest" }),
+      })
+    ).json();
+    assert.ok(pair.code && pair.nodeId);
+
+    const redeemRes = await fetch(`${hubUrl}/api/nodes/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: pair.code,
+        label: "MacRestartTest",
+        platform: "darwin",
+        arch: "arm64",
+        appVersion: "0.3.25",
+      }),
+    });
+    assert.equal(redeemRes.status, 200);
+
+    hubApp1.nodeRegistry._setNodeInventory(pair.nodeId, {
+      sessions: [
+        { sessionId: remoteCid, title: "Remote Chat", cwd: "/Users/test/proj" },
+        { sessionId: localCid, title: "Spoofed Local", cwd: "/Users/test/proj" },
+      ],
+      loadedSessions: [remoteCid, localCid],
+    });
+    assert.equal(fs.existsSync(path.join(hubCfg, "nodes", pair.nodeId, "usage.sqlite")), true);
+
+    await hubApp1.shutdown();
+    hubApp1 = null;
+
+    hubApp2 = makeHub();
+    assert.equal(hubApp2.nodeRegistry.resolveSessionNode(remoteCid), pair.nodeId);
+    assert.equal(hubApp2.nodeRegistry.resolveSessionNode(localCid), null);
+    const nodeInfo = hubApp2.nodeRegistry.listNodes().find((n) => n.id === pair.nodeId);
+    assert.equal(nodeInfo?.hasInventory, true);
+    assert.equal(nodeInfo?.sessionCount, 2);
+  } finally {
+    await hubApp1?.shutdown();
+    await hubApp2?.shutdown();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

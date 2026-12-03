@@ -4368,6 +4368,32 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(mcBlocks.length, 2);
     const macLock = mcBlocks.find((m) => m.querySelectorAll(".device-mc-lock")[0]?.textContent.includes("--lock-machine-config"));
     assert.ok(macLock);
+
+    // Outdated Milestone 1 spoke (< v0.3.22, hasInventory: false) surfaces actionable hint in sidebar & Devices
+    ex.state.nodes.push({
+      id: "mac-old",
+      label: "MacOld",
+      online: true,
+      platform: "darwin",
+      arch: "arm64",
+      appVersion: "0.3.21",
+      hasInventory: false,
+      sessionCount: 0,
+      transcriptCount: 85,
+      providers: { agy: { enabled: true, connected: true, version: "1.5.23" } },
+      capabilities: {},
+      machineConfig: {},
+    });
+    ex.state.deviceFilter = "mac-old";
+    ex.renderChatList();
+    assert.match(getEl("chat-list").querySelectorAll(".chat-empty")[0]?.textContent || "", /v0\.3\.21.*pull latest & restart spoke/);
+    ex.renderDevicesPanel();
+    assert.ok(
+      getEl("devices-list")
+        .querySelectorAll(".device-card-diag")
+        .some((d) => d.textContent.includes("Running v0.3.21 (usage only)")),
+    );
+    ex.state.deviceFilter = "all";
   } finally {
     for (const id of timers) clearTimeout(id);
   }

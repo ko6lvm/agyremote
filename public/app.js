@@ -717,6 +717,13 @@ function isActiveNodeOffline() {
   return nid !== "local" && !isNodeOnline(nid);
 }
 
+function isSpokeBelowM2(appVersion) {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(appVersion || "").trim());
+  if (!m) return false;
+  const [, maj, min, pat] = m.map(Number);
+  return maj === 0 && (min < 3 || (min === 3 && pat < 22));
+}
+
 function getNodeDefaults(nodeId = "local") {
   if (nodeId && nodeId !== "local") {
     const n = getNodeById(nodeId);
@@ -3798,7 +3805,22 @@ function renderChatList() {
   const archivedItems = filtered.filter((s) => Boolean(s.archived));
 
   if (!activeItems.length && !archivedItems.length) {
-    chatListEl.innerHTML = `<div class="chat-empty">No matching conversations</div>`;
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "chat-empty";
+    let emptyText = "No matching conversations";
+    if (state.deviceFilter && state.deviceFilter !== "all" && state.deviceFilter !== "local") {
+      const node = getNodeById(state.deviceFilter);
+      const nLabel = node?.label || state.deviceFilter;
+      if (node && !node.hasInventory && isSpokeBelowM2(node.appVersion)) {
+        emptyText = `${nLabel} is running v${node.appVersion} — pull latest & restart spoke for live chats`;
+      } else if (node && !node.online && !node.hasInventory) {
+        emptyText = `${nLabel} is offline — no cached chats yet`;
+      } else if (node && node.online && !node.hasInventory) {
+        emptyText = `Waiting for ${nLabel} session inventory…`;
+      }
+    }
+    emptyEl.textContent = emptyText;
+    chatListEl.replaceChildren(emptyEl);
     return;
   }
 
@@ -9010,6 +9032,14 @@ function renderEnvironmentPane() {
         `$${Number(uSum.total_cost_excl_cache_usd || 0).toFixed(2)}`,
         "Uncached input + output only (excludes discounted cache reads)",
       ]);
+      if (Number(uSum.monitor_calls || 0) > 0) {
+        const s3Note = Number(uSum.monitor_s3_calls || 0) > 0 ? ` (${uSum.monitor_s3_calls} S3)` : "";
+        tokenRows.push([
+          "Safety monitors",
+          `${uSum.monitor_calls}${s3Note} · ~$${Number(uSum.monitor_cost_usd || 0).toFixed(2)}`,
+          "Hidden background safety monitor calls (sir_flash_lite + gemini-4-hydrogen-sonar) included in totals",
+        ]);
+      }
     }
     for (const [k, v, tip] of tokenRows) {
       const dt = document.createElement("dt");
@@ -9030,6 +9060,7 @@ function renderEnvironmentPane() {
       if (uSum?.switch_count > 0) metaParts.push(`${uSum.switch_count} sw`);
       if (uSum?.auto_switch_count > 0) metaParts.push(`${uSum.auto_switch_count} autosw`);
       if (uSum?.rewind_count > 0) metaParts.push(`${uSum.rewind_count} rw`);
+      if (uSum?.monitor_calls > 0) metaParts.push(`${uSum.monitor_calls} mon`);
       const metaLbl = document.createElement("span");
       metaLbl.className = "muted mono tabular";
       metaLbl.textContent = metaParts.join(" · ");
@@ -9112,7 +9143,13 @@ function renderEnvironmentPane() {
       reset.textContent = b.resetLabel;
       const burn = document.createElement("span");
       burn.className = "tabular";
-      burn.textContent = b.burnLabel;
+      burn.textContent =
+        b.windowActive && Number(b.monitorBurnedUsd || 0) > 0
+          ? `${b.burnLabel} · ~$${Number(b.monitorBurnedUsd).toFixed(2)} mon`
+          : b.burnLabel;
+      if (Number(b.monitorCalls || 0) > 0) {
+        row.title = `Includes ~$${Number(b.monitorBurnedUsd || 0).toFixed(2)} across ${b.monitorCalls} safety monitor call(s) (${b.monitorS3Calls || 0} Stage 3)`;
+      }
       meta.append(reset, burn);
 
       row.append(top, pTrack, meta);
@@ -16114,6 +16151,18 @@ function connectAcpWebSocket() {
               : idx >= 0
                 ? nodes[idx].transcriptCount
                 : 0,
+          hasInventory:
+            evt.hasInventory !== undefined
+              ? Boolean(evt.hasInventory)
+              : idx >= 0
+                ? Boolean(nodes[idx].hasInventory)
+                : false,
+          sessionCount:
+            evt.sessionCount !== undefined
+              ? Number(evt.sessionCount || 0)
+              : idx >= 0
+                ? Number(nodes[idx].sessionCount || 0)
+                : 0,
           machineConfig: evt.machineConfig || {},
           capabilities: evt.capabilities || (idx >= 0 ? nodes[idx].capabilities || {} : {}),
           providers:
@@ -17841,13 +17890,24 @@ function renderDevicesPanel() {
     const synced = n.lastUsageSyncAt
       ? `Usage ${formatRelativeTime(n.lastUsageSyncAt)} (${n.transcriptCount ?? 0} chats)`
       : "No usage synced yet";
-    meta.textContent = [statusText, plat, agySummary, seen, synced].filter(Boolean).join(" · ");
+    meta.textContent = [
+      statusText,
+      plat,
+      agySummary,
+      n.appVersion ? `v${n.appVersion}` : null,
+      seen,
+      synced,
+    ]
+      .filter(Boolean)
+      .join(" · ");
 
     const diag = document.createElement("div");
     diag.className = "device-card-diag muted";
     const scan = n.usageScan;
     if (scan?.readError) {
       diag.textContent = `Scan error in ${scan.brainRoot || scan.geminiRoot}: ${scan.readError}`;
+    } else if (isSpokeBelowM2(n.appVersion)) {
+      diag.textContent = `Running v${n.appVersion} (usage only) — pull latest & restart spoke for live chats`;
     } else if ((n.transcriptCount ?? 0) === 0 && scan && scan.brainExists === false) {
       diag.textContent = `0 chats — folder not found: ${scan.brainRoot} (set --gemini-root or AGYREMOTE_GEMINI_ROOT)`;
     } else if ((n.transcriptCount ?? 0) === 0 && scan) {

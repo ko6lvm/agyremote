@@ -872,6 +872,17 @@ test("Usage & Quota HTML and CSS enforce unified scrolling, dialog scroll contai
   assert.ok(usageBodyRule.includes("container: usage-body / inline-size;"));
 
   assert.ok(css.includes(".ui-dialog-wide[open] > form,\n.ui-dialog-medium[open] > form {"));
+  const dialogFormRule = /\.ui-dialog-wide\[open\]\s*>\s*form,\s*\.ui-dialog-medium\[open\]\s*>\s*form\s*\{[\s\S]*?\}/.exec(css)?.[0] || "";
+  assert.ok(dialogFormRule.includes("var(--dialog-max-h"));
+  assert.equal(dialogFormRule.includes("max-height: 100%"), false);
+  assert.equal(dialogFormRule.includes("min-height: 0"), false);
+  assert.ok(css.includes(".ui-dialog-wide[open]:has(> form),\n.ui-dialog-medium[open]:has(> form) {\n  display: block;"));
+  const calFormRule = /\.usage-cal-form\s*\{[\s\S]*?\}/.exec(css)?.[0] || "";
+  assert.ok(calFormRule.includes("var(--dialog-max-h"));
+  assert.equal(calFormRule.includes("max-height: 100%"), false);
+  assert.equal(calFormRule.includes("min-height: 0"), false);
+  const settingsPanelRule = /\.settings-panel\s*\{[\s\S]*?\}/.exec(css)?.[0] || "";
+  assert.ok(settingsPanelRule.includes("max-width: 1040px;"));
   assert.ok(css.includes(".dialog-body-scroll > * {\n  flex-shrink: 0;"));
   assert.ok(css.includes(".callout.danger {"));
   assert.ok(css.includes("@container usage-body (inline-size < 900px)"));
@@ -1018,6 +1029,267 @@ test("AgyUsage multi-device filter, sync/spend strip, partial calibration warnin
     await new Promise((r) => setTimeout(r, 20));
     assert.ok(fetchUrls.some((u) => u.startsWith("/api/usage?") && u.includes("device=mac")));
     assert.ok(fetchUrls.some((u) => u.startsWith("/api/usage/overview?") && u.includes("device=mac")));
+
+    controller.destroy();
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("AgyUsage renders Safety Monitors burn category, histogram slice, chat list tags, and step timeline rows", async () => {
+  const env = createMockUsageEnv();
+  const fetchUrls = [];
+  try {
+    const mockOverview = {
+      windows: {
+        "24h": {
+          since: "24h",
+          chats_total: 2,
+          calls: 6,
+          total_tokens: 150000,
+          total_cost_usd: 4.5,
+          total_cost_excl_cache_usd: 4.2,
+          gemini_cost_usd: 4.5,
+          claude_cost_usd: 0,
+          monitor_calls: 3,
+          monitor_s2_calls: 2,
+          monitor_s3_calls: 1,
+          monitor_s3_triggered: 0,
+          monitor_tokens: 80000,
+          monitor_chars: 320000,
+          monitor_cost_usd: 0.12,
+          monitor_s2_cost_usd: 0.01,
+          monitor_s3_cost_usd: 0.11,
+        },
+      },
+      quota: { pricing_mode: "auto" },
+      scan: { scan_ms: 4.2, transcript_count: 2, metadata_count: 2 },
+    };
+
+    const mockUsage = {
+      window: { since: "24h", cutoff: "2026-12-02T00:00:00Z", upper: "2026-12-03T00:00:00Z" },
+      filters: { group: "grouped", pool: "all", project: "all", device: "all", query: "", sort: "cost", dir: "desc" },
+      summary: {
+        chats_total: 2,
+        chats_partial: 0,
+        chats_new: 2,
+        calls: 6,
+        input_tokens: 100000,
+        cache_read_tokens: 40000,
+        output_tokens: 10000,
+        total_tokens: 150000,
+        cache_hit_ratio: 0.28,
+        gemini_cost_usd: 4.5,
+        claude_cost_usd: 0,
+        total_cost_usd: 4.5,
+        gemini_cost_excl_cache_usd: 4.2,
+        claude_cost_excl_cache_usd: 0,
+        total_cost_excl_cache_usd: 4.2,
+        gemini_tokens: 150000,
+        claude_tokens: 0,
+        untagged_tokens: 0,
+        unpriced_tokens: 0,
+        switch_count: 0,
+        switch_re_uncached_tokens: 0,
+        switch_penalty_usd: 0,
+        auto_switch_count: 0,
+        auto_switch_re_uncached_tokens: 0,
+        auto_switch_penalty_usd: 0,
+        rewind_count: 0,
+        rewind_re_uncached_tokens: 0,
+        rewind_penalty_usd: 0,
+        monitor_calls: 3,
+        monitor_s2_calls: 2,
+        monitor_s3_calls: 1,
+        monitor_s3_triggered: 0,
+        monitor_tokens: 80000,
+        monitor_chars: 320000,
+        monitor_cost_usd: 0.12,
+        monitor_s2_cost_usd: 0.01,
+        monitor_s3_cost_usd: 0.11,
+      },
+      quota: { pricing_mode: "auto", gemini_5h_cap_usd: 100, gemini_weekly_cap_usd: 160, claude_weekly_cap_usd: null, collapsed_projects: [], collapsed_nicknames: {} },
+      projects: [],
+      chats: [
+        {
+          cid: "chat-mon-1",
+          title: "Monitored Chat",
+          project_name: "agyremote",
+          status: "NEW",
+          is_monitor_bucket: false,
+          calls_in_window: 5,
+          calls_total: 5,
+          input_tokens: 90000,
+          cache_read_tokens: 40000,
+          output_tokens: 10000,
+          total_tokens: 140000,
+          gemini_cost: 4.49,
+          claude_cost: 0,
+          total_cost: 4.49,
+          monitor_calls: 2,
+          monitor_s2_calls: 1,
+          monitor_s3_calls: 1,
+          monitor_tokens: 75000,
+          monitor_cost_usd: 0.11,
+          models: ["gemini-4-neon-high", "gemini-4-hydrogen-sonar", "MODEL_TIER_FLASH_LITE"],
+          model_breakdown: [
+            { model: "gemini-4-neon-high", family: "Gemini 4 Neon", pool: "gemini", priced: true, is_monitor: false, calls: 3, input_tokens: 15000, cache_read_tokens: 40000, output_tokens: 9900, total_tokens: 64900, cost_usd: 4.38 },
+            { model: "gemini-4-hydrogen-sonar", family: "Gemini 4 Hydrogen", pool: "gemini", priced: true, is_monitor: true, calls: 1, input_tokens: 70000, cache_read_tokens: 0, output_tokens: 10, total_tokens: 70010, cost_usd: 0.105 },
+          ],
+          last_active: "2026-12-02T22:00:00Z",
+          first_ts: "2026-12-02T21:00:00Z",
+          subagent_count: 0,
+        },
+        {
+          cid: "__safety_monitors__",
+          title: "Safety Monitors (Unattributed)",
+          project_name: "",
+          status: "NEW",
+          is_monitor_bucket: true,
+          calls_in_window: 1,
+          calls_total: 1,
+          input_tokens: 10000,
+          cache_read_tokens: 0,
+          output_tokens: 0,
+          total_tokens: 10000,
+          gemini_cost: 0.01,
+          claude_cost: 0,
+          total_cost: 0.01,
+          monitor_calls: 1,
+          monitor_s2_calls: 1,
+          monitor_s3_calls: 0,
+          monitor_tokens: 10000,
+          monitor_cost_usd: 0.01,
+          models: ["MODEL_TIER_FLASH_LITE"],
+          model_breakdown: [],
+          last_active: "2026-12-02T21:30:00Z",
+          first_ts: "2026-12-02T21:30:00Z",
+          subagent_count: 0,
+        },
+      ],
+      models: [
+        { model: "gemini-4-hydrogen-sonar", base_model: "gemini-4-hydrogen-sonar", effort: null, family: "Gemini 4 Hydrogen", pool: "gemini", priced: true, is_monitor: true, calls: 1, input_tokens: 70000, cache_read_tokens: 0, output_tokens: 10, total_tokens: 70010, cost_usd: 0.105 },
+      ],
+      buckets: [
+        { index: 0, start: "2026-12-02T21:00:00Z", end: "2026-12-02T22:00:00Z", label: "21:00", gemini_cost: 4.5, claude_cost: 0, monitor_cost: 0.12, monitor_calls: 3, monitor_tokens: 80000, input_tokens: 100000, cache_read_tokens: 40000, output_tokens: 10000, total_tokens: 150000, calls: 6 },
+      ],
+      rate_cards: [],
+      scan: mockOverview.scan,
+    };
+
+    const mockDetail = {
+      cid: "chat-mon-1",
+      title: "Monitored Chat",
+      project_name: "agyremote",
+      is_collapsed_project: false,
+      is_monitor_bucket: false,
+      status: "NEW",
+      first_ts: "2026-12-02T21:00:00Z",
+      last_ts: "2026-12-02T22:00:00Z",
+      window: { since: "24h", cutoff: "2026-12-02T00:00:00Z", upper: "2026-12-03T00:00:00Z" },
+      in_window: {
+        calls: 5,
+        input_tokens: 90000,
+        cache_read_tokens: 40000,
+        output_tokens: 10000,
+        total_tokens: 140000,
+        total_cost_usd: 4.49,
+        total_cost_excl_cache_usd: 4.19,
+        switch_count: 0,
+        auto_switch_count: 0,
+        rewind_count: 0,
+        monitor_calls: 3,
+        monitor_s2_calls: 2,
+        monitor_s3_calls: 1,
+        monitor_tokens: 80000,
+        monitor_cost_usd: 0.11,
+      },
+      all_time: {
+        calls: 5,
+        input_tokens: 90000,
+        cache_read_tokens: 40000,
+        output_tokens: 10000,
+        total_tokens: 140000,
+        total_cost_usd: 4.49,
+        total_cost_excl_cache_usd: 4.19,
+        monitor_calls: 3,
+        monitor_s2_calls: 2,
+        monitor_s3_calls: 1,
+        monitor_tokens: 80000,
+        monitor_cost_usd: 0.11,
+      },
+      excluded_steps_before: 0,
+      models: mockUsage.chats[0].model_breakdown,
+      steps: [
+        { cid: "chat-mon-1", step_index: 10, type: "SAFETY_MONITOR", is_monitor: true, monitor_name: "severe_internal_risks_agy", monitor_stage: 3, monitor_triggered: false, monitor_reason: "sir_flash_lite_escalated", monitor_chars: 280000, monitor_out_chars: 40, estimated_tokens: true, ts: "2026-12-02T21:05:05Z", model: "gemini-4-hydrogen-sonar", pool: "gemini", input_tokens: 70000, cache_read_tokens: 0, output_tokens: 10, total_tokens: 70010, cost_usd: 0.105 },
+        { cid: "chat-mon-1", step_index: 10, type: "SAFETY_MONITOR", is_monitor: true, monitor_name: "sir_flash_lite", monitor_stage: 2, monitor_triggered: true, monitor_reason: "unsupported_tool: edit_file", monitor_chars: 20000, monitor_out_chars: 100, estimated_tokens: true, ts: "2026-12-02T21:05:02Z", model: "MODEL_TIER_FLASH_LITE", pool: "gemini", input_tokens: 5000, cache_read_tokens: 0, output_tokens: 25, total_tokens: 5025, cost_usd: 0.0005 },
+        { cid: "chat-mon-1", step_index: 9, type: "SAFETY_MONITOR", is_monitor: true, monitor_name: "sir_flash_lite", monitor_stage: 2, monitor_triggered: false, monitor_reason: "unknown_command", monitor_chars: 12000, monitor_out_chars: 40, estimated_tokens: true, ts: "2026-12-02T21:04:50Z", model: "MODEL_TIER_FLASH_LITE", pool: "gemini", input_tokens: 3000, cache_read_tokens: 0, output_tokens: 10, total_tokens: 3010, cost_usd: 0.0003 },
+      ],
+      steps_truncated: false,
+    };
+
+    const controller = env.AgyUsage.createUsageController({
+      isActiveView: () => true,
+      apiFetch: async (url) => {
+        fetchUrls.push(url);
+        if (url.startsWith("/api/usage/overview")) return mockOverview;
+        if (url.startsWith("/api/usage/chats/")) return mockDetail;
+        if (url.startsWith("/api/usage")) return mockUsage;
+        if (url.startsWith("/api/quota")) {
+          return {
+            available: true,
+            raw: {
+              available: true,
+              buckets: [
+                { id: "gemini-5h", pool: "gemini", window: "5h", window_active: true, remaining_fraction: 0.8, used_fraction: 0.2, burned_usd: 4.5, burned_excl_cache_usd: 4.2, monitor_burned_usd: 0.12, monitor_calls: 3, monitor_s3_calls: 1, implied_cap_usd: 22.5, window_start: "2026-12-02T19:00:00Z", reset_time: "2026-12-03T00:00:00Z" },
+              ],
+            },
+          };
+        }
+        return {};
+      },
+    });
+
+    await controller.activate();
+
+    const contentEl = env.elementsById.get("usage-tab-content");
+    // 1. Dedicated Safety Monitors burn category card + filter toggle
+    const monCards = contentEl.querySelectorAll(".usage-monitor-card");
+    assert.equal(monCards.length, 1);
+    assert.ok(monCards[0].textContent.includes("Safety Monitors Burn"));
+    assert.ok(monCards[0].textContent.includes("sir_flash_lite"));
+    assert.ok(monCards[0].textContent.includes("severe_internal_risks_agy"));
+
+    // 2. Gemini quota bar includes inline monitor burn note
+    const quotaRows = contentEl.querySelectorAll(".usage-quota-row");
+    assert.ok(quotaRows.some((r) => r.textContent.includes("incl. ~$0.12 mon")));
+
+    // 3. Burn histogram includes Safety Monitors legend and bucket column
+    assert.ok(contentEl.textContent.includes("Safety Monitors $"));
+    assert.ok(contentEl.textContent.includes("Monitors $"));
+
+    // 4. Big list of chats renders MON tag, mon cost subline, and hides Open button on unattributed bucket
+    assert.ok(contentEl.textContent.includes("MON"));
+    assert.ok(contentEl.textContent.includes("S3 ×1"));
+    assert.ok(contentEl.textContent.includes("mon ~$0.11"));
+    const openBtns = contentEl.querySelectorAll(".usage-open-chat-btn");
+    assert.equal(openBtns.length, 1); // Only chat-mon-1, NOT __safety_monitors__
+
+    // 5. Clicking "Filter to monitors" button fetches pool=monitors
+    const filterBtn = contentEl.querySelectorAll(".usage-monitor-filter-btn")[0];
+    filterBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(fetchUrls.some((u) => u.startsWith("/api/usage?") && u.includes("pool=monitors")));
+
+    // 6. Chat detail modal shows red Safety Monitors banner and keeps Stage 3 ungrouped while grouping Stage 2
+    await controller.openChatDetail("chat-mon-1");
+    const detailBody = env.elementsById.get("usage-chat-dialog-body");
+    assert.ok(detailBody.textContent.includes("Safety monitors in window: 3 call(s)"));
+    assert.ok(detailBody.textContent.includes("MON S3"));
+    assert.ok(detailBody.textContent.includes("MON S2"));
+    assert.ok(detailBody.textContent.includes("~70,000"));
+    const monRows = detailBody.querySelectorAll(".usage-row-monitor");
+    assert.ok(monRows.length >= 2); // Stage 3 single row + Stage 2 group header (and nested children)
 
     controller.destroy();
   } finally {

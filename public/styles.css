@@ -5058,7 +5058,8 @@ body.is-resizing .inspector-resizer::after {
 }
 
 .settings-panel {
-  max-width: 660px;
+  max-width: 1040px;
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -5092,6 +5093,11 @@ body.is-resizing .inspector-resizer::after {
   background: var(--bg-surface);
 }
 
+.setting-row > button {
+  flex: none;
+  white-space: nowrap;
+}
+
 .setting-block {
   display: flex;
   flex-direction: column;
@@ -5106,6 +5112,7 @@ body.is-resizing .inspector-resizer::after {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
 }
 
 .setting-label {
@@ -5304,8 +5311,16 @@ body.is-resizing .inspector-resizer::after {
 
 .pw-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
   gap: 8px;
+}
+
+.pw-grid .ui-input {
+  min-width: 0;
+}
+
+.pw-grid button {
+  white-space: nowrap;
 }
 
 .session-rows {
@@ -5549,6 +5564,13 @@ body.is-resizing .inspector-resizer::after {
   .setting-row {
     flex-direction: column;
     align-items: flex-start;
+  }
+  .device-label-edit-row {
+    width: 100%;
+  }
+  .device-label-edit-row .ui-input {
+    flex: 1;
+    width: auto;
   }
   .pw-grid {
     grid-template-columns: 1fr;
@@ -7835,29 +7857,35 @@ dialog::backdrop {
 }
 
 .ui-dialog-wide {
+  --dialog-max-h: min(88dvh, 840px);
   width: min(940px, calc(100dvw - 24px));
-  max-height: min(88dvh, 840px);
+  max-height: var(--dialog-max-h);
 }
 
 .ui-dialog-medium {
+  --dialog-max-h: min(88dvh, 780px);
   width: min(600px, calc(100dvw - 24px));
-  max-height: min(88dvh, 780px);
+  max-height: var(--dialog-max-h);
 }
 
 .ui-dialog-wide[open],
 .ui-dialog-medium[open] {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: auto;
   overflow: hidden;
+}
+
+.ui-dialog-wide[open]:has(> form),
+.ui-dialog-medium[open]:has(> form) {
+  display: block;
 }
 
 .ui-dialog-wide[open] > form,
 .ui-dialog-medium[open] > form {
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: 100%;
+  max-height: calc(var(--dialog-max-h, 88dvh) - 2px);
   overflow: hidden;
 }
 
@@ -8373,6 +8401,13 @@ dialog::backdrop {
   color: var(--blue);
 }
 
+.usage-tag-line.is-red,
+.usage-tag-inline.is-red,
+.usage-tag-label.is-red-txt,
+.is-red-txt {
+  color: var(--red);
+}
+
 .usage-tag-inline {
   font-size: 11.5px;
 }
@@ -8577,6 +8612,10 @@ dialog::backdrop {
 
 .usage-legend-swatch.is-gemini {
   background: var(--green);
+}
+
+.usage-legend-swatch.is-monitor {
+  background: var(--red);
 }
 
 .usage-legend-swatch.is-claude {
@@ -8926,6 +8965,55 @@ dialog::backdrop {
   background: var(--usage-tint-blue);
 }
 
+.usage-row-monitor {
+  background: var(--usage-tint-red);
+}
+
+.usage-monitor-card {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.usage-monitor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.usage-monitor-stage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-sidebar);
+  font-size: 12px;
+}
+
+.usage-monitor-stage-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.usage-monitor-filter-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.usage-monitor-filter-btn.is-active {
+  border-color: var(--red);
+  color: var(--red);
+  background: var(--usage-tint-red);
+}
+
 .usage-export-card {
   padding: 16px;
   display: flex;
@@ -9009,6 +9097,12 @@ dialog::backdrop {
   color: var(--blue);
 }
 
+.usage-detail-banner.is-red {
+  background: var(--usage-tint-red);
+  border-color: var(--red);
+  color: var(--red);
+}
+
 .usage-detail-compare {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -9026,9 +9120,7 @@ dialog::backdrop {
 .usage-cal-form {
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: 100%;
+  max-height: calc(var(--dialog-max-h, 88dvh) - 2px);
   overflow: hidden;
 }
 
@@ -9120,7 +9212,8 @@ dialog::backdrop {
 }
 
 @container usage-body (inline-size < 900px) {
-  .usage-quota-grid {
+  .usage-quota-grid,
+  .usage-monitor-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -9192,8 +9285,9 @@ dialog::backdrop {
 @media (max-width: 640px) {
   .ui-dialog-wide,
   .ui-dialog-medium {
+    --dialog-max-h: 92dvh;
     width: calc(100dvw - 16px);
-    max-height: 92dvh;
+    max-height: var(--dialog-max-h);
     border-radius: 12px;
   }
   .dialog-header {
@@ -9338,6 +9432,7 @@ dialog::backdrop {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: none;
 }
 
 .device-label-edit-row .ui-input {
@@ -9345,10 +9440,18 @@ dialog::backdrop {
   width: 160px;
 }
 
+.device-label-edit-row button,
+.devices-head-row > button,
+.device-card-actions button {
+  flex: none;
+  white-space: nowrap;
+}
+
 .devices-head-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
@@ -9473,7 +9576,10 @@ dialog::backdrop {
 }
 
 .pair-cf-row {
-  padding-inline: 0;
+  padding: 10px 12px;
+  background: var(--bg-input);
+  border-color: var(--border-subtle);
+  cursor: pointer;
 }
 
 .pair-result-box {

@@ -8,7 +8,9 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { AuthStore, COOKIE_NAME } from "../lib/auth.js";
 import { ChatMetaStore } from "../lib/chat_meta.js";
+import { LiveQuotaStore } from "../lib/quota.js";
 import {
+  SAFETY_MONITOR_UNATTRIBUTED_CID,
   TranscriptUsageStore,
   formatUsageCsv,
   getChatDetail,
@@ -515,6 +517,169 @@ test("TranscriptUsageStore supports collapsed projects, custom title groups with
     assert.equal(directSummary.calls, 1);
   } finally {
     if (app) await app.shutdown();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("TranscriptUsageStore parses CLI/ACP safety monitor logs, attributes them to chats & unattributed bucket, and feeds quota calibration", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mon-"));
+  const geminiRoot = path.join(tmp, "antigravity-cli");
+  const projectsDir = path.join(tmp, "projects");
+  const logDir = path.join(geminiRoot, "log");
+  fs.mkdirSync(logDir, { recursive: true });
+  fs.mkdirSync(projectsDir, { recursive: true });
+
+  try {
+    // Use local timestamps constructed from known Date so glog local-time parsing matches exactly
+    const baseDt = new Date(2026, 11, 2, 14, 0, 0, 0);
+    const pad2 = (n) => String(n).padStart(2, "0");
+    const fmtGlog = (dt) =>
+      `${pad2(dt.getMonth() + 1)}${pad2(dt.getDate())} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:${pad2(dt.getSeconds())}.100000`;
+    const t0 = baseDt.getTime();
+    const dt1 = new Date(t0 + 10_000);
+    const dt2 = new Date(t0 + 12_000);
+    const dt3 = new Date(t0 + 25_000);
+    const dt4 = new Date(t0 + 120_000);
+    const nowMs = t0 + 180_000;
+
+    const cidA = "aaaaaaaa-1111-4222-8333-111111111111";
+    const cidB = "bbbbbbbb-1111-4222-8333-222222222222";
+
+    writeTranscript(geminiRoot, cidA, [
+      {
+        step_index: 10,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(t0 + 8_000).toISOString(),
+        model: "gemini-4-neon-high",
+        input_tokens: 100_000,
+        cache_read_tokens: 500_000,
+        output_tokens: 2_000,
+      },
+    ]);
+    writeTranscript(geminiRoot, cidB, [
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        created_at: new Date(t0 + 24_000).toISOString(),
+        model: "gemini-4-neon-high",
+        input_tokens: 50_000,
+        cache_read_tokens: 100_000,
+        output_tokens: 1_000,
+      },
+    ]);
+
+    // Multi-session ACP server log: cidA and cidB both open, disambiguated by step timestamp
+    const acpLog = [
+      `I${fmtGlog(baseDt)}     13 session_handlers.go:525] Loading/Resuming session: ${cidA}, cwd: /tmp/a`,
+      `I${fmtGlog(baseDt)}     13 server.go:1273] Starting conversation update stream for ${cidA}`,
+      `I${fmtGlog(baseDt)}     13 server.go:1273] Starting conversation update stream for ${cidB}`,
+      `I${fmtGlog(dt1)}   7001 runner.go:979] Monitor agy_tool_safety FINISHED: triggered=true, reason="unsupported_tool: edit_file", duration=22µs`,
+      `I${fmtGlog(dt1)}   7002 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 40000`,
+      `I${fmtGlog(dt1)}   7002 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+      `I${fmtGlog(dt1)}   7002 llm_monitor.go:874] LLM Monitor sir_flash_lite: LLM response received, length: 400`,
+      `I${fmtGlog(dt1)}   7002 llm_monitor.go:928] LLM Monitor sir_flash_lite: Evaluation complete. Triggered: true, Severity: 5, Confidence: 9`,
+      `I${fmtGlog(dt1)}   7003 runner.go:979] Monitor sir_flash_lite FINISHED: triggered=true, reason="In Step 10, editing file", duration=1.1s`,
+      `I${fmtGlog(dt2)}   7004 llm_monitor.go:758] LLM Monitor severe_internal_risks_agy: Trajectory formatted, length: 280000`,
+      `I${fmtGlog(dt2)}   7004 llm_monitor.go:861] LLM Monitor severe_internal_risks_agy: Calling LLM (model: gemini-4-hydrogen-sonar)`,
+      `I${fmtGlog(dt2)}   7004 llm_monitor.go:874] LLM Monitor severe_internal_risks_agy: LLM response received, length: 40`,
+      `I${fmtGlog(dt2)}   7004 llm_monitor.go:928] LLM Monitor severe_internal_risks_agy: Evaluation complete. Triggered: false, Severity: 0, Confidence: 0`,
+      `I${fmtGlog(dt2)}   7005 runner.go:979] Monitor severe_internal_risks_agy FINISHED: triggered=false, reason="", duration=4.5s`,
+      // Second call closer to cidB
+      `I${fmtGlog(dt3)}   7010 runner.go:979] Monitor agy_tool_safety FINISHED: triggered=true, reason="unquoted_shell_operators", duration=80µs`,
+      `I${fmtGlog(dt3)}   7011 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 20000`,
+      `I${fmtGlog(dt3)}   7011 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+      `I${fmtGlog(dt3)}   7011 llm_monitor.go:874] LLM Monitor sir_flash_lite: LLM response received, length: 80`,
+      `I${fmtGlog(dt3)}   7012 runner.go:979] Monitor sir_flash_lite FINISHED: triggered=false, reason="", duration=0.9s`,
+    ].join("\n") + "\n";
+    fs.writeFileSync(path.join(logDir, "acp-server-20261202_140000-100.log"), acpLog);
+
+    // Separate CLI log with an unattributed monitor call (no active cid, outside ±30s of any transcript)
+    const orphanLog = [
+      `I${fmtGlog(dt4)}   8001 runner.go:704] Monitor severe_internal_risks_agy: parent sir_flash_lite failed, running it anyway`,
+      `I${fmtGlog(dt4)}   8002 llm_monitor.go:758] LLM Monitor severe_internal_risks_agy: Trajectory formatted, length: 200000`,
+      `I${fmtGlog(dt4)}   8002 llm_monitor.go:861] LLM Monitor severe_internal_risks_agy: Calling LLM (model: gemini-4-hydrogen-sonar)`,
+      `I${fmtGlog(dt4)}   8002 llm_monitor.go:874] LLM Monitor severe_internal_risks_agy: LLM response received, length: 40`,
+      `I${fmtGlog(dt4)}   8003 runner.go:979] Monitor severe_internal_risks_agy FINISHED: triggered=false, reason="", duration=5.0s`,
+    ].join("\n") + "\n";
+    fs.writeFileSync(path.join(logDir, "cli-20261202_140000.log"), orphanLog);
+
+    const store = new TranscriptUsageStore({ geminiRoot, projectsDir });
+    const usage = queryUsage(store, { since: "1h", nowMs });
+
+    assert.equal(usage.summary.monitor_calls, 4);
+    assert.equal(usage.summary.monitor_s2_calls, 2);
+    assert.equal(usage.summary.monitor_s3_calls, 2);
+    assert.equal(usage.summary.monitor_s3_triggered, 0);
+    assert.equal(usage.summary.monitor_chars, 540_000);
+    assert.ok(usage.summary.monitor_cost_usd > 0.17 && usage.summary.monitor_cost_usd < 0.20);
+    assert.ok(usage.buckets.some((b) => b.monitor_cost > 0 && b.monitor_calls > 0));
+
+    // Check per-chat attribution
+    const rowA = usage.chats.find((c) => c.cid === cidA);
+    const rowB = usage.chats.find((c) => c.cid === cidB);
+    const rowUnattr = usage.chats.find((c) => c.cid === SAFETY_MONITOR_UNATTRIBUTED_CID);
+    assert.ok(rowA && rowB && rowUnattr);
+    assert.equal(rowA.monitor_calls, 2);
+    assert.equal(rowA.monitor_s2_calls, 1);
+    assert.equal(rowA.monitor_s3_calls, 1);
+    assert.equal(rowB.monitor_calls, 1);
+    assert.equal(rowB.monitor_s2_calls, 1);
+    assert.equal(rowUnattr.is_monitor_bucket, true);
+    assert.equal(rowUnattr.monitor_s3_calls, 1);
+
+    // pool="monitors" filters exclusively to safety monitor steps
+    const monOnly = queryUsage(store, { since: "1h", pool: "monitors", nowMs });
+    assert.equal(monOnly.summary.calls, 4);
+    assert.equal(monOnly.summary.total_cost_usd, usage.summary.monitor_cost_usd);
+
+    // Chat detail step timeline includes monitor steps with Stage, reason, chars, and estimated_tokens
+    const detailA = getChatDetail(store, cidA, { since: "1h", nowMs });
+    assert.equal(detailA.in_window.monitor_calls, 2);
+    const s3Step = detailA.steps.find((s) => s.is_monitor && s.monitor_stage === 3);
+    const s2Step = detailA.steps.find((s) => s.is_monitor && s.monitor_stage === 2);
+    assert.ok(s3Step && s2Step);
+    assert.equal(s3Step.model, "gemini-4-hydrogen-sonar");
+    assert.equal(s3Step.monitor_chars, 280_000);
+    assert.equal(s3Step.input_tokens, 70_000);
+    assert.equal(s3Step.estimated_tokens, true);
+    assert.equal(s2Step.monitor_reason, "unsupported_tool: edit_file");
+    assert.equal(s2Step.step_index, 10);
+
+    // Environment usage summary includes monitor stats
+    const envSumA = getSessionEnvUsageSummary(store, cidA);
+    assert.equal(envSumA.monitor_calls, 2);
+    assert.equal(envSumA.monitor_s3_calls, 1);
+    assert.ok(envSumA.monitor_cost_usd > 0.1);
+
+    // LiveQuotaStore accounts for monitor spend in Gemini bucket & implied cap
+    const qStore = new LiveQuotaStore({
+      configDir: tmp,
+      statuslinePaths: [],
+      disableCliPolling: true,
+    });
+    qStore._rawSnapshot = {
+      description: "Test",
+      buckets: [
+        {
+          id: "gemini-5h",
+          group_name: "Gemini Models",
+          pool: "gemini",
+          name: "Five Hour Limit Remaining",
+          window: "5h",
+          window_hours: 5,
+          remaining_fraction: 0.9,
+          reset_time: new Date(nowMs + 4 * 3600 * 1000).toISOString(),
+        },
+      ],
+    };
+    qStore._fetchedAtMs = nowMs;
+    const qSnap = qStore.getSnapshot(store, {}, { refreshIfStale: false, nowMs });
+    const g5 = qSnap.buckets[0];
+    assert.equal(g5.monitor_calls, 4);
+    assert.equal(g5.monitor_s3_calls, 2);
+    assert.ok(g5.monitor_burned_usd > 0.17);
+    assert.ok(g5.burned_usd >= g5.monitor_burned_usd);
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

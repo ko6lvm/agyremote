@@ -51,6 +51,7 @@ import { readTranscriptPageFromDisk } from "./lib/transcript_reader.js";
 import { TranscriptWatcher } from "./lib/transcript_watcher.js";
 import { TerminalManager } from "./lib/terminal.js";
 import {
+  SAFETY_MONITOR_UNATTRIBUTED_CID,
   TranscriptUsageStore,
   formatUsageCsv,
   getChatDetail,
@@ -250,6 +251,15 @@ export function createAppServer(opts = {}) {
       projectsDir: opts.projectsDir,
       homeDir: opts.homeDir,
     });
+  const rawUsageStore =
+    opts.usageStore ||
+    new TranscriptUsageStore({
+      geminiRoot: opts.geminiRoot,
+      projectsDir: opts.projectsDir,
+      chatMetaStore,
+    });
+  const registry = opts.providerRegistry || createDefaultProviderRegistry(() => currentConfig, opts);
+  const acp = registry.getPrimary();
   const nodeRegistry = spokeMode
     ? null
     : opts.nodeRegistry ||
@@ -259,13 +269,6 @@ export function createAppServer(opts = {}) {
         getSharedSettings: () => extractSharedSettings(currentConfig),
         isLocalSessionFn: (sid) => isLocalSessionId(sid),
       });
-  const rawUsageStore =
-    opts.usageStore ||
-    new TranscriptUsageStore({
-      geminiRoot: opts.geminiRoot,
-      projectsDir: opts.projectsDir,
-      chatMetaStore,
-    });
   const usageStore =
     spokeMode || opts.usageStore
       ? rawUsageStore
@@ -302,14 +305,18 @@ export function createAppServer(opts = {}) {
 
   function isLocalSessionId(sid) {
     const clean = String(sid || "").trim();
-    if (!clean) return false;
+    if (!clean || clean === SAFETY_MONITOR_UNATTRIBUTED_CID) return false;
     if (threadStore.getThread(clean) || threadStore.getFork(clean)) return true;
     if (registry.sessionProviders?.has(clean)) return true;
     for (const bridge of registry.providers.values()) {
       if (bridge?.loadedSessions?.has?.(clean)) return true;
     }
     try {
-      if (rawUsageStore.getRawState?.().rawTranscripts?.has?.(clean)) return true;
+      if (typeof rawUsageStore.hasLocalTranscript === "function") {
+        if (rawUsageStore.hasLocalTranscript(clean)) return true;
+      } else if (rawUsageStore.getRawState?.().rawTranscripts?.has?.(clean)) {
+        return true;
+      }
     } catch {
       // Ignore early lookup failure
     }
@@ -398,8 +405,6 @@ export function createAppServer(opts = {}) {
   function isUsingDefaultPassword() {
     return Boolean(auth?.usingDefaultPassword?.());
   }
-  const registry = opts.providerRegistry || createDefaultProviderRegistry(() => currentConfig, opts);
-  const acp = registry.getPrimary();
   const terminals = opts.terminalManager || new TerminalManager();
   const transcriptWatcher = opts.transcriptWatcher || new TranscriptWatcher({ geminiRoot: opts.geminiRoot });
   const swarmWatcher = opts.swarmWatcher || new SwarmWatcher({ geminiRoot: opts.geminiRoot });
@@ -4120,6 +4125,9 @@ async function main() {
   if (cliArgs.includes("--pair")) {
     const res = await runPairCli(cliArgs, { appVersion: APP_VERSION });
     console.log(`Paired node "${res.label}" (${res.nodeId}) with ${res.hubUrl}. Saved to ${res.spokePath}`);
+    console.log(
+      "Next time, just run: node server.js --spoke  (re-running this command also reconnects with saved credentials).",
+    );
     return;
   }
   if (cliArgs.includes("--spoke")) {
