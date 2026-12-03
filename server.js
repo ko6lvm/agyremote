@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -17,7 +18,10 @@ import {
 import { handleProxyRequest, listLocalListeners } from "./lib/browser_proxy.js";
 import { ChatMetaStore } from "./lib/chat_meta.js";
 import {
+  SHARED_SETTINGS_KEYS,
+  contractHome,
   expandHome,
+  extractSharedSettings,
   extractUsageQuotaConfig,
   loadConfig,
   resetConfig,
@@ -27,6 +31,7 @@ import {
 import { CompositeUsageStore } from "./lib/composite_usage.js";
 import { LiveQuotaStore, normalizeQuotaPayload } from "./lib/quota.js";
 import { NodeRegistry } from "./lib/node_registry.js";
+import { formatNodeScopedId, parseNodeScopedId } from "./lib/node_tunnel.js";
 import { runPairCli, runSpokeCli } from "./lib/spoke_agent.js";
 import { AntigravityProjectStore, isGenericSessionTitle } from "./lib/projects.js";
 import { createDefaultProviderRegistry } from "./lib/provider_registry.js";
@@ -251,6 +256,8 @@ export function createAppServer(opts = {}) {
       new NodeRegistry({
         configDir: configOpts.configDir,
         hmacSecret: auth.state.hmacSecret,
+        getSharedSettings: () => extractSharedSettings(currentConfig),
+        isLocalSessionFn: (sid) => isLocalSessionId(sid),
       });
   const rawUsageStore =
     opts.usageStore ||
@@ -293,13 +300,108 @@ export function createAppServer(opts = {}) {
     return { authenticated: true, sid: "spoke-internal", authMethod: "internal" };
   }
 
+  function isLocalSessionId(sid) {
+    const clean = String(sid || "").trim();
+    if (!clean) return false;
+    if (threadStore.getThread(clean) || threadStore.getFork(clean)) return true;
+    if (registry.sessionProviders?.has(clean)) return true;
+    for (const bridge of registry.providers.values()) {
+      if (bridge?.loadedSessions?.has?.(clean)) return true;
+    }
+    try {
+      if (rawUsageStore.getRawState?.().rawTranscripts?.has?.(clean)) return true;
+    } catch {
+      // Ignore early lookup failure
+    }
+    return false;
+  }
+
+  function isMultiNodeRequest(req, urlObj) {
+    return (
+      !spokeMode &&
+      Boolean(nodeRegistry) &&
+      (req.headers["x-agyremote-multinode"] === "1" || urlObj.searchParams.get("nodes") === "1")
+    );
+  }
+
+  function resolveTargetNodeId(_req, urlObj, { sessionId = null, explicitNodeId = null } = {}) {
+    if (spokeMode || !nodeRegistry) return null;
+    for (const raw of [explicitNodeId, urlObj?.searchParams?.get("nodeId")]) {
+      const clean = typeof raw === "string" ? raw.trim() : "";
+      if (clean && clean !== "local") return clean;
+    }
+    if (sessionId) {
+      return nodeRegistry.resolveSessionNode(sessionId);
+    }
+    return null;
+  }
+
+  function stripNodeIdFromQuery(urlObj) {
+    const qs = new URLSearchParams(urlObj.search);
+    qs.delete("nodeId");
+    const q = qs.toString();
+    return q ? `${urlObj.pathname}?${q}` : urlObj.pathname;
+  }
+
+  function enrichSingleRemoteSession(nodeId, node, obj) {
+    if (!obj || typeof obj !== "object") return obj;
+    const sid = obj.sessionId ? String(obj.sessionId) : "";
+    const meta = sid ? chatMetaStore.get(sid) : null;
+    const out = {
+      ...obj,
+      nodeId,
+      nodeLabel: node?.label || nodeId,
+      nodeOnline: Boolean(node?.online),
+      offline: !node?.online,
+    };
+    const rawKey =
+      obj.projectKey ||
+      (obj.projectId ? `id:${obj.projectId}` : obj.cwd ? `cwd:${obj.cwd}` : "__unassigned__");
+    out.projectKey = String(rawKey).startsWith(`node:${nodeId}:`)
+      ? String(rawKey)
+      : formatNodeScopedId(nodeId, rawKey);
+    if (meta?.customTitle) {
+      out.title = meta.customTitle;
+      out.hasCustomTitle = true;
+    }
+    if (meta) {
+      out.archived = Boolean(meta.archived);
+      out.archivedAt = meta.archivedAt || null;
+    }
+    if (Array.isArray(obj.pendingPermissions)) {
+      out.pendingPermissions = obj.pendingPermissions.map((p) =>
+        p && typeof p === "object" && p.requestId && !parseNodeScopedId(p.requestId)
+          ? { ...p, requestId: formatNodeScopedId(nodeId, p.requestId) }
+          : p,
+      );
+    }
+    if (Array.isArray(obj.pendingQuestions)) {
+      out.pendingQuestions = obj.pendingQuestions.map((q) =>
+        q && typeof q === "object" && q.requestId && !parseNodeScopedId(q.requestId)
+          ? { ...q, requestId: formatNodeScopedId(nodeId, q.requestId) }
+          : q,
+      );
+    }
+    return out;
+  }
+
+  function enrichRemoteSessionPayload(nodeId, data) {
+    if (!data || typeof data !== "object") return data;
+    const node = nodeRegistry?.getNode?.(nodeId) || null;
+    const out = data.sessionId ? enrichSingleRemoteSession(nodeId, node, data) : { ...data };
+    if (data.session && typeof data.session === "object") {
+      out.session = enrichSingleRemoteSession(nodeId, node, data.session);
+    }
+    return out;
+  }
+
   function isUsingDefaultPassword() {
     return Boolean(auth?.usingDefaultPassword?.());
   }
   const registry = opts.providerRegistry || createDefaultProviderRegistry(() => currentConfig, opts);
   const acp = registry.getPrimary();
   const terminals = opts.terminalManager || new TerminalManager();
-  const transcriptWatcher = opts.transcriptWatcher || new TranscriptWatcher();
+  const transcriptWatcher = opts.transcriptWatcher || new TranscriptWatcher({ geminiRoot: opts.geminiRoot });
   const swarmWatcher = opts.swarmWatcher || new SwarmWatcher({ geminiRoot: opts.geminiRoot });
   const acpClients = new Set();
   const createdWorkspaces = new Set();
@@ -1177,9 +1279,10 @@ export function createAppServer(opts = {}) {
     acp.syncTranscriptFromDiskPage(sessionId, page);
     const resolvedModelState =
       liveSess?.modelState ||
-      acp.chatModelStore.resolve(sessionId, page?.modelHints || null, {
+      acp.chatModelStore?.resolve?.(sessionId, page?.modelHints || null, {
         defaultCfg: currentConfig,
-      });
+      }) ||
+      null;
     const meta = chatMetaStore.get(outSessionId);
     const proj = resolveSessionProject({ sessionId: outSessionId, cwd: page?.cwd || thread?.cwd || "", provider: "agy" });
     const dbTitle = projectStore.getSessionTitle(outSessionId);
@@ -1220,8 +1323,9 @@ export function createAppServer(opts = {}) {
       : page;
     for (const client of acpClients) {
       if (client.ws.closed) continue;
-      if (client.sessionId === sessionId) {
-        client.ws.sendJson({ type: "disk_update", sessionId: outSessionId, page: enrichedPage });
+      const match = getClientSubscribedMatch(client, sessionId);
+      if (match) {
+        client.ws.sendJson({ type: "disk_update", sessionId: match.threadId || outSessionId, page: enrichedPage });
       }
     }
   });
@@ -1243,11 +1347,50 @@ export function createAppServer(opts = {}) {
     const outSessionId = thread ? thread.threadId : sessionId;
     for (const client of acpClients) {
       if (client.ws.closed) continue;
-      if (client.sessionId === sessionId || (outSessionId && client.threadId === outSessionId)) {
-        client.ws.sendJson({ type: "swarm_update", sessionId: outSessionId, swarm });
+      const match = getClientSubscribedMatch(client, sessionId) || getClientSubscribedMatch(client, outSessionId);
+      if (match) {
+        client.ws.sendJson({ type: "swarm_update", sessionId: match.threadId || outSessionId, swarm });
       }
     }
   });
+
+  const remoteSubCounts = new Map();
+
+  function releaseRemoteSub(client) {
+    if (!client?.remoteSub) return;
+    const { nodeId, sessionId } = client.remoteSub;
+    client.remoteSub = null;
+    const key = `${nodeId}\0${sessionId}`;
+    const entry = remoteSubCounts.get(key);
+    if (!entry) return;
+    entry.count -= 1;
+    if (entry.count <= 0) {
+      remoteSubCounts.delete(key);
+      nodeRegistry?.sendNodeSubscribe?.(nodeId, { action: "remove", sessionId });
+    }
+  }
+
+  function acquireRemoteSub(client, nodeId, sessionId, cwd = "", provider = null) {
+    if (!client || !nodeId || !sessionId) return;
+    if (client.remoteSub?.nodeId === nodeId && client.remoteSub?.sessionId === sessionId) {
+      return;
+    }
+    releaseRemoteSub(client);
+    client.remoteSub = { nodeId, sessionId };
+    const key = `${nodeId}\0${sessionId}`;
+    const existing = remoteSubCounts.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      remoteSubCounts.set(key, { count: 1 });
+      nodeRegistry?.sendNodeSubscribe?.(nodeId, {
+        action: "add",
+        sessionId,
+        cwd: cwd || "",
+        provider: provider || null,
+      });
+    }
+  }
 
   if (nodeRegistry) {
     nodeRegistry.on("quota_push", ({ nodeId, snapshot }) => {
@@ -1260,6 +1403,36 @@ export function createAppServer(opts = {}) {
       for (const client of acpClients) {
         if (!client.ws.closed) {
           client.ws.sendJson({ type: "node_status", ...evt });
+        }
+      }
+    });
+    nodeRegistry.on("node_event", ({ nodeId, event }) => {
+      if (!event || typeof event !== "object") return;
+      let outEvent = event;
+      if (event.updateKind === "session_info" && event.sessionId) {
+        const meta = chatMetaStore.get(event.sessionId);
+        if (meta?.customTitle) {
+          outEvent = { ...event, title: meta.customTitle };
+        }
+      }
+      for (const client of acpClients) {
+        if (client.ws.closed || !client.multiNode) continue;
+        if (outEvent.type === "disk_update" || outEvent.type === "swarm_update") {
+          if (
+            client.remoteSub?.nodeId === nodeId &&
+            client.remoteSub?.sessionId === outEvent.sessionId
+          ) {
+            client.ws.sendJson(outEvent);
+          }
+        } else {
+          client.ws.sendJson(outEvent);
+        }
+      }
+    });
+    nodeRegistry.on("inventory_updated", ({ nodeId, label, online }) => {
+      for (const client of acpClients) {
+        if (!client.ws.closed && client.multiNode) {
+          client.ws.sendJson({ type: "inventory_updated", nodeId, label, online });
         }
       }
     });
@@ -1491,16 +1664,39 @@ export function createAppServer(opts = {}) {
         } catch {
           sessions = [];
         }
-        const workspaces = listWorkspaces(currentConfig, sessions, workspaceListOpts());
-        const projects = projectStore.listProjects(sessions);
+        let workspaces = listWorkspaces(currentConfig, sessions, workspaceListOpts());
+        let projects = projectStore.listProjects(sessions);
         const skillCommands = discoverSkillCommands({
           cwd: "",
           homeDir: opts.homeDir,
           geminiRoot: opts.geminiRoot,
         });
-        const includeNodes =
-          !spokeMode &&
-          (req.headers["x-agyremote-multinode"] === "1" || urlObj.searchParams.get("nodes") === "1");
+        const includeNodes = isMultiNodeRequest(req, urlObj);
+        let extraBootstrap = {};
+        if (includeNodes && nodeRegistry) {
+          const remote = nodeRegistry.listRemoteInventory({ chatMetaStore });
+          sessions = [...sessions, ...remote.sessions];
+          workspaces = [...workspaces, ...remote.workspaces];
+          projects = [...projects, ...remote.projects];
+          extraBootstrap = {
+            localNodeLabel: nodeRegistry.getLocalLabel(),
+            nodes: nodeRegistry.listNodes(),
+            nodeDefaults: {
+              local: {
+                label: nodeRegistry.getLocalLabel(),
+                online: true,
+                platform: process.platform,
+                defaultParentDir: "~/Projects",
+                pathSep: path.sep,
+              },
+              ...remote.nodeDefaults,
+            },
+            skillCommandsByNode: {
+              local: skillCommands,
+              ...remote.skillCommandsByNode,
+            },
+          };
+        }
         sendJson(
           res,
           200,
@@ -1517,12 +1713,7 @@ export function createAppServer(opts = {}) {
             projects,
             skillCommands,
             sessions,
-            ...(includeNodes && nodeRegistry
-              ? {
-                  localNodeLabel: nodeRegistry.getLocalLabel(),
-                  nodes: nodeRegistry.listNodes(),
-                }
-              : {}),
+            ...extraBootstrap,
           },
           {},
           req,
@@ -1532,6 +1723,15 @@ export function createAppServer(opts = {}) {
 
       const providerCatalogMatch = /^\/api\/providers\/([^/]+)\/catalog$/.exec(pathname);
       if (providerCatalogMatch && method === "GET") {
+        const targetNodeId = resolveTargetNodeId(req, urlObj);
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
         const providerId = decodeURIComponent(providerCatalogMatch[1]);
         const rawCwd = urlObj.searchParams.get("cwd") || "";
         const cwd = rawCwd && fs.existsSync(rawCwd) ? rawCwd : currentConfig.defaultCwd;
@@ -1541,15 +1741,39 @@ export function createAppServer(opts = {}) {
       }
 
       if (method === "GET" && pathname === "/api/sessions") {
-        const sessions = await listCollapsedSessions();
-        const projects = projectStore.listProjects(sessions);
-        sendJson(res, 200, { sessions, projects });
+        let sessions = await listCollapsedSessions();
+        let projects = projectStore.listProjects(sessions);
+        if (isMultiNodeRequest(req, urlObj)) {
+          const remote = nodeRegistry.listRemoteInventory({ chatMetaStore });
+          sessions = [...sessions, ...remote.sessions];
+          projects = [...projects, ...remote.projects];
+        }
+        sendJson(res, 200, { sessions, projects }, {}, req);
         return;
       }
 
       const sessDeleteMatch = /^\/api\/sessions\/([^/]+)$/.exec(pathname);
       if (sessDeleteMatch && method === "DELETE") {
         const sessionId = decodeURIComponent(sessDeleteMatch[1]);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "DELETE",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          if (forwarded.status < 400) {
+            nodeRegistry.deleteCachedSession(targetNodeId, sessionId);
+            try {
+              clearTitleWatch(sessionId);
+              lastBroadcastTitles.delete(sessionId);
+              chatMetaStore.update(sessionId, { title: null, archived: false });
+            } catch {
+              // Ignore metadata cleanup failure
+            }
+          }
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
         const hintProvider = urlObj.searchParams.get("provider") || null;
         const thread = threadStore.getThread(sessionId);
         let result;
@@ -1600,6 +1824,23 @@ export function createAppServer(opts = {}) {
 
       if (method === "POST" && pathname === "/api/sessions") {
         const body = await readJsonBody(req);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+        if (targetNodeId) {
+          const forwardBody = { ...body };
+          delete forwardBody.nodeId;
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: "/api/sessions",
+            body: forwardBody,
+          });
+          if (forwarded.status < 400 && forwarded.data?.sessionId) {
+            nodeRegistry.registerSessionIds(targetNodeId, [forwarded.data.sessionId]);
+            sendJson(res, forwarded.status, enrichRemoteSessionPayload(targetNodeId, forwarded.data));
+          } else {
+            sendJson(res, forwarded.status, forwarded.data);
+          }
+          return;
+        }
         const provider = typeof body.provider === "string" && body.provider.trim()
           ? body.provider.trim()
           : "agy";
@@ -1633,6 +1874,42 @@ export function createAppServer(opts = {}) {
         const limit = Number(urlObj.searchParams.get("limit") || DEFAULT_PAGE_LIMIT);
         const before = urlObj.searchParams.get("before");
         const hasBefore = before !== null && before !== "";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId });
+        if (targetNodeId) {
+          const node = nodeRegistry.getNode(targetNodeId);
+          if (node?.online) {
+            try {
+              const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+                method: "GET",
+                path: stripNodeIdFromQuery(urlObj),
+              });
+              if (forwarded.status === 200 && forwarded.data && !hasBefore) {
+                nodeRegistry.saveTranscriptCache(targetNodeId, sessionId, forwarded.data);
+              }
+              const outData =
+                forwarded.status < 400
+                  ? enrichRemoteSessionPayload(targetNodeId, forwarded.data)
+                  : forwarded.data;
+              sendJson(res, forwarded.status, outData, {}, req);
+              return;
+            } catch (err) {
+              const status = err?.statusCode || 502;
+              if (status !== 502 && status !== 503 && status !== 504) throw err;
+            }
+          }
+          const cached = nodeRegistry.getCachedTranscript(targetNodeId, sessionId, { chatMetaStore });
+          if (cached) {
+            sendJson(res, 200, cached, {}, req);
+            return;
+          }
+          const err = new Error(
+            `${node?.label || targetNodeId} is offline — no cached transcript available`,
+          );
+          err.statusCode = 503;
+          err.offline = true;
+          err.nodeId = targetNodeId;
+          throw err;
+        }
         const thread = threadStore.getThread(sessionId);
         if (thread) {
           const unifiedPage = await buildUnifiedHistoryPage(thread, { rawCwd, limit });
@@ -1715,6 +1992,7 @@ export function createAppServer(opts = {}) {
         const diskPage = readTranscriptPageFromDisk(sessionId, {
           cwd,
           ...(resolvedDiskTitle ? { title: resolvedDiskTitle } : {}),
+          geminiRoot: opts.geminiRoot,
           limit,
           before,
         });
@@ -1722,9 +2000,10 @@ export function createAppServer(opts = {}) {
           const loaded = loadedBeforeDisk;
           const modelState =
             loaded?.modelState ||
-            acp.chatModelStore.resolve(sessionId, diskPage.modelHints || null, {
+            acp.chatModelStore?.resolve?.(sessionId, diskPage.modelHints || null, {
               defaultCfg: currentConfig,
-            });
+            }) ||
+            null;
           const diskMessages =
             acp.applyLiveTurnDurations?.(sessionId, diskPage.messages || []) ||
             diskPage.messages ||
@@ -1755,7 +2034,8 @@ export function createAppServer(opts = {}) {
         const loadedMissing = acp.getLoadedSession(sessionId);
         const missingModelState =
           loadedMissing?.modelState ||
-          acp.chatModelStore.resolve(sessionId, null, { defaultCfg: currentConfig });
+          acp.chatModelStore?.resolve?.(sessionId, null, { defaultCfg: currentConfig }) ||
+          null;
         sendJson(
           res,
           200,
@@ -1789,6 +2069,21 @@ export function createAppServer(opts = {}) {
       if (handoffPreviewMatch && method === "POST") {
         const reqSessionId = decodeURIComponent(handoffPreviewMatch[1]);
         const body = await readJsonBody(req);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, {
+          sessionId: reqSessionId,
+          explicitNodeId: body.nodeId,
+        });
+        if (targetNodeId) {
+          const forwardBody = { ...body };
+          delete forwardBody.nodeId;
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: stripNodeIdFromQuery(urlObj),
+            body: forwardBody,
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
         const target = threadStore.resolveTarget(reqSessionId, body.fromProvider || null);
         const existingThread = target.thread;
         const activeSeg = existingThread ? threadStore.getActiveSegment(existingThread.threadId) : null;
@@ -1907,6 +2202,47 @@ export function createAppServer(opts = {}) {
       const swarmMatch = /^\/api\/sessions\/([^/]+)\/swarm$/.exec(pathname);
       if (swarmMatch && method === "GET") {
         const sessionId = decodeURIComponent(swarmMatch[1]);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId });
+        if (targetNodeId) {
+          const node = nodeRegistry.getNode(targetNodeId);
+          if (!node?.online) {
+            sendJson(
+              res,
+              200,
+              { active: false, sessionId, offline: true, nodeId: targetNodeId, members: [], messages: [] },
+              {},
+              req,
+            );
+            return;
+          }
+          try {
+            const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+              method: "GET",
+              path: stripNodeIdFromQuery(urlObj),
+            });
+            if (forwarded.status < 400 && Array.isArray(forwarded.data?.members)) {
+              nodeRegistry.registerSessionIds(
+                targetNodeId,
+                forwarded.data.members.map((m) => m?.conversationId).filter(Boolean),
+              );
+            }
+            sendJson(res, forwarded.status, forwarded.data, {}, req);
+            return;
+          } catch (err) {
+            const status = err?.statusCode || 502;
+            if (status === 502 || status === 503 || status === 504) {
+              sendJson(
+                res,
+                200,
+                { active: false, sessionId, offline: true, nodeId: targetNodeId, members: [], messages: [] },
+                {},
+                req,
+              );
+              return;
+            }
+            throw err;
+          }
+        }
         const hintProvider = urlObj.searchParams.get("provider") || null;
         const latestAgy = threadStore.getLatestSegmentForProvider(sessionId, "agy");
         if (latestAgy) {
@@ -1927,6 +2263,32 @@ export function createAppServer(opts = {}) {
       if (sessMatch && method === "POST") {
         const reqSessionId = decodeURIComponent(sessMatch[1]);
         const action = sessMatch[2];
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId: reqSessionId });
+        if (targetNodeId) {
+          const body = await readJsonBody(req, action === "prompt" ? PROMPT_BODY_LIMIT : JSON_BODY_LIMIT);
+          const forwardBody = { ...body };
+          delete forwardBody.nodeId;
+          const hasBody = Object.keys(forwardBody).length > 0;
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: stripNodeIdFromQuery(urlObj),
+            ...(hasBody ? { body: forwardBody } : {}),
+          });
+          if (forwarded.status < 400 && forwarded.data && typeof forwarded.data === "object") {
+            if (action === "fork") {
+              nodeRegistry.registerSessionIds(
+                targetNodeId,
+                [forwarded.data.sessionId, forwarded.data.session?.sessionId].filter(Boolean),
+              );
+            } else if (action === "load") {
+              nodeRegistry.saveTranscriptCache(targetNodeId, reqSessionId, forwarded.data);
+            }
+            sendJson(res, forwarded.status, enrichRemoteSessionPayload(targetNodeId, forwarded.data), {}, req);
+          } else {
+            sendJson(res, forwarded.status, forwarded.data, {}, req);
+          }
+          return;
+        }
         const target = threadStore.resolveTarget(reqSessionId, null);
         const sessionId = target.activeSessionId;
         if (action === "resume") {
@@ -2514,6 +2876,15 @@ export function createAppServer(opts = {}) {
       if (queueItemSendMatch && method === "POST") {
         const reqSessionId = decodeURIComponent(queueItemSendMatch[1]);
         const itemId = decodeURIComponent(queueItemSendMatch[2]);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId: reqSessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
         const target = threadStore.resolveTarget(reqSessionId, null);
         const result = await registry.sendQueuedMessageNow(target.activeSessionId, itemId, target.activeProvider);
         sendJson(res, 202, result);
@@ -2524,6 +2895,15 @@ export function createAppServer(opts = {}) {
       if (queueItemMatch && method === "DELETE") {
         const reqSessionId = decodeURIComponent(queueItemMatch[1]);
         const itemId = decodeURIComponent(queueItemMatch[2]);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId: reqSessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "DELETE",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
         const target = threadStore.resolveTarget(reqSessionId, null);
         const result = registry.removeQueuedMessage(target.activeSessionId, itemId, target.activeProvider);
         sendJson(res, 200, result);
@@ -2533,6 +2913,15 @@ export function createAppServer(opts = {}) {
       const queueMatch = /^\/api\/sessions\/([^/]+)\/queue$/.exec(pathname);
       if (queueMatch && method === "DELETE") {
         const reqSessionId = decodeURIComponent(queueMatch[1]);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId: reqSessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "DELETE",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
         const target = threadStore.resolveTarget(reqSessionId, null);
         const result = registry.clearQueuedMessages(target.activeSessionId, target.activeProvider);
         sendJson(res, 200, result);
@@ -2541,8 +2930,19 @@ export function createAppServer(opts = {}) {
 
       const permMatch = /^\/api\/permissions\/([^/]+)$/.exec(pathname);
       if (permMatch && method === "POST") {
+        const rawReqId = decodeURIComponent(permMatch[1]);
         const body = await readJsonBody(req);
-        const result = registry.resolvePermission(decodeURIComponent(permMatch[1]), {
+        const scoped = !spokeMode && nodeRegistry ? parseNodeScopedId(rawReqId) : null;
+        if (scoped) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(scoped.nodeId, {
+            method: "POST",
+            path: `/api/permissions/${encodeURIComponent(scoped.innerId)}`,
+            body,
+          });
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
+        const result = registry.resolvePermission(rawReqId, {
           optionId: body.optionId,
           cancelled: Boolean(body.cancelled),
         });
@@ -2552,8 +2952,19 @@ export function createAppServer(opts = {}) {
 
       const qMatch = /^\/api\/questions\/([^/]+)$/.exec(pathname);
       if (qMatch && method === "POST") {
+        const rawReqId = decodeURIComponent(qMatch[1]);
         const body = await readJsonBody(req);
-        const result = registry.resolveQuestion(decodeURIComponent(qMatch[1]), {
+        const scoped = !spokeMode && nodeRegistry ? parseNodeScopedId(rawReqId) : null;
+        if (scoped) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(scoped.nodeId, {
+            method: "POST",
+            path: `/api/questions/${encodeURIComponent(scoped.innerId)}`,
+            body,
+          });
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
+        const result = registry.resolveQuestion(rawReqId, {
           action: body.action,
           content: body.content,
           answers: body.answers,
@@ -2724,12 +3135,29 @@ export function createAppServer(opts = {}) {
         } catch {
           sessions = [];
         }
+        let workspaces = listWorkspaces(currentConfig, sessions, workspaceListOpts());
+        let extraNodeDefaults = null;
+        if (isMultiNodeRequest(req, urlObj)) {
+          const remote = nodeRegistry.listRemoteInventory({ chatMetaStore });
+          workspaces = [...workspaces, ...remote.workspaces];
+          extraNodeDefaults = {
+            local: {
+              label: nodeRegistry.getLocalLabel(),
+              online: true,
+              platform: process.platform,
+              defaultParentDir: "~/Projects",
+              pathSep: path.sep,
+            },
+            ...remote.nodeDefaults,
+          };
+        }
         sendJson(
           res,
           200,
           {
-            workspaces: listWorkspaces(currentConfig, sessions, workspaceListOpts()),
+            workspaces,
             defaultParentDir: "~/Projects",
+            ...(extraNodeDefaults ? { nodeDefaults: extraNodeDefaults } : {}),
           },
           {},
           req,
@@ -2739,6 +3167,61 @@ export function createAppServer(opts = {}) {
 
       if (method === "POST" && pathname === "/api/workspaces") {
         const body = await readJsonBody(req);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: "/api/workspaces",
+            body: {
+              parentDir: body.parentDir,
+              name: body.name,
+              initGit: Boolean(body.initGit),
+            },
+          });
+          if (forwarded.status >= 400) {
+            sendJson(res, forwarded.status, forwarded.data);
+            return;
+          }
+          const node = nodeRegistry.getNode(targetNodeId);
+          const createdWs = forwarded.data?.workspace
+            ? {
+                ...forwarded.data.workspace,
+                nodeId: targetNodeId,
+                nodeLabel: node?.label || targetNodeId,
+                nodeOnline: true,
+              }
+            : null;
+          let localSessions = [];
+          try {
+            localSessions = await listCollapsedSessions();
+          } catch {
+            localSessions = [];
+          }
+          const localWorkspaces = listWorkspaces(currentConfig, localSessions, workspaceListOpts());
+          const remote = nodeRegistry.listRemoteInventory({ chatMetaStore });
+          const mergedWorkspaces = [...localWorkspaces, ...remote.workspaces];
+          if (
+            createdWs?.cwd &&
+            !mergedWorkspaces.some((w) => (w.nodeId || "local") === targetNodeId && w.cwd === createdWs.cwd)
+          ) {
+            mergedWorkspaces.unshift({
+              cwd: createdWs.cwd,
+              name: createdWs.name || path.basename(createdWs.path || createdWs.cwd),
+              path: createdWs.path || createdWs.cwd,
+              sessionCount: 0,
+              lastUsed: new Date().toISOString(),
+              nodeId: targetNodeId,
+              nodeLabel: node?.label || targetNodeId,
+              nodeOnline: true,
+            });
+          }
+          sendJson(res, forwarded.status, {
+            ok: true,
+            workspace: createdWs,
+            workspaces: mergedWorkspaces,
+          });
+          return;
+        }
         const created = await createWorkspaceFolder(
           {
             parentDir: body.parentDir,
@@ -2762,6 +3245,32 @@ export function createAppServer(opts = {}) {
       // Workspace inspection routes
       if (method === "GET" && pathname === "/api/workspace/environment") {
         const reqSessionId = urlObj.searchParams.get("sessionId") || "";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId: reqSessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          if (forwarded.status < 400 && forwarded.data && typeof forwarded.data === "object") {
+            const node = nodeRegistry.getNode(targetNodeId);
+            const out = {
+              ...forwarded.data,
+              nodeId: targetNodeId,
+              nodeLabel: node?.label || targetNodeId,
+              nodeOnline: Boolean(node?.online),
+            };
+            if (reqSessionId) {
+              const hubUsage = getSessionEnvUsageSummary(usageStore, reqSessionId, {
+                config: extractUsageQuotaConfig(currentConfig),
+              });
+              if (hubUsage) out.usageSummary = hubUsage;
+            }
+            sendJson(res, forwarded.status, out, {}, req);
+          } else {
+            sendJson(res, forwarded.status, forwarded.data, {}, req);
+          }
+          return;
+        }
         const hintProvider = urlObj.searchParams.get("provider") || null;
         const target = reqSessionId
           ? threadStore.resolveTarget(reqSessionId, hintProvider)
@@ -2812,6 +3321,16 @@ export function createAppServer(opts = {}) {
       }
 
       if (method === "GET" && pathname === "/api/workspace/changes") {
+        const reqSessionId = urlObj.searchParams.get("sessionId") || "";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId: reqSessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
         const hasCwdParam = urlObj.searchParams.has("cwd");
         const rawCwd = urlObj.searchParams.get("cwd") || "";
         if (hasCwdParam && !rawCwd) {
@@ -2825,9 +3344,18 @@ export function createAppServer(opts = {}) {
       }
 
       if (method === "GET" && pathname === "/api/workspace/tree") {
+        const sessionId = urlObj.searchParams.get("sessionId") || "";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
         const hasCwdParam = urlObj.searchParams.has("cwd");
         const cwd = hasCwdParam ? urlObj.searchParams.get("cwd") || "" : currentConfig.defaultCwd;
-        const sessionId = urlObj.searchParams.get("sessionId") || "";
         const relDir = urlObj.searchParams.get("path") || "";
         const tree = await getFileTree(cwd, sessionId, relDir, { geminiRoot: opts.geminiRoot });
         sendJson(res, 200, tree);
@@ -2835,9 +3363,18 @@ export function createAppServer(opts = {}) {
       }
 
       if (method === "GET" && pathname === "/api/workspace/file") {
+        const sessionId = urlObj.searchParams.get("sessionId") || "";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
         const hasCwdParam = urlObj.searchParams.has("cwd");
         const cwd = hasCwdParam ? urlObj.searchParams.get("cwd") || "" : currentConfig.defaultCwd;
-        const sessionId = urlObj.searchParams.get("sessionId") || "";
         const relPath = urlObj.searchParams.get("path") || "";
         const source = urlObj.searchParams.get("source") || "workspace";
         const fileData = readWorkspaceFile(cwd, sessionId, relPath, source, {
@@ -2848,9 +3385,19 @@ export function createAppServer(opts = {}) {
       }
 
       if (method === "GET" && pathname === "/api/workspace/raw") {
+        const sessionId = urlObj.searchParams.get("sessionId") || "";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId });
+        if (targetNodeId) {
+          await nodeRegistry.forwardHttpRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+            headers: req.headers,
+            res,
+          });
+          return;
+        }
         const hasCwdParam = urlObj.searchParams.has("cwd");
         const cwd = hasCwdParam ? urlObj.searchParams.get("cwd") || "" : currentConfig.defaultCwd;
-        const sessionId = urlObj.searchParams.get("sessionId") || "";
         const relPath = urlObj.searchParams.get("path") || "";
         const source = urlObj.searchParams.get("source") || "workspace";
         const thread = sessionId ? threadStore.getThread(sessionId) : null;
@@ -2900,6 +3447,9 @@ export function createAppServer(opts = {}) {
         }
         currentConfig = saveConfig(body, configOpts);
         await registry.restartIfNeeded(currentConfig).catch(() => {});
+        if (!spokeMode && nodeRegistry) {
+          nodeRegistry.broadcastSharedSettings(extractSharedSettings(currentConfig));
+        }
         sendJson(res, 200, {
           ...toPublicConfig(currentConfig),
           usingDefaultPassword: isUsingDefaultPassword(),
@@ -2913,6 +3463,9 @@ export function createAppServer(opts = {}) {
       if (method === "POST" && pathname === "/api/settings/reset") {
         currentConfig = resetConfig(configOpts);
         await registry.restartIfNeeded(currentConfig).catch(() => {});
+        if (!spokeMode && nodeRegistry) {
+          nodeRegistry.broadcastSharedSettings(extractSharedSettings(currentConfig));
+        }
         sendJson(res, 200, {
           ...toPublicConfig(currentConfig),
           usingDefaultPassword: isUsingDefaultPassword(),
@@ -3042,7 +3595,10 @@ export function createAppServer(opts = {}) {
       }
     } catch (err) {
       const status = err.statusCode || 500;
-      sendJson(res, status, { error: err.message || "Internal Server Error" });
+      sendJson(res, status, {
+        error: err.message || "Internal Server Error",
+        ...(err.offline ? { offline: true, nodeId: err.nodeId } : {}),
+      });
       return;
     }
 
@@ -3065,6 +3621,7 @@ export function createAppServer(opts = {}) {
   });
 
   function updateClientSubscription(client, nextSessionId, nextCwd, nextProvider = null) {
+    releaseRemoteSub(client);
     const cleanInput = nextSessionId || null;
     const target = cleanInput
       ? threadStore.resolveTarget(cleanInput, nextProvider)
@@ -3097,6 +3654,89 @@ export function createAppServer(opts = {}) {
       transcriptWatcher.subscribe(cleanNext, proj.cwd);
       swarmWatcher.subscribe(cleanNext);
     }
+  }
+
+  function clearClientExtraSubs(client) {
+    if (!client?.extraSubs?.size) return;
+    for (const sub of client.extraSubs.values()) {
+      if (sub?.sessionId) {
+        transcriptWatcher.unsubscribe(sub.sessionId);
+        swarmWatcher.unsubscribe(sub.sessionId);
+      }
+    }
+    client.extraSubs.clear();
+  }
+
+  function addClientExtraSub(client, rawSessionId, nextCwd = "", nextProvider = null) {
+    const cleanInput = rawSessionId ? String(rawSessionId) : "";
+    if (!cleanInput || !client?.extraSubs) return;
+    const target = threadStore.resolveTarget(cleanInput, nextProvider);
+    const cleanNext = target.activeSessionId || cleanInput;
+    const resolvedProvider = target.activeProvider || registry.resolveProviderId(cleanNext, nextProvider);
+    const subKey = target.threadId || cleanInput;
+    if (client.threadId === subKey && client.sessionId === cleanNext) return;
+    const existing = client.extraSubs.get(subKey);
+    if (existing && existing.sessionId === cleanNext && existing.provider === resolvedProvider) {
+      return;
+    }
+    if (existing?.sessionId) {
+      transcriptWatcher.unsubscribe(existing.sessionId);
+      swarmWatcher.unsubscribe(existing.sessionId);
+    }
+    const entry = {
+      threadId: subKey,
+      sessionId: cleanNext,
+      cwd: nextCwd || target.thread?.cwd || "",
+      provider: resolvedProvider,
+      segmentIndex: target.segmentIndex || 0,
+    };
+    client.extraSubs.set(subKey, entry);
+    if (cleanNext && resolvedProvider === "agy") {
+      const proj = resolveSessionProject({
+        sessionId: subKey,
+        cwd: entry.cwd,
+        provider: resolvedProvider,
+      });
+      transcriptWatcher.subscribe(cleanNext, proj.cwd);
+      swarmWatcher.subscribe(cleanNext);
+    }
+  }
+
+  function removeClientExtraSub(client, rawSessionId) {
+    const cleanInput = rawSessionId ? String(rawSessionId) : "";
+    if (!cleanInput || !client?.extraSubs?.size) return;
+    const target = threadStore.resolveTarget(cleanInput, null);
+    const keys = new Set([cleanInput, target.threadId].filter(Boolean));
+    for (const key of keys) {
+      const existing = client.extraSubs.get(key);
+      if (!existing) continue;
+      client.extraSubs.delete(key);
+      if (existing.sessionId) {
+        transcriptWatcher.unsubscribe(existing.sessionId);
+        swarmWatcher.unsubscribe(existing.sessionId);
+      }
+    }
+  }
+
+  function getClientSubscribedMatch(client, sessionId) {
+    if (!client || !sessionId) return null;
+    if (client.sessionId === sessionId || client.threadId === sessionId) {
+      return {
+        threadId: client.threadId || null,
+        segmentIndex: client.segmentIndex || 0,
+      };
+    }
+    if (client.extraSubs?.size) {
+      for (const sub of client.extraSubs.values()) {
+        if (sub.sessionId === sessionId || sub.threadId === sessionId) {
+          return {
+            threadId: sub.threadId || null,
+            segmentIndex: sub.segmentIndex || 0,
+          };
+        }
+      }
+    }
+    return null;
   }
 
   // WebSocket hub: /ws/acp, /ws/terminal, and /ws/node
@@ -3153,9 +3793,27 @@ export function createAppServer(opts = {}) {
         const initSid = authInfo.urlObj.searchParams.get("sessionId") || null;
         const initCwd = authInfo.urlObj.searchParams.get("cwd") || "";
         const initProvider = authInfo.urlObj.searchParams.get("provider") || null;
-        const client = { ws, sid: authInfo.sid, threadId: null, sessionId: null, provider: null, segmentIndex: 0 };
+        const client = {
+          ws,
+          sid: authInfo.sid,
+          threadId: null,
+          sessionId: null,
+          provider: null,
+          segmentIndex: 0,
+          extraSubs: new Map(),
+          remoteSub: null,
+          multiNode: !spokeMode && authInfo.urlObj.searchParams.get("nodes") === "1",
+        };
         acpClients.add(client);
-        updateClientSubscription(client, initSid, initCwd, initProvider);
+        const initNodeId =
+          !spokeMode && nodeRegistry && initSid
+            ? resolveTargetNodeId(null, authInfo.urlObj, { sessionId: initSid })
+            : null;
+        if (initNodeId && initSid) {
+          acquireRemoteSub(client, initNodeId, initSid, initCwd, initProvider);
+        } else {
+          updateClientSubscription(client, initSid, initCwd, initProvider);
+        }
         ws.sendJson({
           type: "acp_status",
           status: registry.getPrimaryStatus(),
@@ -3172,16 +3830,61 @@ export function createAppServer(opts = {}) {
           }
           if (!msg || typeof msg !== "object") return;
           if (msg.type === "subscribe") {
-            updateClientSubscription(
-              client,
-              msg.sessionId || null,
-              msg.cwd || "",
-              msg.provider || null,
-            );
+            const subSid = msg.sessionId || null;
+            const subNodeId =
+              !spokeMode && nodeRegistry && subSid
+                ? (typeof msg.nodeId === "string" && msg.nodeId.trim() && msg.nodeId.trim() !== "local"
+                    ? msg.nodeId.trim()
+                    : nodeRegistry.resolveSessionNode(subSid))
+                : null;
+            if (subNodeId && subSid) {
+              updateClientSubscription(client, null, "", null);
+              acquireRemoteSub(client, subNodeId, subSid, msg.cwd || "", msg.provider || null);
+            } else {
+              updateClientSubscription(
+                client,
+                subSid,
+                msg.cwd || "",
+                msg.provider || null,
+              );
+            }
+          } else if (spokeMode && msg.type === "subscribe_add") {
+            addClientExtraSub(client, msg.sessionId || null, msg.cwd || "", msg.provider || null);
+          } else if (spokeMode && msg.type === "subscribe_remove") {
+            removeClientExtraSub(client, msg.sessionId || null);
           } else if (msg.type === "cancel" && msg.sessionId) {
+            const cancelNodeId =
+              !spokeMode && nodeRegistry
+                ? (typeof msg.nodeId === "string" && msg.nodeId.trim() && msg.nodeId.trim() !== "local"
+                    ? msg.nodeId.trim()
+                    : nodeRegistry.resolveSessionNode(msg.sessionId))
+                : null;
+            if (cancelNodeId) {
+              nodeRegistry
+                .forwardJsonRequest(cancelNodeId, {
+                  method: "POST",
+                  path: `/api/sessions/${encodeURIComponent(String(msg.sessionId))}/cancel`,
+                })
+                .catch(() => {});
+              return;
+            }
             const target = threadStore.resolveTarget(msg.sessionId, msg.provider || null);
             registry.cancelTurn(target.activeSessionId, target.activeProvider || msg.provider || null).catch(() => {});
           } else if (msg.type === "permission" && msg.requestId) {
+            const scoped = !spokeMode && nodeRegistry ? parseNodeScopedId(msg.requestId) : null;
+            if (scoped) {
+              nodeRegistry
+                .forwardJsonRequest(scoped.nodeId, {
+                  method: "POST",
+                  path: `/api/permissions/${encodeURIComponent(scoped.innerId)}`,
+                  body: {
+                    optionId: msg.optionId,
+                    cancelled: Boolean(msg.cancelled),
+                  },
+                })
+                .catch(() => {});
+              return;
+            }
             try {
               registry.resolvePermission(msg.requestId, {
                 optionId: msg.optionId,
@@ -3194,7 +3897,9 @@ export function createAppServer(opts = {}) {
         });
 
         ws.on("close", () => {
+          releaseRemoteSub(client);
           updateClientSubscription(client, null, "", null);
+          clearClientExtraSubs(client);
           acpClients.delete(client);
         });
         return;
@@ -3229,6 +3934,136 @@ export function createAppServer(opts = {}) {
     },
   });
 
+  function hasAnyBusySession() {
+    for (const bridge of registry.providers.values()) {
+      if (!bridge?.loadedSessions?.values) continue;
+      for (const s of bridge.loadedSessions.values()) {
+        if (s?.busy) return true;
+      }
+    }
+    return false;
+  }
+
+  async function getSpokeInventory() {
+    let sessions = [];
+    try {
+      sessions = await listCollapsedSessions();
+    } catch {
+      sessions = [];
+    }
+    const projects = projectStore.listProjects(sessions);
+    const workspaces = listWorkspaces(currentConfig, sessions, workspaceListOpts());
+    const homeReal = opts.homeDir ? path.resolve(expandHome(opts.homeDir)) : os.homedir();
+    const defaultParentDir = contractHome(path.join(homeReal, "Projects"), { homeDir: homeReal });
+
+    const loadedSet = new Set();
+    for (const s of sessions) {
+      const tid = s?.sessionId ? String(s.sessionId) : "";
+      if (!tid) continue;
+      const target = threadStore.resolveTarget(tid, s.provider);
+      const segSid = target?.activeSessionId || tid;
+      const bridge = registry.getProvider?.(target?.activeProvider || s.provider || "agy");
+      if (bridge?.loadedSessions?.has?.(segSid) || bridge?.getLoadedSession?.(segSid)) {
+        loadedSet.add(tid);
+        loadedSet.add(segSid);
+      }
+    }
+
+    const cwdCandidates = [];
+    const seenCwds = new Set();
+    const pushCwd = (c) => {
+      const clean = c ? String(c).trim() : "";
+      if (!clean || seenCwds.has(clean)) return;
+      seenCwds.add(clean);
+      cwdCandidates.push(clean);
+    };
+    pushCwd(currentConfig.defaultCwd);
+    for (const w of workspaces) {
+      pushCwd(w?.cwd);
+      if (cwdCandidates.length >= 6) break;
+    }
+    for (const s of sessions) {
+      pushCwd(s?.cwd);
+      if (cwdCandidates.length >= 10) break;
+    }
+    if (cwdCandidates.length === 0) cwdCandidates.push("");
+
+    const skillCommands = [];
+    const seenSkills = new Set();
+    for (const c of cwdCandidates) {
+      try {
+        const found = discoverSkillCommands({
+          cwd: c,
+          homeDir: opts.homeDir,
+          geminiRoot: opts.geminiRoot,
+        });
+        for (const cmd of found) {
+          const key = `${cmd?.name || ""}:${cmd?.source || ""}:${cmd?.path || ""}`;
+          if (seenSkills.has(key)) continue;
+          seenSkills.add(key);
+          skillCommands.push(cmd);
+        }
+      } catch {
+        // Ignore spoke skill discovery errors
+      }
+    }
+
+    return {
+      sessions,
+      projects,
+      workspaces,
+      defaultParentDir,
+      pathSep: path.sep,
+      skillCommands,
+      loadedSessions: [...loadedSet],
+    };
+  }
+
+  function applyHubSharedSettings(sharedSettings = {}) {
+    if (!sharedSettings || typeof sharedSettings !== "object") {
+      return toPublicConfig(currentConfig);
+    }
+    const patch = {};
+    for (const key of SHARED_SETTINGS_KEYS) {
+      if (Object.hasOwn(sharedSettings, key)) {
+        patch[key] = sharedSettings[key];
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      currentConfig = saveConfig(patch, configOpts);
+    }
+    return toPublicConfig(currentConfig);
+  }
+
+  async function applyHubMachineConfig(patch = {}) {
+    if (lockMachineConfig) {
+      const err = new Error("Machine config is locked on this spoke (--lock-machine-config)");
+      err.statusCode = 403;
+      throw err;
+    }
+    const cleanPatch = {};
+    if (patch && typeof patch === "object") {
+      for (const key of ["agyBin", "opencodeBin", "opencodeEnabled", "defaultCwd", "sandbox"]) {
+        if (Object.hasOwn(patch, key)) {
+          cleanPatch[key] = patch[key];
+        }
+      }
+    }
+    if (Object.keys(cleanPatch).length > 0) {
+      currentConfig = saveConfig(cleanPatch, configOpts);
+      if (!hasAnyBusySession()) {
+        await registry.restartIfNeeded(currentConfig);
+      }
+    }
+    return {
+      agyBin: currentConfig.agyBin || "",
+      opencodeBin: currentConfig.opencodeBin || "",
+      opencodeEnabled: Boolean(currentConfig.opencodeEnabled),
+      defaultCwd: currentConfig.defaultCwd || "",
+      sandbox: Boolean(currentConfig.sandbox),
+    };
+  }
+
   async function shutdown() {
     serverShuttingDown = true;
     clearAllTitleWatches();
@@ -3251,6 +4086,9 @@ export function createAppServer(opts = {}) {
     usageStore,
     liveQuotaStore,
     threadStore,
+    getSpokeInventory,
+    applyHubSharedSettings,
+    applyHubMachineConfig,
     shutdown,
   };
 }

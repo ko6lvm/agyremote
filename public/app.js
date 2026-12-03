@@ -146,6 +146,10 @@ const state = {
   serverInfo: null,
   localNodeLabel: "",
   nodes: [],
+  nodeDefaults: {},
+  skillCommandsByNode: {},
+  deviceFilter: "all",
+  draftDeviceFilter: "all",
   sessions: [],
   workspaces: [],
   projects: [],
@@ -375,6 +379,7 @@ const btnNewChatEl = document.getElementById("btn-new-chat");
 const btnNewFolderEl = document.getElementById("btn-new-folder");
 const chatListEl = document.getElementById("chat-list");
 const chatSearchEl = document.getElementById("chat-search");
+const sidebarDeviceFilterEl = document.getElementById("sidebar-device-filter");
 const sidebarProviderFilterEl = document.getElementById("sidebar-provider-filter");
 const filterProviderAllEl = document.getElementById("filter-provider-all");
 const filterProviderAgyEl = document.getElementById("filter-provider-agy");
@@ -436,6 +441,7 @@ const orchConfigLabelEl = document.getElementById("orch-config-label");
 const orchConfigMenuEl = document.getElementById("orch-config-menu");
 const orchProceedBarEl = document.getElementById("orchestrator-proceed-bar");
 const handoffStageBarEl = document.getElementById("handoff-stage-bar");
+const offlineSpokeBannerEl = document.getElementById("offline-spoke-banner");
 const queuedMessagesBarEl = document.getElementById("queued-messages-bar");
 const handoffContextDialogEl = document.getElementById("handoff-context-dialog");
 const handoffContextFormEl = document.getElementById("handoff-context-form");
@@ -593,6 +599,10 @@ function mergeSessionMeta(target, meta) {
   if (Array.isArray(meta.pendingQuestions)) target.pendingQuestions = meta.pendingQuestions;
   if (Array.isArray(meta.queuedMessages)) target.queuedMessages = meta.queuedMessages;
   if (Array.isArray(meta.additionalDirectories)) target.additionalDirectories = meta.additionalDirectories;
+  if (typeof meta.nodeId === "string") target.nodeId = meta.nodeId;
+  if (typeof meta.nodeLabel === "string") target.nodeLabel = meta.nodeLabel;
+  if (typeof meta.nodeOnline === "boolean") target.nodeOnline = meta.nodeOnline;
+  if (typeof meta.offline === "boolean") target.offline = meta.offline;
 }
 
 function showToast(message) {
@@ -661,6 +671,80 @@ function truncatePathTail(rawPath, maxChars = 42) {
   return `…${tail}`;
 }
 
+function getLocalNodeLabel() {
+  return state.localNodeLabel || "Linux";
+}
+
+function getNodeById(nodeId) {
+  if (!nodeId || nodeId === "local") return null;
+  return (state.nodes || []).find((n) => n?.id === nodeId) || null;
+}
+
+function getNodeLabel(nodeId) {
+  if (!nodeId || nodeId === "local") return getLocalNodeLabel();
+  return getNodeById(nodeId)?.label || state.nodeDefaults?.[nodeId]?.label || nodeId;
+}
+
+function isNodeOnline(nodeId) {
+  if (!nodeId || nodeId === "local") return true;
+  const n = getNodeById(nodeId);
+  if (n) return Boolean(n.online);
+  return Boolean(state.nodeDefaults?.[nodeId]?.online);
+}
+
+function getSessionNodeId(sess) {
+  return sess?.nodeId && sess.nodeId !== "local" ? sess.nodeId : "local";
+}
+
+function getActiveNodeId() {
+  if (state.draftNewChat) {
+    return state.draftProject?.nodeId && state.draftProject.nodeId !== "local"
+      ? state.draftProject.nodeId
+      : "local";
+  }
+  if (state.activeSession?.nodeId && state.activeSession.nodeId !== "local") {
+    return state.activeSession.nodeId;
+  }
+  if (state.activeChatId) {
+    const li = (state.sessions || []).find((s) => s.sessionId === state.activeChatId);
+    if (li?.nodeId && li.nodeId !== "local") return li.nodeId;
+  }
+  return "local";
+}
+
+function isActiveNodeOffline() {
+  const nid = getActiveNodeId();
+  return nid !== "local" && !isNodeOnline(nid);
+}
+
+function getNodeDefaults(nodeId = "local") {
+  if (nodeId && nodeId !== "local") {
+    const n = getNodeById(nodeId);
+    const d = state.nodeDefaults?.[nodeId];
+    return {
+      label: d?.label || n?.label || nodeId,
+      online: n ? Boolean(n.online) : Boolean(d?.online),
+      platform: d?.platform || n?.platform || "",
+      defaultParentDir: d?.defaultParentDir || "~/Projects",
+      pathSep: d?.pathSep || (n?.platform === "win32" ? "\\" : "/"),
+    };
+  }
+  const d = state.nodeDefaults?.local;
+  return {
+    label: d?.label || getLocalNodeLabel(),
+    online: true,
+    platform: d?.platform || "",
+    defaultParentDir: d?.defaultParentDir || "~/Projects",
+    pathSep: d?.pathSep || "/",
+  };
+}
+
+function appendNodeIdQuery(url, nodeId = getActiveNodeId()) {
+  if (!nodeId || nodeId === "local") return url;
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}nodeId=${encodeURIComponent(nodeId)}`;
+}
+
 function getActiveCwd() {
   if (state.activeSession) {
     return state.activeSession.cwd || "";
@@ -674,9 +758,15 @@ function getActiveTerminalCwd() {
 
 function formatActiveChatSubtitle(sess) {
   if (!sess) return "";
-  if (sess.projectName) return sess.projectName;
-  if (sess.projectKey === "__unassigned__" || !sess.cwd) return "Unassigned";
-  return contractPath(sess.cwd);
+  let base = "";
+  if (sess.projectName) base = sess.projectName;
+  else if (sess.projectKey === "__unassigned__" || !sess.cwd) base = "Unassigned";
+  else base = contractPath(sess.cwd);
+  const nid = getSessionNodeId(sess);
+  if (nid !== "local") {
+    return `${base} · ${sess.nodeLabel || getNodeLabel(nid)}`;
+  }
+  return base;
 }
 
 function formatActiveChatSubtitleTitle(sess) {
@@ -749,19 +839,32 @@ function syncProviderFilterUI() {
   }
 }
 
+function getProviderCatalogKey(providerId = "opencode", nodeId = getActiveNodeId()) {
+  return !nodeId || nodeId === "local" ? providerId : `${nodeId}:${providerId}`;
+}
+
 const providerCatalogInFlight = new Map();
 async function ensureProviderCatalog(providerId = "opencode", { force = false } = {}) {
   if (providerId !== "opencode") return null;
-  const cached = state.providerCatalogs[providerId];
+  const nodeId = getActiveNodeId();
+  if (nodeId !== "local" && !isNodeOnline(nodeId)) return null;
+  const cacheKey = getProviderCatalogKey(providerId, nodeId);
+  const cached = state.providerCatalogs[cacheKey];
   if (!force && cached?.configOptions?.length) return cached;
-  if (providerCatalogInFlight.has(providerId)) return providerCatalogInFlight.get(providerId);
+  if (providerCatalogInFlight.has(cacheKey)) return providerCatalogInFlight.get(cacheKey);
 
+  delete state.providerCatalogErrors[cacheKey];
   delete state.providerCatalogErrors[providerId];
-  const p = apiFetch(`/api/providers/${encodeURIComponent(providerId)}/catalog?cwd=${encodeURIComponent(getActiveCwd())}`)
+  const url = appendNodeIdQuery(
+    `/api/providers/${encodeURIComponent(providerId)}/catalog?cwd=${encodeURIComponent(getActiveCwd())}`,
+    nodeId,
+  );
+  const p = apiFetch(url)
     .then((cat) => {
-      providerCatalogInFlight.delete(providerId);
+      providerCatalogInFlight.delete(cacheKey);
       if (cat && Array.isArray(cat.configOptions) && cat.configOptions.length) {
-        state.providerCatalogs[providerId] = cat;
+        state.providerCatalogs[cacheKey] = cat;
+        delete state.providerCatalogErrors[cacheKey];
         delete state.providerCatalogErrors[providerId];
         const mOpt = getOpenCodeOptionByKind(cat.configOptions, "model");
         if (!state.openCodeDraftModel) {
@@ -781,30 +884,35 @@ async function ensureProviderCatalog(providerId = "opencode", { force = false } 
         }
         syncComposerControls();
       } else {
-        state.providerCatalogErrors[providerId] =
+        const errMsg =
           cat?.error ||
           (cat?.enabled === false ? "OpenCode is disabled in Settings" : "No OpenCode models available");
+        state.providerCatalogErrors[cacheKey] = errMsg;
+        state.providerCatalogErrors[providerId] = errMsg;
         syncComposerControls();
       }
       return cat;
     })
     .catch((err) => {
-      providerCatalogInFlight.delete(providerId);
-      state.providerCatalogErrors[providerId] = err?.message || "Failed to load OpenCode models";
+      providerCatalogInFlight.delete(cacheKey);
+      const errMsg = err?.message || "Failed to load OpenCode models";
+      state.providerCatalogErrors[cacheKey] = errMsg;
+      state.providerCatalogErrors[providerId] = errMsg;
       syncComposerControls();
       return null;
     })
     .finally(() => {
-      providerCatalogInFlight.delete(providerId);
+      providerCatalogInFlight.delete(cacheKey);
     });
-  providerCatalogInFlight.set(providerId, p);
+  providerCatalogInFlight.set(cacheKey, p);
   return p;
 }
 
 function getOpenCodeConfigOptions() {
+  const catKey = getProviderCatalogKey("opencode");
   if (isSwitchingToProvider("opencode")) {
-    return Array.isArray(state.providerCatalogs.opencode?.configOptions)
-      ? state.providerCatalogs.opencode.configOptions
+    return Array.isArray(state.providerCatalogs[catKey]?.configOptions)
+      ? state.providerCatalogs[catKey].configOptions
       : [];
   }
   if (
@@ -816,8 +924,8 @@ function getOpenCodeConfigOptions() {
   ) {
     return state.activeSession.configOptions;
   }
-  return Array.isArray(state.providerCatalogs.opencode?.configOptions)
-    ? state.providerCatalogs.opencode.configOptions
+  return Array.isArray(state.providerCatalogs[catKey]?.configOptions)
+    ? state.providerCatalogs[catKey].configOptions
     : [];
 }
 
@@ -1502,6 +1610,10 @@ async function updateActiveModelState(patch, toastMsg = "") {
   }
 
   try {
+    if (sess.nodeId && sess.nodeId !== "local" && !isNodeOnline(sess.nodeId)) {
+      showToast(`${getNodeLabel(sess.nodeId)} is offline`);
+      return;
+    }
     const res = await apiFetch(`/api/sessions/${encodeURIComponent(sess.sessionId)}/model-state`, {
       method: "POST",
       body: { ...patch, cwd: sess.cwd },
@@ -1643,6 +1755,10 @@ async function handleMenuSelection(popover, btn) {
       return;
     }
     try {
+      if (sess.nodeId && sess.nodeId !== "local" && !isNodeOnline(sess.nodeId)) {
+        showToast(`${getNodeLabel(sess.nodeId)} is offline`);
+        return;
+      }
       if (!sess.acpAttached) {
         const attached = await ensureSessionAttached(sess);
         if (!attached) return;
@@ -2927,35 +3043,70 @@ function hasComposerDraft() {
   return Boolean(getComposerMarkdown().trim() || state.attachments.length > 0);
 }
 
+function renderOfflineSpokeBanner() {
+  if (!offlineSpokeBannerEl) return;
+  if (state.draftNewChat || !state.activeSession || !isActiveNodeOffline()) {
+    offlineSpokeBannerEl.hidden = true;
+    offlineSpokeBannerEl.replaceChildren();
+    return;
+  }
+  const label = getNodeLabel(getActiveNodeId());
+  const dot = document.createElement("span");
+  dot.className = "status-dot is-offline";
+  dot.setAttribute("aria-hidden", "true");
+  const text = document.createElement("span");
+  text.textContent = `${label} is offline — viewing cached history. Sending reconnects automatically when ${label} is awake.`;
+  offlineSpokeBannerEl.replaceChildren(dot, text);
+  offlineSpokeBannerEl.hidden = false;
+}
+
 function syncSendButtonState() {
-  const isBusy = Boolean(state.activeSession?.busy);
+  const isOffline = Boolean(!state.draftNewChat && state.activeSession && isActiveNodeOffline());
+  const isBusy = !isOffline && Boolean(state.activeSession?.busy);
   const canQueue = isBusy && hasComposerDraft();
   syncBusyStartedAt(state.activeSession, isBusy, state.activeSession?.busyStartedAt);
-  btnSendEl.classList.toggle("is-stop", isBusy && !canQueue);
-  btnSendEl.classList.toggle("is-queue", canQueue);
-  if (canQueue) {
-    btnSendEl.setAttribute("aria-label", "Queue message");
-    btnSendEl.title = "Queue message (runs after current turn)";
-    btnSendEl.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`;
-  } else if (isBusy) {
-    btnSendEl.setAttribute("aria-label", "Cancel current turn");
-    btnSendEl.title = "Cancel current turn";
-    btnSendEl.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
-  } else {
-    btnSendEl.setAttribute("aria-label", "Send message");
-    btnSendEl.title = "Send message";
-    btnSendEl.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`;
+  renderOfflineSpokeBanner();
+  if (promptInputEl) {
+    promptInputEl.contentEditable = isOffline ? "false" : "true";
+    promptInputEl.classList?.toggle?.("is-disabled", isOffline);
+  }
+  const attachBtn = document.getElementById("attach-trigger");
+  if (attachBtn) attachBtn.disabled = isOffline;
+  if (btnSendEl) {
+    btnSendEl.disabled = isOffline;
+    btnSendEl.classList.toggle("is-stop", isBusy && !canQueue);
+    btnSendEl.classList.toggle("is-queue", canQueue);
+    if (isOffline) {
+      btnSendEl.setAttribute("aria-label", "Device offline");
+      btnSendEl.title = `${getNodeLabel(getActiveNodeId())} is offline`;
+      btnSendEl.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`;
+    } else if (canQueue) {
+      btnSendEl.setAttribute("aria-label", "Queue message");
+      btnSendEl.title = "Queue message (runs after current turn)";
+      btnSendEl.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`;
+    } else if (isBusy) {
+      btnSendEl.setAttribute("aria-label", "Cancel current turn");
+      btnSendEl.title = "Cancel current turn";
+      btnSendEl.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
+    } else {
+      btnSendEl.setAttribute("aria-label", "Send message");
+      btnSendEl.title = "Send message";
+      btnSendEl.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`;
+    }
   }
   if (btnStopEl) {
     btnStopEl.hidden = !canQueue;
+    btnStopEl.disabled = isOffline;
   }
   if (promptInputEl?.dataset) {
     const activeProv = getActiveProvider();
-    promptInputEl.dataset.placeholder = isBusy
-      ? "Type a follow-up to queue... (Enter to queue)"
-      : activeProv === "opencode"
-        ? "Reply to OpenCode... (type / for commands)"
-        : "Reply to Antigravity... (type / for commands)";
+    promptInputEl.dataset.placeholder = isOffline
+      ? `Offline — reconnects when ${getNodeLabel(getActiveNodeId())} is awake`
+      : isBusy
+        ? "Type a follow-up to queue... (Enter to queue)"
+        : activeProv === "opencode"
+          ? "Reply to OpenCode... (type / for commands)"
+          : "Reply to Antigravity... (type / for commands)";
   }
   renderAcpStatus();
 }
@@ -3045,17 +3196,18 @@ function renderWorkspaceFilterMenu() {
   updateParentDirDatalist();
 }
 
-function updateParentDirDatalist() {
+function updateParentDirDatalist(targetNodeId = "local") {
   const datalist = document.getElementById("parent-dir-datalist");
   if (!datalist) return;
-  const seen = new Set(["~/Projects", "~"]);
+  const defs = getNodeDefaults(targetNodeId);
+  const seen = new Set([defs.defaultParentDir || "~/Projects", "~"]);
   for (const w of state.workspaces || []) {
+    if (getSessionNodeId(w) !== targetNodeId) continue;
     if (w?.path && isEphemeralTempPath(w.path)) continue;
-    const lbl = String(w?.label || "").trim();
-    if (!lbl || !lbl.includes("/")) continue;
-    const lastSlash = lbl.lastIndexOf("/");
-    if (lastSlash > 0) {
-      seen.add(lbl.slice(0, lastSlash));
+    const lbl = String(w?.label || w?.path || "").trim();
+    const lastSep = Math.max(lbl.lastIndexOf("/"), lbl.lastIndexOf("\\"));
+    if (lastSep > 0) {
+      seen.add(lbl.slice(0, lastSep));
     }
   }
   datalist.replaceChildren(
@@ -3075,6 +3227,9 @@ function normalizeProjectKey(rawCwd) {
 }
 
 function getSessionProjectInfo(s) {
+  const nodeId = getSessionNodeId(s);
+  const nodeLabel = s?.nodeLabel || getNodeLabel(nodeId);
+  const nodeOnline = nodeId === "local" ? true : (s?.nodeOnline ?? isNodeOnline(nodeId));
   if (s && typeof s.projectKey === "string" && s.projectKey) {
     const key = s.projectKey;
     const label = s.projectName || (key === "__unassigned__" ? "Unassigned" : key);
@@ -3091,9 +3246,13 @@ function getSessionProjectInfo(s) {
       projectId: s.projectId || "",
       cwd,
       workspacePaths,
+      nodeId,
+      nodeLabel,
+      nodeOnline,
     };
   }
-  const key = normalizeProjectKey(s?.cwd);
+  const normKey = normalizeProjectKey(s?.cwd);
+  const key = nodeId === "local" ? normKey : `node:${nodeId}:${normKey}`;
   const cwd = s?.cwd || "";
   return {
     key,
@@ -3102,6 +3261,9 @@ function getSessionProjectInfo(s) {
     projectId: "",
     cwd,
     workspacePaths: cwd ? [cwd] : [],
+    nodeId,
+    nodeLabel,
+    nodeOnline,
   };
 }
 
@@ -3449,8 +3611,11 @@ btnUnarchiveActiveChatEl?.addEventListener("click", async () => {
 
 function buildSidebarChatRow(s, { showProjectHint = false } = {}) {
   const isSelectedChat = s.sessionId === state.activeChatId && !state.inSettings && !state.inUsage;
+  const sNodeId = getSessionNodeId(s);
+  const sNodeOnline = sNodeId === "local" ? true : (s.nodeOnline ?? isNodeOnline(sNodeId));
   const wrap = document.createElement("div");
   wrap.className = "chat-item-wrap";
+  if (!sNodeOnline) wrap.classList.add("is-offline-node");
   wrap.setAttribute("aria-current", String(isSelectedChat));
 
   const btn = document.createElement("button");
@@ -3560,13 +3725,66 @@ function buildSidebarChatRow(s, { showProjectHint = false } = {}) {
 }
 
 // Rendering Sidebar Conversations (Grouped by Agy Project Folder + Archived)
+function renderDeviceFilterBar(containerEl, activeValue, onSelect) {
+  if (!containerEl) return "all";
+  const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+  if (!nodes.length) {
+    containerEl.hidden = true;
+    containerEl.replaceChildren();
+    return "all";
+  }
+  let validValue = activeValue || "all";
+  if (validValue !== "all" && validValue !== "local" && !nodes.some((n) => n.id === validValue)) {
+    validValue = "all";
+  }
+  const items = [
+    { id: "all", label: "All", online: true, isSpoke: false },
+    { id: "local", label: getLocalNodeLabel(), online: true, isSpoke: false },
+    ...nodes.map((n) => ({ id: n.id, label: n.label || n.id, online: Boolean(n.online), isSpoke: true })),
+  ];
+  const frag = document.createDocumentFragment();
+  for (const item of items) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "provider-filter-btn device-filter-btn";
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", String(validValue === item.id));
+    btn.dataset.deviceFilter = item.id;
+    if (item.isSpoke) {
+      const dot = document.createElement("span");
+      dot.className = `status-dot${item.online ? "" : " is-offline"}`;
+      dot.setAttribute("aria-hidden", "true");
+      btn.appendChild(dot);
+    }
+    const lbl = document.createElement("span");
+    lbl.className = "truncate";
+    lbl.textContent = item.label;
+    btn.appendChild(lbl);
+    btn.addEventListener("click", () => onSelect(item.id));
+    frag.appendChild(btn);
+  }
+  containerEl.replaceChildren(frag);
+  containerEl.hidden = false;
+  return validValue;
+}
+
+function renderSidebarDeviceFilter() {
+  state.deviceFilter = renderDeviceFilterBar(sidebarDeviceFilterEl, state.deviceFilter, (nextId) => {
+    state.deviceFilter = nextId;
+    renderChatList();
+  });
+}
+
 function renderChatList() {
   syncNewChatButtonState();
   syncProviderFilterUI();
+  renderSidebarDeviceFilter();
   const q = state.searchQuery.trim().toLowerCase();
   const filtered = state.sessions.filter((s) => {
     const prov = s.provider || "agy";
     if (state.providerFilter !== "all" && prov !== state.providerFilter) return false;
+    const sNodeId = getSessionNodeId(s);
+    if (state.deviceFilter !== "all" && sNodeId !== state.deviceFilter) return false;
     const proj = getSessionProjectInfo(s);
     if (state.workspaceFilter !== "all" && proj.key !== state.workspaceFilter) return false;
     const title = String(s.title || "Untitled").toLowerCase();
@@ -3603,6 +3821,9 @@ function renderChatList() {
         explicitLabel: proj.explicitLabel,
         cwd: proj.cwd,
         workspacePaths: [...proj.workspacePaths],
+        nodeId: proj.nodeId,
+        nodeLabel: proj.nodeLabel,
+        nodeOnline: proj.nodeOnline,
         items: [],
         latestTs: latestTsByProject.get(proj.key) || 0,
       });
@@ -3675,7 +3896,14 @@ function renderChatList() {
     countEl.className = "project-folder-count tabular";
     countEl.textContent = String(folder.items.length);
 
-    toggle.append(caret, nameEl, countEl);
+    toggle.append(caret, nameEl);
+    if (folder.nodeId && folder.nodeId !== "local") {
+      const nodeTag = document.createElement("span");
+      nodeTag.className = `project-node-tag${folder.nodeOnline ? "" : " is-offline"}`;
+      nodeTag.textContent = ` · ${folder.nodeLabel || getNodeLabel(folder.nodeId)}`;
+      toggle.appendChild(nodeTag);
+    }
+    toggle.appendChild(countEl);
     if (hasHiddenBusy) {
       const folderBusy = document.createElement("span");
       folderBusy.className = "chat-busy-dot";
@@ -3704,8 +3932,13 @@ function renderChatList() {
       const addBtn = document.createElement("button");
       addBtn.type = "button";
       addBtn.className = "project-folder-new-btn";
+      const folderNodeId = folder.nodeId || "local";
+      const folderOnline = folderNodeId === "local" ? true : Boolean(folder.nodeOnline);
+      addBtn.disabled = !folderOnline;
       addBtn.setAttribute("aria-label", `New chat in ${label}`);
-      addBtn.title = `New chat in ${label}`;
+      addBtn.title = folderOnline
+        ? `New chat in ${label}`
+        : `${folder.nodeLabel || getNodeLabel(folderNodeId)} is offline`;
       addBtn.textContent = "+";
       addBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -3718,6 +3951,9 @@ function renderChatList() {
             key: folder.key,
             name: label,
             cwd: folder.cwd,
+            nodeId: folderNodeId,
+            nodeLabel: folder.nodeLabel || getNodeLabel(folderNodeId),
+            nodeOnline: folderOnline,
             workspacePaths: Array.isArray(folder.workspacePaths)
               ? folder.workspacePaths
               : folder.cwd
@@ -5750,14 +5986,18 @@ function isEphemeralTempPath(rawPath) {
 function buildDraftProjectOptions() {
   const byKey = new Map();
   const coveredPaths = new Set();
+  const pathKey = (nid, rawPath) => `${nid || "local"}:${normalizeProjectKey(rawPath)}`;
 
   for (const p of state.projects || []) {
     if (!p || !p.cwd || p.key === "__unassigned__") continue;
     if (p.cwdExists === false || p.isTemp === true) continue;
+    const nodeId = getSessionNodeId(p);
+    const nodeLabel = p.nodeLabel || getNodeLabel(nodeId);
+    const nodeOnline = nodeId === "local" ? true : (p.nodeOnline ?? isNodeOnline(nodeId));
     const normCwd = normalizeProjectKey(p.cwd);
     if (!normCwd || normCwd === "__none__") continue;
     if (!p.id && isEphemeralTempPath(normCwd)) continue;
-    const key = p.key || normCwd;
+    const key = p.key || (nodeId === "local" ? normCwd : `node:${nodeId}:${normCwd}`);
     if (byKey.has(key)) continue;
 
     // Only configured Antigravity projects own multi-folder workspace lists;
@@ -5773,47 +6013,67 @@ function buildDraftProjectOptions() {
       key,
       name: p.name || uriBaseLabel(p.cwd),
       cwd: p.cwd,
+      nodeId,
+      nodeLabel,
+      nodeOnline,
       workspacePaths,
       count: Number(p.count || 0),
       isFiltered: state.workspaceFilter !== "all" && key === state.workspaceFilter,
     });
-    coveredPaths.add(normCwd);
+    coveredPaths.add(pathKey(nodeId, normCwd));
     if (p.id) {
       for (const wp of workspacePaths) {
         const nw = normalizeProjectKey(wp);
-        if (nw && nw !== "__none__") coveredPaths.add(nw);
+        if (nw && nw !== "__none__") coveredPaths.add(pathKey(nodeId, nw));
       }
     }
   }
 
-  const extraWsPaths = [];
+  const extraWorkspaces = [];
   for (const w of state.workspaces || []) {
     const rawPath = w?.path;
     if (!rawPath) continue;
+    const nodeId = getSessionNodeId(w);
     const normPath = normalizeProjectKey(rawPath);
     if (!normPath || normPath === "__none__" || isEphemeralTempPath(normPath)) continue;
-    if (coveredPaths.has(normPath)) continue;
-    coveredPaths.add(normPath);
-    extraWsPaths.push(rawPath);
+    const pk = pathKey(nodeId, normPath);
+    if (coveredPaths.has(pk)) continue;
+    coveredPaths.add(pk);
+    extraWorkspaces.push({
+      path: rawPath,
+      nodeId,
+      nodeLabel: w.nodeLabel || getNodeLabel(nodeId),
+      nodeOnline: nodeId === "local" ? true : (w.nodeOnline ?? isNodeOnline(nodeId)),
+      label: w.label || "",
+    });
   }
-  if (!byKey.size && !extraWsPaths.length && state.settings.defaultCwd) {
+  if (!byKey.size && !extraWorkspaces.length && state.settings.defaultCwd) {
     const defNorm = normalizeProjectKey(state.settings.defaultCwd);
     if (defNorm && defNorm !== "__none__" && !isEphemeralTempPath(defNorm)) {
-      extraWsPaths.push(state.settings.defaultCwd);
+      extraWorkspaces.push({
+        path: state.settings.defaultCwd,
+        nodeId: "local",
+        nodeLabel: getLocalNodeLabel(),
+        nodeOnline: true,
+        label: "",
+      });
     }
   }
 
-  if (extraWsPaths.length) {
-    const labels = deriveProjectFolderLabels(extraWsPaths);
-    for (const wsPath of extraWsPaths) {
-      const wsKey = `ws:${wsPath}`;
+  if (extraWorkspaces.length) {
+    const labels = deriveProjectFolderLabels(extraWorkspaces.map((x) => x.path));
+    for (const ew of extraWorkspaces) {
+      const wsPath = ew.path;
+      const wsKey = ew.nodeId === "local" ? `ws:${wsPath}` : `ws:${ew.nodeId}:${wsPath}`;
       if (byKey.has(wsKey)) continue;
-      const ws = (state.workspaces || []).find((w) => w?.path === wsPath);
       byKey.set(wsKey, {
         id: "",
         key: wsKey,
-        name: labels.get(wsPath) || ws?.label || uriBaseLabel(wsPath),
+        name: labels.get(wsPath) || ew.label || uriBaseLabel(wsPath),
         cwd: wsPath,
+        nodeId: ew.nodeId,
+        nodeLabel: ew.nodeLabel,
+        nodeOnline: ew.nodeOnline,
         workspacePaths: [wsPath],
         count: 0,
         isFiltered: state.workspaceFilter !== "all" && wsKey === state.workspaceFilter,
@@ -5821,7 +6081,10 @@ function buildDraftProjectOptions() {
     }
   }
 
-  const items = [...byKey.values()];
+  let items = [...byKey.values()];
+  if (state.draftDeviceFilter !== "all") {
+    items = items.filter((item) => item.nodeId === state.draftDeviceFilter);
+  }
   if (state.workspaceFilter !== "all") {
     items.sort((a, b) => Number(b.isFiltered) - Number(a.isFiltered));
   }
@@ -5830,12 +6093,17 @@ function buildDraftProjectOptions() {
 
 function uriBaseLabel(rawPath) {
   const contracted = contractPath(rawPath);
-  const parts = contracted.split("/").filter(Boolean);
+  const parts = contracted.split(/[/\\]/).filter(Boolean);
   return parts[parts.length - 1] || contracted;
 }
 
 async function startDraftChatInProject(project) {
   if (!project?.cwd || state.creatingNewChat) return null;
+  const targetNodeId = project?.nodeId && project.nodeId !== "local" ? project.nodeId : "local";
+  if (targetNodeId !== "local" && !isNodeOnline(targetNodeId)) {
+    showToast(`${project.nodeLabel || getNodeLabel(targetNodeId)} is offline`);
+    return null;
+  }
   state.creatingNewChat = {
     key: project.key || project.cwd,
     name: project.name || contractPath(project.cwd),
@@ -5843,7 +6111,7 @@ async function startDraftChatInProject(project) {
   renderMessages({ preserveScroll: false });
   renderAcpStatus();
   const extraDirs = Array.isArray(project.workspacePaths) ? project.workspacePaths.slice(1) : [];
-  const p = createAndOpenNewChat(project.cwd, extraDirs);
+  const p = createAndOpenNewChat(project.cwd, extraDirs, { nodeId: targetNodeId });
   state.creatingNewChatPromise = p;
   try {
     return await p;
@@ -5907,7 +6175,9 @@ function renderNewChatDraftStage() {
     info.className = "draft-project-bar-info";
     const titleEl = document.createElement("span");
     titleEl.className = "draft-project-bar-title truncate";
-    titleEl.textContent = `Project: ${state.draftProject.name || contractPath(state.draftProject.cwd)}`;
+    const dpNodeId = getSessionNodeId(state.draftProject);
+    const dpSuffix = dpNodeId !== "local" ? ` · ${state.draftProject.nodeLabel || getNodeLabel(dpNodeId)}` : "";
+    titleEl.textContent = `Project: ${state.draftProject.name || contractPath(state.draftProject.cwd)}${dpSuffix}`;
     const pathEl = document.createElement("span");
     pathEl.className = "draft-project-bar-path mono truncate";
     pathEl.textContent = contractPath(state.draftProject.cwd);
@@ -5931,6 +6201,21 @@ function renderNewChatDraftStage() {
       ? "Choose a project to start an OpenCode ACP session. You can configure model or mode below first."
       : "Choose a project to start an agy acp worker. You can configure model or mode below first.";
 
+  const hasNodes = Array.isArray(state.nodes) && state.nodes.length > 0;
+  let draftFilterBar = null;
+  if (hasNodes) {
+    draftFilterBar = document.createElement("div");
+    draftFilterBar.className = "draft-device-filter";
+    draftFilterBar.setAttribute("role", "tablist");
+    draftFilterBar.setAttribute("aria-label", "Filter projects by device");
+    state.draftDeviceFilter = renderDeviceFilterBar(draftFilterBar, state.draftDeviceFilter, (nextId) => {
+      state.draftDeviceFilter = nextId;
+      renderMessages({ preserveScroll: false });
+    });
+  } else {
+    state.draftDeviceFilter = "all";
+  }
+
   const grid = document.createElement("div");
   grid.className = "draft-project-grid";
 
@@ -5941,7 +6226,12 @@ function renderNewChatDraftStage() {
     card.type = "button";
     card.className = "draft-project-card";
     const isThisCreating = Boolean(creatingKey && creatingKey === proj.key);
-    card.disabled = Boolean(state.creatingNewChat);
+    const isProjOffline = Boolean(proj.nodeId && proj.nodeId !== "local" && !proj.nodeOnline);
+    card.disabled = Boolean(state.creatingNewChat || isProjOffline);
+    if (isProjOffline) {
+      card.classList.add("is-offline-node");
+      card.title = `${proj.nodeLabel || getNodeLabel(proj.nodeId)} is offline — reconnects automatically when awake`;
+    }
     if (isThisCreating) {
       card.classList.add("is-creating");
       card.setAttribute("aria-busy", "true");
@@ -5956,8 +6246,16 @@ function renderNewChatDraftStage() {
     nameEl.textContent = proj.name;
     head.appendChild(nameEl);
 
+    if (proj.nodeId && proj.nodeId !== "local") {
+      const nodeTag = document.createElement("span");
+      nodeTag.className = `project-node-tag${proj.nodeOnline ? "" : " is-offline"}`;
+      nodeTag.textContent = ` · ${proj.nodeLabel || getNodeLabel(proj.nodeId)}`;
+      head.appendChild(nodeTag);
+    }
+
     let badgeText = "";
     if (isThisCreating) badgeText = "Starting worker...";
+    else if (isProjOffline) badgeText = "Offline";
     else if (proj.isFiltered) badgeText = "Filtered";
     else if (proj.count > 0) badgeText = `${proj.count} ${proj.count === 1 ? "chat" : "chats"}`;
 
@@ -5985,8 +6283,42 @@ function renderNewChatDraftStage() {
   inp.type = "text";
   inp.className = "ui-input mono";
   inp.setAttribute("list", "workspace-datalist");
-  inp.placeholder = "Or enter another folder path (e.g. ~/Projects/app or ~)";
   inp.disabled = Boolean(state.creatingNewChat);
+
+  let deviceSel = null;
+  const syncCustomInputPlaceholder = () => {
+    const nid = deviceSel?.value || "local";
+    const sep = getNodeDefaults(nid).pathSep;
+    inp.placeholder =
+      sep === "\\"
+        ? "Or enter another folder path (e.g. C:\\Users\\...\\Projects\\app)"
+        : "Or enter another folder path (e.g. ~/Projects/app or ~)";
+  };
+
+  if (hasNodes) {
+    deviceSel = document.createElement("select");
+    deviceSel.className = "ui-select draft-custom-device";
+    deviceSel.setAttribute("aria-label", "Target device");
+    deviceSel.disabled = Boolean(state.creatingNewChat);
+    const localOpt = document.createElement("option");
+    localOpt.value = "local";
+    localOpt.textContent = getLocalNodeLabel();
+    deviceSel.appendChild(localOpt);
+    for (const n of state.nodes) {
+      const opt = document.createElement("option");
+      opt.value = n.id;
+      opt.disabled = !n.online;
+      opt.textContent = n.online ? (n.label || n.id) : `${n.label || n.id} (offline)`;
+      deviceSel.appendChild(opt);
+    }
+    const preferredNode =
+      state.draftDeviceFilter && state.draftDeviceFilter !== "all" && isNodeOnline(state.draftDeviceFilter)
+        ? state.draftDeviceFilter
+        : "local";
+    deviceSel.value = preferredNode;
+    deviceSel.addEventListener("change", syncCustomInputPlaceholder);
+  }
+  syncCustomInputPlaceholder();
 
   const startBtn = document.createElement("button");
   startBtn.type = "submit";
@@ -6000,23 +6332,36 @@ function renderNewChatDraftStage() {
   newFolderBtn.textContent = "New folder";
   newFolderBtn.disabled = Boolean(state.creatingNewChat);
   newFolderBtn.addEventListener("click", () => {
-    openCreateFolderDialog({ initialPath: inp.value.trim() });
+    const selNodeId = deviceSel?.value || (state.draftDeviceFilter !== "all" ? state.draftDeviceFilter : "local");
+    openCreateFolderDialog({ initialPath: inp.value.trim(), nodeId: selNodeId });
   });
 
-  form.append(inp, startBtn, newFolderBtn);
+  if (deviceSel) {
+    form.append(inp, deviceSel, startBtn, newFolderBtn);
+  } else {
+    form.append(inp, startBtn, newFolderBtn);
+  }
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     const val = inp.value.trim();
     if (!val || state.creatingNewChat) return;
+    const selNodeId = deviceSel?.value || "local";
     startDraftChatInProject({
-      key: `custom:${val}`,
+      key: selNodeId === "local" ? `custom:${val}` : `custom:${selNodeId}:${val}`,
       name: contractPath(val),
       cwd: val,
+      nodeId: selNodeId,
+      nodeLabel: getNodeLabel(selNodeId),
+      nodeOnline: isNodeOnline(selNodeId),
       workspacePaths: [val],
     });
   });
 
-  wrap.append(h2, lead, grid, form);
+  if (draftFilterBar) {
+    wrap.append(h2, lead, draftFilterBar, grid, form);
+  } else {
+    wrap.append(h2, lead, grid, form);
+  }
   return wrap;
 }
 
@@ -7260,7 +7605,10 @@ function buildWorkspaceRawUrl(relPath, source = "workspace") {
   const cwd = getActiveCwd();
   const sid = state.activeChatId || "";
   const effectiveSource = String(relPath || "").startsWith("artifacts/") ? "artifacts" : source;
-  return `/api/workspace/raw?cwd=${encodeURIComponent(cwd)}&sessionId=${encodeURIComponent(sid)}&path=${encodeURIComponent(relPath)}&source=${encodeURIComponent(effectiveSource)}`;
+  return appendNodeIdQuery(
+    `/api/workspace/raw?cwd=${encodeURIComponent(cwd)}&sessionId=${encodeURIComponent(sid)}&path=${encodeURIComponent(relPath)}&source=${encodeURIComponent(effectiveSource)}`,
+    getActiveNodeId(),
+  );
 }
 
 function resolveMarkdownImageSrc(rawSrc, opts = null) {
@@ -7589,7 +7937,12 @@ function getDiscoveredAgySkillCommands() {
     }
   };
   pushList(getMatchingEnvData()?.skillCommands);
-  pushList(state.skillCommands);
+  const activeNid = getActiveNodeId();
+  if (activeNid === "local") {
+    pushList(state.skillCommandsByNode?.local || state.skillCommands);
+  } else {
+    pushList(state.skillCommandsByNode?.[activeNid]);
+  }
   return out;
 }
 
@@ -8277,8 +8630,9 @@ function scheduleEnvironmentRefresh({ delayMs = 700 } = {}) {
   }, delayMs);
 }
 
-function getCurrentEnvKey() {
-  return `${state.activeChatId || ""}:${getActiveCwd()}:${getActiveProvider()}`;
+function getCurrentEnvKey(nodeId = getActiveNodeId(), sid = state.activeChatId || "", cwd = getActiveCwd(), provider = getActiveProvider()) {
+  const base = `${sid}:${cwd}:${provider}`;
+  return !nodeId || nodeId === "local" ? base : `${nodeId}:${base}`;
 }
 
 function getMatchingEnvData() {
@@ -8330,12 +8684,25 @@ function applyLiveUsageToEnvState(sessionId, usage) {
 }
 
 async function refreshEnvironment({ force = false } = {}) {
+  const nodeId = getActiveNodeId();
   const cwd = getActiveCwd();
   const sid = state.activeChatId || "";
   const provider = getActiveProvider();
-  const key = `${sid}:${cwd}:${provider}`;
+  const key = getCurrentEnvKey(nodeId, sid, cwd, provider);
   if (!force && state.envState.dataKey === key && state.envState.data && !state.envState.error) return;
   if (!force && state.envState.loading && state.envState.key === key) return;
+
+  if (nodeId !== "local" && !isNodeOnline(nodeId)) {
+    state.envState.loading = false;
+    state.envState.key = key;
+    state.envState.dataKey = key;
+    state.envState.error = null;
+    const offlinePayload = { offline: true, nodeId, nodeLabel: getNodeLabel(nodeId) };
+    state.envState.data = offlinePayload;
+    state.envState.dataRef = offlinePayload;
+    if (state.activeInspectorTab === "environment") renderEnvironmentPane();
+    return;
+  }
 
   const reqId = (state.envState.reqSeq || 0) + 1;
   state.envState.reqSeq = reqId;
@@ -8366,10 +8733,14 @@ async function refreshEnvironment({ force = false } = {}) {
   let stale = false;
   try {
     const envData = await apiFetch(
-      `/api/workspace/environment?sessionId=${encodeURIComponent(sid)}&cwd=${encodeURIComponent(cwd)}&provider=${encodeURIComponent(provider)}`,
+      appendNodeIdQuery(
+        `/api/workspace/environment?sessionId=${encodeURIComponent(sid)}&cwd=${encodeURIComponent(cwd)}&provider=${encodeURIComponent(provider)}`,
+        nodeId,
+      ),
     );
     if (
       reqId !== state.envState.reqSeq ||
+      getActiveNodeId() !== nodeId ||
       (state.activeChatId || "") !== sid ||
       getActiveCwd() !== cwd ||
       getActiveProvider() !== provider
@@ -8382,13 +8753,20 @@ async function refreshEnvironment({ force = false } = {}) {
     state.envState.dataRef = envData;
     state.envState.error = null;
     if (provider === "agy" && Array.isArray(envData?.skillCommands)) {
-      state.skillCommands = envData.skillCommands.filter((c) => c && c.scope !== "workspace");
+      const globalSkills = envData.skillCommands.filter((c) => c && c.scope !== "workspace");
+      if (nodeId === "local") {
+        state.skillCommands = globalSkills;
+        state.skillCommandsByNode.local = globalSkills;
+      } else {
+        state.skillCommandsByNode[nodeId] = envData.skillCommands;
+      }
       syncComposerSlashHighlights();
       if (slashMenuEl && !slashMenuEl.hidden) updateSlashMenu();
     }
   } catch (err) {
     if (
       reqId !== state.envState.reqSeq ||
+      getActiveNodeId() !== nodeId ||
       (state.activeChatId || "") !== sid ||
       getActiveCwd() !== cwd ||
       getActiveProvider() !== provider
@@ -8404,6 +8782,7 @@ async function refreshEnvironment({ force = false } = {}) {
     if (
       !stale &&
       reqId === state.envState.reqSeq &&
+      getActiveNodeId() === nodeId &&
       (state.activeChatId || "") === sid &&
       getActiveCwd() === cwd &&
       getActiveProvider() === provider
@@ -8475,7 +8854,12 @@ function renderEnvironmentPane() {
     envRows.appendChild(row);
   }
   envSec.append(envH, envRows);
-  if (!envData && state.envState.error) {
+  if (envData?.offline || isActiveNodeOffline()) {
+    const offEl = document.createElement("p");
+    offEl.className = "card-sub muted";
+    offEl.textContent = `${getNodeLabel(getActiveNodeId())} is offline — live environment data resumes when awake.`;
+    envSec.appendChild(offEl);
+  } else if (!envData && state.envState.error) {
     const errEl = document.createElement("p");
     errEl.className = "card-sub muted";
     errEl.textContent = `Environment refresh failed: ${state.envState.error}`;
@@ -8849,10 +9233,30 @@ function scheduleDiskQuotaSync() {
 
 // 2. Live Changes Pane (git status & diff)
 async function refreshChanges({ force = false } = {}) {
+  const nodeId = getActiveNodeId();
   const cwd = getActiveCwd();
+  const cacheKey = `${nodeId}:${cwd}`;
+  if (nodeId !== "local" && !isNodeOnline(nodeId)) {
+    state.changesState = {
+      cwd,
+      cacheKey,
+      nodeId,
+      offline: true,
+      noWorkspace: !cwd,
+      isGitRepo: false,
+      branch: null,
+      files: [],
+      loading: false,
+      error: null,
+    };
+    if (tabChangesCountEl) tabChangesCountEl.textContent = "0";
+    if (state.activeInspectorTab === "changes") renderChangesPane();
+    return;
+  }
   if (state.activeSession && !cwd) {
     state.changesState = {
       cwd: "",
+      cacheKey,
       noWorkspace: true,
       isGitRepo: false,
       branch: null,
@@ -8864,14 +9268,22 @@ async function refreshChanges({ force = false } = {}) {
     if (state.activeInspectorTab === "changes") renderChangesPane();
     return;
   }
-  if (!force && state.changesState.cwd === cwd && !state.changesState.loading) return;
+  if (!force && state.changesState.cacheKey === cacheKey && state.changesState.cwd === cwd && !state.changesState.loading) return;
   state.changesState.cwd = cwd;
+  state.changesState.cacheKey = cacheKey;
+  state.changesState.offline = false;
   state.changesState.loading = true;
   try {
-    const res = await apiFetch(`/api/workspace/changes?cwd=${encodeURIComponent(cwd)}`);
-    if (getActiveCwd() !== cwd) return;
+    const sid = state.activeChatId || "";
+    const changesUrl = appendNodeIdQuery(
+      `/api/workspace/changes?cwd=${encodeURIComponent(cwd)}${sid ? `&sessionId=${encodeURIComponent(sid)}` : ""}`,
+      nodeId,
+    );
+    const res = await apiFetch(changesUrl);
+    if (getActiveCwd() !== cwd || getActiveNodeId() !== nodeId) return;
     state.changesState = {
       cwd,
+      cacheKey,
       noWorkspace: Boolean(res.noWorkspace),
       isGitRepo: Boolean(res.isGitRepo),
       branch: res.branch || null,
@@ -8880,15 +9292,17 @@ async function refreshChanges({ force = false } = {}) {
       error: null,
     };
   } catch (err) {
-    if (getActiveCwd() !== cwd) return;
+    if (getActiveCwd() !== cwd || getActiveNodeId() !== nodeId) return;
     state.changesState = {
       cwd,
+      cacheKey,
       noWorkspace: false,
       isGitRepo: true,
       branch: null,
       files: [],
       loading: false,
-      error: err.message,
+      offline: Boolean(err?.data?.offline || err?.status === 503),
+      error: err?.data?.offline ? null : err.message,
     };
   }
   const countStr = String(state.changesState.files.length);
@@ -8989,6 +9403,13 @@ function renderChangesPane() {
   const st = state.changesState;
   if (st.loading && !st.files.length) {
     inspectorContentEl.innerHTML = `<div class="pane-empty">Loading git diff...</div>`;
+    return;
+  }
+  if (st.offline) {
+    const div = document.createElement("div");
+    div.className = "pane-empty";
+    div.textContent = `Changes unavailable while ${getNodeLabel(getActiveNodeId())} is offline.`;
+    inspectorContentEl.replaceChildren(div);
     return;
   }
   if (st.error) {
@@ -9414,14 +9835,34 @@ function renderChangesPane() {
   inspectorContentEl.replaceChildren(split);
 }
 
+function treeCacheKey(nodeId, cwd) {
+  return !nodeId || nodeId === "local" ? (cwd || "") : `${nodeId}:${cwd || ""}`;
+}
+
+function fileCacheKey(nodeId, sid, cwd, relPath) {
+  const base = `${sid || ""}:${cwd || ""}:${relPath || ""}`;
+  return !nodeId || nodeId === "local" ? base : `${nodeId}:${base}`;
+}
+
 // 3. Live Files & Artifacts Pane
 async function refreshFileTree({ force = false } = {}) {
+  const nodeId = getActiveNodeId();
   const cwd = getActiveCwd();
   const sid = state.activeChatId || "";
-  const existing = state.treeCache.get(cwd);
-  if (!force && existing && existing.sessionId === sid) return;
+  const tKey = treeCacheKey(nodeId, cwd);
+  const existing = state.treeCache.get(tKey);
+  if (nodeId !== "local" && !isNodeOnline(nodeId)) {
+    if (!existing || existing.sessionId !== sid) {
+      state.treeCache.set(tKey, { sessionId: sid, nodeId, offline: true, nodes: [], dirNodes: new Map() });
+    } else {
+      existing.offline = true;
+    }
+    if (state.activeInspectorTab === "files") renderFilesPane();
+    return;
+  }
+  if (!force && existing && existing.sessionId === sid && !existing.offline) return;
   if (force) {
-    const prefix = `${sid}:${cwd}:`;
+    const prefix = !nodeId || nodeId === "local" ? `${sid}:${cwd}:` : `${nodeId}:${sid}:${cwd}:`;
     for (const k of state.fileContentCache.keys()) {
       if (k.startsWith(prefix)) state.fileContentCache.delete(k);
     }
@@ -9429,10 +9870,14 @@ async function refreshFileTree({ force = false } = {}) {
 
   try {
     const res = await apiFetch(
-      `/api/workspace/tree?cwd=${encodeURIComponent(cwd)}&sessionId=${encodeURIComponent(sid)}`,
+      appendNodeIdQuery(
+        `/api/workspace/tree?cwd=${encodeURIComponent(cwd)}&sessionId=${encodeURIComponent(sid)}`,
+        nodeId,
+      ),
     );
-    const entry = { sessionId: sid, nodes: res.nodes || [], dirNodes: new Map() };
-    state.treeCache.set(cwd, entry);
+    if (getActiveCwd() !== cwd || getActiveNodeId() !== nodeId) return;
+    const entry = { sessionId: sid, nodeId, offline: false, nodes: res.nodes || [], dirNodes: new Map() };
+    state.treeCache.set(tKey, entry);
 
     // Auto-select first artifact or first file if none selected
     if (!state.activeFilePath && entry.nodes.length) {
@@ -9447,21 +9892,28 @@ async function refreshFileTree({ force = false } = {}) {
         if (firstFile) state.activeFilePath = firstFile.path;
       }
     }
-    if (state.activeFilePath && !state.fileContentCache.has(`${sid}:${cwd}:${state.activeFilePath}`)) {
-      loadWorkspaceFile(state.activeFilePath).catch(() => {});
+    if (state.activeFilePath && !state.fileContentCache.has(fileCacheKey(nodeId, sid, cwd, state.activeFilePath))) {
+      loadWorkspaceFile(state.activeFilePath, "workspace", nodeId).catch(() => {});
     }
   } catch (err) {
-    showToast(err.message);
+    if (err?.data?.offline || err?.status === 503) {
+      state.treeCache.set(tKey, { sessionId: sid, nodeId, offline: true, nodes: [], dirNodes: new Map() });
+    } else {
+      showToast(err.message);
+    }
   }
   if (state.activeInspectorTab === "files") renderFilesPane();
 }
 
-async function expandTreeFolder(cwd, sid, folderNode) {
+async function expandTreeFolder(cwd, sid, folderNode, nodeId = getActiveNodeId()) {
   state.expandedFolders.add(folderNode.path);
   if (folderNode.children === null) {
     try {
       const res = await apiFetch(
-        `/api/workspace/tree?cwd=${encodeURIComponent(cwd)}&sessionId=${encodeURIComponent(sid)}&path=${encodeURIComponent(folderNode.path)}`,
+        appendNodeIdQuery(
+          `/api/workspace/tree?cwd=${encodeURIComponent(cwd)}&sessionId=${encodeURIComponent(sid)}&path=${encodeURIComponent(folderNode.path)}`,
+          nodeId,
+        ),
       );
       folderNode.children = res.nodes || [];
     } catch (err) {
@@ -9472,16 +9924,19 @@ async function expandTreeFolder(cwd, sid, folderNode) {
   if (state.activeInspectorTab === "files") renderFilesPane();
 }
 
-async function loadWorkspaceFile(relPath, source = "workspace") {
+async function loadWorkspaceFile(relPath, source = "workspace", nodeId = getActiveNodeId()) {
   const cwd = getActiveCwd();
   const sid = state.activeChatId || "";
   const effectiveSource = relPath.startsWith("artifacts/") ? "artifacts" : source;
   const data = await apiFetch(
-    `/api/workspace/file?cwd=${encodeURIComponent(cwd)}&sessionId=${encodeURIComponent(sid)}&path=${encodeURIComponent(relPath)}&source=${encodeURIComponent(effectiveSource)}`,
+    appendNodeIdQuery(
+      `/api/workspace/file?cwd=${encodeURIComponent(cwd)}&sessionId=${encodeURIComponent(sid)}&path=${encodeURIComponent(relPath)}&source=${encodeURIComponent(effectiveSource)}`,
+      nodeId,
+    ),
   );
   const resolvedPath = data.path || relPath;
-  state.fileContentCache.set(`${sid}:${cwd}:${relPath}`, data);
-  state.fileContentCache.set(`${sid}:${cwd}:${resolvedPath}`, data);
+  state.fileContentCache.set(fileCacheKey(nodeId, sid, cwd, relPath), data);
+  state.fileContentCache.set(fileCacheKey(nodeId, sid, cwd, resolvedPath), data);
   return data;
 }
 
@@ -9523,7 +9978,7 @@ async function openWorkspaceFileInInspector(
   }
 }
 
-function buildTreeNodes(nodes, cwd, sid, onSelect) {
+function buildTreeNodes(nodes, cwd, sid, onSelect, nodeId = getActiveNodeId()) {
   const frag = document.createDocumentFragment();
   for (const node of nodes || []) {
     if (node.type === "folder") {
@@ -9537,14 +9992,14 @@ function buildTreeNodes(nodes, cwd, sid, onSelect) {
           state.expandedFolders.delete(node.path);
           renderFilesPane();
         } else {
-          expandTreeFolder(cwd, sid, node);
+          expandTreeFolder(cwd, sid, node, nodeId);
         }
       });
       frag.appendChild(folderBtn);
       if (isOpen && Array.isArray(node.children)) {
         const children = document.createElement("div");
         children.className = "tree-children";
-        children.appendChild(buildTreeNodes(node.children, cwd, sid, onSelect));
+        children.appendChild(buildTreeNodes(node.children, cwd, sid, onSelect, nodeId));
         frag.appendChild(children);
       }
       continue;
@@ -9571,17 +10026,32 @@ function buildTreeNodes(nodes, cwd, sid, onSelect) {
 }
 
 function renderFilesPane() {
+  const nodeId = getActiveNodeId();
   const cwd = getActiveCwd();
   const sid = state.activeChatId || "";
-  const treeEntry = state.treeCache.get(cwd);
+  const treeEntry = state.treeCache.get(treeCacheKey(nodeId, cwd));
   if (!treeEntry || treeEntry.sessionId !== sid) {
+    if (nodeId !== "local" && !isNodeOnline(nodeId)) {
+      const div = document.createElement("div");
+      div.className = "pane-empty";
+      div.textContent = `Workspace files are unavailable while ${getNodeLabel(nodeId)} is offline.`;
+      inspectorContentEl.replaceChildren(div);
+      return;
+    }
     inspectorContentEl.innerHTML = `<div class="pane-empty">Loading workspace files...</div>`;
     refreshFileTree();
     return;
   }
   const fileData = state.activeFilePath
-    ? state.fileContentCache.get(`${sid}:${cwd}:${state.activeFilePath}`)
+    ? state.fileContentCache.get(fileCacheKey(nodeId, sid, cwd, state.activeFilePath))
     : null;
+  if ((treeEntry.offline || !isNodeOnline(nodeId)) && !treeEntry.nodes.length && !fileData) {
+    const div = document.createElement("div");
+    div.className = "pane-empty";
+    div.textContent = `Workspace files are unavailable while ${getNodeLabel(nodeId)} is offline.`;
+    inspectorContentEl.replaceChildren(div);
+    return;
+  }
   if (!cwd && !treeEntry.nodes.length && !state.activeFilePath && !fileData) {
     inspectorContentEl.innerHTML = `<div class="pane-empty">No workspace folder assigned to this chat.</div>`;
     return;
@@ -9605,7 +10075,7 @@ function renderFilesPane() {
 
   const rail = document.createElement("div");
   rail.className = "pane-rail";
-  rail.appendChild(buildTreeNodes(treeEntry.nodes, cwd, sid, onSelectFile));
+  rail.appendChild(buildTreeNodes(treeEntry.nodes, cwd, sid, onSelectFile, nodeId));
 
   const main = document.createElement("div");
   main.className = "pane-main";
@@ -9631,7 +10101,7 @@ function renderFilesPane() {
   narrowSum.append(nPathWrap, nTag);
   const narrowBody = document.createElement("div");
   narrowBody.className = "pane-tree-body";
-  narrowBody.appendChild(buildTreeNodes(treeEntry.nodes, cwd, sid, onSelectFile));
+  narrowBody.appendChild(buildTreeNodes(treeEntry.nodes, cwd, sid, onSelectFile, nodeId));
   narrowCollapse.append(narrowSum, narrowBody);
 
   const subbar = document.createElement("div");
@@ -9905,6 +10375,15 @@ function ensureTerminalSession(cwd) {
 }
 
 function renderTerminalPane() {
+  const activeNodeId = getActiveNodeId();
+  if (activeNodeId !== "local") {
+    unmountOtherTerminals(null);
+    const wrap = document.createElement("div");
+    wrap.className = "pane-empty";
+    wrap.textContent = `Interactive remote terminal for ${getNodeLabel(activeNodeId)} arrives in Milestone 3.`;
+    inspectorContentEl.replaceChildren(wrap);
+    return;
+  }
   const cwd = getActiveTerminalCwd();
   unmountOtherTerminals(cwd);
   const term = ensureTerminalSession(cwd);
@@ -10236,7 +10715,9 @@ async function refreshSwarm({ force = false } = {}) {
   syncSwarmBadges();
 
   try {
-    const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/swarm`);
+    const res = await apiFetch(
+      appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sid)}/swarm`, getActiveNodeId()),
+    );
     if (state.activeChatId !== sid) return;
     state.swarmState.data = res;
     state.swarmState.loading = false;
@@ -10991,7 +11472,10 @@ function renderSwarmPane() {
     const empty = document.createElement("div");
     empty.className = "pane-empty swarm-empty";
     const text = document.createElement("div");
-    text.textContent = "No agent swarm for this conversation. Run /swarm or /swarm-check to start one.";
+    text.textContent =
+      data?.offline || isActiveNodeOffline()
+        ? `${getNodeLabel(getActiveNodeId())} is offline — Swarm telemetry resumes when awake.`
+        : "No agent swarm for this conversation. Run /swarm or /swarm-check to start one.";
     empty.appendChild(text);
     if (parentCoordSid) {
       const parentBtn = document.createElement("button");
@@ -11507,6 +11991,14 @@ function logBrowserEvent(text) {
 }
 
 function renderBrowserPane() {
+  const activeNodeId = getActiveNodeId();
+  if (activeNodeId !== "local") {
+    const wrap = document.createElement("div");
+    wrap.className = "pane-empty";
+    wrap.textContent = `Browser preview for remote device ${getNodeLabel(activeNodeId)} arrives in Milestone 3.`;
+    inspectorContentEl.replaceChildren(wrap);
+    return;
+  }
   const pane = document.createElement("div");
   pane.className = "browser-pane";
 
@@ -11940,9 +12432,10 @@ async function openFilePickerDialog() {
   const listEl = document.getElementById("file-picker-list");
   if (!dlg || !listEl) return;
 
+  const nodeId = getActiveNodeId();
   const cwd = getActiveCwd();
   const sid = state.activeChatId || "";
-  const cachedTree = state.treeCache.get(cwd);
+  const cachedTree = state.treeCache.get(treeCacheKey(nodeId, cwd));
   if (!cachedTree || cachedTree.sessionId !== sid) {
     await refreshFileTree();
   }
@@ -11953,7 +12446,7 @@ async function openFilePickerDialog() {
       else if (n.type === "folder" && Array.isArray(n.children)) collect(n.children);
     }
   };
-  collect(state.treeCache.get(cwd)?.nodes || []);
+  collect(state.treeCache.get(treeCacheKey(nodeId, cwd))?.nodes || []);
 
   const renderList = () => {
     const q = (searchEl?.value || "").trim().toLowerCase();
@@ -12026,17 +12519,24 @@ function openFolderDialog() {
   inp.focus();
 }
 
-function parseInitialFolderInput(initialPath) {
-  const raw = String(initialPath || "").trim().replace(/\/+$/, "");
-  if (!raw) return { parentDir: "~/Projects", name: "" };
-  if (raw.includes("/")) {
-    const idx = raw.lastIndexOf("/");
+function parseInitialFolderInput(initialPath, defaultParent = "~/Projects") {
+  const raw = String(initialPath || "").trim().replace(/[/\\]+$/, "");
+  if (!raw) return { parentDir: defaultParent, name: "" };
+  const idx = Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\"));
+  if (idx >= 0) {
     return {
-      parentDir: raw.slice(0, idx) || "/",
+      parentDir: raw.slice(0, idx) || raw.slice(0, 1) || defaultParent,
       name: raw.slice(idx + 1),
     };
   }
-  return { parentDir: "~/Projects", name: raw };
+  return { parentDir: defaultParent, name: raw };
+}
+
+function getSelectedCreateFolderNodeId() {
+  const fieldEl = document.getElementById("create-folder-device-field");
+  const sel = document.getElementById("create-folder-device");
+  if (!fieldEl || fieldEl.hidden || !sel || !sel.value) return "local";
+  return sel.value;
 }
 
 function syncCreateFolderPreview() {
@@ -12046,10 +12546,12 @@ function syncCreateFolderPreview() {
   const previewEl = document.getElementById("create-folder-preview");
   const errEl = document.getElementById("create-folder-error");
   const submitBtn = document.getElementById("create-folder-submit");
-  const cleanParent = (parentInp?.value || "").trim().replace(/\/+$/, "") || "~/Projects";
+  const defs = getNodeDefaults(getSelectedCreateFolderNodeId());
+  const sep = defs.pathSep || "/";
+  const cleanParent = (parentInp?.value || "").trim().replace(/[/\\]+$/, "") || defs.defaultParentDir || "~/Projects";
   const cleanName = (nameInp?.value || "").trim();
   if (previewEl) {
-    previewEl.textContent = `Path: ${cleanParent}/${cleanName || "<folder-name>"}`;
+    previewEl.textContent = `Path: ${cleanParent}${sep}${cleanName || "<folder-name>"}`;
   }
   if (errEl) {
     errEl.textContent = "";
@@ -12060,8 +12562,10 @@ function syncCreateFolderPreview() {
   }
 }
 
-function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "" } = {}) {
+function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "", nodeId = null } = {}) {
   const dlg = document.getElementById("create-folder-dialog");
+  const deviceFieldEl = document.getElementById("create-folder-device-field");
+  const deviceSel = document.getElementById("create-folder-device");
   const parentInp = document.getElementById("create-folder-parent");
   const nameInp = document.getElementById("create-folder-name");
   const initGitEl = document.getElementById("create-folder-init-git");
@@ -12070,9 +12574,50 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "" } 
   const submitBtn = document.getElementById("create-folder-submit");
   if (!dlg || !parentInp || !nameInp) return;
 
-  updateParentDirDatalist();
-  const parsed = parseInitialFolderInput(initialPath);
-  parentInp.value = parentDir || parsed.parentDir || "~/Projects";
+  const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+  let chosenNodeId = "local";
+  if (nodes.length > 0 && deviceFieldEl && deviceSel) {
+    deviceFieldEl.hidden = false;
+    const optsFrag = document.createDocumentFragment();
+    const localOpt = document.createElement("option");
+    localOpt.value = "local";
+    localOpt.textContent = getLocalNodeLabel();
+    optsFrag.appendChild(localOpt);
+    for (const n of nodes) {
+      const opt = document.createElement("option");
+      opt.value = n.id;
+      opt.disabled = !n.online;
+      opt.textContent = n.online ? (n.label || n.id) : `${n.label || n.id} (offline)`;
+      optsFrag.appendChild(opt);
+    }
+    deviceSel.replaceChildren(optsFrag);
+    const candidates = [
+      nodeId,
+      state.draftNewChat ? state.draftDeviceFilter : null,
+      getActiveNodeId(),
+      "local",
+    ];
+    for (const cand of candidates) {
+      if (!cand || cand === "all") continue;
+      if (cand === "local" || (nodes.some((n) => n.id === cand) && isNodeOnline(cand))) {
+        chosenNodeId = cand;
+        break;
+      }
+    }
+    deviceSel.value = chosenNodeId;
+  } else {
+    if (deviceFieldEl) deviceFieldEl.hidden = true;
+    if (deviceSel) deviceSel.value = "local";
+  }
+
+  const defs = getNodeDefaults(chosenNodeId);
+  if (deviceSel) {
+    deviceSel.dataset.prevDefaultParent = defs.defaultParentDir || "~/Projects";
+  }
+  updateParentDirDatalist(chosenNodeId);
+  const parsed = parseInitialFolderInput(initialPath, defs.defaultParentDir || "~/Projects");
+  parentInp.value = parentDir || parsed.parentDir || defs.defaultParentDir || "~/Projects";
+  parentInp.placeholder = defs.defaultParentDir || "~/Projects";
   nameInp.value = name || parsed.name || "";
   if (initGitEl) initGitEl.checked = false;
   if (startChatEl) startChatEl.checked = true;
@@ -12089,12 +12634,27 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "" } 
 (() => {
   const dlg = document.getElementById("create-folder-dialog");
   const form = document.getElementById("create-folder-form");
+  const deviceSel = document.getElementById("create-folder-device");
   const parentInp = document.getElementById("create-folder-parent");
   const nameInp = document.getElementById("create-folder-name");
   const initGitEl = document.getElementById("create-folder-init-git");
   const startChatEl = document.getElementById("create-folder-start-chat");
   const errEl = document.getElementById("create-folder-error");
   const submitBtn = document.getElementById("create-folder-submit");
+
+  deviceSel?.addEventListener("change", () => {
+    const nextNodeId = getSelectedCreateFolderNodeId();
+    const nextDefs = getNodeDefaults(nextNodeId);
+    const nextDefParent = nextDefs.defaultParentDir || "~/Projects";
+    const prevDefParent = deviceSel.dataset.prevDefaultParent || "~/Projects";
+    if (parentInp && (!parentInp.value.trim() || parentInp.value.trim() === prevDefParent)) {
+      parentInp.value = nextDefParent;
+    }
+    if (parentInp) parentInp.placeholder = nextDefParent;
+    deviceSel.dataset.prevDefaultParent = nextDefParent;
+    updateParentDirDatalist(nextNodeId);
+    syncCreateFolderPreview();
+  });
 
   parentInp?.addEventListener("input", syncCreateFolderPreview);
   nameInp?.addEventListener("input", syncCreateFolderPreview);
@@ -12104,13 +12664,17 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "" } 
     e.preventDefault();
     if (state.creatingWorkspaceFolder) return;
 
-    const parentDir = (parentInp?.value || "").trim() || "~/Projects";
+    const targetNodeId = getSelectedCreateFolderNodeId();
+    const defs = getNodeDefaults(targetNodeId);
+    const parentDir = (parentInp?.value || "").trim() || defs.defaultParentDir || "~/Projects";
     const cleanName = (nameInp?.value || "").trim();
     const initGit = Boolean(initGitEl?.checked);
     const startChat = startChatEl ? Boolean(startChatEl.checked) : true;
 
     let validationErr = "";
-    if (!cleanName) {
+    if (targetNodeId !== "local" && !isNodeOnline(targetNodeId)) {
+      validationErr = `${getNodeLabel(targetNodeId)} is offline`;
+    } else if (!cleanName) {
       validationErr = "Folder name is required";
     } else if (cleanName === "." || cleanName === "..") {
       validationErr = "Invalid folder name";
@@ -12139,19 +12703,36 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "" } 
     try {
       const res = await apiFetch("/api/workspaces", {
         method: "POST",
-        body: { parentDir, name: cleanName, initGit },
+        body: {
+          parentDir,
+          name: cleanName,
+          initGit,
+          ...(targetNodeId !== "local" ? { nodeId: targetNodeId } : {}),
+        },
       });
       const created = res?.workspace;
       if (Array.isArray(res?.workspaces)) {
         state.workspaces = res.workspaces;
-      } else if (created && !state.workspaces.some((w) => w?.path === created.path)) {
-        state.workspaces = [...state.workspaces, { path: created.path, label: created.label }].sort(
-          (a, b) => a.label.localeCompare(b.label),
-        );
+      } else if (
+        created &&
+        !state.workspaces.some((w) => getSessionNodeId(w) === targetNodeId && w?.path === created.path)
+      ) {
+        state.workspaces = [
+          ...state.workspaces,
+          {
+            path: created.path,
+            label: created.label,
+            nodeId: targetNodeId,
+            nodeLabel: getNodeLabel(targetNodeId),
+            nodeOnline: true,
+          },
+        ].sort((a, b) => String(a.label || "").localeCompare(String(b.label || "")));
       }
+      const wsKey = targetNodeId === "local" ? `ws:${created?.path || ""}` : `ws:${targetNodeId}:${created?.path || ""}`;
       if (created?.path) {
-        const wsKey = `ws:${created.path}`;
-        const exists = (state.projects || []).some((p) => p?.cwd === created.path || p?.key === wsKey);
+        const exists = (state.projects || []).some(
+          (p) => (p?.cwd === created.path && getSessionNodeId(p) === targetNodeId) || p?.key === wsKey,
+        );
         if (!exists) {
           state.projects = [
             ...(state.projects || []),
@@ -12160,6 +12741,9 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "" } 
               key: wsKey,
               name: created.name || uriBaseLabel(created.path),
               cwd: created.path,
+              nodeId: targetNodeId,
+              nodeLabel: getNodeLabel(targetNodeId),
+              nodeOnline: true,
               cwdExists: true,
               isTemp: false,
               workspacePaths: [created.path],
@@ -12183,16 +12767,18 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "" } 
           document.body.classList.add("sidebar-collapsed");
           updateBackdrop();
         }
-        const wsKey = `ws:${created.path}`;
         if (state.draftNewChat) {
           await startDraftChatInProject({
             key: wsKey,
             name: created.name || uriBaseLabel(created.path),
             cwd: created.path,
+            nodeId: targetNodeId,
+            nodeLabel: getNodeLabel(targetNodeId),
+            nodeOnline: true,
             workspacePaths: [created.path],
           });
         } else {
-          await createAndOpenNewChat(created.path, []);
+          await createAndOpenNewChat(created.path, [], { nodeId: targetNodeId });
         }
       } else if (state.draftNewChat) {
         renderMessages({ preserveScroll: false });
@@ -13150,6 +13736,11 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
     return;
   }
 
+  if (state.activeSession && !state.draftNewChat && isActiveNodeOffline()) {
+    showToast(`${getNodeLabel(getActiveNodeId())} is offline — waiting for reconnect`);
+    return;
+  }
+
   const forkCmdMatch = sendOpts?.skipForkIntercept ? null : /^\/fork(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (forkCmdMatch) {
     if (!state.activeSession || state.draftNewChat) {
@@ -13206,6 +13797,11 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
   if (!state.activeSession) {
     if (state.draftNewChat && state.draftProject) {
       const draftProj = state.draftProject;
+      const draftNodeId = getSessionNodeId(draftProj);
+      if (draftNodeId !== "local" && !isNodeOnline(draftNodeId)) {
+        showToast(`${draftProj.nodeLabel || getNodeLabel(draftNodeId)} is offline`);
+        return;
+      }
       const extraDirs = Array.isArray(draftProj.workspacePaths)
         ? draftProj.workspacePaths.slice(1)
         : [];
@@ -13230,6 +13826,7 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
       renderAcpStatus();
       const createPromise = createAndOpenNewChat(draftProj.cwd, extraDirs, {
         initialOptimisticUserMsg: preSeededOptimistic,
+        nodeId: draftNodeId,
       });
       state.creatingNewChatPromise = createPromise;
       let createdSess = null;
@@ -15043,6 +15640,53 @@ btnStopEl?.addEventListener("click", cancelActiveTurn);
 // Live Session Lifecycle & WebSocket Subscription
 let acpWs = null;
 let acpReconnectTimer = null;
+let remoteInventoryRefreshTimer = null;
+
+async function refreshRemoteInventoryState() {
+  try {
+    const boot = await apiFetch("/api/bootstrap");
+    if (Array.isArray(boot.nodes)) state.nodes = boot.nodes;
+    if (typeof boot.localNodeLabel === "string") state.localNodeLabel = boot.localNodeLabel;
+    if (boot.nodeDefaults && typeof boot.nodeDefaults === "object") {
+      state.nodeDefaults = boot.nodeDefaults;
+    }
+    if (boot.skillCommandsByNode && typeof boot.skillCommandsByNode === "object") {
+      state.skillCommandsByNode = boot.skillCommandsByNode;
+    }
+    if (Array.isArray(boot.workspaces)) state.workspaces = boot.workspaces;
+    if (Array.isArray(boot.projects)) state.projects = boot.projects;
+    if (Array.isArray(boot.sessions)) {
+      state.sessions = boot.sessions.map((s) => {
+        const cached = state.loadedCache.get(s.sessionId);
+        if (!cached) return s;
+        return {
+          ...s,
+          ...(typeof cached.busy === "boolean"
+            ? { busy: cached.busy, busyStartedAt: cached.busy ? cached.busyStartedAt || null : null }
+            : {}),
+          ...(cached.hasCustomTitle && cached.title ? { title: cached.title, hasCustomTitle: true } : {}),
+        };
+      });
+    }
+    renderSidebarNodesStatus();
+    renderSidebarDeviceFilter();
+    renderWorkspaceFilterMenu();
+    renderChatList();
+    syncSendButtonState();
+    if (state.draftNewChat) renderMessages({ preserveScroll: false });
+    if (state.inSettings && state.activeSettingsPanel === "devices") renderDevicesPanel();
+  } catch {
+    // Ignore transient inventory refresh error
+  }
+}
+
+function scheduleRemoteInventoryRefresh(delayMs = 250) {
+  if (remoteInventoryRefreshTimer) clearTimeout(remoteInventoryRefreshTimer);
+  remoteInventoryRefreshTimer = window.setTimeout(() => {
+    remoteInventoryRefreshTimer = null;
+    void refreshRemoteInventoryState();
+  }, delayMs);
+}
 
 function subscribeWsToActive() {
   if (acpWs?.readyState === WebSocket.OPEN) {
@@ -15052,6 +15696,7 @@ function subscribeWsToActive() {
         sessionId: state.activeChatId,
         cwd: getActiveCwd(),
         provider: getActiveProvider(),
+        nodeId: getActiveNodeId(),
       }),
     );
   }
@@ -15326,10 +15971,16 @@ let hasOpenedAcpWs = false;
 function connectAcpWebSocket() {
   if (acpWs && acpWs.readyState <= WebSocket.OPEN) return;
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const sidParam = state.activeChatId
-    ? `?sessionId=${encodeURIComponent(state.activeChatId)}&cwd=${encodeURIComponent(getActiveCwd())}&provider=${encodeURIComponent(getActiveProvider())}`
-    : "";
-  const ws = new WebSocket(`${proto}//${window.location.host}/ws/acp${sidParam}`);
+  const qs = new URLSearchParams();
+  qs.set("nodes", "1");
+  if (state.activeChatId) {
+    qs.set("sessionId", state.activeChatId);
+    qs.set("cwd", getActiveCwd());
+    qs.set("provider", getActiveProvider());
+    const nid = getActiveNodeId();
+    if (nid !== "local") qs.set("nodeId", nid);
+  }
+  const ws = new WebSocket(`${proto}//${window.location.host}/ws/acp?${qs.toString()}`);
   acpWs = ws;
 
   ws.addEventListener("open", () => {
@@ -15377,6 +16028,7 @@ function connectAcpWebSocket() {
       let clearedBusy = false;
       if (agyDisconnected || ocDisconnected) {
         for (const s of state.loadedCache.values()) {
+          if (s.nodeId && s.nodeId !== "local") continue;
           const sProv = s.provider || "agy";
           const lost = (sProv === "agy" && agyDisconnected) || (sProv === "opencode" && ocDisconnected);
           if (!lost) continue;
@@ -15394,6 +16046,7 @@ function connectAcpWebSocket() {
           }
         }
         for (const li of state.sessions) {
+          if (li.nodeId && li.nodeId !== "local") continue;
           const sProv = li.provider || "agy";
           const lost = (sProv === "agy" && agyDisconnected) || (sProv === "opencode" && ocDisconnected);
           if (lost && li.busy) {
@@ -15411,18 +16064,36 @@ function connectAcpWebSocket() {
         prevConnected &&
         agyDisconnected &&
         state.activeSession?.sessionId &&
+        getActiveNodeId() === "local" &&
         (state.activeSession.provider || "agy") === "agy"
       ) {
         reconcileCachedSession(state.activeSession.sessionId, state.activeSession.cwd);
-      } else if (clearedBusy && state.activeSession) {
+      } else if (clearedBusy && state.activeSession && getActiveNodeId() === "local") {
         scheduleTailPatch({ immediate: true });
       }
       return;
     }
 
+    if (evt.type === "inventory_updated") {
+      scheduleRemoteInventoryRefresh(200);
+      return;
+    }
+
     if (evt.type === "node_status" && evt.nodeId) {
+      const prevNode = (state.nodes || []).find((n) => n.id === evt.nodeId) || null;
+      const prevOnline = prevNode ? Boolean(prevNode.online) : false;
       if (evt.revoked) {
         state.nodes = (state.nodes || []).filter((n) => n.id !== evt.nodeId);
+        state.sessions = (state.sessions || []).filter((s) => s.nodeId !== evt.nodeId);
+        state.projects = (state.projects || []).filter((p) => p.nodeId !== evt.nodeId);
+        state.workspaces = (state.workspaces || []).filter((w) => w.nodeId !== evt.nodeId);
+        if (state.nodeDefaults) delete state.nodeDefaults[evt.nodeId];
+        if (state.skillCommandsByNode) delete state.skillCommandsByNode[evt.nodeId];
+        for (const [cid, cs] of state.loadedCache.entries()) {
+          if (cs?.nodeId === evt.nodeId) state.loadedCache.delete(cid);
+        }
+        if (state.deviceFilter === evt.nodeId) state.deviceFilter = "all";
+        if (state.draftDeviceFilter === evt.nodeId) state.draftDeviceFilter = "all";
       } else {
         const nodes = Array.isArray(state.nodes) ? [...state.nodes] : [];
         const idx = nodes.findIndex((n) => n.id === evt.nodeId);
@@ -15444,6 +16115,7 @@ function connectAcpWebSocket() {
                 ? nodes[idx].transcriptCount
                 : 0,
           machineConfig: evt.machineConfig || {},
+          capabilities: evt.capabilities || (idx >= 0 ? nodes[idx].capabilities || {} : {}),
           providers:
             evt.providers && typeof evt.providers === "object"
               ? evt.providers
@@ -15460,6 +16132,50 @@ function connectAcpWebSocket() {
         if (idx >= 0) nodes[idx] = nextEntry;
         else nodes.push(nextEntry);
         state.nodes = nodes;
+        if (state.nodeDefaults?.[evt.nodeId]) {
+          state.nodeDefaults[evt.nodeId].online = Boolean(evt.online);
+          if (evt.label) state.nodeDefaults[evt.nodeId].label = evt.label;
+        }
+        const nowOnline = Boolean(evt.online);
+        for (const s of state.sessions) {
+          if (s.nodeId !== evt.nodeId) continue;
+          s.nodeOnline = nowOnline;
+          s.offline = !nowOnline;
+          if (!nowOnline) {
+            s.busy = false;
+            s.busyStartedAt = null;
+          }
+        }
+        for (const p of state.projects) {
+          if (p.nodeId === evt.nodeId) p.nodeOnline = nowOnline;
+        }
+        for (const w of state.workspaces) {
+          if (w.nodeId === evt.nodeId) w.nodeOnline = nowOnline;
+        }
+        for (const cs of state.loadedCache.values()) {
+          if (cs?.nodeId !== evt.nodeId) continue;
+          cs.nodeOnline = nowOnline;
+          cs.offline = !nowOnline;
+          if (!nowOnline) {
+            cs.acpAttached = false;
+            cs.busy = false;
+            cs.busyStartedAt = null;
+            cs.compacting = false;
+            cs.pendingPermissions = [];
+            cs.pendingQuestions = [];
+            cs.queuedMessages = [];
+          }
+        }
+        if (nowOnline && !prevOnline) {
+          scheduleRemoteInventoryRefresh(100);
+          if (state.activeSession && getActiveNodeId() === evt.nodeId) {
+            reconcileCachedSession(state.activeSession.sessionId, state.activeSession.cwd);
+            if (state.activeInspectorTab === "environment") refreshEnvironment({ force: true });
+            else if (state.activeInspectorTab === "changes") refreshChanges({ force: true });
+            else if (state.activeInspectorTab === "files") refreshFileTree({ force: true });
+            else if (state.activeInspectorTab === "swarm") refreshSwarm({ force: true });
+          }
+        }
       }
       if (activePairPayload && activePairPayload.nodeId && activePairPayload.nodeId === evt.nodeId) {
         const displayLabel = evt.label || activePairPayload.label || evt.nodeId;
@@ -15473,6 +16189,20 @@ function connectAcpWebSocket() {
         }
       }
       renderSidebarNodesStatus();
+      renderSidebarDeviceFilter();
+      renderChatList();
+      renderQueuedMessagesBar();
+      syncSendButtonState();
+      if (state.activeSession && getSessionNodeId(state.activeSession) === evt.nodeId && !evt.online) {
+        scheduleTailPatch({ immediate: true });
+        if (state.activeInspectorTab === "environment") renderEnvironmentPane();
+        else if (state.activeInspectorTab === "changes") refreshChanges({ force: true });
+        else if (state.activeInspectorTab === "files") refreshFileTree({ force: true });
+        else if (state.activeInspectorTab === "swarm") refreshSwarm({ force: true });
+      }
+      if (state.draftNewChat) {
+        renderMessages({ preserveScroll: false });
+      }
       if (state.inSettings && state.activeSettingsPanel === "devices") {
         renderDevicesPanel();
       }
@@ -15961,6 +16691,9 @@ function resumeSessionInBackground(sessionId, cwd, targetSess) {
 
 async function ensureSessionAttached(sess) {
   if (!sess) return false;
+  if (sess.nodeId && sess.nodeId !== "local" && !isNodeOnline(sess.nodeId)) {
+    return false;
+  }
   if (sess.acpAttached) return true;
   if (state.activeResumeSessionId === sess.sessionId && state.activeResumePromise) {
     await state.activeResumePromise;
@@ -15973,11 +16706,16 @@ async function ensureSessionAttached(sess) {
 async function reconcileCachedSession(sessionId, cwd, { signal } = {}) {
   const cached = state.loadedCache.get(sessionId);
   if (!cached) return;
+  const cachedNodeId = getSessionNodeId(cached);
+  if (cachedNodeId !== "local" && !isNodeOnline(cachedNodeId)) return;
   const targetCwd = typeof cwd === "string" ? cwd : cached.cwd || "";
   const prov = cached.provider || (typeof sessionId === "string" && sessionId.startsWith("ses_") ? "opencode" : "agy");
   try {
     const hist = await apiFetch(
-      `/api/sessions/${encodeURIComponent(sessionId)}/history?cwd=${encodeURIComponent(targetCwd)}&provider=${encodeURIComponent(prov)}&limit=${PAGE_LIMIT}`,
+      appendNodeIdQuery(
+        `/api/sessions/${encodeURIComponent(sessionId)}/history?cwd=${encodeURIComponent(targetCwd)}&provider=${encodeURIComponent(prov)}&limit=${PAGE_LIMIT}`,
+        cachedNodeId,
+      ),
       signal ? { signal } : {},
     );
     if (!hist || state.loadedCache.get(sessionId) !== cached) return;
@@ -16175,10 +16913,16 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
     return;
   }
 
+  const activeNodeId = getSessionNodeId(listItem);
+  const activeNodeOnline = activeNodeId === "local" ? true : (listItem?.nodeOnline ?? isNodeOnline(activeNodeId));
   state.activeSession = {
     sessionId,
     provider,
     cwd: nextCwd,
+    nodeId: activeNodeId === "local" && listItem?.nodeId ? listItem.nodeId : (listItem?.nodeId || ""),
+    nodeLabel: listItem?.nodeLabel || (activeNodeId !== "local" ? getNodeLabel(activeNodeId) : ""),
+    nodeOnline: activeNodeOnline,
+    offline: !activeNodeOnline,
     projectId: listItem?.projectId || "",
     projectName: listItem?.projectName || "",
     projectKey: listItem?.projectKey || "",
@@ -16214,7 +16958,10 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
 
   try {
     const hist = await apiFetch(
-      `/api/sessions/${encodeURIComponent(sessionId)}/history?cwd=${encodeURIComponent(nextCwd)}&provider=${encodeURIComponent(provider)}&limit=${PAGE_LIMIT}`,
+      appendNodeIdQuery(
+        `/api/sessions/${encodeURIComponent(sessionId)}/history?cwd=${encodeURIComponent(nextCwd)}&provider=${encodeURIComponent(provider)}&limit=${PAGE_LIMIT}`,
+        activeNodeId,
+      ),
       { signal: ac.signal },
     );
     if (state.activeChatId !== sessionId) return;
@@ -16230,12 +16977,20 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
             : !isGenericSessionTitle(priorTitle)
               ? priorTitle
               : histTitle || priorTitle || "Conversation";
+      const sessOffline = Boolean(
+        hist.offline ||
+          hist.source === "offline_cache" ||
+          (activeNodeId !== "local" && !isNodeOnline(activeNodeId)),
+      );
       const sessObj = {
         ...state.activeSession,
         ...hist,
         title: resolvedTitle,
         provider: hist.provider || provider,
-        acpAttached: Boolean(hist.acpAttached),
+        offline: sessOffline,
+        nodeOnline: !sessOffline,
+        acpAttached: sessOffline ? false : Boolean(hist.acpAttached),
+        busy: sessOffline ? false : Boolean(hist.busy),
         awaitingProceed: Boolean(hist.awaitingProceed),
       };
       if (listItem && !listItem.hasCustomTitle && !isGenericSessionTitle(resolvedTitle)) {
@@ -16264,11 +17019,14 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
     }
 
     // Fallback: no transcript on disk, run paginated session/load
-    const loaded = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/load`, {
-      method: "POST",
-      body: { cwd: nextCwd, limit: PAGE_LIMIT, provider },
-      signal: ac.signal,
-    });
+    const loaded = await apiFetch(
+      appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sessionId)}/load`, activeNodeId),
+      {
+        method: "POST",
+        body: { cwd: nextCwd, limit: PAGE_LIMIT, provider },
+        signal: ac.signal,
+      },
+    );
     if (state.activeChatId !== sessionId) return;
     if (!loaded.provider) loaded.provider = provider;
     mergeSessionMeta(loaded, loaded);
@@ -16286,8 +17044,15 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
   } catch (err) {
     if (err.name === "AbortError") return;
     if (state.activeChatId === sessionId) {
-      showToast(err.message);
-      messageListEl.innerHTML = `<div class="pane-error">Failed to load session: ${err.message}</div>`;
+      if (err?.data?.offline || err?.status === 503) {
+        const div = document.createElement("div");
+        div.className = "pane-empty";
+        div.textContent = err.message;
+        messageListEl.replaceChildren(div);
+      } else {
+        showToast(err.message);
+        messageListEl.innerHTML = `<div class="pane-error">Failed to load session: ${err.message}</div>`;
+      }
     }
   }
 }
@@ -16295,7 +17060,7 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
 async function createAndOpenNewChat(
   cwdOverride = null,
   extraDirsOverride = null,
-  { initialOptimisticUserMsg = null } = {},
+  { initialOptimisticUserMsg = null, nodeId = null } = {},
 ) {
   let selectedProj = null;
   if (!cwdOverride && state.workspaceFilter !== "all") {
@@ -16308,6 +17073,12 @@ async function createAndOpenNewChat(
         return matchSess ? getSessionProjectInfo(matchSess) : null;
       })();
   }
+  const resolvedNodeId =
+    nodeId && nodeId !== "local"
+      ? nodeId
+      : selectedProj?.nodeId && selectedProj.nodeId !== "local"
+        ? selectedProj.nodeId
+        : "local";
   const cwd = cwdOverride || selectedProj?.cwd || state.settings.defaultCwd;
   const projExtraDirs = Array.isArray(extraDirsOverride)
     ? extraDirsOverride
@@ -16319,6 +17090,7 @@ async function createAndOpenNewChat(
   try {
     const provider = state.draftProvider || "agy";
     const createBody = { cwd, additionalDirectories };
+    if (resolvedNodeId !== "local") createBody.nodeId = resolvedNodeId;
     if (provider !== "agy") createBody.provider = provider;
     if (provider === "opencode") {
       const vals = getOpenCodeActiveValues(getOpenCodeConfigOptions());
@@ -16364,6 +17136,14 @@ async function createAndOpenNewChat(
       provider: created.provider || provider,
       canDelete: Boolean(created.canDelete),
       cwd: created.cwd,
+      ...(resolvedNodeId !== "local"
+        ? {
+            nodeId: resolvedNodeId,
+            nodeLabel: created.nodeLabel || getNodeLabel(resolvedNodeId),
+            nodeOnline: created.nodeOnline ?? isNodeOnline(resolvedNodeId),
+            offline: Boolean(created.offline),
+          }
+        : {}),
       projectId: created.projectId || "",
       projectName: created.projectName || "",
       projectKey: created.projectKey || "",
@@ -17071,12 +17851,108 @@ function renderDevicesPanel() {
     } else if ((n.transcriptCount ?? 0) === 0 && scan && scan.brainExists === false) {
       diag.textContent = `0 chats — folder not found: ${scan.brainRoot} (set --gemini-root or AGYREMOTE_GEMINI_ROOT)`;
     } else if ((n.transcriptCount ?? 0) === 0 && scan) {
-      diag.textContent = `0 chats found in ${scan.brainRoot} (${scan.brainEntries ?? 0} folders scanned) · Remote chat sessions arrive in Milestone 2`;
+      diag.textContent = `0 chats found in ${scan.brainRoot} (${scan.brainEntries ?? 0} folders scanned)`;
     } else {
-      diag.textContent = "Usage & quota synced · Remote chat sessions arrive in Milestone 2";
+      diag.textContent = "Usage, quota & live sessions synced";
     }
 
-    card.append(head, meta, diag);
+    const mcDetails = document.createElement("details");
+    mcDetails.className = "device-machine-config";
+    const mcSummary = document.createElement("summary");
+    mcSummary.className = "device-mc-toggle";
+    mcSummary.textContent = "Machine config";
+    mcDetails.appendChild(mcSummary);
+
+    const mc = n.machineConfig || {};
+    const locked = Boolean(n.capabilities?.lockMachineConfig);
+
+    const mcGrid = document.createElement("div");
+    mcGrid.className = "device-mc-grid";
+
+    const makeMcInput = (lblText, value, placeholder = "") => {
+      const wrap = document.createElement("div");
+      wrap.className = "device-mc-field";
+      const lbl = document.createElement("label");
+      lbl.textContent = lblText;
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "ui-input mono";
+      inp.value = value || "";
+      inp.placeholder = placeholder;
+      inp.disabled = locked;
+      wrap.append(lbl, inp);
+      return { wrap, inp };
+    };
+
+    const agyField = makeMcInput("agy binary", mc.agyBin || "", "agy");
+    const ocField = makeMcInput("OpenCode binary", mc.opencodeBin || "", "opencode");
+    const cwdField = makeMcInput("Default folder", mc.defaultCwd || "", "~/Projects");
+    mcGrid.append(agyField.wrap, ocField.wrap, cwdField.wrap);
+
+    const mcChecks = document.createElement("div");
+    mcChecks.className = "device-mc-checks";
+
+    const ocCheckLbl = document.createElement("label");
+    const ocCheck = document.createElement("input");
+    ocCheck.type = "checkbox";
+    ocCheck.checked = Boolean(mc.opencodeEnabled);
+    ocCheck.disabled = locked;
+    ocCheckLbl.append(ocCheck, document.createTextNode("Enable OpenCode"));
+
+    const sbCheckLbl = document.createElement("label");
+    const sbCheck = document.createElement("input");
+    sbCheck.type = "checkbox";
+    sbCheck.checked = Boolean(mc.sandbox);
+    sbCheck.disabled = locked;
+    sbCheckLbl.append(sbCheck, document.createTextNode("Sandbox mode"));
+
+    mcChecks.append(ocCheckLbl, sbCheckLbl);
+
+    const mcActions = document.createElement("div");
+    mcActions.className = "device-mc-actions";
+
+    const lockHint = document.createElement("span");
+    lockHint.className = "device-mc-lock";
+    lockHint.textContent = locked
+      ? "Locked by --lock-machine-config on spoke"
+      : n.online
+        ? "Saves to spoke config when no turn is running"
+        : "Spoke offline — save disabled until online";
+
+    const mcSaveBtn = document.createElement("button");
+    mcSaveBtn.type = "button";
+    mcSaveBtn.className = "secondary-btn btn-xs";
+    mcSaveBtn.textContent = "Save config";
+    mcSaveBtn.disabled = locked || !n.online;
+    mcSaveBtn.addEventListener("click", async () => {
+      try {
+        const res = await apiFetch(`/api/nodes/${encodeURIComponent(n.id)}`, {
+          method: "PATCH",
+          body: {
+            machineConfig: {
+              agyBin: agyField.inp.value.trim(),
+              opencodeBin: ocField.inp.value.trim(),
+              defaultCwd: cwdField.inp.value.trim(),
+              opencodeEnabled: Boolean(ocCheck.checked),
+              sandbox: Boolean(sbCheck.checked),
+            },
+          },
+        });
+        if (res.node) {
+          const idx = state.nodes.findIndex((x) => x.id === n.id);
+          if (idx >= 0) state.nodes[idx] = { ...state.nodes[idx], ...res.node };
+        }
+        renderDevicesPanel();
+        showToast(`Updated machine config for ${n.label || n.id}`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    mcActions.append(lockHint, mcSaveBtn);
+    mcDetails.append(mcGrid, mcChecks, mcActions);
+
+    card.append(head, meta, diag, mcDetails);
     frag.appendChild(card);
   }
   el.replaceChildren(frag);
@@ -17510,12 +18386,18 @@ async function initApp() {
     state.skillCommands = Array.isArray(boot.skillCommands) ? boot.skillCommands : [];
     state.nodes = Array.isArray(boot.nodes) ? boot.nodes : [];
     state.localNodeLabel = typeof boot.localNodeLabel === "string" ? boot.localNodeLabel : "";
+    state.nodeDefaults = boot.nodeDefaults && typeof boot.nodeDefaults === "object" ? boot.nodeDefaults : {};
+    state.skillCommandsByNode =
+      boot.skillCommandsByNode && typeof boot.skillCommandsByNode === "object"
+        ? boot.skillCommandsByNode
+        : { local: state.skillCommands };
     applySettingsPayload({
       ...boot.settings,
       usingDefaultPassword: boot.usingDefaultPassword,
       bindAddr: boot.bindAddr,
     });
 
+    renderSidebarDeviceFilter();
     renderWorkspaceFilterMenu();
     syncSettingsUIFromState();
     renderAcpStatus();

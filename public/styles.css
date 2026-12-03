@@ -424,6 +424,42 @@ body.in-usage .inspector {
   display: none;
 }
 
+.sidebar-device-filter {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 2px;
+}
+
+.sidebar-device-filter::-webkit-scrollbar {
+  display: none;
+}
+
+.device-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 1 0 auto;
+}
+
+.project-node-tag {
+  flex: none;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.project-node-tag.is-offline {
+  opacity: 0.72;
+}
+
+.is-offline-node {
+  opacity: 0.72;
+}
+
 .provider-filter-btn {
   padding: 4px 6px;
   border: 0;
@@ -5935,6 +5971,28 @@ body.is-resizing .inspector-resizer::after {
   display: none;
 }
 
+.offline-spoke-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.offline-spoke-banner[hidden] {
+  display: none;
+}
+
+.composer-editor.is-disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 .queued-bar-head {
   display: flex;
   align-items: center;
@@ -6855,6 +6913,17 @@ body.is-resizing .inspector-resizer::after {
   color: var(--text-muted);
 }
 
+.draft-device-filter {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  margin-bottom: 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+}
+
 .draft-custom-form {
   display: flex;
   flex-wrap: wrap;
@@ -6866,6 +6935,12 @@ body.is-resizing .inspector-resizer::after {
 .draft-custom-form .ui-input {
   flex: 1;
   min-width: 180px;
+}
+
+.draft-custom-device {
+  flex: 0 0 auto;
+  min-width: 112px;
+  width: auto;
 }
 
 /* Live Working Activity Motion & Spinner (compositor-only) */
@@ -9328,6 +9403,73 @@ dialog::backdrop {
   font-size: 11.5px;
   line-height: 1.4;
   overflow-wrap: anywhere;
+}
+
+.device-machine-config {
+  margin-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 6px;
+}
+
+.device-mc-toggle {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  list-style: none;
+  user-select: none;
+}
+
+.device-mc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.device-mc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.device-mc-field label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.device-mc-field .ui-input {
+  min-width: 0;
+  width: 100%;
+}
+
+.device-mc-checks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.device-mc-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.device-mc-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.device-mc-lock {
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 .pair-cf-row {

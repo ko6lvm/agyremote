@@ -1045,7 +1045,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.structuredClone = structuredClone;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, renderPairDialogResult, loadDevicesPanelData };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, renderPairDialogResult, loadDevicesPanelData };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
 
@@ -4228,6 +4228,146 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(pcMeta.includes("Seen "), false);
     const pcDiag = pcCard.querySelectorAll(".device-card-diag")[0].textContent;
     assert.ok(pcDiag.includes("C:\\Users\\ryanj\\.gemini\\antigravity-cli\\brain"));
+
+    // 27. Multi-device Milestone 2 UI: device filters, inline spoke tags, New Chat / Create Folder device selectors, offline lock & acp_status isolation
+    ex.state.localNodeLabel = "Linux";
+    ex.state.nodeDefaults = {
+      local: { label: "Linux", online: true, platform: "linux", defaultParentDir: "~/Projects", pathSep: "/" },
+      pc: { label: "PC", online: true, platform: "win32", defaultParentDir: "C:\\Users\\ryanj\\Projects", pathSep: "\\" },
+      mac: { label: "Mac", online: false, platform: "darwin", defaultParentDir: "~/Projects", pathSep: "/" },
+    };
+    ex.state.nodes = [
+      {
+        id: "pc",
+        label: "PC",
+        online: true,
+        platform: "win32",
+        arch: "x64",
+        machineConfig: { agyBin: "agy", defaultCwd: "C:\\Users\\ryanj\\Projects", sandbox: true },
+        capabilities: { lockMachineConfig: false },
+      },
+      {
+        id: "mac",
+        label: "Mac",
+        online: false,
+        platform: "darwin",
+        arch: "arm64",
+        machineConfig: { agyBin: "agy" },
+        capabilities: { lockMachineConfig: true },
+      },
+    ];
+    ex.state.workspaces = [];
+    ex.state.projects = [
+      { id: "loc-app", key: "loc-app", name: "app", cwd: "/home/u/Projects/app", workspacePaths: ["/home/u/Projects/app"], count: 1 },
+      { id: "pc-app", key: "node:pc:pc-app", nodeId: "pc", nodeLabel: "PC", nodeOnline: true, name: "app", cwd: "C:\\Users\\ryanj\\Projects\\app", workspacePaths: ["C:\\Users\\ryanj\\Projects\\app"], count: 2 },
+      { id: "mac-app", key: "node:mac:mac-app", nodeId: "mac", nodeLabel: "Mac", nodeOnline: false, name: "mac-app", cwd: "/Users/ryan/Projects/mac-app", workspacePaths: ["/Users/ryan/Projects/mac-app"], count: 1 },
+    ];
+    ex.state.sessions = [
+      { sessionId: "loc-1", provider: "agy", cwd: "/home/u/Projects/app", projectId: "loc-app", projectKey: "loc-app", projectName: "app", title: "Local Chat", updatedAt: "2026-12-01T12:00:00Z", busy: true },
+      { sessionId: "pc-1", provider: "agy", nodeId: "pc", nodeLabel: "PC", nodeOnline: true, offline: false, cwd: "C:\\Users\\ryanj\\Projects\\app", projectId: "pc-app", projectKey: "node:pc:pc-app", projectName: "app", title: "PC Chat", updatedAt: "2026-12-01T11:00:00Z", busy: true },
+      { sessionId: "mac-1", provider: "agy", nodeId: "mac", nodeLabel: "Mac", nodeOnline: false, offline: true, cwd: "/Users/ryan/Projects/mac-app", projectId: "mac-app", projectKey: "node:mac:mac-app", projectName: "mac-app", title: "Mac Cached", updatedAt: "2026-12-01T10:00:00Z" },
+    ];
+    ex.state.deviceFilter = "all";
+    ex.state.draftDeviceFilter = "all";
+    ex.renderChatList();
+
+    const devFilterEl = getEl("sidebar-device-filter");
+    assert.equal(devFilterEl.hidden, false);
+    assert.ok(devFilterEl.querySelectorAll(".device-filter-btn").some((b) => b.dataset.deviceFilter === "pc"));
+    const nodeTags = getEl("chat-list").querySelectorAll(".project-node-tag");
+    assert.equal(nodeTags.length, 2);
+    assert.ok(nodeTags.some((t) => t.textContent.includes("· PC")));
+    assert.ok(nodeTags.some((t) => t.textContent.includes("· Mac")));
+
+    // Filter sidebar by PC only
+    const pcFilterBtn = devFilterEl.querySelectorAll(".device-filter-btn").find((b) => b.dataset.deviceFilter === "pc");
+    pcFilterBtn.dispatchEvent({ type: "click" });
+    assert.equal(ex.state.deviceFilter, "pc");
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-item").length, 1);
+    assert.ok(getEl("chat-list").querySelectorAll(".chat-item-title")[0].textContent.includes("PC Chat"));
+    getEl("sidebar-device-filter").querySelectorAll(".device-filter-btn").find((b) => b.dataset.deviceFilter === "all").dispatchEvent({ type: "click" });
+
+    // New Chat stage renders .draft-device-filter, deduplicates by (nodeId, path), adapts .draft-custom-device placeholder
+    ex.openNewChatDraft();
+    const draftFilterEl = getEl("message-list").querySelectorAll(".draft-device-filter")[0];
+    assert.ok(draftFilterEl);
+    const m2DraftCards = getEl("message-list").querySelectorAll(".draft-project-card");
+    assert.equal(m2DraftCards.length, 3);
+    const offlineMacCard = m2DraftCards.find((c) => c.classList.contains("is-offline-node"));
+    assert.ok(offlineMacCard);
+    assert.equal(offlineMacCard.disabled, true);
+
+    const customDevSel = getEl("message-list").querySelectorAll(".draft-custom-device")[0];
+    assert.ok(customDevSel);
+    const customInp = getEl("message-list").querySelectorAll(".ui-input")[0];
+    customDevSel.value = "pc";
+    customDevSel.dispatchEvent({ type: "change" });
+    assert.ok(customInp.placeholder.includes("C:\\"));
+
+    // Create folder dialog switches parent default dir & preview path separator cleanly when switching to PC
+    ex.openCreateFolderDialog();
+    assert.equal(getEl("create-folder-device-field").hidden, false);
+    const cfDev = getEl("create-folder-device");
+    cfDev.value = "pc";
+    cfDev.dispatchEvent({ type: "change" });
+    assert.equal(getEl("create-folder-parent").value, "C:\\Users\\ryanj\\Projects");
+    assert.equal(getEl("create-folder-preview").textContent, "Path: C:\\Users\\ryanj\\Projects\\<folder-name>");
+
+    // Active remote session preserves busy on local acp_status disconnect, and locks cleanly when spoke goes offline
+    ex.state.draftNewChat = false;
+    const remoteCached = {
+      sessionId: "pc-1",
+      provider: "agy",
+      nodeId: "pc",
+      nodeLabel: "PC",
+      nodeOnline: true,
+      offline: false,
+      cwd: "C:\\Users\\ryanj\\Projects\\app",
+      projectKey: "node:pc:pc-app",
+      projectName: "app",
+      busy: true,
+      acpAttached: true,
+      messages: [],
+      pendingPermissions: [],
+      pendingQuestions: [],
+      queuedMessages: [],
+    };
+    const localCached = {
+      sessionId: "loc-1",
+      provider: "agy",
+      cwd: "/home/u/Projects/app",
+      busy: true,
+      acpAttached: true,
+      messages: [],
+      pendingPermissions: [],
+      pendingQuestions: [],
+      queuedMessages: [],
+    };
+    ex.state.loadedCache.set("pc-1", remoteCached);
+    ex.state.loadedCache.set("loc-1", localCached);
+    ex.state.activeChatId = "pc-1";
+    ex.state.activeSession = remoteCached;
+    ex.syncSendButtonState();
+    assert.equal(getEl("offline-spoke-banner").hidden, true);
+    assert.ok(ex.buildWorkspaceRawUrl("shot.png").includes("nodeId=pc"));
+
+    fakeWs.emitMessage({ type: "acp_status", status: { connected: false, lastError: "local down" }, providers: {} });
+    assert.equal(localCached.busy, false);
+    assert.equal(remoteCached.busy, true);
+
+    fakeWs.emitMessage({ type: "node_status", nodeId: "pc", label: "PC", online: false, platform: "win32" });
+    assert.equal(remoteCached.busy, false);
+    assert.equal(getEl("offline-spoke-banner").hidden, false);
+    assert.match(getEl("offline-spoke-banner").textContent, /PC is offline/);
+    assert.equal(getEl("btn-send").disabled, true);
+    assert.equal(getEl("prompt-input").contentEditable, "false");
+
+    // Machine config UI in Devices panel shows lock state for lockMachineConfig spoke
+    ex.renderDevicesPanel();
+    const mcBlocks = getEl("devices-list").querySelectorAll(".device-machine-config");
+    assert.equal(mcBlocks.length, 2);
+    const macLock = mcBlocks.find((m) => m.querySelectorAll(".device-mc-lock")[0]?.textContent.includes("--lock-machine-config"));
+    assert.ok(macLock);
   } finally {
     for (const id of timers) clearTimeout(id);
   }

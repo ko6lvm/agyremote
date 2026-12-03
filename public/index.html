@@ -89,6 +89,7 @@
             <input id="chat-search" type="search" placeholder="Filter conversations...">
           </label>
 
+          <div id="sidebar-device-filter" class="sidebar-provider-filter sidebar-device-filter" role="tablist" aria-label="Filter by device" hidden></div>
           <div id="sidebar-provider-filter" class="sidebar-provider-filter" role="tablist" aria-label="Filter by backend" hidden>
             <button id="filter-provider-all" class="provider-filter-btn" type="button" role="tab" aria-selected="true" data-provider-filter="all">All</button>
             <button id="filter-provider-agy" class="provider-filter-btn" type="button" role="tab" aria-selected="false" data-provider-filter="agy">Agy</button>
@@ -216,6 +217,7 @@
           <div id="docked-checklist" class="docked-checklist" hidden></div>
           <div id="orchestrator-proceed-bar" class="orch-proceed-bar" hidden></div>
           <div id="handoff-stage-bar" class="handoff-stage-bar" hidden></div>
+          <div id="offline-spoke-banner" class="offline-spoke-banner" role="status" hidden></div>
           <div id="queued-messages-bar" class="queued-messages-bar" hidden></div>
           <div id="composer-card" class="composer-card">
             <div id="slash-menu" class="slash-menu" role="listbox" aria-label="Slash commands" hidden></div>
@@ -969,6 +971,10 @@
       </div>
       <div class="dialog-body">
         <p class="dialog-hint">Create a new project directory on disk inside your home folder.</p>
+        <div id="create-folder-device-field" class="dialog-field" hidden>
+          <label class="dialog-field-label" for="create-folder-device">Device</label>
+          <select id="create-folder-device" class="ui-select"></select>
+        </div>
         <div class="dialog-field">
           <label class="dialog-field-label" for="create-folder-parent">Parent directory</label>
           <input id="create-folder-parent" class="ui-input mono" type="text" list="parent-dir-datalist" value="~/Projects" placeholder="~/Projects" autocomplete="off" spellcheck="false" required>

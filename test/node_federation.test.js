@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +12,7 @@ import {
   contractHome,
   findExecutableBinary,
   isExecutableFile,
+  loadConfig,
 } from "../lib/config.js";
 import {
   fsPathToFileUri,
@@ -821,6 +823,533 @@ test("Hub <-> Spoke pairing, /ws/node usage/quota sync, dedup, offline calibrati
   } finally {
     await agent?.shutdown();
     await agent2?.shutdown();
+    await hubApp.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Milestone 2: Hub <-> Spoke HTTP/binary tunnel, live node_events, remote inspector, offline cache, settings sync & lockMachineConfig", async () => {
+  const root = makeTempDir("agy-m2-");
+  const hubCfgDir = path.join(root, "hub-cfg");
+  const hubHome = path.join(root, "hub-home");
+  const hubProjectsDir = path.join(hubGeminiRoot(root), "projects");
+  const hubGeminiRootPath = path.join(root, "hub-gemini");
+  const hubProjRoot = path.join(hubHome, "Projects", "local-app");
+  fs.mkdirSync(hubProjRoot, { recursive: true });
+  fs.mkdirSync(path.join(hubGeminiRootPath, "projects"), { recursive: true });
+
+  const spokeCfgDir = path.join(root, "spoke-cfg");
+  const spokeHome = path.join(root, "spoke-home");
+  const spokeGeminiRoot = path.join(root, "spoke-gemini");
+  const spokeProjectsDir = path.join(root, "spoke-projects");
+  const spokeProjRoot = path.join(spokeHome, "Projects", "spoke-proj");
+  fs.mkdirSync(spokeProjRoot, { recursive: true });
+  fs.mkdirSync(spokeProjectsDir, { recursive: true });
+
+  function hubGeminiRoot(base) {
+    return path.join(base, "hub-gemini");
+  }
+
+  // Seed sample files inside spoke workspace for /tree, /file, and >64 KiB + SVG /raw forwarding
+  fs.writeFileSync(path.join(spokeProjRoot, "README.md"), "# Spoke Project\n\nRemote readme body.\n", "utf8");
+  fs.writeFileSync(
+    path.join(spokeProjRoot, "diagram.svg"),
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>',
+    "utf8",
+  );
+  const bigPngPayload = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.alloc(92 * 1024, 0x5a),
+  ]);
+  fs.writeFileSync(path.join(spokeProjRoot, "big.png"), bigPngPayload);
+
+  // Seed existing transcript & Antigravity project on Spoke so offline cache + inventory merge are exercised
+  const seededCid = "sp-sess-1";
+  const seededLogsDir = path.join(spokeGeminiRoot, "brain", seededCid, ".system_generated", "logs");
+  fs.mkdirSync(seededLogsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(seededLogsDir, "transcript_full.jsonl"),
+    [
+      JSON.stringify({
+        type: "USER_INPUT",
+        step_index: 0,
+        created_at: "2026-12-01T10:00:00Z",
+        content: "Inspect spoke repo",
+      }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        step_index: 1,
+        created_at: "2026-12-01T10:00:03Z",
+        model: "gemini-4-neon-high",
+        content: "Everything looks good on the spoke.",
+        input_tokens: 100,
+        output_tokens: 25,
+      }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  writeTranscriptJsonl(spokeGeminiRoot, seededCid, [
+    makeModelStep({ ts: "2026-12-01T10:00:03Z", stepIndex: 1 }),
+  ]);
+  writeSummaryDb(spokeGeminiRoot, [
+    {
+      cid: seededCid,
+      title: "Spoke Seeded Chat",
+      workspaceUris: fsPathToFileUri(spokeProjRoot),
+      projectId: "proj-sp-1",
+    },
+  ]);
+  const spProjMetaDir = path.join(spokeProjectsDir, "spoke-proj");
+  fs.mkdirSync(spProjMetaDir, { recursive: true });
+  fs.writeFileSync(path.join(spProjMetaDir, ".project_root"), spokeProjRoot, "utf8");
+
+  class MockTunnelAcp extends EventEmitter {
+    constructor(sessions = []) {
+      super();
+      this.loadedSessions = new Map();
+      this.pendingPermissions = new Map();
+      this.pendingQuestions = new Map();
+      this.seeded = [...sessions];
+      this.created = [];
+      this.canceled = [];
+      this.resolvedPerms = [];
+      this.restartCount = 0;
+    }
+    isEnabled() {
+      return true;
+    }
+    getStatus() {
+      return { connected: true, enabled: true, version: "1.5.22", name: "Mock ACP" };
+    }
+    async ensureStarted() {}
+    async restartIfNeeded() {
+      this.restartCount += 1;
+    }
+    async listSessions() {
+      return [...this.seeded, ...this.created];
+    }
+    getLoadedSession(id) {
+      return this.loadedSessions.get(id) || null;
+    }
+    getSessionPage() {
+      return null;
+    }
+    async createSession({ cwd }) {
+      const s = {
+        sessionId: "sp-new-1",
+        provider: "agy",
+        cwd: cwd || "",
+        title: "New Spoke Chat",
+        acpAttached: true,
+        busy: false,
+        canDelete: true,
+        configOptions: [],
+        availableCommands: [],
+        messages: [],
+      };
+      this.created.push(s);
+      this.loadedSessions.set(s.sessionId, s);
+      this.emit("session_event", { type: "session_started", sessionId: s.sessionId });
+      return s;
+    }
+    async resumeSession({ sessionId, cwd }) {
+      const existing =
+        this.loadedSessions.get(sessionId) ||
+        [...this.seeded, ...this.created].find((s) => s.sessionId === sessionId) || {
+          sessionId,
+          provider: "agy",
+          cwd: cwd || "",
+          title: "Resumed",
+        };
+      existing.acpAttached = true;
+      this.loadedSessions.set(sessionId, existing);
+      return existing;
+    }
+    async sendPrompt(sessionId, { text }) {
+      const userMessage = { id: `u-${Date.now()}`, role: "user", text: text || "" };
+      const sess = this.loadedSessions.get(sessionId);
+      if (sess) sess.busy = true;
+      setTimeout(() => {
+        this.emit("session_event", {
+          type: "session_update",
+          updateKind: "agent_message_chunk",
+          sessionId,
+          text: "Working on spoke...",
+        });
+        this.pendingPermissions.set("req-1", { sessionId });
+        this.emit("session_event", {
+          type: "permission_request",
+          sessionId,
+          requestId: "req-1",
+          toolCall: { title: "Edit README.md" },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        });
+      }, 15).unref?.();
+      return { ok: true, userMessage, busy: true };
+    }
+    resolvePermission(requestId, opts) {
+      const perm = this.pendingPermissions.get(requestId);
+      if (!perm) {
+        const err = new Error("Not found");
+        err.statusCode = 404;
+        throw err;
+      }
+      this.pendingPermissions.delete(requestId);
+      this.resolvedPerms.push({ requestId, ...opts });
+      this.emit("session_event", {
+        type: "permission_resolved",
+        sessionId: perm.sessionId,
+        requestId,
+      });
+      const sess = this.loadedSessions.get(perm.sessionId);
+      if (sess) sess.busy = false;
+      this.emit("session_event", {
+        type: "turn_done",
+        sessionId: perm.sessionId,
+      });
+      return { ok: true, requestId };
+    }
+    async cancelTurn(sessionId) {
+      this.canceled.push(sessionId);
+      const sess = this.loadedSessions.get(sessionId);
+      if (sess) sess.busy = false;
+      this.emit("session_event", { type: "turn_done", sessionId });
+      return { ok: true };
+    }
+    async shutdown() {}
+  }
+
+  const hubMockAcp = new MockTunnelAcp([
+    {
+      sessionId: "local-s1",
+      provider: "agy",
+      cwd: hubProjRoot,
+      title: "Hub Local Chat",
+      updatedAt: "2026-12-01T11:00:00Z",
+    },
+  ]);
+  const spokeMockAcp = new MockTunnelAcp([
+    {
+      sessionId: seededCid,
+      provider: "agy",
+      cwd: spokeProjRoot,
+      title: "Spoke Seeded Chat",
+      updatedAt: "2026-12-01T10:00:03Z",
+    },
+  ]);
+
+  const hubApp = createAppServer({
+    host: "127.0.0.1",
+    port: 0,
+    configDir: hubCfgDir,
+    homeDir: hubHome,
+    geminiRoot: hubGeminiRootPath,
+    projectsDir: hubProjectsDir,
+    statuslinePaths: [],
+    acpBridge: hubMockAcp,
+    terminalManager: { shutdownAll() {} },
+  });
+
+  let spokeAgent = null;
+  let lockedAgent = null;
+  let hubWs = null;
+  const lockedCfgDir = path.join(root, "locked-cfg");
+
+  try {
+    await new Promise((resolve) => hubApp.server.listen(0, "127.0.0.1", resolve));
+    const hubPort = hubApp.server.address().port;
+    const hubBaseUrl = `http://127.0.0.1:${hubPort}`;
+    const cookie = await loginHubCookie(hubBaseUrl, "admin");
+    const wsTokenRes = await hubApp.auth.createSession({ ip: "127.0.0.1", userAgent: "m2-ws" });
+
+    // Pair PC spoke
+    const pairCodeRes = await fetch(`${hubBaseUrl}/api/nodes/pair-code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ label: "PC" }),
+    });
+    assert.equal(pairCodeRes.status, 201);
+    const pairCode = await pairCodeRes.json();
+
+    const prevPairEnv = process.env.AGYREMOTE_PAIR_CODE;
+    process.env.AGYREMOTE_PAIR_CODE = pairCode.code;
+    try {
+      await runPairCli(["--pair", "--hub", hubBaseUrl, "--label", "PC"], {
+        configDir: spokeCfgDir,
+      });
+    } finally {
+      if (prevPairEnv === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
+      else process.env.AGYREMOTE_PAIR_CODE = prevPairEnv;
+    }
+
+    spokeAgent = new SpokeAgent({
+      configDir: spokeCfgDir,
+      geminiRoot: spokeGeminiRoot,
+      projectsDir: spokeProjectsDir,
+      homeDir: spokeHome,
+      statuslinePaths: [],
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      appVersion: "0.3.22",
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: spokeMockAcp,
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+
+    // Listen to Hub /ws/acp?nodes=1
+    const hubWsEvents = [];
+    hubWs = new WsClient(`ws://127.0.0.1:${hubPort}/ws/acp?nodes=1`, {
+      headers: { Authorization: `Bearer ${wsTokenRes.token}` },
+      pingIntervalMs: 0,
+      sleepCheckIntervalMs: 0,
+    });
+    hubWs.on("message", (raw, isBin) => {
+      if (!isBin) {
+        try {
+          hubWsEvents.push(JSON.parse(String(raw)));
+        } catch {}
+      }
+    });
+    hubWs.connect();
+    await waitFor(() => hubWsEvents.some((e) => e.type === "acp_status"));
+
+    await spokeAgent.start();
+    await waitFor(() =>
+      hubApp.nodeRegistry.listRemoteInventory().sessions.some((s) => s.sessionId === seededCid),
+    );
+    // Allow top-5 initial transcript cache push to land on Hub
+    await waitFor(() => {
+      const c = hubApp.nodeRegistry.getCachedTranscript(pairCode.nodeId, seededCid);
+      return Array.isArray(c?.messages) && c.messages.length >= 2;
+    });
+
+    // 1. Pre-M4 compat gating: without header, remote sessions/workspaces are hidden
+    const legacyBoot = await (await fetch(`${hubBaseUrl}/api/bootstrap`, { headers: { Cookie: cookie } })).json();
+    assert.equal(legacyBoot.nodes, undefined);
+    assert.equal(legacyBoot.sessions.some((s) => s.sessionId === seededCid), false);
+    assert.equal(legacyBoot.workspaces.some((w) => w.nodeId === pairCode.nodeId), false);
+
+    const legacySess = await (await fetch(`${hubBaseUrl}/api/sessions`, { headers: { Cookie: cookie } })).json();
+    assert.equal(legacySess.sessions.some((s) => s.sessionId === seededCid), false);
+
+    const legacyWs = await (await fetch(`${hubBaseUrl}/api/workspaces`, { headers: { Cookie: cookie } })).json();
+    assert.equal(legacyWs.workspaces.some((w) => w.nodeId === pairCode.nodeId), false);
+
+    // 2. Multi-node headers merge sessions, projects, workspaces, nodeDefaults, skillCommandsByNode
+    const mnHeaders = { Cookie: cookie, "X-AgyRemote-MultiNode": "1" };
+    const bootRes = await (await fetch(`${hubBaseUrl}/api/bootstrap`, { headers: mnHeaders })).json();
+    const seededItem = bootRes.sessions.find((s) => s.sessionId === seededCid);
+    assert.ok(seededItem);
+    assert.equal(seededItem.nodeId, pairCode.nodeId);
+    assert.equal(seededItem.nodeLabel, "PC");
+    assert.equal(seededItem.nodeOnline, true);
+    assert.equal(seededItem.projectKey, `node:${pairCode.nodeId}:proj-sp-1`);
+    assert.ok(bootRes.nodeDefaults?.[pairCode.nodeId]);
+    assert.ok(Array.isArray(bootRes.skillCommandsByNode?.[pairCode.nodeId]));
+
+    // 3. Remote folder creation (POST /api/workspaces)
+    const mkWsRes = await fetch(`${hubBaseUrl}/api/workspaces`, {
+      method: "POST",
+      headers: { ...mnHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        nodeId: pairCode.nodeId,
+        parentDir: "~/Projects",
+        name: "win-app",
+        initGit: false,
+      }),
+    });
+    const mkWsData = await mkWsRes.json();
+    assert.equal(mkWsRes.status, 201, `POST /api/workspaces failed (${mkWsRes.status}): ${JSON.stringify(mkWsData)}`);
+    assert.equal(mkWsData.workspace.nodeId, pairCode.nodeId);
+    assert.ok(fs.existsSync(path.join(spokeHome, "Projects", "win-app")));
+
+    // 4. Remote session creation + live node_event streaming + scoped permission resolution
+    const createSessRes = await fetch(`${hubBaseUrl}/api/sessions`, {
+      method: "POST",
+      headers: { ...mnHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ nodeId: pairCode.nodeId, cwd: spokeProjRoot }),
+    });
+    assert.equal(createSessRes.status, 201);
+    const createdSess = await createSessRes.json();
+    assert.equal(createdSess.sessionId, "sp-new-1");
+    assert.equal(createdSess.nodeId, pairCode.nodeId);
+    assert.ok(createdSess.projectKey.startsWith(`node:${pairCode.nodeId}:`));
+
+    hubWs.sendJson({ type: "subscribe", sessionId: "sp-new-1", cwd: spokeProjRoot, nodeId: pairCode.nodeId });
+
+    const promptRes = await fetch(`${hubBaseUrl}/api/sessions/sp-new-1/prompt`, {
+      method: "POST",
+      headers: { ...mnHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "hello spoke" }),
+    });
+    assert.equal(promptRes.status, 202);
+
+    const expectedReqId = `node:${pairCode.nodeId}:req-1`;
+    await waitFor(() =>
+      hubWsEvents.some((e) => e.type === "permission_request" && e.requestId === expectedReqId),
+    );
+    await waitFor(() =>
+      hubWsEvents.some(
+        (e) => e.type === "session_update" && e.sessionId === "sp-new-1" && e.text === "Working on spoke...",
+      ),
+    );
+
+    const permRes = await fetch(`${hubBaseUrl}/api/permissions/${encodeURIComponent(expectedReqId)}`, {
+      method: "POST",
+      headers: { ...mnHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ optionId: "allow" }),
+    });
+    assert.equal(permRes.status, 200);
+    assert.deepEqual(spokeMockAcp.resolvedPerms[0], { requestId: "req-1", optionId: "allow", cancelled: false });
+    await waitFor(() => hubWsEvents.some((e) => e.type === "turn_done" && e.sessionId === "sp-new-1"));
+
+    // 5. Remote inspector forwarding (env, tree, file, raw SVG CSP + >64 KiB binary PNG)
+    const envRes = await fetch(
+      `${hubBaseUrl}/api/workspace/environment?sessionId=${seededCid}&cwd=${encodeURIComponent(spokeProjRoot)}&nodeId=${pairCode.nodeId}`,
+      { headers: mnHeaders },
+    );
+    assert.equal(envRes.status, 200);
+    const envJson = await envRes.json();
+    assert.equal(envJson.nodeId, pairCode.nodeId);
+
+    const treeRes = await fetch(
+      `${hubBaseUrl}/api/workspace/tree?sessionId=${seededCid}&cwd=${encodeURIComponent(spokeProjRoot)}&nodeId=${pairCode.nodeId}`,
+      { headers: mnHeaders },
+    );
+    assert.equal(treeRes.status, 200);
+    const treeJson = await treeRes.json();
+    assert.ok(treeJson.nodes.some((n) => n.name === "README.md"));
+
+    const fileRes = await fetch(
+      `${hubBaseUrl}/api/workspace/file?sessionId=${seededCid}&cwd=${encodeURIComponent(spokeProjRoot)}&path=README.md&nodeId=${pairCode.nodeId}`,
+      { headers: mnHeaders },
+    );
+    assert.equal(fileRes.status, 200);
+    const fileJson = await fileRes.json();
+    assert.match(fileJson.content, /Remote readme body/);
+
+    const svgRes = await fetch(
+      `${hubBaseUrl}/api/workspace/raw?sessionId=${seededCid}&cwd=${encodeURIComponent(spokeProjRoot)}&path=diagram.svg&nodeId=${pairCode.nodeId}`,
+      { headers: mnHeaders },
+    );
+    assert.equal(svgRes.status, 200);
+    assert.equal(svgRes.headers.get("content-type"), "image/svg+xml");
+    assert.equal(svgRes.headers.get("content-security-policy"), "default-src 'none'; sandbox");
+
+    const bigRes = await fetch(
+      `${hubBaseUrl}/api/workspace/raw?sessionId=${seededCid}&cwd=${encodeURIComponent(spokeProjRoot)}&path=big.png&nodeId=${pairCode.nodeId}`,
+      { headers: mnHeaders },
+    );
+    assert.equal(bigRes.status, 200);
+    const bigGot = Buffer.from(await bigRes.arrayBuffer());
+    assert.equal(Buffer.compare(bigGot, bigPngPayload), 0);
+
+    // Spoke tunnel route allowlist blocks sensitive endpoints even if directly requested
+    await assert.rejects(
+      hubApp.nodeRegistry.forwardJsonRequest(pairCode.nodeId, {
+        method: "GET",
+        path: "/api/auth/sessions",
+      }),
+      (err) => err.statusCode === 403,
+    );
+
+    // 6. Settings sync (Hub -> Spoke without killing active ACP) + MachineConfig push & lockMachineConfig 403
+    const setRes = await fetch(`${hubBaseUrl}/api/settings`, {
+      method: "PUT",
+      headers: { ...mnHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ compactThreshold: 72, quotaTtl: 480 }),
+    });
+    assert.equal(setRes.status, 200);
+    await waitFor(() => loadConfig({ configDir: spokeCfgDir }).compactThreshold === 72);
+    assert.equal(spokeMockAcp.restartCount, 0);
+
+    const mcRes = await fetch(`${hubBaseUrl}/api/nodes/${pairCode.nodeId}`, {
+      method: "PATCH",
+      headers: { ...mnHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ machineConfig: { sandbox: true, defaultCwd: spokeProjRoot } }),
+    });
+    assert.equal(mcRes.status, 200);
+    await waitFor(() => loadConfig({ configDir: spokeCfgDir }).sandbox === true);
+
+    const lockPairCode = await (
+      await fetch(`${hubBaseUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { ...mnHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "Locked" }),
+      })
+    ).json();
+    const prevLockEnv = process.env.AGYREMOTE_PAIR_CODE;
+    process.env.AGYREMOTE_PAIR_CODE = lockPairCode.code;
+    try {
+      await runPairCli(["--pair", "--hub", hubBaseUrl, "--label", "Locked"], {
+        configDir: lockedCfgDir,
+      });
+    } finally {
+      if (prevLockEnv === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
+      else process.env.AGYREMOTE_PAIR_CODE = prevLockEnv;
+    }
+    lockedAgent = new SpokeAgent({
+      configDir: lockedCfgDir,
+      geminiRoot: spokeGeminiRoot,
+      projectsDir: spokeProjectsDir,
+      statuslinePaths: [],
+      skipInternalServer: true,
+      lockMachineConfig: true,
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+    });
+    await lockedAgent.start();
+    await waitFor(() =>
+      hubApp.nodeRegistry.listNodes().find((n) => n.id === lockPairCode.nodeId)?.capabilities?.lockMachineConfig === true,
+    );
+    const lockedPatchRes = await fetch(`${hubBaseUrl}/api/nodes/${lockPairCode.nodeId}`, {
+      method: "PATCH",
+      headers: { ...mnHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ machineConfig: { sandbox: false } }),
+    });
+    assert.equal(lockedPatchRes.status, 403);
+    await lockedAgent.shutdown();
+    lockedAgent = null;
+
+    // 7. Offline spoke fallback: cached transcript returns source: "offline_cache", writes return 503, PATCH /meta works locally
+    await spokeAgent.shutdown();
+    spokeAgent = null;
+    await waitFor(() => hubApp.nodeRegistry.listNodes().find((n) => n.id === pairCode.nodeId)?.online === false);
+
+    const offlineMetaRes = await fetch(`${hubBaseUrl}/api/sessions/${seededCid}/meta`, {
+      method: "PATCH",
+      headers: { ...mnHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Pinned While Offline" }),
+    });
+    assert.equal(offlineMetaRes.status, 200);
+
+    const offlineHistRes = await fetch(`${hubBaseUrl}/api/sessions/${seededCid}/history`, {
+      headers: mnHeaders,
+    });
+    assert.equal(offlineHistRes.status, 200);
+    const offlineHist = await offlineHistRes.json();
+    assert.equal(offlineHist.source, "offline_cache");
+    assert.equal(offlineHist.hasMore, false);
+    assert.equal(offlineHist.offline, true);
+    assert.equal(offlineHist.title, "Pinned While Offline");
+    assert.ok(Array.isArray(offlineHist.messages) && offlineHist.messages.length >= 2);
+
+    const offlineWriteRes = await fetch(`${hubBaseUrl}/api/sessions/sp-new-1/prompt`, {
+      method: "POST",
+      headers: { ...mnHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "should fail" }),
+    });
+    assert.equal(offlineWriteRes.status, 503);
+    const offlineWriteErr = await offlineWriteRes.json();
+    assert.equal(offlineWriteErr.offline, true);
+    assert.equal(offlineWriteErr.nodeId, pairCode.nodeId);
+  } finally {
+    hubWs?.stop();
+    await lockedAgent?.shutdown();
+    await spokeAgent?.shutdown();
     await hubApp.shutdown();
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -1,0 +1,176 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  PriorityWsSender,
+  TUNNEL_BIN_HTTP_REQ_CHUNK,
+  TUNNEL_BIN_HTTP_RES_CHUNK,
+  decodeTunnelBinaryChunk,
+  encodeTunnelBinaryChunk,
+  formatNodeScopedId,
+  isAllowedSpokeHttpRoute,
+  parseNodeScopedId,
+  sanitizeForwardRequestHeaders,
+  sanitizeForwardResponseHeaders,
+} from "../lib/node_tunnel.js";
+
+test("encodeTunnelBinaryChunk and decodeTunnelBinaryChunk round-trip binary payloads cleanly", () => {
+  const payload = Buffer.from([0x00, 0x01, 0x7f, 0x80, 0xff, 0x42]);
+  const encoded = encodeTunnelBinaryChunk(TUNNEL_BIN_HTTP_REQ_CHUNK, 42, payload);
+  assert.equal(encoded.length, 5 + payload.length);
+  const decoded = decodeTunnelBinaryChunk(encoded);
+  assert.ok(decoded);
+  assert.equal(decoded.typeByte, TUNNEL_BIN_HTTP_REQ_CHUNK);
+  assert.equal(decoded.streamId, 42);
+  assert.deepEqual(decoded.payload, payload);
+
+  const highStreamId = 0xdeadbeef >>> 0;
+  const emptyFrame = encodeTunnelBinaryChunk(TUNNEL_BIN_HTTP_RES_CHUNK, highStreamId, Buffer.alloc(0));
+  const decodedEmpty = decodeTunnelBinaryChunk(emptyFrame);
+  assert.equal(decodedEmpty.typeByte, TUNNEL_BIN_HTTP_RES_CHUNK);
+  assert.equal(decodedEmpty.streamId, highStreamId);
+  assert.equal(decodedEmpty.payload.length, 0);
+
+  assert.equal(decodeTunnelBinaryChunk(Buffer.from([1, 2, 3, 4])), null);
+});
+
+test("formatNodeScopedId and parseNodeScopedId handle colons and Windows drive paths", () => {
+  assert.equal(formatNodeScopedId("win1", "perm-99"), "node:win1:perm-99");
+  assert.deepEqual(parseNodeScopedId("node:win1:perm-99"), {
+    nodeId: "win1",
+    innerId: "perm-99",
+  });
+
+  const winKey = formatNodeScopedId("pc_2", "cwd:C:\\Users\\ryanj\\Projects\\app");
+  assert.deepEqual(parseNodeScopedId(winKey), {
+    nodeId: "pc_2",
+    innerId: "cwd:C:\\Users\\ryanj\\Projects\\app",
+  });
+
+  assert.equal(parseNodeScopedId("perm-99"), null);
+  assert.equal(parseNodeScopedId("node::abc"), null);
+  assert.equal(parseNodeScopedId("node:BadCaps:abc"), null);
+});
+
+test("isAllowedSpokeHttpRoute allows M2 session/workspace/inspector routes and blocks sensitive routes", () => {
+  const allowed = [
+    ["GET", "/api/sessions"],
+    ["POST", "/api/sessions"],
+    ["DELETE", "/api/sessions/abc-123"],
+    ["GET", "/api/sessions/abc-123/history"],
+    ["GET", "/api/sessions/abc-123/swarm"],
+    ["POST", "/api/sessions/abc-123/prompt"],
+    ["POST", "/api/sessions/abc-123/fork"],
+    ["POST", "/api/sessions/abc-123/handoff/preview"],
+    ["POST", "/api/sessions/abc-123/queue/q1/send"],
+    ["DELETE", "/api/sessions/abc-123/queue/q1"],
+    ["DELETE", "/api/sessions/abc-123/queue"],
+    ["GET", "/api/providers/opencode/catalog"],
+    ["GET", "/api/workspaces"],
+    ["POST", "/api/workspaces"],
+    ["GET", "/api/workspace/environment"],
+    ["GET", "/api/workspace/changes"],
+    ["GET", "/api/workspace/tree"],
+    ["GET", "/api/workspace/file"],
+    ["GET", "/api/workspace/raw"],
+    ["POST", "/api/permissions/req-1"],
+    ["POST", "/api/questions/q-1"],
+  ];
+  for (const [m, p] of allowed) {
+    assert.equal(isAllowedSpokeHttpRoute(m, p), true, `Expected allowed: ${m} ${p}`);
+  }
+
+  const denied = [
+    ["GET", "/api/auth/sessions"],
+    ["POST", "/api/auth/password"],
+    ["GET", "/api/settings"],
+    ["PUT", "/api/settings"],
+    ["POST", "/api/settings/reset"],
+    ["GET", "/api/nodes"],
+    ["POST", "/api/nodes/pair-code"],
+    ["POST", "/api/login"],
+    ["GET", "/api/health"],
+    ["PATCH", "/api/sessions/abc-123/meta"],
+    ["GET", "/api/usage"],
+    ["GET", "/etc/passwd"],
+    ["GET", "/api/sessions/abc/../../settings"],
+  ];
+  for (const [m, p] of denied) {
+    assert.equal(isAllowedSpokeHttpRoute(m, p), false, `Expected blocked: ${m} ${p}`);
+  }
+});
+
+test("sanitizeForwardRequestHeaders and sanitizeForwardResponseHeaders strip sensitive headers", () => {
+  const reqHeaders = sanitizeForwardRequestHeaders({
+    "Content-Type": "application/json",
+    "Content-Length": "42",
+    "Accept": "application/json",
+    "X-AgyRemote-MultiNode": "1",
+    Cookie: "agy_sess=secret",
+    Authorization: "Bearer topsecret",
+    "X-Spoke-Internal": "forged",
+    Host: "evil.example",
+  });
+  assert.deepEqual(reqHeaders, {
+    "content-type": "application/json",
+    "content-length": "42",
+    accept: "application/json",
+    "x-agyremote-multinode": "1",
+  });
+
+  const resHeaders = sanitizeForwardResponseHeaders({
+    "Content-Type": "image/svg+xml",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "X-Content-Type-Options": "nosniff",
+    "Set-Cookie": "pwn=1",
+    "Transfer-Encoding": "chunked",
+    "Content-Encoding": "gzip",
+    Connection: "keep-alive",
+  });
+  assert.deepEqual(resHeaders, {
+    "content-type": "image/svg+xml",
+    "content-security-policy": "default-src 'none'; sandbox",
+    "x-content-type-options": "nosniff",
+  });
+});
+
+test("PriorityWsSender preempts Lane 1 bulk queue with Lane 0 realtime frames and obeys backpressure", () => {
+  const sent = [];
+  let drainCb = null;
+  const fakeWs = {
+    closed: false,
+    connected: true,
+    writableLength: 0,
+    sendJson(obj) {
+      sent.push({ kind: "json", payload: obj });
+      return true;
+    },
+    sendBinary(buf) {
+      sent.push({ kind: "bin", payload: Buffer.from(buf) });
+      // Simulate socket backpressure above highWaterBytes after first bulk frame
+      fakeWs.writableLength = 512 * 1024;
+      return false;
+    },
+    onceDrain(cb) {
+      drainCb = cb;
+    },
+  };
+
+  const sender = new PriorityWsSender(fakeWs, { highWaterBytes: 1024 });
+  sender.sendBulkBinary(Buffer.from("chunk-1"));
+  sender.sendBulkJson({ type: "http_res_end", streamId: 1 });
+  // Second bulk item must wait for drain because writableLength > 1024
+  assert.equal(sent.length, 1);
+  assert.equal(typeof drainCb, "function");
+
+  // Realtime event must jump ahead immediately despite bulk backpressure
+  sender.sendRealtime({ type: "node_event", event: { type: "turn_done" } });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].kind, "json");
+  assert.equal(sent[1].payload.type, "node_event");
+
+  // Drain frees bulk lane
+  fakeWs.writableLength = 0;
+  drainCb();
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2].payload.type, "http_res_end");
+});

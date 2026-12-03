@@ -88,9 +88,9 @@ npm start
 
 AgyRemote natively scans Antigravity transcripts (`lib/usage.js`, `lib/composite_usage.js`, `lib/pricing.js`) and executes `agy -p /quota --output-format json` (`lib/quota.js`), caching snapshots atomically in `~/.config/agyremote/live_quota.json` and optionally ingesting passive updates from `statusline_quota.json` (read-only). When spoke machines are linked, the Hub combines pre-dedup transcripts and quota pushes across `Linux + spokes`, displays a `#usage-device-filter` + per-device sync/spend strip with partial-calibration warnings when spokes sleep, and supports per-device or account-wide drill-downs without any external QuotaTracker daemon.
 
-## Multi-Device Hub & Spoke Federation (Milestone 1)
+## Multi-Device Hub & Spoke Federation (Milestone 1 & 2)
 
-Keep a single always-on Hub URL (such as a Cloudflare Tunnel pointing to `127.0.0.1:5003`), then pair macOS or native Windows spokes outbound over `/ws/node` for account-wide Usage & Quota aggregation:
+Keep a single always-on Hub URL (such as a Cloudflare Tunnel pointing to `127.0.0.1:5003`), then pair macOS or native Windows spokes outbound over `/ws/node` for unified multi-device usage analytics, live remote chats, workspace inspection, and offline transcript browsing:
 
 1. In Hub **Settings → Devices**, click **Add device**, select **macOS / Linux** or **Windows**, and click **Generate code** to mint a 10-minute single-use pairing code (the modal tracks live pairing and closes automatically once connected).
 2. Run the copied one-step command on your Mac or Windows machine (reads `AGYREMOTE_PAIR_CODE` from env/stdin — never persistent secrets in CLI arguments — pairs `spoke.json`, and immediately starts `--spoke`). Subsequent starts just run `node server.js --spoke`:
@@ -104,6 +104,13 @@ AGYREMOTE_PAIR_CODE="agy_pair_..." node server.js --spoke --hub "https://agy.ko6
 
 # Standalone pair-only option is also supported via `--pair` (optional spoke guards: `--no-terminal`, `--lock-machine-config`)
 ```
+
+When paired spokes are present, the Hub merges remote sessions, projects, workspaces, skills, and live ACP events seamlessly alongside Hub-local sessions (`X-AgyRemote-MultiNode: 1` / `?nodes=1` keeps pre-M4 clients cleanly isolated until M4):
+
+- **Unified Sidebar & Inline Spoke Tags**: Shows compact `All · Linux · PC · ...` device filter pills when spokes exist and subtle inline tags (`· PC`, `· Mac`) on remote project headers while keeping local projects untagged.
+- **New Conversation & Create Folder Device Selectors**: Includes `.draft-device-filter` above the New Chat grid (deduplicating identically named repos by `(nodeId, path)`), an inline device dropdown beside the custom path input (adapting Windows `\` vs POSIX `/` placeholders), and a **Device** selector inside **Create project folder** switching default parent directory (`C:\Users\...\Projects` vs `~/Projects`) and path separator preview.
+- **Live Chat, Permissions & Inspector Forwarding**: Streams `node_event` updates, scoped permission/question approvals (`node:<nodeId>:<requestId>`), Git diffs, file trees/previews, and raw/SVG images (`Content-Security-Policy: default-src 'none'; sandbox`, `64 KiB` binary chunking) across `/ws/node`.
+- **Offline Cache & Sync**: Caches up to 200 spoke transcripts per node in SQLite for offline reading (`#offline-spoke-banner` + locked composer while offline, returning `503` on offline prompt writes), broadcasts shared settings (`SHARED_SETTINGS_KEYS`) without restarting active ACP turns, and supports per-spoke Machine Config overrides in **Settings → Devices** (returning `403` when `--lock-machine-config` is set).
 
 ## Remote Access (Tailscale Serve / SSH Tunnel / Cloudflare Tunnel)
 
@@ -153,7 +160,7 @@ Optional release signing and version overrides supported by [native/androidApp/b
 ## Tests
 
 ```bash
-# Runs 23 zero-dependency JS test files (105 test cases across syntax, backend modules, cross-platform Windows/macOS helpers, WebSocket client/server, Hub/Spoke /ws/node federation & quota calibration, Multi-ACP routing, conversation forking & project inheritance, neutral ACP spawn cwd, unified thread handoffs, live title/busy/TTFT/token metrics, instant swarm watcher & stitched-thread updates, HTTP/WS APIs, safe image serving/rendering, and mock-DOM UI behavior)
+# Runs 24 zero-dependency JS test files (111 test cases across syntax, backend modules, cross-platform Windows/macOS helpers, WebSocket client/server, Hub/Spoke /ws/node binary & HTTP tunneling, live remote chats/permissions/inspectors, offline cache, settings sync, & quota calibration, Multi-ACP routing, conversation forking & project inheritance, neutral ACP spawn cwd, unified thread handoffs, live title/busy/TTFT/token metrics, instant swarm watcher & stitched-thread updates, HTTP/WS APIs, safe image serving/rendering, and mock-DOM UI behavior)
 npm test
 
 # Runs 8 Kotlin Multiplatform commonTest suites (47 @Test cases across API client, store, Markdown parser, URL normalizer, terminal buffer, universal back navigation, block grouping/diffs/autocollapse/metrics, and Swarm graph/playback)
