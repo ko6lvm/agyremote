@@ -250,6 +250,9 @@ const state = {
     },
     cliOrchestratorDefaults: null,
     compactThreshold: 80,
+    cliToolPermission: "",
+    dangerouslySkipPermissions: false,
+    cliSettings: null,
     sandbox: false,
     nonWorkspaceFiles: "ask",
     internetPolicy: "allow",
@@ -17032,8 +17035,24 @@ function connectAcpWebSocket() {
           refreshEnvironment({ force: true });
         }
       }
-    } else if (evt.type === "permission_auto_approved" && evt.sessionId === state.activeChatId) {
-      showToast(`Auto-approved (${evt.rule})`);
+    } else if (evt.type === "permission_auto_approved" && cachedSess) {
+      if (evt.requestId || evt.toolCallId) {
+        const before = (cachedSess.pendingPermissions || []).length;
+        cachedSess.pendingPermissions = (cachedSess.pendingPermissions || []).filter(
+          (p) =>
+            !(
+              (evt.requestId && p?.requestId === evt.requestId) ||
+              (evt.toolCallId && p?.toolCallId === evt.toolCallId)
+            ),
+        );
+        if (
+          cachedSess.pendingPermissions.length !== before &&
+          evt.sessionId === state.activeChatId &&
+          state.activeSession
+        ) {
+          scheduleTailPatch({ immediate: true });
+        }
+      }
     } else if (evt.type === "permission_request" && cachedSess && evt.request?.requestId) {
       const existing = cachedSess.pendingPermissions || [];
       if (!existing.some((p) => p.requestId === evt.request.requestId)) {
@@ -18564,6 +18583,17 @@ function syncSettingsUIFromState() {
   document.getElementById("set-default-mode").value = s.defaultMode;
   document.getElementById("set-compact-threshold").value = String(s.compactThreshold);
   document.getElementById("compact-threshold-readout").textContent = `${s.compactThreshold}%`;
+  const cliToolPermEl = document.getElementById("set-cli-tool-permission");
+  if (cliToolPermEl) cliToolPermEl.value = s.cliToolPermission || "";
+  const cliToolPermDescEl = document.getElementById("cli-tool-permission-desc");
+  if (cliToolPermDescEl && s.cliSettings && typeof s.cliSettings === "object") {
+    const detected = s.cliSettings.parseError
+      ? s.cliSettings.parseError
+      : `${s.cliSettings.toolPermission || "request-review"}${s.cliSettings.allowNonWorkspaceAccess ? ", non-workspace allowed" : ""}`;
+    cliToolPermDescEl.textContent = `Syncs toolPermission & allowNonWorkspaceAccess into ~/.gemini/antigravity-cli/settings.json on Hub & unlocked Spokes (Hub detected: ${detected}).`;
+  }
+  const skipPermEl = document.getElementById("set-skip-permissions");
+  if (skipPermEl) skipPermEl.checked = Boolean(s.dangerouslySkipPermissions);
   document.getElementById("set-sandbox").checked = s.sandbox;
   document.getElementById("set-nonworkspace-files").value = s.nonWorkspaceFiles;
   document.getElementById("set-internet-policy").value = s.internetPolicy;
@@ -18631,6 +18661,12 @@ for (const roleKey of ["planner", "executor"]) {
 document.getElementById("set-compact-threshold").addEventListener("input", (e) => {
   state.settings.compactThreshold = Number(e.target.value);
   document.getElementById("compact-threshold-readout").textContent = `${e.target.value}%`;
+});
+document.getElementById("set-cli-tool-permission")?.addEventListener("change", (e) => {
+  state.settings.cliToolPermission = e.target.value;
+});
+document.getElementById("set-skip-permissions")?.addEventListener("change", (e) => {
+  state.settings.dangerouslySkipPermissions = e.target.checked;
 });
 document.getElementById("set-sandbox").addEventListener("change", (e) => {
   state.settings.sandbox = e.target.checked;
@@ -18759,6 +18795,8 @@ document.getElementById("btn-settings-save").addEventListener("click", async () 
     defaultMode: s.defaultMode,
     defaultOrchestrator: s.defaultOrchestrator,
     compactThreshold: s.compactThreshold,
+    cliToolPermission: s.cliToolPermission || "",
+    dangerouslySkipPermissions: Boolean(s.dangerouslySkipPermissions),
     sandbox: s.sandbox,
     nonWorkspaceFiles: s.nonWorkspaceFiles,
     internetPolicy: s.internetPolicy,
@@ -18790,7 +18828,13 @@ document.getElementById("btn-settings-save").addEventListener("click", async () 
     state.quotaState.data = null;
     syncSettingsUIFromState();
     syncComposerControls();
-    showToast("Settings saved");
+    if (saved.cliSettingsSync?.ok === false && saved.cliSettingsSync?.error) {
+      showToast(saved.cliSettingsSync.error);
+    } else if (saved.acp?.pendingRestart) {
+      showToast("Settings saved (agy acp will reload after current turn)");
+    } else {
+      showToast("Settings saved");
+    }
     if (state.activeInspectorTab === "environment") refreshEnvironment({ force: true });
   } catch (err) {
     showToast(err.message);

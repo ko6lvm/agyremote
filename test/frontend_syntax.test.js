@@ -1063,7 +1063,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.structuredClone = structuredClone;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, renderPairDialogResult, loadDevicesPanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, renderPairDialogResult, loadDevicesPanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
 
@@ -4635,6 +4635,48 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     });
     fakeWs.emitMessage({ type: "permission_resolved", sessionId: "pc-1", requestId: "node:pc:perm-2" });
     assert.equal(remoteCached.pendingPermissions.length, 0);
+
+    // permission_auto_approved clears matching pending permissions silently without popping a toast
+    const toastRegion = getEl("toast-region");
+    const prevToastCount = toastRegion.childNodes.length;
+    fakeWs.emitMessage({
+      type: "permission_request",
+      sessionId: "pc-1",
+      request: {
+        requestId: "node:pc:perm-auto-1",
+        sessionId: "pc-1",
+        toolCallId: "tc-auto-1",
+        title: "Run shell",
+        options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+      },
+    });
+    assert.equal(remoteCached.pendingPermissions.length, 1);
+    fakeWs.emitMessage({
+      type: "permission_auto_approved",
+      sessionId: "pc-1",
+      toolCallId: "tc-auto-1",
+      rule: "mode(turbo)",
+    });
+    assert.equal(remoteCached.pendingPermissions.length, 0);
+    assert.equal(
+      toastRegion.childNodes.slice(prevToastCount).some((n) => /Auto-approved/i.test(n.textContent || "")),
+      false,
+    );
+
+    // Settings Permissions & Sandbox controls for native CLI settings sync + --dangerously-skip-permissions bind cleanly
+    assert.ok(idxHtml.includes('id="set-cli-tool-permission"'));
+    assert.ok(idxHtml.includes('id="set-skip-permissions"'));
+    ex.state.settings.cliToolPermission = "always-proceed";
+    ex.state.settings.dangerouslySkipPermissions = true;
+    ex.state.settings.cliSettings = {
+      exists: true,
+      toolPermission: "always-proceed",
+      allowNonWorkspaceAccess: true,
+    };
+    ex.syncSettingsUIFromState();
+    assert.equal(getEl("set-cli-tool-permission").value, "always-proceed");
+    assert.equal(getEl("set-skip-permissions").checked, true);
+    assert.ok(getEl("cli-tool-permission-desc").textContent.includes("always-proceed, non-workspace allowed"));
   } finally {
     for (const id of timers) clearTimeout(id);
   }

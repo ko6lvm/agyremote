@@ -28,6 +28,7 @@ import {
   resetConfig,
   resolveOpenCodeBinary,
   saveConfig,
+  syncCliSettingsFile,
   toPublicConfig,
 } from "./lib/config.js";
 import { CompositeUsageStore } from "./lib/composite_usage.js";
@@ -229,7 +230,10 @@ function servePublicFile(res, relFile) {
 export function createAppServer(opts = {}) {
   const host = opts.host || process.env.HOST || "127.0.0.1";
   const port = opts.port !== undefined ? Number(opts.port) : Number(process.env.PORT || 5003);
-  const configOpts = opts.configDir ? { configDir: opts.configDir } : {};
+  const configOpts = {
+    ...(opts.configDir ? { configDir: opts.configDir } : {}),
+    ...(opts.geminiRoot ? { geminiRoot: opts.geminiRoot } : {}),
+  };
   const spokeMode = Boolean(opts.spokeMode);
   const internalToken = spokeMode ? String(opts.internalToken || "") : null;
   const noTerminal = Boolean(opts.noTerminal);
@@ -1726,7 +1730,7 @@ export function createAppServer(opts = {}) {
             providers: registry.getProvidersStatusMap(),
             usingDefaultPassword: isUsingDefaultPassword(),
             currentSessionSid: authRes.sid,
-            settings: toPublicConfig(currentConfig),
+            settings: toPublicConfig(currentConfig, configOpts),
             workspaces,
             projects,
             skillCommands,
@@ -3492,7 +3496,7 @@ export function createAppServer(opts = {}) {
       // Settings routes
       if (method === "GET" && pathname === "/api/settings") {
         sendJson(res, 200, {
-          ...toPublicConfig(currentConfig),
+          ...toPublicConfig(currentConfig, configOpts),
           usingDefaultPassword: isUsingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
         });
@@ -3507,14 +3511,26 @@ export function createAppServer(opts = {}) {
           delete body.defaultCwd;
           delete body.sandbox;
           delete body.opencodeEnabled;
+          delete body.cliToolPermission;
+          delete body.dangerouslySkipPermissions;
         }
         currentConfig = saveConfig(body, configOpts);
-        await registry.restartIfNeeded(currentConfig).catch(() => {});
+        const cliSettingsSync =
+          !spokeMode || !lockMachineConfig
+            ? syncCliSettingsFile(currentConfig, configOpts)
+            : { ok: true, changed: false, skipped: true };
+        await registry
+          .restartIfNeeded(currentConfig, {
+            forceAgyRestart: Boolean(cliSettingsSync.changed),
+            deferIfBusy: true,
+          })
+          .catch(() => {});
         if (!spokeMode && nodeRegistry) {
           nodeRegistry.broadcastSharedSettings(extractSharedSettings(currentConfig));
         }
         sendJson(res, 200, {
-          ...toPublicConfig(currentConfig),
+          ...toPublicConfig(currentConfig, configOpts),
+          cliSettingsSync,
           usingDefaultPassword: isUsingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
           acp: registry.getPrimaryStatus(),
@@ -3525,12 +3541,12 @@ export function createAppServer(opts = {}) {
 
       if (method === "POST" && pathname === "/api/settings/reset") {
         currentConfig = resetConfig(configOpts);
-        await registry.restartIfNeeded(currentConfig).catch(() => {});
+        await registry.restartIfNeeded(currentConfig, { deferIfBusy: true }).catch(() => {});
         if (!spokeMode && nodeRegistry) {
           nodeRegistry.broadcastSharedSettings(extractSharedSettings(currentConfig));
         }
         sendJson(res, 200, {
-          ...toPublicConfig(currentConfig),
+          ...toPublicConfig(currentConfig, configOpts),
           usingDefaultPassword: isUsingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
           acp: registry.getPrimaryStatus(),
@@ -4089,18 +4105,37 @@ export function createAppServer(opts = {}) {
 
   function applyHubSharedSettings(sharedSettings = {}) {
     if (!sharedSettings || typeof sharedSettings !== "object") {
-      return toPublicConfig(currentConfig);
+      return toPublicConfig(currentConfig, configOpts);
     }
     const patch = {};
     for (const key of SHARED_SETTINGS_KEYS) {
+      if (
+        lockMachineConfig &&
+        (key === "cliToolPermission" || key === "dangerouslySkipPermissions")
+      ) {
+        continue;
+      }
       if (Object.hasOwn(sharedSettings, key)) {
         patch[key] = sharedSettings[key];
       }
     }
     if (Object.keys(patch).length > 0) {
+      const prevSkip = Boolean(currentConfig.dangerouslySkipPermissions);
       currentConfig = saveConfig(patch, configOpts);
+      const nextSkip = Boolean(currentConfig.dangerouslySkipPermissions);
+      if (!lockMachineConfig) {
+        const cliSync = syncCliSettingsFile(currentConfig, configOpts);
+        if (cliSync.changed || nextSkip !== prevSkip) {
+          void registry
+            .restartIfNeeded(currentConfig, {
+              forceAgyRestart: Boolean(cliSync.changed),
+              deferIfBusy: true,
+            })
+            .catch(() => {});
+        }
+      }
     }
-    return toPublicConfig(currentConfig);
+    return toPublicConfig(currentConfig, configOpts);
   }
 
   async function applyHubMachineConfig(patch = {}) {

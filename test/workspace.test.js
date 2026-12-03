@@ -23,7 +23,12 @@ import {
   resolveContained,
 } from "../lib/workspace.js";
 import { AuthStore, COOKIE_NAME } from "../lib/auth.js";
-import { getDefaultConfig, readCliSandboxDefault } from "../lib/config.js";
+import {
+  getDefaultConfig,
+  readCliSandboxDefault,
+  readCliSettingsSnapshot,
+  syncCliSettingsFile,
+} from "../lib/config.js";
 import { listLocalListeners } from "../lib/browser_proxy.js";
 import { createAppServer } from "../server.js";
 
@@ -1690,5 +1695,96 @@ test("Forks and legacy fork records inherit parent project metadata even when SQ
   } finally {
     db.close();
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("readCliSettingsSnapshot and syncCliSettingsFile surgically merge sparse settings and refuse malformed JSON", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-cli-settings-sync-"));
+  try {
+    const settingsPath = path.join(root, "settings.json");
+
+    // 1. Missing settings.json -> clean defaults
+    const snapMissing = readCliSettingsSnapshot({ geminiRoot: root });
+    assert.deepEqual(snapMissing, {
+      exists: false,
+      parseError: null,
+      toolPermission: "request-review",
+      allowNonWorkspaceAccess: false,
+      artifactReviewPolicy: "asks-for-review",
+      enableTerminalSandbox: false,
+    });
+
+    // 2. Opt-out / empty cliToolPermission is a strict no-op (never creates file)
+    const noopRes = syncCliSettingsFile({ cliToolPermission: "", nonWorkspaceFiles: "allow" }, { geminiRoot: root });
+    assert.equal(noopRes.ok, true);
+    assert.equal(noopRes.skipped, true);
+    assert.equal(noopRes.changed, false);
+    assert.equal(fs.existsSync(settingsPath), false);
+
+    // 3. Seed user settings with unrelated keys and merge toolPermission + allowNonWorkspaceAccess
+    const initial = {
+      colorScheme: "colorblind-friendly dark",
+      orchestrator: { planner: "Gemini 4 Neon (XHigh)", executor: "Gemini 4 Hydrogen (XHigh)" },
+      trustedWorkspaces: ["/home/u/Projects/agyremote"],
+      unknownFutureKey: { keep: true },
+    };
+    fs.writeFileSync(settingsPath, JSON.stringify(initial, null, 2) + "\n", "utf8");
+
+    const apply1 = syncCliSettingsFile(
+      { cliToolPermission: "always-proceed", nonWorkspaceFiles: "allow" },
+      { geminiRoot: root },
+    );
+    assert.equal(apply1.ok, true);
+    assert.equal(apply1.changed, true);
+    assert.equal(apply1.skipped, false);
+    const after1 = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+    assert.equal(after1.toolPermission, "always-proceed");
+    assert.equal(after1.allowNonWorkspaceAccess, true);
+    assert.equal(after1.colorScheme, "colorblind-friendly dark");
+    assert.deepEqual(after1.orchestrator, initial.orchestrator);
+    assert.deepEqual(after1.trustedWorkspaces, initial.trustedWorkspaces);
+    assert.deepEqual(after1.unknownFutureKey, initial.unknownFutureKey);
+
+    // Repeating with identical effective values must report changed: false
+    const applyRepeat = syncCliSettingsFile(
+      { cliToolPermission: "always-proceed", nonWorkspaceFiles: "allow" },
+      { geminiRoot: root },
+    );
+    assert.equal(applyRepeat.ok, true);
+    assert.equal(applyRepeat.changed, false);
+
+    const snapLoaded = readCliSettingsSnapshot({ geminiRoot: root });
+    assert.equal(snapLoaded.exists, true);
+    assert.equal(snapLoaded.parseError, null);
+    assert.equal(snapLoaded.toolPermission, "always-proceed");
+    assert.equal(snapLoaded.allowNonWorkspaceAccess, true);
+
+    // 4. Setting CLI system defaults (request-review + ask) removes keys sparsely while preserving others
+    const resetSparse = syncCliSettingsFile(
+      { cliToolPermission: "request-review", nonWorkspaceFiles: "ask" },
+      { geminiRoot: root },
+    );
+    assert.equal(resetSparse.ok, true);
+    assert.equal(resetSparse.changed, true);
+    const afterReset = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+    assert.equal(Object.hasOwn(afterReset, "toolPermission"), false);
+    assert.equal(Object.hasOwn(afterReset, "allowNonWorkspaceAccess"), false);
+    assert.equal(afterReset.colorScheme, "colorblind-friendly dark");
+
+    // 5. Malformed JSON is never overwritten
+    fs.writeFileSync(settingsPath, "{ broken json", "utf8");
+    const snapBad = readCliSettingsSnapshot({ geminiRoot: root });
+    assert.equal(snapBad.exists, true);
+    assert.ok(snapBad.parseError);
+    const badSync = syncCliSettingsFile(
+      { cliToolPermission: "always-proceed", nonWorkspaceFiles: "allow" },
+      { geminiRoot: root },
+    );
+    assert.equal(badSync.ok, false);
+    assert.equal(badSync.changed, false);
+    assert.ok(badSync.error);
+    assert.equal(fs.readFileSync(settingsPath, "utf8"), "{ broken json");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -2383,6 +2383,93 @@ test("AcpBridge Turbo mode auto-approves session/request_permission while two-ph
   }
 });
 
+test("AcpBridge passes --dangerously-skip-permissions only when enabled and defers restarts until active turns go idle", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-skip-defer-"));
+  const bridge = new AcpBridge(
+    () => ({ agyBin: "agy", processPerSession: false, sandbox: false, dangerouslySkipPermissions: false }),
+    { configDir: tmpDir, geminiRoot: tmpDir },
+  );
+  try {
+    const specOff = bridge._resolveLaunchSpec({
+      agyBin: "agy",
+      processPerSession: false,
+      sandbox: false,
+      dangerouslySkipPermissions: false,
+    });
+    assert.equal(specOff.args.includes("--dangerously-skip-permissions"), false);
+    assert.equal(specOff.dangerouslySkipPermissions, false);
+
+    const specOn = bridge._resolveLaunchSpec({
+      agyBin: "agy",
+      processPerSession: false,
+      sandbox: false,
+      dangerouslySkipPermissions: true,
+    });
+    assert.equal(specOn.args.includes("--dangerously-skip-permissions"), true);
+    assert.equal(specOn.dangerouslySkipPermissions, true);
+
+    // Simulate active connected bridge with a busy turn in flight
+    bridge.launchSpec = specOff;
+    bridge.connected = true;
+    bridge.proc = { killed: false };
+    let restartCalls = 0;
+    bridge.restart = async () => {
+      restartCalls++;
+      return bridge.getStatus();
+    };
+    let resolvePromptRpc = null;
+    bridge._rpc = (method) => {
+      if (method === "session/prompt") {
+        return new Promise((resolve) => {
+          resolvePromptRpc = resolve;
+        });
+      }
+      return Promise.resolve({});
+    };
+
+    const sess = {
+      sessionId: "s-busy-defer",
+      cwd: tmpDir,
+      busy: false,
+      busyStartedAt: null,
+      modelState: { kind: "single", model: "gemini-4-neon", effort: "high", userMode: "default" },
+      transcript: {
+        messages: [],
+        appendUserMessage: (text) => {
+          const msg = { id: "u-1", role: "user", text };
+          sess.transcript.messages.push(msg);
+          return msg;
+        },
+        setTitle: () => {},
+      },
+      pendingPermissions: new Map(),
+      pendingQuestions: new Map(),
+      messageQueue: [],
+    };
+    bridge.loadedSessions.set(sess.sessionId, sess);
+    await bridge.sendPrompt(sess.sessionId, { text: "Hold busy" });
+    assert.equal(sess.busy, true);
+
+    // Force-restart request while busy defers instead of interrupting
+    await bridge.restartIfNeeded(
+      { agyBin: "agy", processPerSession: false, sandbox: false, dangerouslySkipPermissions: false },
+      { force: true, deferIfBusy: true },
+    );
+    assert.equal(restartCalls, 0);
+    assert.equal(bridge.getStatus().pendingRestart, true);
+
+    // Finish turn -> deferred restart triggers automatically once idle
+    resolvePromptRpc({ stopReason: "end_turn" });
+    await waitFor(() => restartCalls === 1);
+    assert.equal(bridge.getStatus().pendingRestart, false);
+  } finally {
+    bridge.proc = null;
+    bridge.loadedSessions.clear();
+    await bridge.shutdown();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 async function waitFor(pred, timeoutMs = 2000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {

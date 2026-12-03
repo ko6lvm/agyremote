@@ -525,7 +525,7 @@
             </button>
             <h1 tabindex="-1">Settings</h1>
           </div>
-          <span class="settings-note">Saved to ~/.config/agyremote/config.json · local agy settings unchanged</span>
+          <span class="settings-note">Saved to ~/.config/agyremote/config.json · CLI settings.json updated only when opted in</span>
         </header>
 
         <div class="settings-layout">
@@ -608,7 +608,7 @@
             <!-- Models & Agent -->
             <div class="settings-panel" data-panel="models" hidden>
               <h2>Models &amp; Agent</h2>
-              <p class="panel-lead">Defaults applied to new ACP sessions. Existing <code>~/.gemini/antigravity-cli/settings.json</code> is untouched.</p>
+              <p class="panel-lead">Defaults applied to new ACP sessions and synced across connected devices.</p>
 
               <div class="setting-row">
                 <div class="setting-info">
@@ -681,6 +681,28 @@
 
               <div class="setting-row">
                 <div class="setting-info">
+                  <label class="setting-label" for="set-cli-tool-permission">Native CLI tool permission</label>
+                  <span id="cli-tool-permission-desc" class="setting-desc">Syncs <code>toolPermission</code> &amp; <code>allowNonWorkspaceAccess</code> into user-editable <code>~/.gemini/antigravity-cli/settings.json</code> on Hub &amp; unlocked Spokes.</span>
+                </div>
+                <select id="set-cli-tool-permission" class="ui-select">
+                  <option value="">Keep local settings.json unchanged</option>
+                  <option value="always-proceed">Always proceed (native Turbo)</option>
+                  <option value="proceed-in-sandbox">Proceed in sandbox</option>
+                  <option value="request-review">Request review (CLI default)</option>
+                  <option value="strict">Strict (prompt all tools)</option>
+                </select>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-skip-permissions">Skip all ACP permissions</label>
+                  <span class="setting-desc">Pass <code>--dangerously-skip-permissions</code> when launching <code>agy acp</code> (synced to unlocked Spokes; bypasses all ACP tool prompts natively).</span>
+                </div>
+                <input id="set-skip-permissions" class="ui-switch" type="checkbox">
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
                   <label class="setting-label" for="set-sandbox">Terminal sandbox</label>
                   <span class="setting-desc">Pass <code>--sandbox</code> when launching <code>agy acp</code>.</span>
                 </div>
@@ -690,7 +712,7 @@
               <div class="setting-row">
                 <div class="setting-info">
                   <label class="setting-label" for="set-nonworkspace-files">Non-workspace file access</label>
-                  <span class="setting-desc">Default stance for reads/writes outside the active repository root.</span>
+                  <span class="setting-desc">Default stance for reads/writes outside the active repository root (syncs allowNonWorkspaceAccess when native CLI tool permission sync is enabled).</span>
                 </div>
                 <select id="set-nonworkspace-files" class="ui-select">
                   <option value="ask">Ask</option>

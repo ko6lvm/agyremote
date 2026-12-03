@@ -1914,3 +1914,200 @@ test("Multi-node machineConfig opencodeDetected is non-spoofable, spoke prompt t
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("PUT /api/settings syncs cliToolPermission & dangerouslySkipPermissions to Hub and unlocked Spokes while honoring --lock-machine-config", async () => {
+  const root = makeTempDir("agy-cli-sync-fed-");
+  const hubCfg = path.join(root, "hub-cfg");
+  const hubGemini = path.join(root, "hub-gemini");
+  const hubProjects = path.join(root, "hub-proj");
+  const unlockedCfg = path.join(root, "sp-unlocked-cfg");
+  const unlockedGemini = path.join(root, "sp-unlocked-gemini");
+  const unlockedProj = path.join(root, "sp-unlocked-proj");
+  const lockedCfg = path.join(root, "sp-locked-cfg");
+  const lockedGemini = path.join(root, "sp-locked-gemini");
+  const lockedProj = path.join(root, "sp-locked-proj");
+
+  fs.mkdirSync(hubGemini, { recursive: true });
+  fs.mkdirSync(unlockedGemini, { recursive: true });
+  fs.mkdirSync(lockedGemini, { recursive: true });
+  fs.writeFileSync(
+    path.join(hubGemini, "settings.json"),
+    JSON.stringify({ colorScheme: "dark" }, null, 2),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(unlockedGemini, "settings.json"),
+    JSON.stringify({ colorScheme: "tokyo night" }, null, 2),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(lockedGemini, "settings.json"),
+    JSON.stringify({ toolPermission: "request-review", colorScheme: "light" }, null, 2),
+    "utf8",
+  );
+
+  const hubRestartCalls = [];
+  const makeMockAgy = (restartLog) => {
+    const b = new EventEmitter();
+    b.isEnabled = () => true;
+    b.getStatus = () => ({ provider: "agy", enabled: true, connected: true, version: "1.5.24" });
+    b.listSessions = async () => [];
+    b.getSessionPage = () => null;
+    b.getLoadedSession = () => null;
+    b.restartIfNeeded = async (cfg, opts) => {
+      restartLog.push({ cfg, opts });
+    };
+    b.shutdown = async () => {};
+    return b;
+  };
+
+  const unlockedRestartCalls = [];
+  const lockedRestartCalls = [];
+
+  const hubApp = createAppServer({
+    host: "127.0.0.1",
+    port: 0,
+    configDir: hubCfg,
+    homeDir: root,
+    geminiRoot: hubGemini,
+    projectsDir: hubProjects,
+    statuslinePaths: [],
+    acpBridge: makeMockAgy(hubRestartCalls),
+    enableOpenCodeInTest: false,
+    terminalManager: { shutdownAll() {} },
+  });
+
+  let unlockedSpoke = null;
+  let lockedSpoke = null;
+  try {
+    await new Promise((resolve) => hubApp.server.listen(0, "127.0.0.1", resolve));
+    const hubPort = hubApp.server.address().port;
+    const hubUrl = `http://127.0.0.1:${hubPort}`;
+    const cookie = await loginHubCookie(hubUrl, "admin");
+
+    const pairUnlocked = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "UnlockedPC" }),
+      })
+    ).json();
+    const pairLocked = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "LockedMac" }),
+      })
+    ).json();
+
+    const prevPairEnv = process.env.AGYREMOTE_PAIR_CODE;
+    process.env.AGYREMOTE_PAIR_CODE = pairUnlocked.code;
+    try {
+      await runPairCli(["--pair", "--hub", hubUrl, "--label", "UnlockedPC"], { configDir: unlockedCfg });
+    } finally {
+      if (prevPairEnv === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
+      else process.env.AGYREMOTE_PAIR_CODE = prevPairEnv;
+    }
+
+    process.env.AGYREMOTE_PAIR_CODE = pairLocked.code;
+    try {
+      await runPairCli(["--pair", "--hub", hubUrl, "--label", "LockedMac"], { configDir: lockedCfg });
+    } finally {
+      if (prevPairEnv === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
+      else process.env.AGYREMOTE_PAIR_CODE = prevPairEnv;
+    }
+
+    unlockedSpoke = new SpokeAgent({
+      configDir: unlockedCfg,
+      geminiRoot: unlockedGemini,
+      projectsDir: unlockedProj,
+      homeDir: root,
+      statuslinePaths: [],
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: makeMockAgy(unlockedRestartCalls),
+          enableOpenCodeInTest: false,
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+    lockedSpoke = new SpokeAgent({
+      configDir: lockedCfg,
+      geminiRoot: lockedGemini,
+      projectsDir: lockedProj,
+      homeDir: root,
+      statuslinePaths: [],
+      lockMachineConfig: true,
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: makeMockAgy(lockedRestartCalls),
+          enableOpenCodeInTest: false,
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+
+    await unlockedSpoke.start();
+    await lockedSpoke.start();
+
+    await waitFor(
+      () =>
+        hubApp.nodeRegistry.listNodes().find((n) => n.id === pairUnlocked.nodeId)?.online &&
+        hubApp.nodeRegistry.listNodes().find((n) => n.id === pairLocked.nodeId)?.online,
+    );
+
+    const putRes = await fetch(`${hubUrl}/api/settings`, {
+      method: "PUT",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cliToolPermission: "always-proceed",
+        nonWorkspaceFiles: "allow",
+        dangerouslySkipPermissions: true,
+      }),
+    });
+    assert.equal(putRes.status, 200);
+    const putBody = await putRes.json();
+    assert.equal(putBody.cliSettingsSync?.ok, true);
+    assert.equal(putBody.cliSettingsSync?.changed, true);
+    assert.equal(putBody.cliSettings?.toolPermission, "always-proceed");
+    assert.equal(putBody.cliSettings?.allowNonWorkspaceAccess, true);
+    assert.equal(putBody.dangerouslySkipPermissions, true);
+
+    const hubCli = JSON.parse(fs.readFileSync(path.join(hubGemini, "settings.json"), "utf8"));
+    assert.equal(hubCli.toolPermission, "always-proceed");
+    assert.equal(hubCli.allowNonWorkspaceAccess, true);
+    assert.equal(hubCli.colorScheme, "dark");
+    assert.ok(hubRestartCalls.some((c) => c.opts?.force === true && c.opts?.deferIfBusy === true));
+
+    // Unlocked spoke receives settings_sync, updates its settings.json & config.json, and schedules idle-safe restart
+    await waitFor(() => {
+      const sp = JSON.parse(fs.readFileSync(path.join(unlockedGemini, "settings.json"), "utf8"));
+      return sp.toolPermission === "always-proceed" && sp.allowNonWorkspaceAccess === true;
+    });
+    const unlockedCli = JSON.parse(fs.readFileSync(path.join(unlockedGemini, "settings.json"), "utf8"));
+    assert.equal(unlockedCli.colorScheme, "tokyo night");
+    const unlockedLoadedCfg = loadConfig({ configDir: unlockedCfg, geminiRoot: unlockedGemini });
+    assert.equal(unlockedLoadedCfg.dangerouslySkipPermissions, true);
+    assert.equal(unlockedLoadedCfg.cliToolPermission, "always-proceed");
+    await waitFor(() => unlockedRestartCalls.some((c) => c.opts?.force === true && c.opts?.deferIfBusy === true));
+
+    // Locked spoke receives non-machine shared settings (nonWorkspaceFiles) but rejects cliToolPermission & dangerouslySkipPermissions
+    await waitFor(() => loadConfig({ configDir: lockedCfg, geminiRoot: lockedGemini }).nonWorkspaceFiles === "allow");
+    const lockedCli = JSON.parse(fs.readFileSync(path.join(lockedGemini, "settings.json"), "utf8"));
+    assert.equal(lockedCli.toolPermission, "request-review");
+    assert.equal(Object.hasOwn(lockedCli, "allowNonWorkspaceAccess"), false);
+    const lockedLoadedCfg = loadConfig({ configDir: lockedCfg, geminiRoot: lockedGemini });
+    assert.equal(lockedLoadedCfg.cliToolPermission, "");
+    assert.equal(lockedLoadedCfg.dangerouslySkipPermissions, false);
+    assert.equal(lockedRestartCalls.length, 0);
+  } finally {
+    await unlockedSpoke?.shutdown();
+    await lockedSpoke?.shutdown();
+    await hubApp.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
