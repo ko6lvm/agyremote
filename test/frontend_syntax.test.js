@@ -4174,7 +4174,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
 
     getEl("pair-shell-powershell").dispatchEvent({ type: "click" });
     const psCmd = getEl("pair-device-cmd").textContent;
-    assert.ok(psCmd.includes('$env:AGYREMOTE_PAIR_CODE="agy_pair_1234"; node server.js --spoke --hub'));
+    assert.ok(psCmd.includes('$env:AGYREMOTE_PAIR_CODE="agy_pair_1234"; try { node server.js --spoke --hub'));
+    assert.ok(psCmd.includes("finally { Remove-Item Env:AGYREMOTE_PAIR_CODE -ErrorAction SilentlyContinue }"));
     assert.ok(psCmd.includes("$env:AGYREMOTE_CF_ACCESS_CLIENT_ID="));
     assert.equal(getEl("pair-shell-powershell").getAttribute("aria-pressed"), "true");
     assert.equal(getEl("pair-shell-posix").getAttribute("aria-pressed"), "false");

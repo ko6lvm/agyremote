@@ -793,6 +793,30 @@ test("Hub <-> Spoke pairing, /ws/node usage/quota sync, dedup, offline calibrati
       await autoAgent?.shutdown();
     }
 
+    // 8. Restarting `node server.js --spoke` with stale AGYREMOTE_PAIR_CODE (and no --hub) ignores it when spoke.json exists
+    let staleRestartAgent = null;
+    const prevStaleCode = process.env.AGYREMOTE_PAIR_CODE;
+    process.env.AGYREMOTE_PAIR_CODE = "agy_pair_stale_leftover";
+    try {
+      await waitFor(() => !hubApp.nodeRegistry.listNodes().find((n) => n.id === winPairRes.nodeId)?.online);
+      staleRestartAgent = await runSpokeCli(["--spoke"], {
+        configDir: winCfgDir,
+        geminiRoot: spokeGeminiRoot,
+        projectsDir: spokeProjectsDir,
+        statuslinePaths: [],
+        skipInternalServer: true,
+        syncIntervalMs: 0,
+        wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+        appVersion: "0.3.21",
+      });
+      assert.equal(process.env.AGYREMOTE_PAIR_CODE, undefined);
+      await waitFor(() => hubApp.nodeRegistry.listNodes().find((n) => n.id === winPairRes.nodeId)?.online);
+    } finally {
+      if (prevStaleCode === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
+      else process.env.AGYREMOTE_PAIR_CODE = prevStaleCode;
+      await staleRestartAgent?.shutdown();
+    }
+
     acpWs.stop();
   } finally {
     await agent?.shutdown();

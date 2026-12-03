@@ -16862,7 +16862,7 @@ function formatPairCommand(pairData, includeCfAccess = false, shellMode = pairSh
     const prefix = includeCfAccess
       ? '$env:AGYREMOTE_CF_ACCESS_CLIENT_ID="<cf-client-id>"; $env:AGYREMOTE_CF_ACCESS_CLIENT_SECRET="<cf-client-secret>"; '
       : "";
-    return `${prefix}$env:AGYREMOTE_PAIR_CODE="${pairData.code}"; node server.js --spoke --hub "${origin}"; Remove-Item Env:AGYREMOTE_PAIR_CODE`;
+    return `${prefix}$env:AGYREMOTE_PAIR_CODE="${pairData.code}"; try { node server.js --spoke --hub "${origin}" } finally { Remove-Item Env:AGYREMOTE_PAIR_CODE -ErrorAction SilentlyContinue }`;
   }
   const prefix = includeCfAccess
     ? 'AGYREMOTE_CF_ACCESS_CLIENT_ID="<cf-client-id>" AGYREMOTE_CF_ACCESS_CLIENT_SECRET="<cf-client-secret>" '
