@@ -1045,7 +1045,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.structuredClone = structuredClone;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, formatPairCommand, renderPairDialogResult, loadDevicesPanelData };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, renderPairDialogResult, loadDevicesPanelData };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
 
@@ -4186,6 +4186,47 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     fakeWs.emitMessage({ type: "node_status", nodeId: "win", label: "Win", online: true });
     assert.match(getEl("pair-device-status-text").textContent, /Win connected/);
     assert.equal(dlgEl.open, false);
+
+    // Sidebar footer #nodes-status-list & Devices diagnostic row render spoke ACP status + brainRoot hint
+    ex.state.acpStatus = { connected: true, version: "1.5.22", lastError: null };
+    ex.renderAcpStatus();
+    fakeWs.emitMessage({
+      type: "node_status",
+      nodeId: "pc",
+      label: "PC",
+      online: true,
+      platform: "win32",
+      arch: "x64",
+      lastSeenAt: new Date(Date.now() - 600_000).toISOString(),
+      lastUsageSyncAt: new Date().toISOString(),
+      transcriptCount: 0,
+      providers: { agy: { enabled: true, connected: true, version: "1.5.22", name: "Antigravity ACP" } },
+      usageScan: {
+        geminiRoot: "C:\\Users\\ryanj\\.gemini\\antigravity-cli",
+        brainRoot: "C:\\Users\\ryanj\\.gemini\\antigravity-cli\\brain",
+        brainExists: true,
+        brainEntries: 0,
+        transcriptCount: 0,
+        metaCount: 0,
+        readError: null,
+      },
+    });
+    assert.equal(getEl("acp-status-text").textContent, "agy acp 1.5.22 · live");
+    const sideNodesEl = getEl("nodes-status-list");
+    assert.equal(sideNodesEl.hidden, false);
+    const sideBtns = sideNodesEl.querySelectorAll(".sidebar-node-btn");
+    assert.ok(sideBtns.some((b) => b.textContent.includes("PC · agy 1.5.22 · 0 chats")));
+
+    ex.renderDevicesPanel();
+    const pcCard = getEl("devices-list")
+      .querySelectorAll(".device-card")
+      .find((c) => c.querySelectorAll(".device-card-meta")[0]?.textContent.includes("win32/x64"));
+    assert.ok(pcCard);
+    const pcMeta = pcCard.querySelectorAll(".device-card-meta")[0].textContent;
+    assert.ok(pcMeta.includes("agy 1.5.22"));
+    assert.equal(pcMeta.includes("Seen "), false);
+    const pcDiag = pcCard.querySelectorAll(".device-card-diag")[0].textContent;
+    assert.ok(pcDiag.includes("C:\\Users\\ryanj\\.gemini\\antigravity-cli\\brain"));
   } finally {
     for (const id of timers) clearTimeout(id);
   }

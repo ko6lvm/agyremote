@@ -703,8 +703,33 @@ body.in-usage .inspector {
 }
 
 .sidebar-server-meta[hidden],
-.sidebar-secondary-status[hidden] {
+.sidebar-secondary-status[hidden],
+.sidebar-nodes-list[hidden] {
   display: none;
+}
+
+.sidebar-nodes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sidebar-node-btn {
+  width: 100%;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  transition: background-color 140ms ease;
+}
+
+.sidebar-node-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
 }
 
 .sidebar-secondary-status {
@@ -9297,6 +9322,12 @@ dialog::backdrop {
 
 .device-card-meta {
   font-size: 12px;
+}
+
+.device-card-diag {
+  font-size: 11.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .pair-cf-row {

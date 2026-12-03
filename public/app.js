@@ -416,6 +416,7 @@ const opencodeStatusDotEl = document.getElementById("opencode-status-dot");
 const opencodeStatusTextEl = document.getElementById("opencode-status-text");
 const serverVersionMetaEl = document.getElementById("server-version-meta");
 const serverVersionTextEl = document.getElementById("server-version-text");
+const nodesStatusListEl = document.getElementById("nodes-status-list");
 const workspaceTriggerLabel = document.getElementById("workspace-trigger-label");
 const workspaceMenuGroup = document.getElementById("workspace-menu-group");
 const providerDropdownWrapEl = document.getElementById("provider-dropdown-wrap");
@@ -905,6 +906,58 @@ async function togglePinnedOpenCodeModel(modelId) {
   }
 }
 
+function formatNodeAcpSummary(n) {
+  const name = n?.label || n?.id || "Device";
+  const count = n?.transcriptCount ?? 0;
+  const agy = n?.providers?.agy;
+  if (!n?.online) return `${name} · offline`;
+  if (agy?.connected) {
+    return `${name} · agy ${agy.version || ""} · ${count} chats`.replace(/\s+/g, " ").trim();
+  }
+  if (agy?.lastError) return `${name} · ACP error`;
+  return `${name} · online · ${count} chats`;
+}
+
+function renderSidebarNodesStatus() {
+  if (!nodesStatusListEl) return;
+  const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+  if (!nodes.length) {
+    nodesStatusListEl.hidden = true;
+    nodesStatusListEl.replaceChildren();
+    return;
+  }
+  nodesStatusListEl.hidden = false;
+  const frag = document.createDocumentFragment();
+  for (const n of nodes) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "sidebar-meta sidebar-node-btn";
+    const agy = n?.providers?.agy;
+    const dot = document.createElement("span");
+    const isErr = !n?.online || Boolean(agy?.lastError);
+    const isConnecting = Boolean(n?.online && agy && !agy.connected && !agy.lastError);
+    dot.className = `status-dot${isErr ? " is-offline" : isConnecting ? " is-connecting" : ""}`;
+    dot.setAttribute("aria-hidden", "true");
+    const txt = document.createElement("span");
+    txt.className = "truncate";
+    txt.textContent = formatNodeAcpSummary(n);
+    const tipParts = [
+      `${n.label || n.id} (${n.platform || "?"}/${n.arch || "?"})`,
+      n.online ? (agy?.connected ? `agy acp ${agy.version || "live"}` : agy?.lastError ? `ACP error: ${agy.lastError}` : "Spoke connected") : "Offline",
+    ];
+    if (n.usageScan?.brainRoot) tipParts.push(n.usageScan.brainRoot);
+    btn.title = tipParts.join(" · ");
+    btn.addEventListener("click", () => {
+      setView("settings");
+      activateSettingsPanel("devices");
+      loadDevicesPanelData();
+    });
+    btn.append(dot, txt);
+    frag.appendChild(btn);
+  }
+  nodesStatusListEl.replaceChildren(frag);
+}
+
 function renderAcpStatus() {
   const st = state.acpStatus || {};
   if (acpStatusDotEl) {
@@ -959,6 +1012,7 @@ function renderAcpStatus() {
       serverVersionMetaEl.hidden = true;
     }
   }
+  renderSidebarNodesStatus();
   if (composerFootnoteEl) {
     const activeProv = getActiveProvider();
     const provStatus = activeProv === "opencode" ? oc : st;
@@ -15390,6 +15444,18 @@ function connectAcpWebSocket() {
                 ? nodes[idx].transcriptCount
                 : 0,
           machineConfig: evt.machineConfig || {},
+          providers:
+            evt.providers && typeof evt.providers === "object"
+              ? evt.providers
+              : idx >= 0
+                ? nodes[idx].providers || {}
+                : {},
+          usageScan:
+            evt.usageScan !== undefined
+              ? evt.usageScan
+              : idx >= 0
+                ? nodes[idx].usageScan ?? null
+                : null,
         };
         if (idx >= 0) nodes[idx] = nextEntry;
         else nodes.push(nextEntry);
@@ -15406,6 +15472,7 @@ function connectAcpWebSocket() {
           setPairDialogStatus("paired", `Paired ${displayLabel}! Connecting spoke…`);
         }
       }
+      renderSidebarNodesStatus();
       if (state.inSettings && state.activeSettingsPanel === "devices") {
         renderDevicesPanel();
       }
@@ -16984,16 +17051,36 @@ function renderDevicesPanel() {
     meta.className = "device-card-meta muted tabular mono";
     const statusText = n.online ? "Online" : "Offline";
     const plat = [n.platform, n.arch].filter(Boolean).join("/") || "pending pair";
-    const seen = n.lastSeenAt ? `Seen ${formatRelativeTime(n.lastSeenAt)}` : "Never seen";
+    const agy = n.providers?.agy;
+    const agySummary = agy?.connected
+      ? `agy ${agy.version || "live"}`.trim()
+      : agy?.lastError
+        ? `ACP error: ${agy.lastError}`
+        : null;
+    const seen = !n.online ? (n.lastSeenAt ? `Last seen ${formatRelativeTime(n.lastSeenAt)}` : "Never seen") : null;
     const synced = n.lastUsageSyncAt
       ? `Usage ${formatRelativeTime(n.lastUsageSyncAt)} (${n.transcriptCount ?? 0} chats)`
       : "No usage synced yet";
-    meta.textContent = `${statusText} · ${plat} · ${seen} · ${synced}`;
+    meta.textContent = [statusText, plat, agySummary, seen, synced].filter(Boolean).join(" · ");
 
-    card.append(head, meta);
+    const diag = document.createElement("div");
+    diag.className = "device-card-diag muted";
+    const scan = n.usageScan;
+    if (scan?.readError) {
+      diag.textContent = `Scan error in ${scan.brainRoot || scan.geminiRoot}: ${scan.readError}`;
+    } else if ((n.transcriptCount ?? 0) === 0 && scan && scan.brainExists === false) {
+      diag.textContent = `0 chats — folder not found: ${scan.brainRoot} (set --gemini-root or AGYREMOTE_GEMINI_ROOT)`;
+    } else if ((n.transcriptCount ?? 0) === 0 && scan) {
+      diag.textContent = `0 chats found in ${scan.brainRoot} (${scan.brainEntries ?? 0} folders scanned) · Remote chat sessions arrive in Milestone 2`;
+    } else {
+      diag.textContent = "Usage & quota synced · Remote chat sessions arrive in Milestone 2";
+    }
+
+    card.append(head, meta, diag);
     frag.appendChild(card);
   }
   el.replaceChildren(frag);
+  renderSidebarNodesStatus();
 }
 
 document.getElementById("btn-save-local-node-label")?.addEventListener("click", async () => {

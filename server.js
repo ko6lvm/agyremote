@@ -280,6 +280,7 @@ export function createAppServer(opts = {}) {
       },
     });
   const rateLimiter = new LoginRateLimiter();
+  const nodeRateLimiter = new LoginRateLimiter();
 
   function verifyInternalRequest(req) {
     if (!internalToken) return { authenticated: false };
@@ -1311,7 +1312,7 @@ export function createAppServer(opts = {}) {
 
     if (!spokeMode && method === "POST" && pathname === "/api/nodes/pair") {
       const clientIp = getClientIp(req);
-      const rl = rateLimiter.check(clientIp);
+      const rl = nodeRateLimiter.check(clientIp);
       if (!rl.allowed) {
         sendJson(
           res,
@@ -1338,10 +1339,10 @@ export function createAppServer(opts = {}) {
       }
       try {
         const result = nodeRegistry.redeemPairCode(parsed);
-        rateLimiter.reset(clientIp);
+        nodeRateLimiter.reset(clientIp);
         sendJson(res, 200, { ok: true, ...result });
       } catch (err) {
-        rateLimiter.recordFailure(clientIp);
+        nodeRateLimiter.recordFailure(clientIp);
         sendJson(res, err.statusCode || 401, { error: err.message || "Invalid pairing code" });
       }
       return;
@@ -3120,16 +3121,16 @@ export function createAppServer(opts = {}) {
 
       if (urlObj.pathname === "/ws/node") {
         const clientIp = getClientIp(req);
-        const rl = rateLimiter.check(clientIp);
+        const rl = nodeRateLimiter.check(clientIp);
         if (!rl.allowed) {
           return { ok: false, status: 429, reason: "Too Many Requests" };
         }
         const nodeAuth = nodeRegistry.verifyNodeRequest(req);
         if (!nodeAuth.authenticated) {
-          rateLimiter.recordFailure(clientIp);
+          nodeRateLimiter.recordFailure(clientIp);
           return { ok: false, status: 401, reason: "Unauthorized" };
         }
-        rateLimiter.reset(clientIp);
+        nodeRateLimiter.reset(clientIp);
         return { ok: true, pathname: "/ws/node", urlObj, nodeId: nodeAuth.nodeId };
       }
 

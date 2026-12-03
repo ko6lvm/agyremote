@@ -82,6 +82,7 @@ npm start
 | `AGYREMOTE_OPENCODE_BIN` | auto-detected (`PATH`, `~/.opencode/bin/opencode`, `~/.local/bin/opencode`) | Explicit path override for the optional `opencode` executable |
 | `AGYREMOTE_SECURE_COOKIE` | unset | Set to `1` to force the `Secure` attribute on `agyremote_session` cookies |
 | `AGYREMOTE_TRUST_PROXY` | unset | Set to `1` on loopback Hub hosts to trust `net.isIP()`-validated `CF-Connecting-IP` headers from a local Cloudflare Tunnel |
+| `AGYREMOTE_GEMINI_ROOT` | `~/.gemini/antigravity-cli` | Optional override for Antigravity data root (`brain/*/transcript.jsonl`, `conversation_summaries.db`), also settable via `--gemini-root` on `--spoke` |
 
 ## Native Usage & Quota Analytics
 

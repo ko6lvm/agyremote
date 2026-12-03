@@ -22,11 +22,13 @@ import {
 } from "../lib/projects.js";
 import {
   SpokeAgent,
+  buildUsageSyncBatches,
   getSpokeConfigPath,
   runPairCli,
   runSpokeCli,
   serializeTranscriptForSync,
 } from "../lib/spoke_agent.js";
+import { TranscriptUsageStore } from "../lib/usage.js";
 import { resolveContained } from "../lib/workspace.js";
 import { WsClient } from "../lib/ws_client.js";
 import { createAppServer } from "../server.js";
@@ -152,6 +154,14 @@ test("Cross-platform config, path, auth proxy, and rate-limiter helpers", async 
     assert.equal(pathLookupKey("C:/Users/Ryan/", "win32"), "c:\\users\\ryan");
     assert.equal(fsPathToFileUri("C:\\Users\\a b", { platform: "win32" }), "file:///C:/Users/a%20b");
     assert.equal(uriToFsPath("file:///C:/Users/a%20b", { platform: "win32" }), "C:\\Users\\a b");
+    assert.equal(
+      uriToFsPath("file:///c%3A/Users/ryanj/Projects/Sync/bear", { platform: "linux" }),
+      "c:\\Users\\ryanj\\Projects\\Sync\\bear",
+    );
+    assert.equal(
+      uriToFsPath("file:///c%3A%5CUsers%5Cryanj%5Cproj", { platform: "linux" }),
+      "c:\\Users\\ryanj\\proj",
+    );
     assert.equal(uriBasename("C:\\Users\\Ryan\\agyremote"), "agyremote");
     assert.equal(
       contractHome("c:\\Users\\Ryan\\Projects\\app", { platform: "win32", homeDir: "C:\\Users\\Ryan" }),
@@ -227,6 +237,84 @@ test("Cross-platform config, path, auth proxy, and rate-limiter helpers", async 
       rl.recordFailure(`10.0.${Math.floor(i / 250)}.${i % 250}`, now);
     }
     assert.ok(rl.failures.size <= 4096);
+
+    // 6b. Byte-budgeted buildUsageSyncBatches splits by serialized byte size & skips oversized transcripts
+    const smallSteps = [{ type: "MODEL_CALL", text: "a".repeat(120) }];
+    const e1 = serializeTranscriptForSync("c1", { mtimeNs: 1n, size: 10, steps: smallSteps });
+    const e2 = serializeTranscriptForSync("c2", { mtimeNs: 2n, size: 10, steps: smallSteps });
+    const e3 = serializeTranscriptForSync("c3", { mtimeNs: 3n, size: 10, steps: smallSteps });
+    const huge = serializeTranscriptForSync("huge", {
+      mtimeNs: 4n,
+      size: 2000,
+      steps: [{ type: "MODEL_CALL", text: "z".repeat(1500) }],
+    });
+    const packed = buildUsageSyncBatches([e1, e2, huge, e3], {
+      maxBatchCount: 25,
+      maxBatchBytes: 350,
+      maxSingleBytes: 1000,
+    });
+    assert.equal(packed.batches.length, 3);
+    assert.deepEqual(
+      packed.skippedCids.map((s) => s.cid),
+      ["huge"],
+    );
+
+    // 6c. TranscriptUsageStore preserves _rawTranscripts and records readError on transient brain readdir failure
+    const gRoot = path.join(tmpDir, "gem-diag");
+    writeTranscriptJsonl(gRoot, "cid-ok", [makeModelStep({ ts: new Date().toISOString() })]);
+    let throwPerm = false;
+    const diagStore = new TranscriptUsageStore({
+      geminiRoot: gRoot,
+      readdirSyncFn: (dir, opts) => {
+        if (throwPerm) {
+          throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+        }
+        return fs.readdirSync(dir, opts);
+      },
+    });
+    const firstRaw = diagStore.getRawState();
+    assert.equal(firstRaw.rawTranscripts.size, 1);
+    assert.equal(firstRaw.usageScan?.brainExists, true);
+    assert.equal(firstRaw.usageScan?.readError, null);
+    throwPerm = true;
+    const errRaw = diagStore.getRawState();
+    assert.equal(errRaw.rawTranscripts.size, 1);
+    assert.equal(errRaw.usageScan?.readError, "EPERM");
+
+    // 6d. SpokeAgent._performSync never emits deletedCids when usageScan.readError is set
+    const sentSyncPayloads = [];
+    const mockSpokeAgent = new SpokeAgent({
+      hubUrl: "https://hub.example.test",
+      token: "pc.abc123",
+      configDir: tmpDir,
+      geminiRoot: gRoot,
+      syncIntervalMs: 0,
+      skipInternalServer: true,
+    });
+    mockSpokeAgent.usageStore = diagStore;
+    mockSpokeAgent.ws = {
+      connected: true,
+      sendJson(msg) {
+        sentSyncPayloads.push(msg);
+        if (msg.type === "usage_sync" && msg.batchId) {
+          queueMicrotask(() => {
+            const p = mockSpokeAgent._pendingAcks.get(msg.batchId);
+            if (p) {
+              mockSpokeAgent._pendingAcks.delete(msg.batchId);
+              clearTimeout(p.timer);
+              p.resolve({ ok: true });
+            }
+          });
+        }
+        return true;
+      },
+    };
+    mockSpokeAgent._remoteManifest = { "cid-ok": "1:10", "cid-remote-only": "2:20" };
+    await mockSpokeAgent._performSync();
+    const errSyncFrame = sentSyncPayloads.find((m) => m.type === "usage_sync");
+    assert.ok(errSyncFrame);
+    assert.deepEqual(errSyncFrame.deletedCids, []);
+    assert.equal(errSyncFrame.usageScan?.readError, "EPERM");
 
     // 7. runPairCli reads pairing code + CF Access headers from env (never argv) and writes 0600 spoke.json
     const pairCfgDir = path.join(tmpDir, "pair-cfg");
@@ -660,6 +748,45 @@ test("Hub <-> Spoke pairing, /ws/node usage/quota sync, dedup, offline calibrati
       await waitFor(() =>
         acpEvents.some((e) => e.type === "node_status" && e.nodeId === winPairRes.nodeId && e.online === true),
       );
+
+      // Verify node_status_update propagates providers + usageScan and sanitizes unknown capabilities
+      autoAgent.ws.sendJson({
+        type: "node_hello",
+        platform: "win32",
+        arch: "x64",
+        capabilities: { noTerminal: false, bogusExtra: "drop-me" },
+        providers: { agy: { enabled: true, connected: true, version: "1.5.22", name: "Antigravity ACP" } },
+      });
+      await waitFor(() =>
+        acpEvents.some(
+          (e) => e.type === "node_status" && e.nodeId === winPairRes.nodeId && e.providers?.agy?.connected,
+        ),
+      );
+      const winNode = hubApp.nodeRegistry.listNodes().find((n) => n.id === winPairRes.nodeId);
+      assert.equal(winNode?.providers?.agy?.version, "1.5.22");
+      assert.equal(winNode?.capabilities?.bogusExtra, undefined);
+      assert.equal(winNode?.usageScan?.brainExists, true);
+
+      // Verify rate limiter isolation: exhausting /api/login must NOT block /api/nodes/pair, and vice versa
+      for (let i = 0; i < 12; i++) {
+        await fetch(`${hubBaseUrl}/api/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: "wrong" }),
+        });
+      }
+      const blockedLogin = await fetch(`${hubBaseUrl}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: "admin" }),
+      });
+      assert.equal(blockedLogin.status, 429);
+      const pairStillAllowed = await fetch(`${hubBaseUrl}/api/nodes/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: "agy_pair_wrong" }),
+      });
+      assert.equal(pairStillAllowed.status, 401);
     } finally {
       if (prevAutoCode === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
       else process.env.AGYREMOTE_PAIR_CODE = prevAutoCode;
