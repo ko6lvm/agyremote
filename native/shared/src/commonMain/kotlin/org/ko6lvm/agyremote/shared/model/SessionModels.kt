@@ -781,6 +781,7 @@ data class SessionMetaUpdate(
 data class WsEnvelope(
     val type: String = "",
     val updateKind: String? = null,
+    val swarmTool: Boolean? = null,
     val sessionId: String? = null,
     val activeSessionId: String? = null,
     val provider: String? = null,

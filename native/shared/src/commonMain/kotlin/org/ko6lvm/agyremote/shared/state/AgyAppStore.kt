@@ -125,6 +125,7 @@ data class InspectorState(
     val loadingOpenFile: Boolean = false,
     val swarm: SwarmStateResponse? = null,
     val loadingSwarm: Boolean = false,
+    val swarmSubView: String = "board",
     val terminalWsState: WsConnectionState = WsConnectionState.Disconnected,
     val terminalCwd: String = "",
     val terminalExited: Boolean = false,
@@ -144,6 +145,7 @@ data class InspectorState(
         openFile = null,
         openFileHighlightLines = null,
         swarm = null,
+        swarmSubView = "board",
     )
 }
 
@@ -250,6 +252,18 @@ data class AgyAppState(
                 val n = cmd.name.trim()
                 if (n.isNotEmpty() && seen.add(n.lowercase())) {
                     out.add(cmd.copy(name = if (n.startsWith("/")) n else "/$n"))
+                }
+            }
+            val provider = activeSession?.provider?.ifBlank { "agy" } ?: "agy"
+            if (provider == "agy") {
+                val clientSwarmCmds = listOf(
+                    SlashCommandItem(name = "/swarm board", desc = "Open the live Swarm Board panel (Alt+S)"),
+                    SlashCommandItem(name = "/swarm graph", desc = "Open the Swarm Mention Graph & Playback panel"),
+                )
+                for (cmd in clientSwarmCmds) {
+                    if (seen.add(cmd.name.lowercase())) {
+                        out.add(cmd)
+                    }
                 }
             }
             return out
@@ -1702,6 +1716,17 @@ class AgyAppStore(
         val trimmed = text.trim()
         val attachments = _state.value.pendingAttachments
         if (trimmed.isEmpty() && attachments.isEmpty()) return
+
+        val swarmCmd = Regex("^/swarm\\s+(board|graph)\\s*$", RegexOption.IGNORE_CASE).matchEntire(trimmed)
+        if (swarmCmd != null) {
+            val targetSub = swarmCmd.groupValues[1].lowercase()
+            if (text == _state.value.draftText) {
+                _state.update { it.copy(draftText = "") }
+            }
+            openSwarmBoard(subView = targetSub, toggle = false)
+            return
+        }
+
         val currentApi = api ?: return
         val stSnapshot = _state.value
         if (stSnapshot.sendingPrompt && !queueIfBusy) return
@@ -2027,6 +2052,37 @@ class AgyAppStore(
     fun selectInspectorTab(tab: InspectorTab) {
         _state.update { it.copy(inspector = it.inspector.copy(visible = true, activeTab = tab)) }
         refreshActiveInspectorTab(tab)
+    }
+
+    fun setSwarmSubView(subView: String) {
+        val normalized = if (subView.equals("graph", ignoreCase = true)) "graph" else "board"
+        _state.update { it.copy(inspector = it.inspector.copy(swarmSubView = normalized)) }
+    }
+
+    fun openSwarmBoard(subView: String? = null, toggle: Boolean = false) {
+        val st = _state.value
+        val normalizedSub = subView?.let { if (it.equals("graph", ignoreCase = true)) "graph" else "board" }
+        if (
+            toggle &&
+            st.activeView == AppView.Chat &&
+            st.inspector.visible &&
+            st.inspector.activeTab == InspectorTab.Swarm &&
+            (normalizedSub == null || st.inspector.swarmSubView == normalizedSub)
+        ) {
+            toggleInspector(forceVisible = false)
+            return
+        }
+        _state.update { cur ->
+            cur.copy(
+                activeView = AppView.Chat,
+                inspector = cur.inspector.copy(
+                    visible = true,
+                    activeTab = InspectorTab.Swarm,
+                    swarmSubView = normalizedSub ?: cur.inspector.swarmSubView,
+                ),
+            )
+        }
+        refreshSwarm()
     }
 
     fun refreshActiveInspectorTab(tab: InspectorTab = _state.value.inspector.activeTab) {
@@ -2551,6 +2607,9 @@ class AgyAppStore(
                             }
                         }
                     }
+                    if (event.swarmTool == true && !_state.value.inspector.loadingSwarm) {
+                        refreshSwarm()
+                    }
                 }
                 updateKeepAliveService()
             }
@@ -2885,7 +2944,7 @@ class AgyAppStore(
             "swarm_update" -> {
                 val sid = event.sessionId ?: return
                 val swarm = event.swarm ?: return
-                if (sid == _state.value.activeSessionId) {
+                if (matchesSession(_state.value, sid)) {
                     _state.update { it.copy(inspector = it.inspector.copy(swarm = swarm)) }
                 }
             }

@@ -621,4 +621,91 @@ class AgyAppStoreTest {
             storeScope.cancel()
         }
     }
+
+    @Test
+    fun swarmBoardSlashCommandAndShortcutToggleInspectorLocally() = runBlocking {
+        val storage = MemoryStorage().apply {
+            saved = PersistedHostState(baseUrl = "https://agy.example.com", token = "tok-swarm-cmd", sid = "sid-sw", expiresAt = 0L)
+        }
+        val requests = mutableListOf<String>()
+        val http = mockHttpClient { method, path ->
+            requests += "$method $path"
+            when ("$method $path") {
+                "GET /api/bootstrap" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"version":"0.3.16","sessions":[{"sessionId":"s-sw","title":"Swarm chat","cwd":"/home/u/Projects/agyremote","provider":"agy","busy":true}]}""",
+                )
+                "GET /api/sessions/s-sw/history" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"sessionId":"s-sw","provider":"agy","source":"memory","acpAttached":true,"hasDiskHistory":false,"messages":[]}""",
+                )
+                "GET /api/sessions/s-sw/swarm" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"available":true,"title":"Smoke Swarm","latestSeq":1,"workingCount":1,"members":[{"name":"coordinator","role":"coordinator","status":"working"}],"messages":[{"seq":1,"agent":"coordinator","role":"coordinator","text":"hi","mentions":[]}]}""",
+                )
+                else -> Pair(HttpStatusCode.NotFound, """{"error":"unexpected $method $path"}""")
+            }
+        }
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = AgyAppStore(
+                storage = storage,
+                scope = storeScope,
+                apiFactory = { url, token, headers -> AgyApiClient(url, token, headers, httpClient = http) },
+                socketClient = AcpSocketClient(storeScope, httpClient = http),
+                terminalSocketClient = TerminalSocketClient(storeScope, httpClient = http),
+                notifier = RecordingNotifier(),
+                keepAlive = RecordingKeepAlive(),
+            )
+            awaitUntil { store.state.value.authenticated }
+            store.selectSession("s-sw")
+            awaitUntil { store.state.value.activeSessionId == "s-sw" }
+
+            assertTrue(store.state.value.mergedSlashCommands.any { it.name == "/swarm board" })
+
+            // /swarm graph opens inspector locally to Swarm Graph without POST /prompt
+            store.updateDraftText("/swarm graph")
+            store.sendPrompt()
+            assertEquals("", store.state.value.draftText)
+            assertTrue(store.state.value.inspector.visible)
+            assertEquals(InspectorTab.Swarm, store.state.value.inspector.activeTab)
+            assertEquals("graph", store.state.value.inspector.swarmSubView)
+            assertTrue(requests.none { it.contains("/prompt") })
+
+            // /swarm board switches to Board sub-view
+            store.sendPrompt("/swarm board")
+            assertTrue(store.state.value.inspector.visible)
+            assertEquals(InspectorTab.Swarm, store.state.value.inspector.activeTab)
+            assertEquals("board", store.state.value.inspector.swarmSubView)
+
+            // Alt+S (openSwarmBoard(toggle = true)) closes when already open on Swarm, re-opens when closed
+            store.openSwarmBoard(toggle = true)
+            assertFalse(store.state.value.inspector.visible)
+            store.openSwarmBoard(toggle = true)
+            assertTrue(store.state.value.inspector.visible)
+            assertEquals(InspectorTab.Swarm, store.state.value.inspector.activeTab)
+
+            // Live swarmTool WS event triggers immediate swarm fetch even when inspector is closed
+            awaitUntil { !store.state.value.inspector.loadingSwarm }
+            store.toggleInspector(forceVisible = false)
+            val swarmCallsBefore = requests.count { it == "GET /api/sessions/s-sw/swarm" }
+            store.applyWsEvent(
+                WsEnvelope(
+                    type = "session_update",
+                    sessionId = "s-sw",
+                    updateKind = "tool",
+                    swarmTool = true,
+                    busy = true,
+                ),
+            )
+            awaitUntil {
+                requests.count { it == "GET /api/sessions/s-sw/swarm" } > swarmCallsBefore &&
+                    !store.state.value.inspector.loadingSwarm &&
+                    store.state.value.inspector.swarm?.available == true
+            }
+            assertTrue(store.state.value.inspector.swarm?.available == true)
+        } finally {
+            storeScope.cancel()
+        }
+    }
 }

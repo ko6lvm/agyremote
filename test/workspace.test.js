@@ -41,9 +41,10 @@ test("resolveContained and readWorkspaceFile reject traversal and symlink escape
     fs.mkdirSync(brainArtDir, { recursive: true });
     fs.writeFileSync(path.join(brainArtDir, "walkthrough.md"), "# Walkthrough\n");
 
-    // Normal read succeeds
+    // Normal read succeeds (not external)
     const good = readWorkspaceFile(root, "", "ok.js", "workspace");
     assert.equal(good.kind, "code");
+    assert.equal(good.external, false);
     assert.match(good.content, /console\.log/);
 
     // file:/// URL inside workspace with #Lx-Ly hash fragment succeeds
@@ -56,6 +57,7 @@ test("resolveContained and readWorkspaceFile reject traversal and symlink escape
     );
     assert.equal(uriRes.path, "ok.js");
     assert.equal(uriRes.source, "workspace");
+    assert.equal(uriRes.external, false);
 
     // file:/// URL pointing to session brain artifact succeeds
     const artRes = readWorkspaceFile(
@@ -67,31 +69,48 @@ test("resolveContained and readWorkspaceFile reject traversal and symlink escape
     );
     assert.equal(artRes.path, "artifacts/walkthrough.md");
     assert.equal(artRes.source, "artifacts");
+    assert.equal(artRes.external, false);
 
-    // file:/// pointing outside both cwd and brainDir is forbidden (403)
-    assert.throws(
-      () =>
-        readWorkspaceFile(
-          root,
-          "sess-abc",
-          `file://${path.join(outsideDir, "secret.txt")}`,
-          "workspace",
-          { geminiRoot },
-        ),
-      (err) => err.statusCode === 403,
+    // file:/// pointing outside both cwd and brainDir opens cleanly tagged as external
+    const extRes = readWorkspaceFile(
+      root,
+      "sess-abc",
+      `file://${path.join(outsideDir, "secret.txt")}`,
+      "workspace",
+      { geminiRoot },
     );
+    assert.equal(extRes.source, "external");
+    assert.equal(extRes.external, true);
+    assert.equal(extRes.content, "top-secret");
+
+    // External absolute file also opens when chat has no workspace folder (cwd === "")
+    const extNoCwd = readWorkspaceFile("", "sess-abc", path.join(outsideDir, "secret.txt"), "workspace", { geminiRoot });
+    assert.equal(extNoCwd.source, "external");
+    assert.equal(extNoCwd.external, true);
+    assert.equal(extNoCwd.content, "top-secret");
+
+    // Symlink and relative path pointing outside workspace open as external in readWorkspaceFile
+    const extSymlink = readWorkspaceFile(root, "", "escape.txt", "workspace");
+    assert.equal(extSymlink.source, "external");
+    assert.equal(extSymlink.external, true);
+    assert.equal(extSymlink.content, "top-secret");
+
+    const relOutside = path.relative(root, path.join(outsideDir, "secret.txt"));
+    const extRel = readWorkspaceFile(root, "", relOutside, "workspace");
+    assert.equal(extRel.source, "external");
+    assert.equal(extRel.external, true);
+    assert.equal(extRel.content, "top-secret");
 
     // Binary detection
     const bin = readWorkspaceFile(root, "", "bin.dat", "workspace");
     assert.equal(bin.binary, true);
 
-    // Traversal rejected (403)
+    // resolveContained itself still strictly rejects traversal and symlink escapes (403)
     assert.throws(
       () => resolveContained(root, "../../etc/passwd"),
       (err) => err.statusCode === 403,
     );
 
-    // Symlink escape rejected (403)
     assert.throws(
       () => resolveContained(root, "escape.txt"),
       (err) => err.statusCode === 403,
@@ -935,6 +954,22 @@ test("getFileTree, readWorkspaceFile, readWorkspaceImageRaw, and GET /api/worksp
       );
       assert.equal(escRes.status, 403);
     }
+
+    // Explicit source=external allows inspecting an external image while keeping extension checks (415)
+    const extImgRes = await fetch(
+      `${base}/api/workspace/raw?cwd=${encodeURIComponent(cwd)}&sessionId=${sid}&path=${encodeURIComponent(path.join(outsideDir, "secret.png"))}&source=external`,
+      { headers },
+    );
+    assert.equal(extImgRes.status, 200);
+    assert.equal(extImgRes.headers.get("content-type"), "image/png");
+    assert.equal(extImgRes.headers.get("x-content-type-options"), "nosniff");
+    assert.deepEqual(Buffer.from(await extImgRes.arrayBuffer()), pngBytes);
+
+    const extNonImgRes = await fetch(
+      `${base}/api/workspace/raw?cwd=${encodeURIComponent(cwd)}&sessionId=${sid}&path=${encodeURIComponent(path.join(cwd, "secret.txt"))}&source=external`,
+      { headers },
+    );
+    assert.equal(extNonImgRes.status, 415);
   } finally {
     await app?.shutdown();
     fs.rmSync(cfgDir, { recursive: true, force: true });
@@ -963,8 +998,14 @@ test("discoverRuleFiles and getEnvironmentInfo surface Global and Workspace rule
     fs.writeFileSync(path.join(subDir, ".agents", "rules", "style.md"), "# Style Rule\n");
 
     const agyRules = discoverRuleFiles({ cwd: subDir, homeDir, geminiRoot, isAgy: true });
-    assert.ok(agyRules.some((r) => r.label === "~/.gemini/config/GEMINI.md" && r.kind === "Global rules"));
-    assert.ok(agyRules.some((r) => r.label === "~/.gemini/GEMINI.md" && r.kind === "Global rules"));
+    const globalCfgRule = agyRules.find((r) => r.label === "~/.gemini/config/GEMINI.md" && r.kind === "Global rules");
+    assert.ok(globalCfgRule);
+    assert.equal(globalCfgRule.source, "external");
+    assert.ok(globalCfgRule.filePath);
+    const openedGlobal = readWorkspaceFile(subDir, "fork-env-sess", globalCfgRule.filePath, globalCfgRule.source, { geminiRoot });
+    assert.equal(openedGlobal.external, true);
+    assert.match(openedGlobal.content, /Global Config Rules/);
+    assert.ok(agyRules.some((r) => r.label === "~/.gemini/GEMINI.md" && r.kind === "Global rules" && r.source === "external"));
     assert.ok(
       agyRules.some(
         (r) =>

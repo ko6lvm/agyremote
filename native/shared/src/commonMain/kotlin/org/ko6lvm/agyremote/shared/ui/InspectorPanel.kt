@@ -1,11 +1,14 @@
 package org.ko6lvm.agyremote.shared.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +33,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,12 +48,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -56,8 +69,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import org.ko6lvm.agyremote.shared.BrowserBackController
 import org.ko6lvm.agyremote.shared.PlatformBrowserView
 import org.ko6lvm.agyremote.shared.copyToClipboard
@@ -100,6 +123,7 @@ fun InspectorPanel(
     onOpenFile: (String, String) -> Unit,
     onCloseFile: () -> Unit,
     onRefreshSwarm: () -> Unit,
+    onSetSwarmSubView: (String) -> Unit = {},
     onJumpToSession: (String) -> Unit,
     onTerminalInput: (String) -> Unit,
     onTerminalSignal: (String) -> Unit,
@@ -115,6 +139,14 @@ fun InspectorPanel(
     val palette = LocalAgyPalette.current
     val insp = state.inspector
     val changesCount = insp.changes?.files?.size ?: 0
+    val swarmData = insp.swarm
+    val swarmAvailable = swarmData?.available == true
+    val swarmMsgCount = swarmData?.messages?.size ?: 0
+    val swarmDotColor = when {
+        (swarmData?.workingCount ?: 0) > 0 -> palette.green
+        (swarmData?.waitingCount ?: 0) > 0 -> palette.amber
+        else -> palette.textMuted
+    }
 
     Column(
         modifier = modifier
@@ -145,10 +177,10 @@ fun InspectorPanel(
                         InspectorTab.Terminal -> AgyIcons.Terminal
                         InspectorTab.Browser -> AgyIcons.Globe
                     }
-                    val label = if (tab == InspectorTab.Changes && changesCount > 0) {
-                        "${tab.label} $changesCount"
-                    } else {
-                        tab.label
+                    val label = when {
+                        tab == InspectorTab.Changes && changesCount > 0 -> "${tab.label} $changesCount"
+                        tab == InspectorTab.Swarm && swarmAvailable -> "${tab.label} $swarmMsgCount"
+                        else -> tab.label
                     }
                     Surface(
                         color = if (active) palette.bgSurface else Color.Transparent,
@@ -161,12 +193,21 @@ fun InspectorPanel(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = if (active) palette.textPrimary else palette.textMuted,
-                                modifier = Modifier.size(13.dp),
-                            )
+                            if (tab == InspectorTab.Swarm && swarmAvailable) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(swarmDotColor),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = if (active) palette.textPrimary else palette.textMuted,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
                             Text(
                                 text = label,
                                 fontSize = 12.sp,
@@ -216,6 +257,7 @@ fun InspectorPanel(
                 InspectorTab.Swarm -> SwarmTabView(
                     state = state,
                     onRefresh = onRefreshSwarm,
+                    onSetSubView = onSetSwarmSubView,
                     onJumpToSession = onJumpToSession,
                 )
 
@@ -683,15 +725,38 @@ private fun FilesTabView(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 AgyIconButton(icon = AgyIcons.ChevronLeft, contentDescription = "Back to files", size = 30.dp, iconSize = 15.dp, onClick = onCloseFile)
-                Text(
-                    text = openFile.path,
-                    fontSize = 12.sp,
-                    fontFamily = fonts.mono,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
                     modifier = Modifier.weight(1f),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = openFile.path,
+                        fontSize = 12.sp,
+                        fontFamily = fonts.mono,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (openFile.external || openFile.source == "external") {
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = palette.usageTintAmber,
+                            border = BorderStroke(1.dp, palette.borderSubtle),
+                        ) {
+                            Text(
+                                text = "External",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = fonts.mono,
+                                color = palette.amber,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
                 if (openFile.kind == "markdown" && !openFile.binary) {
                     AgySegmentedControl(
                         options = listOf(false to "Preview", true to "Raw"),
@@ -841,158 +906,1110 @@ private fun FilesTabView(
     }
 }
 
+private enum class SwarmSubView {
+    Board,
+    Graph,
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SwarmTabView(
     state: AgyAppState,
     onRefresh: () -> Unit,
+    onSetSubView: (String) -> Unit,
     onJumpToSession: (String) -> Unit,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
     val insp = state.inspector
     val swarm = insp.swarm
+
+    val subView = if (insp.swarmSubView == "graph") SwarmSubView.Graph else SwarmSubView.Board
+    var rosterExpanded by remember(state.activeSessionId) { mutableStateOf(true) }
     var filterAgent by remember(state.activeSessionId) { mutableStateOf<String?>(null) }
     var briefsOnly by remember(state.activeSessionId) { mutableStateOf(false) }
+    var searchQuery by remember(state.activeSessionId) { mutableStateOf("") }
+    val expandedSeqs = remember(state.activeSessionId) { mutableStateMapOf<Int, Boolean>() }
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+    var playbackSeq by remember(state.activeSessionId) { mutableStateOf<Int?>(null) }
+    var playing by remember(state.activeSessionId) { mutableStateOf(false) }
+    var playSpeed by remember(state.activeSessionId) { mutableStateOf(1) }
+    var selectedNodeName by remember(state.activeSessionId) { mutableStateOf<String?>(null) }
+    var selectedEdgeKey by remember(state.activeSessionId) { mutableStateOf<String?>(null) }
+
+    val sortedMessages = remember(swarm?.messages) {
+        swarm?.messages?.sortedBy { it.seq }.orEmpty()
+    }
+
+    LaunchedEffect(playing, playSpeed, playbackSeq, sortedMessages) {
+        if (!playing || sortedMessages.isEmpty()) return@LaunchedEffect
+        val stepMs = if (playSpeed == 2) 650L else 1200L
+        delay(stepMs)
+        val cur = playbackSeq
+        val curIdx = if (cur == null) sortedMessages.lastIndex else sortedMessages.indexOfFirst { it.seq == cur }
+        if (curIdx < 0 || curIdx + 1 >= sortedMessages.size) {
+            playbackSeq = null
+            playing = false
+        } else {
+            playbackSeq = sortedMessages[curIdx + 1].seq
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(palette.bgCanvas)) {
+        // Header bar (flat bgSurface matching web .pane-subbar.swarm-header)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.bgSurface)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = swarm?.title?.ifBlank { "Swarm Board" } ?: "Swarm Board",
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.textPrimary,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    color = if (briefsOnly) palette.bgSurface else Color.Transparent,
-                    shape = RoundedCornerShape(7.dp),
-                    border = BorderStroke(1.dp, if (briefsOnly) palette.accent else palette.borderSubtle),
-                    modifier = Modifier.clip(RoundedCornerShape(7.dp)).clickable { briefsOnly = !briefsOnly },
-                ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = if (briefsOnly) "Briefs only" else "All posts",
-                        fontSize = 11.5.sp,
-                        color = if (briefsOnly) palette.accent else palette.textSecondary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        text = swarm?.title?.ifBlank { "Agent Swarm" } ?: "Agent Swarm",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    if (swarm != null && swarm.available) {
+                        val parts = buildList {
+                            if (swarm.workingCount > 0) add("${swarm.workingCount} working")
+                            if (swarm.waitingCount > 0) add("${swarm.waitingCount} waiting")
+                            if (swarm.killedCount > 0 && swarm.workingCount == 0 && swarm.waitingCount == 0) {
+                                add("${swarm.killedCount} ended")
+                            }
+                            add("${swarm.messages.size} msgs")
+                        }
+                        Text(
+                            text = parts.joinToString(" · "),
+                            fontSize = 11.sp,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                AgyIconButton(icon = AgyIcons.Refresh, contentDescription = "Refresh swarm", size = 28.dp, iconSize = 14.dp, onClick = onRefresh)
+                AgyIconButton(
+                    icon = AgyIcons.Refresh,
+                    contentDescription = "Refresh swarm",
+                    size = 28.dp,
+                    iconSize = 14.dp,
+                    onClick = onRefresh,
+                )
             }
+
+            if (swarm != null && swarm.available) {
+                AgySegmentedControl(
+                    options = listOf(SwarmSubView.Board to "Board", SwarmSubView.Graph to "Graph"),
+                    selected = subView,
+                    onSelect = { onSetSubView(if (it == SwarmSubView.Graph) "graph" else "board") },
+                )
+            }
+        }
+        HorizontalDivider(color = palette.borderSubtle)
+
+        if (insp.loadingSwarm && swarm == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = palette.accent)
+            }
+            return@Column
         }
 
         if (swarm == null || (!swarm.available && swarm.members.isEmpty() && swarm.messages.isEmpty())) {
-            Text("No active swarm for this conversation.", fontSize = 12.5.sp, color = palette.textMuted)
-            return
+            Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.TopCenter) {
+                Text(
+                    text = "No agent swarm for this conversation. Run /swarm or /swarm-check to start one.",
+                    fontSize = 12.5.sp,
+                    color = palette.textMuted,
+                )
+            }
+            return@Column
         }
 
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Surface(
-                color = if (filterAgent == null) palette.bgSurface else Color.Transparent,
-                shape = RoundedCornerShape(7.dp),
-                border = BorderStroke(1.dp, if (filterAgent == null) palette.accent else palette.borderSubtle),
-                modifier = Modifier.clip(RoundedCornerShape(7.dp)).clickable { filterAgent = null },
-            ) {
-                Text("All (${swarm.messages.size})", fontSize = 11.5.sp, color = palette.textPrimary, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
-            }
-            swarm.members.forEach { m ->
-                val selected = filterAgent == m.name
-                val dotColor = when (m.status) {
-                    "working" -> palette.green
-                    "waiting" -> palette.amber
-                    "killed" -> palette.red
-                    else -> palette.textMuted
+        val snapshot = remember(swarm, playbackSeq) { buildSwarmGraphSnapshot(swarm, playbackSeq) }
+
+        fun togglePlay() {
+            if (sortedMessages.isEmpty()) return
+            if (playing) {
+                playing = false
+            } else {
+                val lastSeq = sortedMessages.last().seq
+                if (playbackSeq == null || (playbackSeq ?: lastSeq) >= lastSeq) {
+                    playbackSeq = sortedMessages.first().seq
                 }
-                Surface(
-                    color = if (selected) palette.bgSurface else Color.Transparent,
-                    shape = RoundedCornerShape(7.dp),
-                    border = BorderStroke(1.dp, if (selected) palette.accent else palette.borderSubtle),
-                    modifier = Modifier.clip(RoundedCornerShape(7.dp)).clickable { filterAgent = if (selected) null else m.name },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                playing = true
+            }
+        }
+
+        fun stepBy(delta: Int) {
+            playing = false
+            playbackSeq = stepSwarmSeq(sortedMessages, playbackSeq, delta)
+        }
+
+        fun goLive() {
+            playing = false
+            playbackSeq = null
+        }
+
+        if (subView == SwarmSubView.Graph) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Interactive flat Mention Graph card
+                SwarmGraphStageCard(
+                    snapshot = snapshot,
+                    selectedNodeName = selectedNodeName,
+                    selectedEdgeKey = selectedEdgeKey,
+                    onSelectNode = { name ->
+                        selectedEdgeKey = null
+                        selectedNodeName = if (selectedNodeName == name) null else name
+                    },
+                    onSelectEdge = { key ->
+                        selectedNodeName = null
+                        selectedEdgeKey = if (selectedEdgeKey == key) null else key
+                    },
+                    onClearSelection = {
+                        selectedNodeName = null
+                        selectedEdgeKey = null
+                    },
+                )
+
+                // Chronological Playback Transport Bar
+                SwarmPlaybackCard(
+                    snapshot = snapshot,
+                    sortedMessages = sortedMessages,
+                    playing = playing,
+                    playSpeed = playSpeed,
+                    onPrev = { stepBy(-1) },
+                    onTogglePlay = { togglePlay() },
+                    onNext = { stepBy(1) },
+                    onToggleSpeed = { playSpeed = if (playSpeed == 1) 2 else 1 },
+                    onLive = { goLive() },
+                    onScrubIndex = { idx ->
+                        playing = false
+                        val clamped = idx.coerceIn(0, sortedMessages.lastIndex)
+                        playbackSeq = if (clamped >= sortedMessages.lastIndex) null else sortedMessages[clamped].seq
+                    },
+                )
+
+                // Selected node or edge detail strip
+                val selNode = selectedNodeName?.let { snapshot.nodeByName[it] }
+                val selEdge = selectedEdgeKey?.let { k -> snapshot.edges.firstOrNull { it.key == k } }
+                if (selNode != null) {
+                    Surface(
+                        color = palette.bgSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                        Text(m.name, fontSize = 11.5.sp, fontFamily = fonts.mono, color = swarmAgentColor(m.name, palette))
-                        if (m.conversationId.isNotBlank() && m.conversationId != state.activeSessionId) {
-                            Icon(
-                                imageVector = AgyIcons.ExternalLink,
-                                contentDescription = "Open ${m.name} chat",
-                                tint = palette.textMuted,
-                                modifier = Modifier
-                                    .size(12.dp)
-                                    .clickable { onJumpToSession(m.conversationId) },
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val selDotColor = when (selNode.status) {
+                                "working" -> palette.green
+                                "waiting" -> palette.amber
+                                else -> palette.textMuted
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "@${selNode.name}",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = fonts.mono,
+                                    color = if (selNode.killed) palette.textMuted else swarmColorSlotToPalette(selNode.colorSlot, palette),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(selDotColor))
+                                    Text(
+                                        text = if (selNode.status == "waiting" && selNode.wakeMode.isNotBlank()) {
+                                            "waiting · ${selNode.wakeMode}"
+                                        } else {
+                                            selNode.status
+                                        },
+                                        fontSize = 11.sp,
+                                        color = if (selNode.killed) palette.textMuted else palette.textSecondary,
+                                    )
+                                }
+                            }
+                            val metaText = buildList {
+                                if (selNode.modelLabel.isNotBlank()) add(selNode.modelLabel)
+                                if (selNode.workspaceMode.isNotBlank() && selNode.workspaceMode != "inherit") {
+                                    add(selNode.workspaceMode)
+                                }
+                                add("${selNode.postCountUpToSeq} ${if (selNode.postCountUpToSeq == 1) "post" else "posts"}")
+                            }.joinToString(" · ")
+                            Text(metaText, fontSize = 11.sp, color = palette.textMuted)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SwarmSmallActionChip(
+                                    label = "Filter Board",
+                                    active = false,
+                                    onClick = {
+                                        filterAgent = selNode.name
+                                        onSetSubView("board")
+                                    },
+                                )
+                                if (selNode.conversationId.isNotBlank() && selNode.conversationId != state.activeSessionId) {
+                                    SwarmSmallActionChip(
+                                        label = "Open chat ↗",
+                                        active = false,
+                                        onClick = { onJumpToSession(selNode.conversationId) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (selEdge != null) {
+                    Surface(
+                        color = palette.bgSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "@${selEdge.src} → @${selEdge.dst} · ${selEdge.count} ${if (selEdge.count == 1) "mention" else "mentions"}",
+                                fontSize = 11.5.sp,
+                                fontFamily = fonts.mono,
+                                color = palette.textSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SwarmSmallActionChip(
+                                label = "Jump #${selEdge.lastSeq}",
+                                active = false,
+                                onClick = {
+                                    playing = false
+                                    playbackSeq = selEdge.lastSeq
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Active step preview card
+                val activeMsg = snapshot.activeMsg
+                if (activeMsg != null) {
+                    SwarmMessageCard(
+                        msg = activeMsg,
+                        highlighted = !snapshot.isLive,
+                        expanded = expandedSeqs[activeMsg.seq] == true,
+                        onToggleExpand = { expandedSeqs[activeMsg.seq] = !(expandedSeqs[activeMsg.seq] == true) },
+                        onJumpToBoard = { onSetSubView("board") },
+                    )
+                } else {
+                    Text("No board posts yet for this swarm.", fontSize = 12.5.sp, color = palette.textMuted)
+                }
+            }
+            return@Column
+        }
+
+        // Board View (Option A)
+        if (playbackSeq != null) {
+            SwarmCompactPlaybackBanner(
+                snapshot = snapshot,
+                playing = playing,
+                onPrev = { stepBy(-1) },
+                onTogglePlay = { togglePlay() },
+                onNext = { stepBy(1) },
+                onLive = { goLive() },
+            )
+            HorizontalDivider(color = palette.borderSubtle)
+        }
+
+        // Collapsible Roster section on bgSidebar (full-width clickable disclosure header)
+        Column(modifier = Modifier.fillMaxWidth().background(palette.bgSidebar)) {
+            val rosterSummaryMeta = buildList {
+                if (swarm.workingCount > 0) add("${swarm.workingCount} working")
+                if (swarm.waitingCount > 0) add("${swarm.waitingCount} waiting")
+                if (swarm.workingCount == 0 && swarm.waitingCount == 0 && swarm.killedCount > 0) {
+                    add("${swarm.killedCount} ended")
+                }
+            }.joinToString(" · ")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { rosterExpanded = !rosterExpanded }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = if (rosterExpanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = palette.textMuted,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = "Roster (${swarm.members.size})",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (rosterSummaryMeta.isNotEmpty()) {
+                    Text(rosterSummaryMeta, fontSize = 11.sp, color = palette.textMuted)
+                }
+            }
+
+            if (rosterExpanded && swarm.members.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    swarm.members.forEach { m ->
+                        val isFiltered = filterAgent == m.name
+                        val isKilled = m.killed || m.status == "killed"
+                        val dotColor = when (m.status) {
+                            "working" -> palette.green
+                            "waiting" -> palette.amber
+                            else -> palette.textMuted
+                        }
+                        val slot = swarmAgentColorSlot(m.name, m.role)
+                        val nameColor = if (isKilled) palette.textMuted else swarmColorSlotToPalette(slot, palette)
+
+                        Surface(
+                            color = if (isKilled) palette.bgCanvas else palette.bgSurface,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (isFiltered) palette.accent else palette.borderSubtle),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { filterAgent = if (isFiltered) null else m.name },
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "@${m.name}",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            fontFamily = fonts.mono,
+                                            color = nameColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        Spacer(Modifier.weight(1f))
+                                        Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                                        Text(
+                                            text = if (m.status == "waiting" && m.wakeMode.isNotBlank()) {
+                                                "waiting · ${m.wakeMode}"
+                                            } else {
+                                                m.status
+                                            },
+                                            fontSize = 11.sp,
+                                            color = if (isKilled) palette.textMuted else palette.textSecondary,
+                                        )
+                                    }
+                                    val metaParts = buildList {
+                                        if (m.modelLabel.isNotBlank()) add(m.modelLabel)
+                                        if (m.workspaceMode.isNotBlank() && m.workspaceMode != "inherit") {
+                                            add(m.workspaceMode)
+                                        }
+                                        add("seq ${m.lastReadSeq}/${swarm.latestSeq}")
+                                        add("${m.postCount} ${if (m.postCount == 1) "post" else "posts"}")
+                                    }
+                                    Text(
+                                        text = metaParts.joinToString(" · "),
+                                        fontSize = 11.sp,
+                                        color = palette.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+
+                                if (m.conversationId.isNotBlank() && m.conversationId != state.activeSessionId) {
+                                    AgyIconButton(
+                                        icon = AgyIcons.ExternalLink,
+                                        contentDescription = "Open ${m.name} chat",
+                                        size = 28.dp,
+                                        iconSize = 13.dp,
+                                        bordered = true,
+                                        onClick = { onJumpToSession(m.conversationId) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = palette.borderSubtle)
+
+        // Filter bar (flat 7.dp chips + AgySearchInput)
+        val playbackFiltered = remember(sortedMessages, playbackSeq) {
+            val maxSeq = playbackSeq
+            if (maxSeq == null) sortedMessages else sortedMessages.filter { it.seq <= maxSeq }
+        }
+        val briefCount = remember(playbackFiltered) { playbackFiltered.count { it.kind == "brief" } }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.bgSurface)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                SwarmSmallActionChip(
+                    label = "All (${playbackFiltered.size})",
+                    active = filterAgent == null && !briefsOnly,
+                    onClick = {
+                        filterAgent = null
+                        briefsOnly = false
+                    },
+                )
+                if (briefCount > 0) {
+                    SwarmSmallActionChip(
+                        label = "Briefs ($briefCount)",
+                        active = briefsOnly,
+                        onClick = { briefsOnly = !briefsOnly },
+                    )
+                }
+                swarm.members.forEach { m ->
+                    val selected = filterAgent == m.name
+                    SwarmSmallActionChip(
+                        label = "@${m.name} (${m.postCount})",
+                        active = selected,
+                        mono = true,
+                        onClick = { filterAgent = if (selected) null else m.name },
+                    )
+                }
+            }
+            AgySearchInput(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = "Filter board messages...",
+            )
+        }
+        HorizontalDivider(color = palette.borderSubtle)
+
+        val q = searchQuery.trim().lowercase()
+        val visibleMessages = playbackFiltered.filter { msg ->
+            val agentMatch = filterAgent == null || msg.agent == filterAgent || filterAgent in msg.mentions
+            val briefMatch = !briefsOnly || msg.kind == "brief"
+            val queryMatch = q.isEmpty() || msg.agent.lowercase().contains(q) || msg.text.lowercase().contains(q)
+            agentMatch && briefMatch && queryMatch
+        }
+
+        if (visibleMessages.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(20.dp), contentAlignment = Alignment.TopCenter) {
+                Text("No matching swarm board messages.", fontSize = 12.5.sp, color = palette.textMuted)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(visibleMessages, key = { it.seq }) { msg ->
+                    SwarmMessageCard(
+                        msg = msg,
+                        highlighted = playbackSeq != null && msg.seq == playbackSeq,
+                        expanded = expandedSeqs[msg.seq] == true,
+                        onToggleExpand = { expandedSeqs[msg.seq] = !(expandedSeqs[msg.seq] == true) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwarmSmallActionChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    mono: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
+    Surface(
+        color = if (active) palette.bgUserBubble else Color.Transparent,
+        shape = RoundedCornerShape(7.dp),
+        border = BorderStroke(1.dp, if (active) palette.accent else palette.borderSubtle),
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            fontFamily = if (mono) fonts.mono else fonts.sans,
+            color = when {
+                !enabled -> palette.textMuted
+                active -> palette.textPrimary
+                else -> palette.textSecondary
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun SwarmMessageCard(
+    msg: org.ko6lvm.agyremote.shared.model.SwarmBoardMessage,
+    highlighted: Boolean,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onJumpToBoard: (() -> Unit)? = null,
+) {
+    val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
+    var copied by remember(msg.seq) { mutableStateOf(false) }
+    val collapseInfo = remember(msg.text) { getSwarmCollapseInfo(msg.text) }
+    val displayMarkdown = remember(msg.text, expanded, collapseInfo.collapsible) {
+        if (collapseInfo.collapsible && !expanded) buildSwarmPreviewMarkdown(msg.text) else msg.text
+    }
+    val agentColor = swarmColorSlotToPalette(swarmAgentColorSlot(msg.agent, msg.role), palette)
+
+    Surface(
+        color = palette.bgSurface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, if (highlighted) palette.accent else palette.borderSubtle),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("#${msg.seq}", fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                    Text(
+                        text = "@${msg.agent}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = fonts.mono,
+                        color = agentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!msg.kind.isNullOrBlank()) {
+                        Surface(
+                            color = palette.bgInput,
+                            shape = RoundedCornerShape(5.dp),
+                            border = BorderStroke(1.dp, palette.borderSubtle),
+                        ) {
+                            Text(
+                                text = msg.kind,
+                                fontSize = 10.5.sp,
+                                fontFamily = fonts.mono,
+                                color = palette.textSecondary,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val shortTime = formatSwarmShortTime(msg.time)
+                    if (shortTime.isNotEmpty()) {
+                        Text(shortTime, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                    }
+                    if (onJumpToBoard != null) {
+                        Text(
+                            text = "Board",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .clickable { onJumpToBoard() }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                    Icon(
+                        imageVector = if (copied) AgyIcons.Check else AgyIcons.Copy,
+                        contentDescription = "Copy swarm message",
+                        tint = if (copied) palette.green else palette.textMuted,
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clickable {
+                                copyToClipboard(msg.text)
+                                copied = true
+                            },
+                    )
+                }
+            }
+
+            MarkdownView(
+                markdown = displayMarkdown,
+                baseFontSize = 12.5.sp,
+            )
+
+            if (collapseInfo.collapsible) {
+                HorizontalDivider(color = palette.borderSubtle)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleExpand() }
+                        .padding(top = 2.dp, bottom = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (expanded) "Show less" else "Show all (${collapseInfo.lineCount} lines)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textSecondary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwarmCompactPlaybackBanner(
+    snapshot: SwarmGraphSnapshot,
+    playing: Boolean,
+    onPrev: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onLive: () -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
+    val stepNum = if (snapshot.activeIndex >= 0) snapshot.activeIndex + 1 else 0
+    val shortTime = snapshot.activeMsg?.time?.let { formatSwarmShortTime(it) }.orEmpty()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.bgSurface)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Playback · #${snapshot.effectiveSeq} ($stepNum/${snapshot.totalMessages})" +
+                if (shortTime.isNotEmpty()) " · $shortTime" else "",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            fontFamily = fonts.mono,
+            color = palette.accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            SwarmSmallActionChip("⏮", active = false, enabled = snapshot.activeIndex > 0, onClick = onPrev)
+            SwarmSmallActionChip(if (playing) "⏸" else "▶", active = playing, onClick = onTogglePlay)
+            SwarmSmallActionChip("⏭", active = false, enabled = !snapshot.isLive, onClick = onNext)
+            SwarmSmallActionChip("Live", active = false, onClick = onLive)
+        }
+    }
+}
+
+@Composable
+private fun SwarmPlaybackCard(
+    snapshot: SwarmGraphSnapshot,
+    sortedMessages: List<org.ko6lvm.agyremote.shared.model.SwarmBoardMessage>,
+    playing: Boolean,
+    playSpeed: Int,
+    onPrev: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onToggleSpeed: () -> Unit,
+    onLive: () -> Unit,
+    onScrubIndex: (Int) -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
+    val total = sortedMessages.size
+    val hasMsgs = total > 0
+    val stepNum = if (snapshot.activeIndex >= 0) snapshot.activeIndex + 1 else 0
+    val shortTime = snapshot.activeMsg?.time?.let { formatSwarmShortTime(it) }.orEmpty()
+
+    Surface(
+        color = palette.bgSurface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, palette.borderSubtle),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SwarmSmallActionChip(
+                        label = "⏮",
+                        active = false,
+                        enabled = hasMsgs && snapshot.activeIndex > 0,
+                        onClick = onPrev,
+                    )
+                    SwarmSmallActionChip(
+                        label = if (playing) "⏸ Pause" else "▶ Play",
+                        active = playing,
+                        enabled = hasMsgs,
+                        onClick = onTogglePlay,
+                    )
+                    SwarmSmallActionChip(
+                        label = "⏭",
+                        active = false,
+                        enabled = hasMsgs && !(snapshot.isLive && snapshot.activeIndex >= total - 1),
+                        onClick = onNext,
+                    )
+                    SwarmSmallActionChip(
+                        label = "${playSpeed}×",
+                        active = playSpeed == 2,
+                        mono = true,
+                        enabled = hasMsgs,
+                        onClick = onToggleSpeed,
+                    )
+                    SwarmSmallActionChip(
+                        label = "Live",
+                        active = snapshot.isLive && !playing,
+                        enabled = hasMsgs,
+                        onClick = onLive,
+                    )
+                }
+            }
+
+            val statusLabel = when {
+                !hasMsgs -> "No posts yet"
+                snapshot.isLive -> "Live · #${snapshot.effectiveSeq} ($total/$total)" +
+                    if (shortTime.isNotEmpty()) " · $shortTime" else ""
+                else -> "#${snapshot.effectiveSeq} ($stepNum/$total)" +
+                    if (shortTime.isNotEmpty()) " · $shortTime" else ""
+            }
+            Text(statusLabel, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textSecondary)
+
+            if (total > 1) {
+                Slider(
+                    value = max(0, snapshot.activeIndex).toFloat(),
+                    onValueChange = { onScrubIndex(it.roundToInt()) },
+                    valueRange = 0f..(total - 1).toFloat(),
+                    steps = max(0, total - 2),
+                    colors = SliderDefaults.colors(
+                        thumbColor = palette.accent,
+                        activeTrackColor = palette.accent,
+                        inactiveTrackColor = palette.border,
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(26.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwarmGraphStageCard(
+    snapshot: SwarmGraphSnapshot,
+    selectedNodeName: String?,
+    selectedEdgeKey: String?,
+    onSelectNode: (String) -> Unit,
+    onSelectEdge: (String) -> Unit,
+    onClearSelection: () -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
+    val density = LocalDensity.current
+
+    Surface(
+        color = palette.bgSurface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, palette.borderSubtle),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${snapshot.nodes.size} agents · ${snapshot.edges.size} links",
+                    fontSize = 11.sp,
+                    color = palette.textMuted,
+                )
+                Text(
+                    text = when {
+                        selectedNodeName != null -> "Selected @$selectedNodeName"
+                        selectedEdgeKey != null -> selectedEdgeKey.replace("->", " → ")
+                        else -> "Tap a node or arrow"
+                    },
+                    fontSize = 11.sp,
+                    color = palette.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(240.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.bgCanvas),
+            ) {
+                val widthPx = with(density) { maxWidth.toPx() }
+                val heightPx = with(density) { maxHeight.toPx() }
+                val scale = min(widthPx / snapshot.width, heightPx / snapshot.height)
+                val offsetX = (widthPx - snapshot.width * scale) / 2f
+                val offsetY = (heightPx - snapshot.height * scale) / 2f
+
+                fun toCanvas(x: Float, y: Float): Offset = Offset(offsetX + x * scale, offsetY + y * scale)
+
+                val edgeMidpoints = remember(snapshot, widthPx, heightPx) {
+                    snapshot.edges.mapNotNull { edge ->
+                        val src = snapshot.nodeByName[edge.src] ?: return@mapNotNull null
+                        val dst = snapshot.nodeByName[edge.dst] ?: return@mapNotNull null
+                        val dx = dst.x - src.x
+                        val dy = dst.y - src.y
+                        val dist = max(1f, hypot(dx.toDouble(), dy.toDouble()).toFloat())
+                        val nx = -dy / dist
+                        val ny = dx / dist
+                        val curve = if (edge.hasReverse) 22f else 10f
+                        val ctrlX = (src.x + dst.x) / 2f + nx * curve
+                        val ctrlY = (src.y + dst.y) / 2f + ny * curve
+                        val (sx, sy) = clipPointToSwarmNode(src, ctrlX, ctrlY, pad = 2f)
+                        val (ex, ey) = clipPointToSwarmNode(dst, ctrlX, ctrlY, pad = 6f)
+                        val lx = 0.25f * sx + 0.5f * ctrlX + 0.25f * ex
+                        val ly = 0.25f * sy + 0.5f * ctrlY + 0.25f * ey
+                        Triple(edge, arrayOf(sx, sy, ctrlX, ctrlY, ex, ey), lx to ly)
+                    }
+                }
+
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(edgeMidpoints, selectedNodeName, selectedEdgeKey) {
+                            detectTapGestures { tap ->
+                                val hitEdge = edgeMidpoints.minByOrNull { (_, _, mid) ->
+                                    val c = toCanvas(mid.first, mid.second)
+                                    hypot((tap.x - c.x).toDouble(), (tap.y - c.y).toDouble())
+                                }
+                                if (hitEdge != null) {
+                                    val c = toCanvas(hitEdge.third.first, hitEdge.third.second)
+                                    val d = hypot((tap.x - c.x).toDouble(), (tap.y - c.y).toDouble())
+                                    if (d <= 28.0 * density.density) {
+                                        onSelectEdge(hitEdge.first.key)
+                                        return@detectTapGestures
+                                    }
+                                }
+                                onClearSelection()
+                            }
+                        },
+                ) {
+                    for ((edge, pts, _) in edgeMidpoints) {
+                        val isSelected = selectedEdgeKey == edge.key
+                        val matchesNode = selectedNodeName == null || edge.src == selectedNodeName || edge.dst == selectedNodeName
+                        val isHighlighted = edge.isActive || isSelected
+                        val isMuted = !isHighlighted && !matchesNode
+
+                        val strokeColor = when {
+                            isSelected -> palette.accent
+                            edge.isActive -> swarmColorSlotToPalette(edge.srcColorSlot, palette)
+                            isMuted -> palette.borderSubtle
+                            else -> palette.borderStrong
+                        }
+                        val logCount = ln(max(1, edge.count).toDouble()) / ln(2.0)
+                        val baseStroke = min(3.2, 1.35 + logCount * 0.72).toFloat()
+                        val strokePx = (if (isHighlighted) max(2f, baseStroke + 0.35f) else baseStroke) * scale
+
+                        val p0 = toCanvas(pts[0], pts[1])
+                        val pc = toCanvas(pts[2], pts[3])
+                        val p1 = toCanvas(pts[4], pts[5])
+
+                        val path = Path().apply {
+                            moveTo(p0.x, p0.y)
+                            quadraticTo(pc.x, pc.y, p1.x, p1.y)
+                        }
+                        drawPath(
+                            path = path,
+                            color = strokeColor,
+                            style = Stroke(
+                                width = strokePx,
+                                cap = StrokeCap.Round,
+                                pathEffect = if (edge.isBroadcast) {
+                                    PathEffect.dashPathEffect(floatArrayOf(6f * scale, 4f * scale))
+                                } else {
+                                    null
+                                },
+                            ),
+                        )
+
+                        // Arrowhead tangent at t = 1 points along (p1 - pc)
+                        val angle = atan2((p1.y - pc.y).toDouble(), (p1.x - pc.x).toDouble())
+                        val arrowLen = 7.5f * scale
+                        val arrowAngle = 0.48
+                        val ax1 = p1.x - (arrowLen * cos(angle - arrowAngle)).toFloat()
+                        val ay1 = p1.y - (arrowLen * sin(angle - arrowAngle)).toFloat()
+                        val ax2 = p1.x - (arrowLen * cos(angle + arrowAngle)).toFloat()
+                        val ay2 = p1.y - (arrowLen * sin(angle + arrowAngle)).toFloat()
+                        val arrowPath = Path().apply {
+                            moveTo(p1.x, p1.y)
+                            lineTo(ax1, ay1)
+                            lineTo(ax2, ay2)
+                            close()
+                        }
+                        drawPath(path = arrowPath, color = strokeColor)
+                    }
+                }
+
+                // Count pills on active or multi-post edges
+                for ((edge, _, mid) in edgeMidpoints) {
+                    val isSelected = selectedEdgeKey == edge.key
+                    val isHighlighted = edge.isActive || isSelected
+                    if (edge.count <= 1 && !isHighlighted) continue
+                    val center = toCanvas(mid.first, mid.second)
+                    val label = if (edge.isBroadcast && edge.count == 1) "@all" else "${edge.count}"
+                    val pillW = max(20.dp.value, label.length * 6.5f + 8f)
+                    val pillH = 16f
+                    val pillWPx = with(density) { pillW.dp.toPx() }
+                    val pillHPx = with(density) { pillH.dp.toPx() }
+
+                    Surface(
+                        color = if (isHighlighted) palette.bgSurface else palette.bgCanvas,
+                        shape = RoundedCornerShape(5.dp),
+                        border = BorderStroke(1.dp, if (isHighlighted) palette.accent else palette.border),
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    (center.x - pillWPx / 2f).roundToInt(),
+                                    (center.y - pillHPx / 2f).roundToInt(),
+                                )
+                            }
+                            .clip(RoundedCornerShape(5.dp))
+                            .clickable { onSelectEdge(edge.key) },
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = fonts.mono,
+                            color = palette.textSecondary,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+
+                // Crisp interactive node badges overlaid at scaled coordinates
+                for (node in snapshot.nodes) {
+                    val isSelected = selectedNodeName == node.name
+                    val isActive = node.isActiveSender || node.isActiveTarget
+                    val isMuted = !node.seen || (node.killed && snapshot.isLive)
+                    val nodeColor = swarmColorSlotToPalette(node.colorSlot, palette)
+                    val borderColor = when {
+                        isSelected -> palette.accent
+                        isMuted -> palette.border
+                        else -> nodeColor
+                    }
+                    val bgColor = when {
+                        isActive -> palette.bgUserBubble
+                        isMuted -> palette.bgCanvas
+                        else -> palette.bgSurface
+                    }
+                    val dotColor = when {
+                        !node.seen -> palette.borderStrong
+                        node.status == "working" -> palette.green
+                        node.status == "waiting" -> palette.amber
+                        else -> palette.textMuted
+                    }
+
+                    val nodeWPx = node.w * scale
+                    val nodeHPx = node.h * scale
+                    val center = toCanvas(node.x, node.y)
+                    val shortName = if (node.name.length > 11) "${node.name.take(10)}…" else node.name
+
+                    Surface(
+                        color = bgColor,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(if (isActive || isSelected) 1.5.dp else 1.dp, borderColor),
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    (center.x - nodeWPx / 2f).roundToInt(),
+                                    (center.y - nodeHPx / 2f).roundToInt(),
+                                )
+                            }
+                            .width(with(density) { nodeWPx.toDp() })
+                            .height(with(density) { nodeHPx.toDp() })
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSelectNode(node.name) },
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                            Text(
+                                text = "@$shortName",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = fonts.mono,
+                                color = if (isMuted) palette.textMuted else palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "${node.postCountUpToSeq}",
+                                fontSize = 9.5.sp,
+                                fontFamily = fonts.mono,
+                                color = palette.textMuted,
                             )
                         }
                     }
                 }
             }
         }
-
-        HorizontalDivider(color = palette.borderSubtle)
-
-        val visibleMessages = swarm.messages.filter { msg ->
-            val agentMatch = filterAgent == null || msg.agent == filterAgent || filterAgent in msg.mentions
-            val briefMatch = !briefsOnly || msg.kind == "brief" || msg.seq == 1
-            agentMatch && briefMatch
-        }
-
-        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(visibleMessages, key = { it.seq }) { msg ->
-                Surface(
-                    color = palette.bgSurface,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, palette.borderSubtle),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(msg.agent, fontSize = 12.sp, fontFamily = fonts.mono, color = swarmAgentColor(msg.agent, palette))
-                            Text("#${msg.seq}", fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
-                        }
-                        Text(
-                            text = highlightMentions(msg.text, palette, fonts.mono),
-                            fontSize = 12.5.sp,
-                            color = palette.textPrimary,
-                            lineHeight = 18.5.sp,
-                        )
-                    }
-                }
-            }
-        }
     }
-}
-
-private fun swarmAgentColor(name: String, palette: AgyPalette): Color {
-    val colors = listOf(palette.accent, palette.blue, palette.green, palette.amber, palette.purple)
-    val idx = kotlin.math.abs(name.hashCode()) % colors.size
-    return colors[idx]
-}
-
-private fun highlightMentions(text: String, palette: AgyPalette, mono: androidx.compose.ui.text.font.FontFamily): AnnotatedString = buildAnnotatedString {
-    val regex = Regex("@[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}")
-    var last = 0
-    for (match in regex.findAll(text)) {
-        if (match.range.first > last) append(text.substring(last, match.range.first))
-        withStyle(SpanStyle(color = palette.accent, fontFamily = mono)) {
-            append(match.value)
-        }
-        last = match.range.last + 1
-    }
-    if (last < text.length) append(text.substring(last))
 }
 
 @Composable

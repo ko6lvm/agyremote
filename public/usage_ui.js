@@ -749,6 +749,7 @@
       group: "grouped",
       pool: "all",
       project: "all",
+      device: "all",
       q: "",
       sort: "cost",
       dir: "desc",
@@ -783,6 +784,7 @@
     const searchInput = doc.getElementById("usage-search");
     const projectSelect = doc.getElementById("usage-project-select");
     const poolSelect = doc.getElementById("usage-pool-select");
+    const deviceFilterEl = doc.getElementById("usage-device-filter");
     const autoRefreshToggle = doc.getElementById("usage-auto-refresh");
 
     const chatDialog = doc.getElementById("usage-chat-dialog");
@@ -816,6 +818,7 @@
       const poolRaw = qs.get("pool");
       state.pool = VALID_POOLS.has(poolRaw) ? poolRaw : "all";
       state.project = qs.get("project") || "all";
+      state.device = qs.get("device") || "all";
       state.q = qs.get("q") || "";
       const sortRaw = qs.get("sort");
       state.sort = VALID_SORTS.has(sortRaw) ? sortRaw : "cost";
@@ -827,7 +830,7 @@
       if (!isActiveView() || !win.history?.replaceState) return;
       const qs = new win.URLSearchParams(win.location?.search || "");
       qs.set("view", "usage");
-      for (const k of ["tab", "since", "bucket", "until", "group", "pool", "project", "q", "sort", "dir"]) {
+      for (const k of ["tab", "since", "bucket", "until", "group", "pool", "project", "device", "q", "sort", "dir"]) {
         qs.delete(k);
       }
       if (state.tab !== "overview") qs.set("tab", state.tab);
@@ -837,6 +840,7 @@
       if (state.group !== "grouped") qs.set("group", state.group);
       if (state.pool !== "all") qs.set("pool", state.pool);
       if (state.project && state.project !== "all") qs.set("project", state.project);
+      if (state.device && state.device !== "all") qs.set("device", state.device);
       if (state.q.trim()) qs.set("q", state.q.trim());
       if (state.sort !== "cost") qs.set("sort", state.sort);
       if (state.dir !== "desc") qs.set("dir", state.dir);
@@ -849,7 +853,7 @@
       if (!win.history?.replaceState) return;
       const qs = new win.URLSearchParams(win.location?.search || "");
       if (!qs.has("view") && !qs.has("tab") && !qs.has("since")) return;
-      for (const k of ["view", "tab", "since", "bucket", "until", "group", "pool", "project", "q", "sort", "dir"]) {
+      for (const k of ["view", "tab", "since", "bucket", "until", "group", "pool", "project", "device", "q", "sort", "dir"]) {
         qs.delete(k);
       }
       const qStr = qs.toString();
@@ -867,6 +871,8 @@
       });
       if (state.until) qs.set("until", state.until);
       if (state.project && state.project !== "all") qs.set("project", state.project);
+      const dev = extra.device ?? state.device;
+      if (dev && dev !== "all") qs.set("device", dev);
       if (state.q.trim()) qs.set("q", state.q.trim());
       return qs;
     }
@@ -969,6 +975,51 @@
       if (current === "all") projectSelect.value = "all";
     }
 
+    function renderDeviceFilterBar() {
+      if (!deviceFilterEl) return;
+      const nodesList = Array.isArray(usage?.nodes) ? usage.nodes : [];
+      if (nodesList.length <= 1) {
+        deviceFilterEl.hidden = true;
+        deviceFilterEl.replaceChildren();
+        return;
+      }
+      deviceFilterEl.hidden = false;
+      const buttons = [];
+
+      const allBtn = el(doc, "button", "usage-seg-btn usage-device-btn", "All");
+      allBtn.type = "button";
+      allBtn.dataset.usageDevice = "all";
+      allBtn.setAttribute("aria-pressed", String(state.device === "all"));
+      allBtn.addEventListener("click", () => {
+        if (state.device === "all") return;
+        state.device = "all";
+        renderDeviceFilterBar();
+        syncUrl();
+        void loadUsageOnly();
+      });
+      buttons.push(allBtn);
+
+      for (const n of nodesList) {
+        if (!n?.node_id) continue;
+        const btn = el(doc, "button", "usage-seg-btn usage-device-btn");
+        btn.type = "button";
+        btn.dataset.usageDevice = n.node_id;
+        btn.setAttribute("aria-pressed", String(state.device === n.node_id));
+        const dot = el(doc, "span", `usage-sync-dot ${n.online ? "is-online" : "is-offline"}`);
+        dot.setAttribute("aria-hidden", "true");
+        btn.append(dot, doc.createTextNode(n.label || n.node_id));
+        btn.addEventListener("click", () => {
+          if (state.device === n.node_id) return;
+          state.device = n.node_id;
+          renderDeviceFilterBar();
+          syncUrl();
+          void loadUsageOnly();
+        });
+        buttons.push(btn);
+      }
+      deviceFilterEl.replaceChildren(...buttons);
+    }
+
     function syncControlsFromState() {
       for (const btn of tabBtns) {
         const isSelected = btn.dataset?.usageTab === state.tab;
@@ -1004,6 +1055,7 @@
       if (searchInput) searchInput.value = state.q;
       if (poolSelect) poolSelect.value = state.pool;
       syncProjectSelectOptions();
+      renderDeviceFilterBar();
     }
 
     function showError(msg) {
@@ -1072,6 +1124,7 @@
             !state.until &&
             state.pool === "all" &&
             state.project === "all" &&
+            state.device === "all" &&
             !state.q.trim()
               ? data.summary
               : item;
@@ -1474,6 +1527,48 @@
       );
       nodes.push(quotaGrid);
 
+      // 3b. Multi-device Sync & Spend Strip
+      const nodesMeta = Array.isArray(data.nodes) ? data.nodes : [];
+      if (nodesMeta.length > 1) {
+        const syncStrip = el(doc, "section", "usage-sync-strip");
+        syncStrip.setAttribute("aria-label", "Device usage sync status");
+        const syncItems = el(doc, "div", "usage-sync-items");
+        for (const n of nodesMeta) {
+          const item = el(doc, "span", "usage-sync-item mono");
+          const dot = el(doc, "span", `usage-sync-dot ${n.online ? "is-online" : "is-offline"}`);
+          dot.setAttribute("aria-hidden", "true");
+          const syncSuffix =
+            n.node_id === "local" || n.online
+              ? "live"
+              : n.synced_at
+                ? `synced ${fmtRelativeAgo(n.synced_at)}`
+                : "not synced";
+          item.append(
+            dot,
+            doc.createTextNode(`${n.label || n.node_id} ${fmtUsd(n.cost_usd || 0)} (${syncSuffix})`),
+          );
+          syncItems.appendChild(item);
+        }
+        syncStrip.appendChild(syncItems);
+        if (liveQuota?.calibration_partial) {
+          const staleNames = Array.isArray(liveQuota.stale_nodes)
+            ? liveQuota.stale_nodes.map((sn) => sn.label || sn.node_id).filter(Boolean).join(", ")
+            : "";
+          const warn = el(
+            doc,
+            "span",
+            "usage-sync-warn mono",
+            staleNames
+              ? `Partial calibration (stale: ${staleNames})`
+              : "Partial calibration (offline/stale spoke)",
+          );
+          warn.title =
+            "One or more paired devices are offline or haven't synced recently; implied $ cap may exclude unsynced turns.";
+          syncStrip.appendChild(warn);
+        }
+        nodes.push(syncStrip);
+      }
+
       // 4. Burn Histogram
       nodes.push(renderBurnHistogram(data.buckets, winTag, doc));
 
@@ -1609,6 +1704,9 @@
             : `Started inside window (${fmtLocalTime(row.first_ts)})`;
 
         titleRow.append(openBtn, statusBadge);
+        if (row.node_id && row.node_id !== "local" && row.node_id !== "mixed" && row.node_label) {
+          titleRow.appendChild(badge(doc, row.node_label, "muted"));
+        }
         if (row.is_collapsed_project) {
           const projBadge = badge(doc, isTitleGroup ? "COLLAPSED" : "PROJECT", "muted");
           projBadge.title = isTitleGroup
@@ -2132,6 +2230,10 @@
         });
         if (detailOpts.until ?? state.until) {
           qs.set("until", detailOpts.until ?? state.until);
+        }
+        const detailDevice = detailOpts.device ?? state.device;
+        if (detailDevice && detailDevice !== "all") {
+          qs.set("device", detailDevice);
         }
         const detail = await apiFetch(`/api/usage/chats/${encodeURIComponent(cid)}?${qs.toString()}`, {
           signal: ctrl?.signal,
@@ -2769,8 +2871,10 @@
       inflight = ctrl;
       try {
         const qs = buildUsageQueryParams();
+        const ovQs = new win.URLSearchParams({ group: state.group });
+        if (state.device && state.device !== "all") ovQs.set("device", state.device);
         const [ov, us, lqResp] = await Promise.all([
-          apiFetch(`/api/usage/overview?group=${encodeURIComponent(state.group)}`, { signal: ctrl?.signal }),
+          apiFetch(`/api/usage/overview?${ovQs.toString()}`, { signal: ctrl?.signal }),
           apiFetch(`/api/usage?${qs.toString()}`, { signal: ctrl?.signal }),
           apiFetch(`/api/quota?refresh=${refreshLiveQuota ? "1" : "0"}`, { signal: ctrl?.signal }).catch(() => null),
         ]);
@@ -2807,8 +2911,10 @@
       inflight = ctrl;
       try {
         const qs = buildUsageQueryParams();
+        const ovQs = new win.URLSearchParams({ group: state.group });
+        if (state.device && state.device !== "all") ovQs.set("device", state.device);
         const [ov, us, lqResp] = await Promise.all([
-          apiFetch(`/api/usage/overview?group=${encodeURIComponent(state.group)}`, { signal: ctrl?.signal }),
+          apiFetch(`/api/usage/overview?${ovQs.toString()}`, { signal: ctrl?.signal }),
           apiFetch(`/api/usage?${qs.toString()}`, { signal: ctrl?.signal }),
           apiFetch("/api/quota?refresh=0", { signal: ctrl?.signal }).catch(() => null),
         ]);
@@ -2821,6 +2927,7 @@
         }
         showError(null);
         syncProjectSelectOptions();
+        renderDeviceFilterBar();
         renderChrome();
         renderActiveTab();
       } catch (err) {

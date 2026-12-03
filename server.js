@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,7 +24,10 @@ import {
   saveConfig,
   toPublicConfig,
 } from "./lib/config.js";
+import { CompositeUsageStore } from "./lib/composite_usage.js";
 import { LiveQuotaStore, normalizeQuotaPayload } from "./lib/quota.js";
+import { NodeRegistry } from "./lib/node_registry.js";
+import { runPairCli, runSpokeCli } from "./lib/spoke_agent.js";
 import { AntigravityProjectStore, isGenericSessionTitle } from "./lib/projects.js";
 import { createDefaultProviderRegistry } from "./lib/provider_registry.js";
 import { DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT } from "./lib/model_state.js";
@@ -218,10 +222,21 @@ export function createAppServer(opts = {}) {
   const host = opts.host || process.env.HOST || "127.0.0.1";
   const port = opts.port !== undefined ? Number(opts.port) : Number(process.env.PORT || 5003);
   const configOpts = opts.configDir ? { configDir: opts.configDir } : {};
+  const spokeMode = Boolean(opts.spokeMode);
+  const internalToken = spokeMode ? String(opts.internalToken || "") : null;
+  const noTerminal = Boolean(opts.noTerminal);
+  const lockMachineConfig = Boolean(opts.lockMachineConfig);
 
   let currentConfig = loadConfig(configOpts);
-  const auth = opts.auth || new AuthStore({ ...configOpts, authPath: opts.authPath });
-  const chatMetaStore = opts.chatMetaStore || new ChatMetaStore({ ...configOpts, metaPath: opts.metaPath });
+  const auth = spokeMode ? null : opts.auth || new AuthStore({ ...configOpts, authPath: opts.authPath });
+  const chatMetaStore =
+    opts.chatMetaStore ||
+    (spokeMode
+      ? {
+          get: () => ({ title: null, customTitle: null, archived: false, archivedAt: null, updatedAt: null }),
+          update: () => ({}),
+        }
+      : new ChatMetaStore({ ...configOpts, metaPath: opts.metaPath }));
   const threadStore = opts.threadStore || new ThreadStore(configOpts);
   const projectStore =
     opts.projectStore ||
@@ -230,17 +245,34 @@ export function createAppServer(opts = {}) {
       projectsDir: opts.projectsDir,
       homeDir: opts.homeDir,
     });
-  const usageStore =
+  const nodeRegistry = spokeMode
+    ? null
+    : opts.nodeRegistry ||
+      new NodeRegistry({
+        configDir: configOpts.configDir,
+        hmacSecret: auth.state.hmacSecret,
+      });
+  const rawUsageStore =
     opts.usageStore ||
     new TranscriptUsageStore({
       geminiRoot: opts.geminiRoot,
       projectsDir: opts.projectsDir,
       chatMetaStore,
     });
+  const usageStore =
+    spokeMode || opts.usageStore
+      ? rawUsageStore
+      : new CompositeUsageStore({
+          localStore: rawUsageStore,
+          nodeRegistry,
+          chatMetaStore,
+        });
   const liveQuotaStore =
     opts.liveQuotaStore ||
     new LiveQuotaStore({
       configDir: configOpts.configDir,
+      statuslinePaths: opts.statuslinePaths,
+      disableCliPolling: spokeMode,
       getAgyBin: () => currentConfig.agyBin,
       getTtlSeconds: () => {
         const n = Number(currentConfig.quotaTtl);
@@ -248,6 +280,21 @@ export function createAppServer(opts = {}) {
       },
     });
   const rateLimiter = new LoginRateLimiter();
+
+  function verifyInternalRequest(req) {
+    if (!internalToken) return { authenticated: false };
+    const provided = String(req?.headers?.["x-spoke-internal"] || "");
+    const a = Buffer.from(provided, "utf8");
+    const b = Buffer.from(internalToken, "utf8");
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { authenticated: false };
+    }
+    return { authenticated: true, sid: "spoke-internal", authMethod: "internal" };
+  }
+
+  function isUsingDefaultPassword() {
+    return Boolean(auth?.usingDefaultPassword?.());
+  }
   const registry = opts.providerRegistry || createDefaultProviderRegistry(() => currentConfig, opts);
   const acp = registry.getPrimary();
   const terminals = opts.terminalManager || new TerminalManager();
@@ -1092,6 +1139,13 @@ export function createAppServer(opts = {}) {
         });
       }
     }
+    if (segProvider === "agy" && (evt.swarmTool || evt.type === "turn_done")) {
+      swarmWatcher.checkNow?.(evt.sessionId);
+      if (evt.swarmTool) {
+        swarmWatcher.scheduleCheck?.(evt.sessionId, 300);
+      }
+    }
+
     if ((evt.type === "session_update" && evt.updateKind === "user_message") || evt.type === "turn_done") {
       const curTitle = evt.title || registry.getLoadedSession(evt.sessionId, segProvider)?.title || "";
       if (isGenericSessionTitle(curTitle) && !chatMetaStore.get(thread.threadId).customTitle) {
@@ -1180,13 +1234,35 @@ export function createAppServer(opts = {}) {
   });
 
   swarmWatcher.on("swarm_update", ({ sessionId, swarm }) => {
+    const thread = threadStore.getThread(sessionId);
+    const activeSeg = thread ? threadStore.getActiveSegment(thread.threadId) : null;
+    if (thread && activeSeg && activeSeg.sessionId !== sessionId) {
+      return;
+    }
+    const outSessionId = thread ? thread.threadId : sessionId;
     for (const client of acpClients) {
       if (client.ws.closed) continue;
-      if (client.sessionId === sessionId) {
-        client.ws.sendJson({ type: "swarm_update", sessionId, swarm });
+      if (client.sessionId === sessionId || (outSessionId && client.threadId === outSessionId)) {
+        client.ws.sendJson({ type: "swarm_update", sessionId: outSessionId, swarm });
       }
     }
   });
+
+  if (nodeRegistry) {
+    nodeRegistry.on("quota_push", ({ nodeId, snapshot }) => {
+      liveQuotaStore.ingestRemoteStatusline(nodeId, snapshot);
+    });
+    nodeRegistry.on("node_revoked", ({ nodeId }) => {
+      liveQuotaStore.removeRemoteStatusline(nodeId);
+    });
+    nodeRegistry.on("node_status", (evt) => {
+      for (const client of acpClients) {
+        if (!client.ws.closed) {
+          client.ws.sendJson({ type: "node_status", ...evt });
+        }
+      }
+    });
+  }
 
   const server = http.createServer(async (req, res) => {
     const method = (req.method || "GET").toUpperCase();
@@ -1214,6 +1290,10 @@ export function createAppServer(opts = {}) {
     }
 
     if (method === "GET" && pathname === "/login") {
+      if (spokeMode) {
+        sendJson(res, 404, { error: "Not Found" });
+        return;
+      }
       if (auth.verifyRequest(req).authenticated) {
         sendRedirect(res, "/");
         return;
@@ -1229,7 +1309,49 @@ export function createAppServer(opts = {}) {
       }
     }
 
+    if (!spokeMode && method === "POST" && pathname === "/api/nodes/pair") {
+      const clientIp = getClientIp(req);
+      const rl = rateLimiter.check(clientIp);
+      if (!rl.allowed) {
+        sendJson(
+          res,
+          429,
+          { error: `Too many pairing attempts. Retry in ${rl.retryAfterSeconds}s.` },
+          { "Retry-After": String(rl.retryAfterSeconds) },
+        );
+        return;
+      }
+
+      let rawBody;
+      try {
+        rawBody = await readBodyLimited(req, AUTH_BODY_LIMIT);
+      } catch (err) {
+        sendJson(res, err.statusCode || 400, { error: err.message || "Invalid request" });
+        return;
+      }
+      let parsed;
+      try {
+        parsed = rawBody ? JSON.parse(rawBody) : {};
+      } catch {
+        sendJson(res, 400, { error: "Malformed JSON body" });
+        return;
+      }
+      try {
+        const result = nodeRegistry.redeemPairCode(parsed);
+        rateLimiter.reset(clientIp);
+        sendJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        rateLimiter.recordFailure(clientIp);
+        sendJson(res, err.statusCode || 401, { error: err.message || "Invalid pairing code" });
+      }
+      return;
+    }
+
     if (method === "POST" && pathname === "/api/login") {
+      if (spokeMode) {
+        sendJson(res, 404, { error: "Not Found" });
+        return;
+      }
       const clientIp = getClientIp(req);
       const rl = rateLimiter.check(clientIp);
       if (!rl.allowed) {
@@ -1285,7 +1407,7 @@ export function createAppServer(opts = {}) {
         });
         sendJson(res, 200, {
           ok: true,
-          usingDefaultPassword: auth.usingDefaultPassword(),
+          usingDefaultPassword: isUsingDefaultPassword(),
           token: sess.token,
           sid: sess.sid,
           expiresAt: sess.expSeconds,
@@ -1302,15 +1424,19 @@ export function createAppServer(opts = {}) {
       sendJson(
         res,
         200,
-        { ok: true, usingDefaultPassword: auth.usingDefaultPassword() },
+        { ok: true, usingDefaultPassword: isUsingDefaultPassword() },
         { "Set-Cookie": cookie },
       );
       return;
     }
 
-    const authRes = auth.verifyRequest(req);
+    const authRes = spokeMode ? verifyInternalRequest(req) : auth.verifyRequest(req);
 
     if (method === "POST" && pathname === "/api/logout") {
+      if (spokeMode) {
+        sendJson(res, 404, { error: "Not Found" });
+        return;
+      }
       if (authRes.authenticated && authRes.sid) {
         auth.revokeSession(authRes.sid);
       }
@@ -1320,15 +1446,17 @@ export function createAppServer(opts = {}) {
     }
 
     if (!authRes.authenticated) {
-      const accept = (req.headers.accept || "").toLowerCase();
-      const isHtmlEntry =
-        pathname === "/" ||
-        pathname === "/index.html" ||
-        (!pathname.startsWith("/api/") && !path.extname(pathname) && accept.includes("text/html"));
+      if (!spokeMode) {
+        const accept = (req.headers.accept || "").toLowerCase();
+        const isHtmlEntry =
+          pathname === "/" ||
+          pathname === "/index.html" ||
+          (!pathname.startsWith("/api/") && !path.extname(pathname) && accept.includes("text/html"));
 
-      if (isHtmlEntry) {
-        sendRedirect(res, "/login");
-        return;
+        if (isHtmlEntry) {
+          sendRedirect(res, "/login");
+          return;
+        }
       }
       if (pathname.startsWith("/api/")) {
         sendJson(res, 401, { error: "Authentication required" });
@@ -1336,6 +1464,11 @@ export function createAppServer(opts = {}) {
       }
       res.writeHead(401, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
       res.end("Unauthorized");
+      return;
+    }
+
+    if (spokeMode && (pathname.startsWith("/api/auth/") || pathname === "/api/nodes" || pathname.startsWith("/api/nodes/"))) {
+      sendJson(res, 404, { error: "Not Found" });
       return;
     }
 
@@ -1364,6 +1497,9 @@ export function createAppServer(opts = {}) {
           homeDir: opts.homeDir,
           geminiRoot: opts.geminiRoot,
         });
+        const includeNodes =
+          !spokeMode &&
+          (req.headers["x-agyremote-multinode"] === "1" || urlObj.searchParams.get("nodes") === "1");
         sendJson(
           res,
           200,
@@ -1373,13 +1509,19 @@ export function createAppServer(opts = {}) {
             bindAddr: `${host}:${effectivePort}`,
             acp: registry.getPrimaryStatus(),
             providers: registry.getProvidersStatusMap(),
-            usingDefaultPassword: auth.usingDefaultPassword(),
+            usingDefaultPassword: isUsingDefaultPassword(),
             currentSessionSid: authRes.sid,
             settings: toPublicConfig(currentConfig),
             workspaces,
             projects,
             skillCommands,
             sessions,
+            ...(includeNodes && nodeRegistry
+              ? {
+                  localNodeLabel: nodeRegistry.getLocalLabel(),
+                  nodes: nodeRegistry.listNodes(),
+                }
+              : {}),
           },
           {},
           req,
@@ -2456,8 +2598,9 @@ export function createAppServer(opts = {}) {
 
       if (method === "GET" && pathname === "/api/usage/overview") {
         const group = urlObj.searchParams.get("group") || "grouped";
+        const device = urlObj.searchParams.get("device") || "all";
         const usageCfg = extractUsageQuotaConfig(currentConfig);
-        const overview = runUsageOp(() => queryOverview(usageStore, { group, config: usageCfg }));
+        const overview = runUsageOp(() => queryOverview(usageStore, { group, device, config: usageCfg }));
         sendJson(res, 200, overview, {}, req);
         return;
       }
@@ -2471,6 +2614,7 @@ export function createAppServer(opts = {}) {
             group: urlObj.searchParams.get("group") || "grouped",
             pool: urlObj.searchParams.get("pool") || "all",
             project: urlObj.searchParams.get("project") || "all",
+            device: urlObj.searchParams.get("device") || "all",
             query: urlObj.searchParams.get("q") || "",
             sortBy: urlObj.searchParams.get("sort") || "cost",
             sortDir: urlObj.searchParams.get("dir") || "desc",
@@ -2502,6 +2646,7 @@ export function createAppServer(opts = {}) {
             until: urlObj.searchParams.get("until") || null,
             includeSubagents: group !== "flat",
             pool: urlObj.searchParams.get("pool") || "all",
+            device: urlObj.searchParams.get("device") || "all",
             config: usageCfg,
           }),
         );
@@ -2528,6 +2673,7 @@ export function createAppServer(opts = {}) {
             group: urlObj.searchParams.get("group") || "grouped",
             pool: urlObj.searchParams.get("pool") || "all",
             project: urlObj.searchParams.get("project") || "all",
+            device: urlObj.searchParams.get("device") || "all",
             query: urlObj.searchParams.get("q") || "",
             sortBy: urlObj.searchParams.get("sort") || "cost",
             sortDir: urlObj.searchParams.get("dir") || "desc",
@@ -2736,7 +2882,7 @@ export function createAppServer(opts = {}) {
       if (method === "GET" && pathname === "/api/settings") {
         sendJson(res, 200, {
           ...toPublicConfig(currentConfig),
-          usingDefaultPassword: auth.usingDefaultPassword(),
+          usingDefaultPassword: isUsingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
         });
         return;
@@ -2744,11 +2890,18 @@ export function createAppServer(opts = {}) {
 
       if (method === "PUT" && pathname === "/api/settings") {
         const body = await readJsonBody(req);
+        if (spokeMode && lockMachineConfig && body && typeof body === "object") {
+          delete body.agyBin;
+          delete body.opencodeBin;
+          delete body.defaultCwd;
+          delete body.sandbox;
+          delete body.opencodeEnabled;
+        }
         currentConfig = saveConfig(body, configOpts);
         await registry.restartIfNeeded(currentConfig).catch(() => {});
         sendJson(res, 200, {
           ...toPublicConfig(currentConfig),
-          usingDefaultPassword: auth.usingDefaultPassword(),
+          usingDefaultPassword: isUsingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
           acp: registry.getPrimaryStatus(),
           providers: registry.getProvidersStatusMap(),
@@ -2761,12 +2914,55 @@ export function createAppServer(opts = {}) {
         await registry.restartIfNeeded(currentConfig).catch(() => {});
         sendJson(res, 200, {
           ...toPublicConfig(currentConfig),
-          usingDefaultPassword: auth.usingDefaultPassword(),
+          usingDefaultPassword: isUsingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
           acp: registry.getPrimaryStatus(),
           providers: registry.getProvidersStatusMap(),
         });
         return;
+      }
+
+      // Paired Nodes (Hub Devices) routes
+      if (nodeRegistry && method === "GET" && pathname === "/api/nodes") {
+        sendJson(res, 200, {
+          localLabel: nodeRegistry.getLocalLabel(),
+          nodes: nodeRegistry.listNodes(),
+        });
+        return;
+      }
+
+      if (nodeRegistry && method === "POST" && pathname === "/api/nodes/pair-code") {
+        const body = await readJsonBody(req, AUTH_BODY_LIMIT);
+        const created = nodeRegistry.createPairCode({
+          label: typeof body?.label === "string" ? body.label : "",
+          nodeId: typeof body?.nodeId === "string" ? body.nodeId : "",
+        });
+        sendJson(res, 201, created);
+        return;
+      }
+
+      const nodeRotateMatch = /^\/api\/nodes\/([^/]+)\/rotate$/.exec(pathname);
+      if (nodeRegistry && nodeRotateMatch && method === "POST") {
+        const targetNodeId = decodeURIComponent(nodeRotateMatch[1]);
+        const pair = nodeRegistry.rotateNodeToken(targetNodeId);
+        sendJson(res, 200, { ok: true, ...pair });
+        return;
+      }
+
+      const nodeMatch = /^\/api\/nodes\/([^/]+)$/.exec(pathname);
+      if (nodeRegistry && nodeMatch) {
+        const targetNodeId = decodeURIComponent(nodeMatch[1]);
+        if (method === "PATCH") {
+          const body = await readJsonBody(req);
+          const updated = nodeRegistry.updateNode(targetNodeId, body || {});
+          sendJson(res, 200, { ok: true, node: updated, localLabel: nodeRegistry.getLocalLabel() });
+          return;
+        }
+        if (method === "DELETE") {
+          nodeRegistry.revokeNode(targetNodeId);
+          sendJson(res, 200, { ok: true, revoked: targetNodeId });
+          return;
+        }
       }
 
       // Security & Auth session routes
@@ -2902,17 +3098,45 @@ export function createAppServer(opts = {}) {
     }
   }
 
-  // WebSocket hub: /ws/acp and /ws/terminal
+  // WebSocket hub: /ws/acp, /ws/terminal, and /ws/node
   const wsHub = attachWebSocketServer(server, {
     authorize(req) {
       if (!isOriginAllowed(req)) {
         return { ok: false, status: 403, reason: "Origin Forbidden" };
       }
+      const urlObj = new URL(req.url || "/", `http://${req.headers.host || `${host}:${port}`}`);
+      if (spokeMode) {
+        if (!verifyInternalRequest(req).authenticated) {
+          return { ok: false, status: 401, reason: "Unauthorized" };
+        }
+        if (noTerminal && urlObj.pathname === "/ws/terminal") {
+          return { ok: false, status: 403, reason: "Terminal Disabled" };
+        }
+        if (urlObj.pathname !== "/ws/acp" && urlObj.pathname !== "/ws/terminal") {
+          return { ok: false, status: 404, reason: "Not Found" };
+        }
+        return { ok: true, pathname: urlObj.pathname, urlObj, sid: "spoke-internal" };
+      }
+
+      if (urlObj.pathname === "/ws/node") {
+        const clientIp = getClientIp(req);
+        const rl = rateLimiter.check(clientIp);
+        if (!rl.allowed) {
+          return { ok: false, status: 429, reason: "Too Many Requests" };
+        }
+        const nodeAuth = nodeRegistry.verifyNodeRequest(req);
+        if (!nodeAuth.authenticated) {
+          rateLimiter.recordFailure(clientIp);
+          return { ok: false, status: 401, reason: "Unauthorized" };
+        }
+        rateLimiter.reset(clientIp);
+        return { ok: true, pathname: "/ws/node", urlObj, nodeId: nodeAuth.nodeId };
+      }
+
       const authRes = auth.verifyRequest(req);
       if (!authRes.authenticated) {
         return { ok: false, status: 401, reason: "Unauthorized" };
       }
-      const urlObj = new URL(req.url || "/", `http://${req.headers.host || `${host}:${port}`}`);
       if (urlObj.pathname !== "/ws/acp" && urlObj.pathname !== "/ws/terminal") {
         return { ok: false, status: 404, reason: "Not Found" };
       }
@@ -2920,6 +3144,10 @@ export function createAppServer(opts = {}) {
     },
     onConnection(ws, _req, authInfo) {
       ws.on("error", () => {});
+      if (authInfo.pathname === "/ws/node") {
+        nodeRegistry.attachNodeSocket(authInfo.nodeId, ws);
+        return;
+      }
       if (authInfo.pathname === "/ws/acp") {
         const initSid = authInfo.urlObj.searchParams.get("sessionId") || null;
         const initCwd = authInfo.urlObj.searchParams.get("cwd") || "";
@@ -3005,13 +3233,25 @@ export function createAppServer(opts = {}) {
     clearAllTitleWatches();
     transcriptWatcher.closeAll();
     swarmWatcher.closeAll();
+    nodeRegistry?.closeAll();
     wsHub.closeAll();
     terminals.shutdownAll();
     await registry.shutdownAll();
     await new Promise((resolve) => server.close(() => resolve()));
   }
 
-  return { server, acp, registry, auth, terminals, usageStore, liveQuotaStore, threadStore, shutdown };
+  return {
+    server,
+    acp,
+    registry,
+    auth,
+    nodeRegistry,
+    terminals,
+    usageStore,
+    liveQuotaStore,
+    threadStore,
+    shutdown,
+  };
 }
 
 async function runSetPasswordCli() {
@@ -3033,8 +3273,18 @@ async function runSetPasswordCli() {
 }
 
 async function main() {
-  if (process.argv.includes("--set-password")) {
+  const cliArgs = process.argv.slice(2);
+  if (cliArgs.includes("--set-password")) {
     await runSetPasswordCli();
+    return;
+  }
+  if (cliArgs.includes("--pair")) {
+    const res = await runPairCli(cliArgs, { appVersion: APP_VERSION });
+    console.log(`Paired node "${res.label}" (${res.nodeId}) with ${res.hubUrl}. Saved to ${res.spokePath}`);
+    return;
+  }
+  if (cliArgs.includes("--spoke")) {
+    await runSpokeCli(cliArgs, { createServerFn: createAppServer, appVersion: APP_VERSION });
     return;
   }
 
@@ -3068,9 +3318,20 @@ async function main() {
   process.on("SIGTERM", onSignal);
 }
 
-const isEntrypoint =
-  process.argv[1] &&
-  fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+const isEntrypoint = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    const real = fs.realpathSync.native || fs.realpathSync;
+    const argPath = real(process.argv[1]);
+    const selfPath = real(fileURLToPath(import.meta.url));
+    if (process.platform === "win32") {
+      return argPath.toLowerCase() === selfPath.toLowerCase();
+    }
+    return argPath === selfPath;
+  } catch {
+    return false;
+  }
+})();
 
 if (isEntrypoint) {
   main().catch((err) => {

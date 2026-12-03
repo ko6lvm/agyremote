@@ -33,10 +33,10 @@ Read [AGENTS.md](AGENTS.md) §3–§4 alongside this guide for hard CSS restrain
 - **Left Sidebar (`#sidebar`)**: Workspace filter popover, `#sidebar-provider-filter`, `#chat-list` (project folders + archived section), footer status (`#acp-status-text`, `#server-version-text`, `#opencode-status-meta`, `#btn-open-usage`).
 - **Center Main Area (`#main-area`)**:
   - **Chat View (`#view-chat`)**: `.topbar` (`#active-chat-title`, `#btn-rename-active-chat`, `#btn-archive-active-chat`, `#active-chat-archived-badge`, `#btn-unarchive-active-chat`, `#active-chat-cwd`, `#btn-inspector-toggle`), `.message-stage` (`#message-scroll` → `#message-list`, `#btn-scroll-bottom`), `.composer-region` (`#docked-checklist`, `#orchestrator-proceed-bar`, `#handoff-stage-bar`, `#queued-messages-bar`, `#composer-card` → `#slash-menu`, `#attachment-chips`, `#prompt-input`, `.composer-bar` with Attach/Provider/Mode/Model/Effort/Orchestrator dropdowns + `#btn-stop` + `#btn-send`).
-  - **Usage View (`#view-usage`, hidden unless active)**: `.usage-header`, `.usage-scroll` wrapping `.usage-controls` and `#usage-tab-content`.
-  - **Settings View (`#view-settings`, hidden unless active)**: Subpanels `General`, `Models & Agent`, `Permissions & Sandbox`, `ACP & Quota`, `Security`.
+  - **Usage View (`#view-usage`, hidden unless active)**: `.usage-header`, `.usage-scroll` wrapping `.usage-controls` (with `#usage-device-filter` segmented strip hidden when single-node) and `#usage-tab-content` (rendering `.usage-sync-strip`, partial-calibration warnings, and spoke row device tags via `public/usage_ui.js`).
+  - **Settings View (`#view-settings`, hidden unless active)**: Subpanels `General`, `Models & Agent`, `Permissions & Sandbox`, `ACP & Quota`, `Devices` (`#set-local-node-label`, `#devices-list`, `#btn-add-device`), `Security`.
 - **Right Inspector (`#inspector`)**: Tabbar (`environment`, `changes`, `swarm`, `terminal`, `files`, `browser`) and content panes.
-- **Popovers & Modals (end of `<body>`)**: `#file-picker-dialog`, `#folder-dialog`, `#create-folder-dialog`, `#chat-item-menu` (`popover="auto"`), `#rename-chat-dialog`, `#usage-chat-dialog` (`.ui-dialog-wide`), `#usage-calibrate-dialog` (`.ui-dialog-medium`), `#handoff-context-dialog` (`.ui-dialog-medium`).
+- **Popovers & Modals (end of `<body>`)**: `#file-picker-dialog`, `#folder-dialog`, `#create-folder-dialog`, `#chat-item-menu` (`popover="auto"`), `#rename-chat-dialog`, `#usage-chat-dialog` (`.ui-dialog-wide`), `#usage-calibrate-dialog` (`.ui-dialog-medium`), `#handoff-context-dialog` (`.ui-dialog-medium`), `#pair-device-dialog` (`.ui-dialog-medium`, with `#pair-shell-posix` / `#pair-shell-powershell`, live `#pair-device-status`, and auto-close on `node_status` `online`).
 
 ### [public/app.js](public/app.js) Section Order & Entry Points
 
@@ -57,15 +57,15 @@ Sections appear in this order from top to bottom (search by the `// ...` comment
 9. **Right Workspace Inspector & Resizer** (`// Right Draggable Workspace Panel`, `// Draggable Right Sidebar Resizer`):
    - Environment & Quota: `refreshEnvironment()`, `renderEnvironmentPane()`, `syncQuotaNow()`.
    - Changes: `refreshChanges()`, `renderChangesPane()`, `buildDiffMeterEl()`.
-   - Files: `refreshFileTree()`, `loadWorkspaceFile()`, `openWorkspaceFileInInspector()`, `renderFilesPane()`.
+   - Files: `refreshFileTree()`, `loadWorkspaceFile()`, `openWorkspaceFileInInspector()`, `renderFilesPane()` (displays `.file-external-badge` `"External"` in `.pane-subbar-left` and `.pane-tree-summary-path` when `fileData.external || fileData.source === "external"`, plus `isExternalFilePath()` in `renderReadsBlock()`).
    - Terminal: `renderTerminalPane()`.
-   - Swarm: `syncSwarmBadges()`, `refreshSwarm()`, `renderSwarmPane()`.
+   - Swarm: `syncSwarmBadges()`, `refreshSwarm()` (never cache-skipping `{ available: false }`, triggered immediately on live WS `session_update` `swarmTool: true` and on `turn_done` when viewing Swarm with `!available`), `openSwarmBoard()`, `buildSwarmGraphSnapshot()`, `buildSwarmGraphSvg()`, `buildSwarmMessageCard()`, `buildSwarmPlaybackBar()`, `stopSwarmPlayback()`, `startSwarmPlayback()`, `stepSwarmPlayback()`, `setSwarmPlaybackLive()`, `renderSwarmPane()` (`[Board | Graph]` sub-view switcher, `/swarm board` & `/swarm graph` client-side slash commands + global `Alt+S` toggle shortcut, Option A `--bg-surface` cards on `--bg-canvas` feed + `--bg-sidebar` collapsible Roster with rotating caret and full-card filter click, fence-safe long-post preview with in-place border-top `.swarm-expand-btn` toggle, deterministic hub-and-spoke inline SVG Mention Graph filtering non-member `@tokens` + `@all` broadcasts, and chronological playback scrubber).
    - Browser: `refreshListeners()`, `renderBrowserPane()`.
    - Orchestration: `renderWorkspacePanel()`, `switchInspectorTab()`, `openInspectorToTab()`, `applyInspectorWidth()`.
 10. **Attachments & Dialogs** (`// Attachments & Dialogs`): `renderAttachmentChips()`, `openFilePickerDialog()`, `openFolderDialog()`, `openCreateFolderDialog()`.
 11. **Rich-Text Composer, Slash Menu, Queue & Send/Cancel** (`// Slash commands & Prompt Send / Cancel`): `serializeComposerToMarkdown()`, `getComposerMarkdown()`, `syncComposerEmptyState()`, `tryApplyComposerInputRules()`, `renderQueuedMessagesBar()`, `cancelActiveTurn()`, `sendPromptText()`, `handleSendOrCancelClick()`.
-12. **Live Session Lifecycle & WebSocket** (`// Live Session Lifecycle & WebSocket Subscription`): `applyThreadSwitchedToSession()`, `connectAcpWebSocket()`, `mergeDiskPageIntoSession()`, `reconcileCachedSession()`, `selectSession()`, `createAndOpenNewChat()`, `forkConversation()`.
-13. **Top-Level Views, Settings, Usage Controller & Boot** (`// Top-level Views`, `// Native Usage & Quota UI Controller`, `// Boot`): `setView()`, `syncSettingsModelAndEffortOptions()`, `applySettingsPayload()`, `syncSettingsUIFromState()`, `renderAllChatViews()`, `initApp()`.
+12. **Live Session Lifecycle & WebSocket** (`// Live Session Lifecycle & WebSocket Subscription`): `applyThreadSwitchedToSession()`, `connectAcpWebSocket()`, `mergeDiskPageIntoSession()`, `reconcileCachedSession()`, `selectSession()`, `createAndOpenNewChat()`, `forkConversation()`. Also handles `node_status` `/ws/acp` events (updating `state.nodes` and refreshing Devices/Usage without mutating `state.acpStatus`).
+13. **Top-Level Views, Settings, Devices, Usage Controller & Boot** (`// Top-level Views`, `// Devices & Pairing Dialog`, `// Native Usage & Quota UI Controller`, `// Boot`): `setView()`, `syncSettingsModelAndEffortOptions()`, `applySettingsPayload()`, `syncSettingsUIFromState()`, `renderDevicesPanel()`, `openPairDeviceDialog()`, `renderPairDialogResult()`, `renderAllChatViews()`, `initApp()`. Also keep `apiFetch()` sending `X-AgyRemote-MultiNode: 1` and `usage_ui.js` forwarding the `device` URL/query filter (`all | local | <nodeId>`).
 
 ### [public/styles.css](public/styles.css) Section Order
 
@@ -121,7 +121,7 @@ All colors use native `light-dark(...)` pairs (warm parchment light / warm charc
   - `state.activeView` (`"chat" | "usage" | "settings"`), `state.inSettings`, `state.inUsage`
   - `state.draftNewChat`, `state.draftProject`, `state.draftProvider`
   - `state.activeInspectorTab`, `state.workspaceFilter`, `state.providerFilter`, `state.searchQuery`, `state.collapsedProjects`, `state.archivedExpanded`
-  - `state.settings`, `state.acpStatus`, `state.providers`, `state.providerCatalogs`, `state.sessions`, `state.projects`, `state.workspaces`
+  - `state.settings`, `state.acpStatus`, `state.providers`, `state.providerCatalogs`, `state.sessions`, `state.projects`, `state.workspaces`, `state.nodes`, `state.localNodeLabel`
 - **Per-session state (`state.loadedCache.get(sessionId)` / `state.activeSession`)**:
   - `sessionId`, `activeSessionId`, `provider`, `cwd`, `projectId`, `projectName`, `projectKey`, `projectCwd`, `projectWorkspacePaths`
   - `busy`, `busyStartedAt`, `compacting`, `acpAttached`, `awaitingProceed`

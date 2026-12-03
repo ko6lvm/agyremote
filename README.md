@@ -16,9 +16,9 @@ Local Claude-inspired workspace, Multi-ACP bridge (`agy acp` + optional `opencod
 - **6-Tab Workspace Inspector**:
   - **Environment**: ACP connection status, live backend server version & PID (`AgyRemote v<version> (pid <pid>)`), `Project`, `Workspace` (`None` for Unassigned/folderless chats), and `Forked from` rows, active model/sandbox/policy, read-only Global (`~/.gemini/config/GEMINI.md`, `~/.gemini/GEMINI.md`) and Workspace (`AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`) rule inspection (`discoverRuleFiles()`), MCPs/skills/artifacts, context window token breakdown, native all-turn `env.usageSummary` (`Cache excl. API`, switch/auto-switch/rewind counts, and **Step timeline** modal button), **Usage** link, and native `agy /quota` buckets with implied caps & **Sync `/quota`**.
   - **Changes**: Responsive Git status/diff panel with narrow-pane General Diff Summary List (`+N -M`), Unified All-Diffs (`all`), and Single-File (`file`) views, or `"No workspace folder assigned to this chat."` for Unassigned/folderless chats without scanning `defaultCwd`.
-  - **Swarm**: Live read-only Swarm Board roster, state dots (`working`, `waiting`, `stopped`, `killed`), `@mention` highlighting, and message filters over `board.jsonl` (accessed from the Workspace inspector tab without a separate topbar Swarm button).
+  - **Swarm**: Live read-only Swarm Inspector with **`Board` | `Graph`** views over `swarm.json` / `members.json` / `board.jsonl` on both Web and Native (opened via the Workspace inspector tab, `/swarm board`, `/swarm graph`, or `Alt+S`) — collapsible Roster (`working`, `waiting`, `stopped`, muted `killed`), flat `--bg-surface` message cards with rendered Markdown, `@mention` highlighting, search/filter chips, fence-safe autocollapse, interactive hub-and-spoke Mention Graph (weighted curved arrows, `@all` broadcasts, non-member `@token` filtering), and Chronological Playback (`⏮` / `▶`/`⏸` / `⏭` / `1×`/`2×` / `Live` + scrubber synced across Graph & Board).
   - **Terminal**: Interactive VT100/xterm emulator (`public/terminal_emulator.js`) backed by persistent `python3 lib/pty_helper.py` pseudo-terminals over `/ws/terminal` (falling back to `defaultCwd` via `getActiveTerminalCwd()` when an unassigned chat has no workspace folder).
-  - **Files**: Workspace & session artifact tree browser, read-only source previewer, inline `.file-image-preview` rendering for raster/vector images (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.svg`, `.bmp`, `.ico`), SVG Preview/Raw toggle, and relative `.md` image resolution; both workspace files and top-level session image artifacts remain inspectable, with session artifacts available even on unassigned/folderless chats.
+  - **Files**: Workspace & session artifact tree browser, read-only source previewer, inline `.file-image-preview` rendering for raster/vector images (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.svg`, `.bmp`, `.ico`), SVG Preview/Raw toggle, and relative `.md` image resolution; workspace files, top-level session image artifacts, and external files outside the workspace root (tagged with a subtle `External` badge in the Files header and `"Explored N files"` rows instead of failing with a root-escape error) are all inspectable, even on unassigned/folderless chats.
   - **Browser**: Loopback dev-server discovery (`/proc/net/tcp*`) and authenticated iframe proxy (`/api/proxy/:port/`).
 - **Native Usage & Quota Analytics (`Usage & Quota`)**: Built-in analytics view (`public/usage_ui.js`, accessible from the sidebar footer, Environment panel, or `?view=usage`) replacing standalone QuotaTracker:
   - Rolling windows (`30m`, `1h`, `5h`, `24h`, `7d`), live quota window filters (`G 5h`, `G Wk`, `C 5h`, `C Wk`), custom timestamp/since filters, search/project/pool filters, and Grouped vs Flat subagent views.
@@ -81,12 +81,30 @@ npm start
 | `AGYREMOTE_AGY_BIN` | resolved from `PATH` | Explicit path override for the `agy` executable |
 | `AGYREMOTE_OPENCODE_BIN` | auto-detected (`PATH`, `~/.opencode/bin/opencode`, `~/.local/bin/opencode`) | Explicit path override for the optional `opencode` executable |
 | `AGYREMOTE_SECURE_COOKIE` | unset | Set to `1` to force the `Secure` attribute on `agyremote_session` cookies |
+| `AGYREMOTE_TRUST_PROXY` | unset | Set to `1` on loopback Hub hosts to trust `net.isIP()`-validated `CF-Connecting-IP` headers from a local Cloudflare Tunnel |
 
 ## Native Usage & Quota Analytics
 
-AgyRemote natively scans Antigravity transcripts (`lib/usage.js`, `lib/pricing.js`) and executes `agy -p /quota --output-format json` (`lib/quota.js`), caching snapshots atomically in `~/.config/agyremote/live_quota.json` and optionally ingesting passive updates from `statusline_quota.json` (read-only). No external QuotaTracker HTTP daemon (`:5001`) or password is needed; once verified in AgyRemote's **Usage & Quota** view, `quotatracker.service` can be stopped and disabled cleanly.
+AgyRemote natively scans Antigravity transcripts (`lib/usage.js`, `lib/composite_usage.js`, `lib/pricing.js`) and executes `agy -p /quota --output-format json` (`lib/quota.js`), caching snapshots atomically in `~/.config/agyremote/live_quota.json` and optionally ingesting passive updates from `statusline_quota.json` (read-only). When spoke machines are linked, the Hub combines pre-dedup transcripts and quota pushes across `Linux + spokes`, displays a `#usage-device-filter` + per-device sync/spend strip with partial-calibration warnings when spokes sleep, and supports per-device or account-wide drill-downs without any external QuotaTracker daemon.
 
-## Remote Access (Tailscale Serve / SSH Tunnel)
+## Multi-Device Hub & Spoke Federation (Milestone 1)
+
+Keep a single always-on Hub URL (such as a Cloudflare Tunnel pointing to `127.0.0.1:5003`), then pair macOS or native Windows spokes outbound over `/ws/node` for account-wide Usage & Quota aggregation:
+
+1. In Hub **Settings → Devices**, click **Add device**, select **macOS / Linux** or **Windows**, and click **Generate code** to mint a 10-minute single-use pairing code (the modal tracks live pairing and closes automatically once connected).
+2. Run the copied one-step command on your Mac or Windows machine (reads `AGYREMOTE_PAIR_CODE` from env/stdin — never persistent secrets in CLI arguments — pairs `spoke.json`, and immediately starts `--spoke`). Subsequent starts just run `node server.js --spoke`:
+
+```bash
+# macOS / Linux (first run pairs spoke.json & starts outbound WS; afterwards just `node server.js --spoke`)
+AGYREMOTE_PAIR_CODE="agy_pair_..." node server.js --spoke --hub "https://agy.ko6lvm.org" --label "Mac"
+
+# Optional Cloudflare Access service token headers when Access protects /api/nodes/pair and /ws/node:
+# AGYREMOTE_CF_ACCESS_CLIENT_ID=... AGYREMOTE_CF_ACCESS_CLIENT_SECRET=... AGYREMOTE_PAIR_CODE=... node server.js --spoke --hub "https://agy.ko6lvm.org"
+
+# Standalone pair-only option is also supported via `--pair` (optional spoke guards: `--no-terminal`, `--lock-machine-config`)
+```
+
+## Remote Access (Tailscale Serve / SSH Tunnel / Cloudflare Tunnel)
 
 Always keep `HOST=127.0.0.1` and expose AgyRemote over an encrypted tunnel:
 
@@ -134,9 +152,9 @@ Optional release signing and version overrides supported by [native/androidApp/b
 ## Tests
 
 ```bash
-# Runs 21 zero-dependency JS test files (99 test cases across syntax, backend modules, Multi-ACP routing, conversation forking & project inheritance, neutral ACP spawn cwd, unified thread handoffs, live title/busy/TTFT/token metrics, HTTP/WS APIs, safe image serving/rendering, and mock-DOM UI behavior)
+# Runs 23 zero-dependency JS test files (105 test cases across syntax, backend modules, cross-platform Windows/macOS helpers, WebSocket client/server, Hub/Spoke /ws/node federation & quota calibration, Multi-ACP routing, conversation forking & project inheritance, neutral ACP spawn cwd, unified thread handoffs, live title/busy/TTFT/token metrics, instant swarm watcher & stitched-thread updates, HTTP/WS APIs, safe image serving/rendering, and mock-DOM UI behavior)
 npm test
 
-# Runs 7 Kotlin Multiplatform commonTest suites (42 @Test cases across API client, store, Markdown parser, URL normalizer, terminal buffer, universal back navigation, and block grouping/diffs/autocollapse/metrics)
+# Runs 8 Kotlin Multiplatform commonTest suites (47 @Test cases across API client, store, Markdown parser, URL normalizer, terminal buffer, universal back navigation, block grouping/diffs/autocollapse/metrics, and Swarm graph/playback)
 cd native && ./gradlew -PenableAndroid=false :shared:desktopTest
 ```

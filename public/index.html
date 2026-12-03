@@ -488,6 +488,8 @@
                   </select>
                 </div>
 
+                <div id="usage-device-filter" class="usage-btn-group" role="group" aria-label="Filter by device" hidden></div>
+
                 <div class="usage-btn-group" role="group" aria-label="Subagent grouping mode">
                   <button type="button" class="usage-seg-btn usage-group-btn" data-usage-group="grouped" aria-pressed="true">Grouped</button>
                   <button type="button" class="usage-seg-btn usage-group-btn" data-usage-group="flat" aria-pressed="false">Flat</button>
@@ -528,6 +530,7 @@
             <button type="button" class="settings-nav-btn" data-panel="models">Models &amp; Agent</button>
             <button type="button" class="settings-nav-btn" data-panel="permissions">Permissions &amp; Sandbox</button>
             <button type="button" class="settings-nav-btn" data-panel="acp">ACP &amp; Quota</button>
+            <button type="button" class="settings-nav-btn" data-panel="devices">Devices</button>
             <button type="button" class="settings-nav-btn" data-panel="security">Security</button>
           </nav>
 
@@ -795,6 +798,34 @@
                   <span class="setting-desc">Optional provider/model ID for new OpenCode chats (blank remembers last used).</span>
                 </div>
                 <input id="set-opencode-default-model" class="ui-input mono" type="text" placeholder="Auto (remember last used)">
+              </div>
+            </div>
+
+            <!-- Devices -->
+            <div class="settings-panel" data-panel="devices" hidden>
+              <h2>Devices</h2>
+              <p class="panel-lead">Link your Mac and Windows PC outbound to this Hub for unified quota calibration and multi-device control.</p>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <label class="setting-label" for="set-local-node-label">This Hub label</label>
+                  <span class="setting-desc">Short name displayed in Usage &amp; Quota and device filters (local Hub chats remain untagged).</span>
+                </div>
+                <div class="device-label-edit-row">
+                  <input id="set-local-node-label" class="ui-input" type="text" maxlength="32" placeholder="Linux">
+                  <button id="btn-save-local-node-label" type="button" class="secondary-btn">Save label</button>
+                </div>
+              </div>
+
+              <div class="setting-block">
+                <div class="devices-head-row">
+                  <div class="setting-info">
+                    <span class="setting-label">Paired spokes</span>
+                    <span class="setting-desc">Spokes dial outbound to <code>/ws/node</code> over your existing Hub URL without extra tunnels.</span>
+                  </div>
+                  <button id="btn-add-device" type="button" class="primary-btn">Add device</button>
+                </div>
+                <div id="devices-list" class="devices-list"></div>
               </div>
             </div>
 
@@ -1148,6 +1179,61 @@
         <button id="btn-handoff-reset" type="button" class="secondary-btn">Regenerate</button>
         <button id="btn-handoff-cancel" type="button" class="secondary-btn">Cancel switch</button>
         <button id="btn-handoff-apply" type="submit" class="primary-btn">Keep staged</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Pair Device Dialog -->
+  <dialog id="pair-device-dialog" class="ui-dialog ui-dialog-medium" closedby="any" aria-labelledby="pair-device-dialog-title">
+    <form id="pair-device-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="pair-device-dialog-title">Link a Device</h2>
+        <button type="button" id="btn-close-pair-device" class="icon-btn" data-dialog-close="pair-device-dialog" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body dialog-body-scroll">
+        <div class="usage-cal-field">
+          <label class="setting-label" for="pair-device-label">Device short name</label>
+          <input id="pair-device-label" class="ui-input" type="text" maxlength="32" placeholder="Mac" required autofocus>
+        </div>
+
+        <label class="setting-row pair-cf-row" for="pair-device-cf-access">
+          <span class="setting-info">
+            <span class="setting-label">Include Cloudflare Access service-token headers</span>
+            <span class="setting-desc">Prepends <code>AGYREMOTE_CF_ACCESS_CLIENT_ID</code> / <code>SECRET</code> environment variables to the pairing command.</span>
+          </span>
+          <input id="pair-device-cf-access" class="ui-switch" type="checkbox">
+        </label>
+
+        <div id="pair-device-result" class="pair-result-box" hidden>
+          <div id="pair-device-status" class="pair-status-row">
+            <span id="pair-device-status-dot" class="device-status-dot is-offline" aria-hidden="true"></span>
+            <span id="pair-device-status-text" class="setting-desc">Waiting for device to connect…</span>
+          </div>
+          <div class="pair-result-meta">
+            <span class="setting-label">One-time pairing code</span>
+            <span id="pair-device-expiry" class="setting-desc mono"></span>
+          </div>
+          <code id="pair-device-code" class="pair-code-box mono"></code>
+          <div class="pair-cmd-head">
+            <span class="setting-desc">Run once to pair &amp; connect (then just <code>node server.js --spoke</code>):</span>
+            <div class="usage-btn-group" role="group" aria-label="Target shell">
+              <button id="pair-shell-posix" type="button" class="usage-seg-btn" aria-pressed="true">macOS / Linux</button>
+              <button id="pair-shell-powershell" type="button" class="usage-seg-btn" aria-pressed="false">Windows</button>
+            </div>
+          </div>
+          <pre id="pair-device-cmd" class="pair-cmd-pre mono"></pre>
+          <div class="pair-result-actions">
+            <button id="btn-copy-pair-cmd" type="button" class="secondary-btn btn-xs">Copy pairing command</button>
+          </div>
+        </div>
+      </div>
+      <div class="dialog-footer">
+        <button id="btn-cancel-pair-device" type="button" class="secondary-btn">Cancel</button>
+        <button id="btn-generate-pair-code" type="submit" class="primary-btn">Generate code</button>
       </div>
     </form>
   </dialog>

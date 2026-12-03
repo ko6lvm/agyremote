@@ -74,6 +74,11 @@ const CLIENT_SLASH_COMMANDS = [
   { name: "/fork", desc: "Fork this conversation into a new branch (/fork [optional prompt])" },
 ];
 
+const AGY_CLIENT_SLASH_COMMANDS = [
+  { name: "/swarm board", desc: "Open the live Swarm Board panel (Alt+S)" },
+  { name: "/swarm graph", desc: "Open the Swarm Mention Graph & Playback panel" },
+];
+
 const FALLBACK_SLASH_COMMANDS = [
   { name: "/plan", desc: "Enter planning mode before editing" },
   { name: "/compact", desc: "Compact conversation history" },
@@ -139,6 +144,8 @@ const state = {
   openCodeModelQuery: "",
   openCodeProviderChip: "all",
   serverInfo: null,
+  localNodeLabel: "",
+  nodes: [],
   sessions: [],
   workspaces: [],
   projects: [],
@@ -186,12 +193,20 @@ const state = {
     data: null,
     loading: false,
     error: null,
+    subView: "board", // "board" | "graph"
     agentFilter: "all",
     onlyBriefs: false,
     query: "",
     autoScroll: true,
     rosterCollapsed: false,
     expandedSeqs: new Set(),
+    playbackSeq: null, // null = Live (latest); number = scrubbed to seq <= playbackSeq
+    playing: false,
+    playSpeed: 1, // 1 | 2
+    playTimer: null,
+    selectedGraphNode: null,
+    selectedGraphEdge: null, // "src->dst" | null
+    highlightedSeq: null,
   },
   swarmParentMap: new Map(), // workerSessionId -> coordinatorSessionId
   quotaState: { data: null, loading: false, syncing: false, lastAutoSyncAt: 0 },
@@ -257,7 +272,7 @@ if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
 
 // Animation helpers & capabilities
 const INSPECTOR_TAB_ORDER = ["environment", "changes", "swarm", "terminal", "files", "browser"];
-const SETTINGS_PANEL_ORDER = ["general", "models", "permissions", "acp", "security"];
+const SETTINGS_PANEL_ORDER = ["general", "models", "permissions", "acp", "devices", "security"];
 
 function prefersReducedMotion() {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -448,7 +463,7 @@ if (btnScrollBottomEl) btnScrollBottomEl.dataset.animTarget = "closed";
 async function apiFetch(url, { method = "GET", body, headers = {}, signal, redirectOn401 = true } = {}) {
   const init = {
     method,
-    headers: { ...headers },
+    headers: { "X-AgyRemote-MultiNode": "1", ...headers },
     signal,
   };
   if (body !== undefined) {
@@ -1069,6 +1084,9 @@ function updateBackdrop() {
   const sidebarOpen = !document.body.classList.contains("sidebar-collapsed");
   const inspectorOpen =
     !document.body.classList.contains("inspector-collapsed") && !state.inSettings && !state.inUsage;
+  if (!inspectorOpen && typeof stopSwarmPlayback === "function") {
+    stopSwarmPlayback();
+  }
   const show = (veryNarrow && sidebarOpen) || (narrow && inspectorOpen);
   setAnimatedVisible(drawerBackdrop, show);
 }
@@ -1110,6 +1128,18 @@ drawerBackdrop.addEventListener("click", () => {
 });
 
 window.addEventListener("resize", updateBackdrop);
+
+window.addEventListener("keydown", (e) => {
+  if (!e || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const isS = e.key === "s" || e.key === "S" || e.code === "KeyS";
+  if (!isS) return;
+  const active = document.activeElement;
+  if (active?.closest?.(".term-stage, .term-input")) return;
+  if (Array.from(document.querySelectorAll?.("dialog") || []).some((d) => Boolean(d?.open))) return;
+  e.preventDefault();
+  openSwarmBoard({ toggle: true });
+});
 
 // Native Popover Dropdown Controller
 function positionPopoverFallback(popover, trigger) {
@@ -6066,6 +6096,45 @@ function renderDockedChecklist() {
   dockedChecklistEl.replaceChildren();
 }
 
+function isExternalFilePath(rawPath) {
+  let clean = String(rawPath || "").trim();
+  if (!clean || clean.startsWith("artifacts/")) return false;
+  if (clean.startsWith("file://")) {
+    try {
+      clean = decodeURIComponent(clean.slice(7));
+    } catch {
+      clean = clean.slice(7);
+    }
+  }
+  const hashIdx = clean.indexOf("#");
+  if (hashIdx !== -1) clean = clean.slice(0, hashIdx);
+  if (clean === ".." || clean.startsWith("../")) return true;
+  if (clean.includes("/.gemini/antigravity-cli/brain/")) return false;
+  const cwd = getActiveCwd().replace(/\/+$/, "");
+  if (clean.startsWith("~/")) {
+    const contractedCwd = contractPath(cwd).replace(/\/+$/, "");
+    if (contractedCwd && (clean === contractedCwd || clean.startsWith(`${contractedCwd}/`))) {
+      return false;
+    }
+    return true;
+  }
+  if (clean.startsWith("/")) {
+    if (cwd && (clean === cwd || clean.startsWith(`${cwd}/`))) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function buildExternalFileBadge() {
+  const badge = document.createElement("span");
+  badge.className = "file-external-badge";
+  badge.textContent = "External";
+  badge.title = "File is outside the current workspace root";
+  return badge;
+}
+
 function renderReadsBlock(blk, { verbosity = "low", detailKey = "" } = {}) {
   const det = document.createElement("details");
   det.className = "tool-group is-reads";
@@ -6103,6 +6172,8 @@ function renderReadsBlock(blk, { verbosity = "low", detailKey = "" } = {}) {
     for (const item of blk.items) {
       const row = document.createElement("div");
       row.className = "file-read-row";
+      const fLeft = document.createElement("div");
+      fLeft.className = "file-read-left";
       const fileBtn = document.createElement("button");
       fileBtn.type = "button";
       fileBtn.className = "file-read-btn truncate";
@@ -6111,10 +6182,14 @@ function renderReadsBlock(blk, { verbosity = "low", detailKey = "" } = {}) {
       fileBtn.addEventListener("click", () => {
         openWorkspaceFileInInspector(item.path || item.file);
       });
+      fLeft.appendChild(fileBtn);
+      if (isExternalFilePath(item.path || item.file)) {
+        fLeft.appendChild(buildExternalFileBadge());
+      }
       const fRight = document.createElement("span");
       fRight.className = "tool-stat tabular";
       fRight.textContent = [item.range, item.duration].filter(Boolean).join(" · ");
-      row.append(fileBtn, fRight);
+      row.append(fLeft, fRight);
       list.appendChild(row);
     }
     det.appendChild(list);
@@ -8775,6 +8850,31 @@ function openInspectorToTab(tabName, { animate = true } = {}) {
   switchInspectorTab(tabName, { animate: animate && !wasCollapsed });
 }
 
+function openSwarmBoard({ subView = null, toggle = false } = {}) {
+  if (state.inSettings || state.inUsage) {
+    setView("chat");
+  }
+  const normalizedSub =
+    subView === "graph" ? "graph" : subView === "board" ? "board" : null;
+  const inspectorOpen = !document.body.classList.contains("inspector-collapsed");
+  if (
+    toggle &&
+    inspectorOpen &&
+    state.activeInspectorTab === "swarm" &&
+    (!normalizedSub || state.swarmState.subView === normalizedSub)
+  ) {
+    document.body.classList.add("inspector-collapsed");
+    document.getElementById("btn-inspector-toggle")?.setAttribute("aria-expanded", "false");
+    updateBackdrop();
+    return;
+  }
+  if (normalizedSub) {
+    state.swarmState.subView = normalizedSub;
+  }
+  openInspectorToTab("swarm");
+  refreshSwarm({ force: true });
+}
+
 function buildChangeStatusMeta(ch) {
   const st = String(ch?.status || "modified").toLowerCase();
   if (st === "staged") return { code: "S", cls: "is-staged", title: "Staged" };
@@ -9425,7 +9525,10 @@ function renderFilesPane() {
     refreshFileTree();
     return;
   }
-  if (!cwd && !treeEntry.nodes.length) {
+  const fileData = state.activeFilePath
+    ? state.fileContentCache.get(`${sid}:${cwd}:${state.activeFilePath}`)
+    : null;
+  if (!cwd && !treeEntry.nodes.length && !state.activeFilePath && !fileData) {
     inspectorContentEl.innerHTML = `<div class="pane-empty">No workspace folder assigned to this chat.</div>`;
     return;
   }
@@ -9453,24 +9556,29 @@ function renderFilesPane() {
   const main = document.createElement("div");
   main.className = "pane-main";
 
+  const isExternalFile = Boolean(fileData?.external || fileData?.source === "external");
+
   const narrowCollapse = document.createElement("details");
   narrowCollapse.className = "pane-tree-collapse";
   const narrowSum = document.createElement("summary");
+  const nPathWrap = document.createElement("span");
+  nPathWrap.className = "pane-tree-summary-path";
   const nPath = document.createElement("span");
   nPath.className = "truncate";
   nPath.textContent = state.activeFilePath || "Select file";
+  nPath.title = state.activeFilePath || "";
+  nPathWrap.appendChild(nPath);
+  if (isExternalFile) {
+    nPathWrap.appendChild(buildExternalFileBadge());
+  }
   const nTag = document.createElement("span");
   nTag.className = "muted";
   nTag.textContent = "Tree ▾";
-  narrowSum.append(nPath, nTag);
+  narrowSum.append(nPathWrap, nTag);
   const narrowBody = document.createElement("div");
   narrowBody.className = "pane-tree-body";
   narrowBody.appendChild(buildTreeNodes(treeEntry.nodes, cwd, sid, onSelectFile));
   narrowCollapse.append(narrowSum, narrowBody);
-
-  const fileData = state.activeFilePath
-    ? state.fileContentCache.get(`${sid}:${cwd}:${state.activeFilePath}`)
-    : null;
 
   const subbar = document.createElement("div");
   subbar.className = "pane-subbar";
@@ -9479,7 +9587,11 @@ function renderFilesPane() {
   const pathSpan = document.createElement("span");
   pathSpan.className = "truncate";
   pathSpan.textContent = state.activeFilePath || "No file selected";
+  pathSpan.title = state.activeFilePath || "";
   left.appendChild(pathSpan);
+  if (isExternalFile) {
+    left.appendChild(buildExternalFileBadge());
+  }
 
   const right = document.createElement("div");
   right.className = "pane-subbar-right";
@@ -9842,8 +9954,57 @@ function renderTerminalPane() {
   requestAnimationFrame(() => term.view.focus());
 }
 
-// 5. Swarm Board Pane (Live Read-Only Roster & Message Feed)
+// 5. Swarm Board, Interaction Graph & Chronological Playback Pane
 const SWARM_MENTION_SPLIT_RE = /(^|[\s([{"'`])(@[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})/g;
+const SWARM_COLLAPSE_MIN_LINES = 14;
+const SWARM_COLLAPSE_MIN_CHARS = 900;
+const SWARM_COLLAPSE_PREVIEW_LINES = 10;
+const SWARM_COLLAPSE_PREVIEW_CHARS = 600;
+
+function getSwarmCollapseInfo(rawText) {
+  const norm = String(rawText || "").replace(/\r\n?/g, "\n").trim();
+  const lineCount = norm ? norm.split("\n").length : 0;
+  const charCount = norm.length;
+  const collapsible = lineCount >= SWARM_COLLAPSE_MIN_LINES || charCount >= SWARM_COLLAPSE_MIN_CHARS;
+  return { collapsible, lineCount, charCount };
+}
+
+function buildSwarmPreviewMarkdown(rawText) {
+  const norm = String(rawText || "").replace(/\r\n?/g, "\n").trim();
+  if (!norm) return "";
+  const lines = norm.split("\n");
+  let preview = lines.slice(0, SWARM_COLLAPSE_PREVIEW_LINES).join("\n");
+  let truncated = lines.length > SWARM_COLLAPSE_PREVIEW_LINES;
+  if (preview.length > SWARM_COLLAPSE_PREVIEW_CHARS) {
+    let cut = preview.slice(0, SWARM_COLLAPSE_PREVIEW_CHARS);
+    const lastSpace = Math.max(cut.lastIndexOf("\n"), cut.lastIndexOf(" "));
+    if (lastSpace > Math.floor(SWARM_COLLAPSE_PREVIEW_CHARS * 0.6)) {
+      cut = cut.slice(0, lastSpace);
+    }
+    preview = cut.trimEnd();
+    truncated = true;
+  }
+  let openFence = null;
+  for (const ln of preview.split("\n")) {
+    const fm = /^\s*(```+|~~~+)/.exec(ln);
+    if (fm) {
+      const marker = fm[1][0];
+      if (!openFence) openFence = fm[1];
+      else if (openFence[0] === marker && fm[1].length >= openFence.length) openFence = null;
+    }
+  }
+  if (openFence) {
+    return `${preview}\n${openFence}`;
+  }
+  return truncated ? `${preview}…` : preview;
+}
+
+function formatSwarmShortTime(timeStr) {
+  const s = String(timeStr || "").trim();
+  if (!s) return "";
+  const m = /\b(\d{2}:\d{2}(?::\d{2})?)\b/.exec(s);
+  return m ? m[1] : s;
+}
 
 function highlightSwarmMentionsInNode(root) {
   for (const child of Array.from(root?.childNodes || [])) {
@@ -9901,11 +10062,13 @@ function syncSwarmBadges() {
   const data = state.swarmState.sessionId === sid ? state.swarmState.data : null;
   const available = Boolean(data?.available);
   const workingCount = Number(data?.workingCount || 0);
+  const waitingCount = Number(data?.waitingCount || 0);
   const msgCount = Array.isArray(data?.messages) ? data.messages.length : 0;
 
   if (tabSwarmDotEl) {
     tabSwarmDotEl.hidden = !available;
     tabSwarmDotEl.classList.toggle("is-working", workingCount > 0);
+    tabSwarmDotEl.classList.toggle("is-waiting", workingCount === 0 && waitingCount > 0);
   }
   if (tabSwarmCountEl) {
     tabSwarmCountEl.hidden = !available;
@@ -9913,19 +10076,88 @@ function syncSwarmBadges() {
   }
 }
 
+function getSortedSwarmMessages(data) {
+  const list = Array.isArray(data?.messages) ? [...data.messages] : [];
+  list.sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0));
+  return list;
+}
+
+function stopSwarmPlayback() {
+  const st = state.swarmState;
+  if (st.playTimer) {
+    clearInterval(st.playTimer);
+    st.playTimer = null;
+  }
+  st.playing = false;
+}
+
+function startSwarmPlayback() {
+  const st = state.swarmState;
+  const msgs = getSortedSwarmMessages(st.data);
+  if (!msgs.length) return;
+  stopSwarmPlayback();
+  const lastSeq = msgs[msgs.length - 1].seq;
+  if (st.playbackSeq === null || st.playbackSeq >= lastSeq) {
+    st.playbackSeq = msgs[0].seq;
+  }
+  st.playing = true;
+  const stepMs = st.playSpeed === 2 ? 650 : 1200;
+  st.playTimer = setInterval(() => {
+    const curMsgs = getSortedSwarmMessages(state.swarmState.data);
+    if (!curMsgs.length) {
+      stopSwarmPlayback();
+      return;
+    }
+    const curSeq = state.swarmState.playbackSeq;
+    const idx = curMsgs.findIndex((m) => m.seq === curSeq);
+    if (idx < 0 || idx + 1 >= curMsgs.length) {
+      state.swarmState.playbackSeq = null;
+      stopSwarmPlayback();
+      if (state.activeInspectorTab === "swarm") renderSwarmPane();
+      return;
+    }
+    state.swarmState.playbackSeq = curMsgs[idx + 1].seq;
+    if (state.activeInspectorTab === "swarm") renderSwarmPane();
+  }, stepMs);
+  if (state.activeInspectorTab === "swarm") renderSwarmPane();
+}
+
+function stepSwarmPlayback(delta) {
+  const st = state.swarmState;
+  const msgs = getSortedSwarmMessages(st.data);
+  if (!msgs.length) return;
+  stopSwarmPlayback();
+  const lastIdx = msgs.length - 1;
+  let curIdx = st.playbackSeq === null ? lastIdx : msgs.findIndex((m) => m.seq >= st.playbackSeq);
+  if (curIdx < 0) curIdx = lastIdx;
+  const nextIdx = Math.max(0, Math.min(lastIdx, curIdx + delta));
+  st.playbackSeq = nextIdx >= lastIdx && delta > 0 ? null : msgs[nextIdx].seq;
+  if (state.activeInspectorTab === "swarm") renderSwarmPane();
+}
+
+function setSwarmPlaybackLive() {
+  stopSwarmPlayback();
+  state.swarmState.playbackSeq = null;
+  if (state.activeInspectorTab === "swarm") renderSwarmPane();
+}
+
 async function refreshSwarm({ force = false } = {}) {
   const sid = state.activeChatId;
   if (!sid || getActiveProvider() !== "agy") {
+    stopSwarmPlayback();
     state.swarmState.sessionId = null;
     state.swarmState.data = null;
     state.swarmState.loading = false;
     state.swarmState.error = null;
+    state.swarmState.playbackSeq = null;
+    state.swarmState.selectedGraphNode = null;
+    state.swarmState.selectedGraphEdge = null;
     syncSwarmBadges();
     if (state.activeInspectorTab === "swarm") renderSwarmPane();
     return;
   }
 
-  if (!force && state.swarmState.sessionId === sid && state.swarmState.data !== null && !state.swarmState.loading) {
+  if (!force && state.swarmState.sessionId === sid && state.swarmState.data?.available && !state.swarmState.loading) {
     syncSwarmBadges();
     return;
   }
@@ -9933,10 +10165,16 @@ async function refreshSwarm({ force = false } = {}) {
   const prevSid = state.swarmState.sessionId;
   state.swarmState.sessionId = sid;
   if (prevSid !== sid) {
+    stopSwarmPlayback();
     state.swarmState.data = null;
+    state.swarmState.subView = "board";
     state.swarmState.agentFilter = "all";
     state.swarmState.onlyBriefs = false;
     state.swarmState.query = "";
+    state.swarmState.playbackSeq = null;
+    state.swarmState.selectedGraphNode = null;
+    state.swarmState.selectedGraphEdge = null;
+    state.swarmState.highlightedSeq = null;
     state.swarmState.expandedSeqs.clear();
   }
   state.swarmState.loading = true;
@@ -9966,10 +10204,714 @@ function getSwarmAgentColorClass(agent, role) {
   return `is-worker-${h % 4}`;
 }
 
+function getSwarmAgentMarkerId(colorClass) {
+  if (colorClass === "is-coord") return "swarm-arrow-coord";
+  if (colorClass === "is-worker-0") return "swarm-arrow-w0";
+  if (colorClass === "is-worker-1") return "swarm-arrow-w1";
+  if (colorClass === "is-worker-2") return "swarm-arrow-w2";
+  if (colorClass === "is-worker-3") return "swarm-arrow-w3";
+  return "swarm-arrow-muted";
+}
+
+function buildSwarmGraphSnapshot(data, maxSeq = null) {
+  const W = 460;
+  const H = 280;
+  const cx = W / 2;
+  const cy = H / 2;
+  const allMessages = getSortedSwarmMessages(data);
+  const latestSeq = allMessages.length ? allMessages[allMessages.length - 1].seq : 0;
+  const isLive = maxSeq === null || maxSeq === undefined;
+
+  let activeIndex = -1;
+  let effectiveSeq = 0;
+  if (allMessages.length) {
+    if (isLive) {
+      activeIndex = allMessages.length - 1;
+      effectiveSeq = latestSeq;
+    } else {
+      for (let i = 0; i < allMessages.length; i++) {
+        if (allMessages[i].seq <= maxSeq) activeIndex = i;
+      }
+      if (activeIndex >= 0) effectiveSeq = allMessages[activeIndex].seq;
+    }
+  }
+  const activeMsg = activeIndex >= 0 ? allMessages[activeIndex] : null;
+  const visibleMessages = activeIndex >= 0 ? allMessages.slice(0, activeIndex + 1) : [];
+
+  const memberOrder = [];
+  const memberByName = new Map();
+  for (const m of data?.members || []) {
+    if (!m?.name || memberByName.has(m.name)) continue;
+    memberByName.set(m.name, m);
+    memberOrder.push(m);
+  }
+  for (const msg of allMessages) {
+    if (!msg.agent || memberByName.has(msg.agent)) continue;
+    const synth = {
+      name: msg.agent,
+      conversationId: "",
+      role: msg.role || (msg.agent === "coordinator" ? "coordinator" : "worker"),
+      modelLabel: msg.modelLabel || "",
+      workspaceMode: "inherit",
+      status: "stopped",
+      wakeMode: "",
+      killed: false,
+      lastReadSeq: 0,
+      postCount: 0,
+    };
+    memberByName.set(msg.agent, synth);
+    memberOrder.push(synth);
+  }
+
+  const coordMember = memberOrder.find((m) => m.role === "coordinator" || m.name === "coordinator") || null;
+  const workerMembers = memberOrder.filter((m) => m !== coordMember);
+  const nodeH = 28;
+  const calcNodeW = (name) => {
+    const dispLen = Math.min(name.length, 14) + 1;
+    return Math.max(92, Math.min(138, Math.round(42 + dispLen * 6.5)));
+  };
+
+  const nodes = [];
+  const nodeByName = new Map();
+  const pushNode = (m, x, y) => {
+    const colorClass = getSwarmAgentColorClass(m.name, m.role);
+    const node = {
+      name: m.name,
+      role: m.role || (m.name === "coordinator" ? "coordinator" : "worker"),
+      status: m.status || "stopped",
+      wakeMode: m.wakeMode || "",
+      killed: Boolean(m.killed || m.status === "killed"),
+      modelLabel: m.modelLabel || "",
+      workspaceMode: m.workspaceMode || "inherit",
+      conversationId: m.conversationId || "",
+      lastReadSeq: Number(m.lastReadSeq || 0),
+      totalPostCount: Number(m.postCount || 0),
+      colorClass,
+      x: Math.round(x * 10) / 10,
+      y: Math.round(y * 10) / 10,
+      w: calcNodeW(m.name),
+      h: nodeH,
+      seen: isLive || m.role === "coordinator" || m.name === "coordinator",
+      postCountUpToSeq: 0,
+      isActiveSender: false,
+      isActiveTarget: false,
+    };
+    nodes.push(node);
+    nodeByName.set(node.name, node);
+  };
+
+  const totalNodes = memberOrder.length;
+  if (totalNodes === 1) {
+    pushNode(memberOrder[0], cx, cy);
+  } else if (totalNodes === 2) {
+    const first = coordMember || memberOrder[0];
+    const second = memberOrder.find((m) => m !== first);
+    pushNode(first, 120, cy);
+    if (second) pushNode(second, 340, cy);
+  } else if (coordMember) {
+    pushNode(coordMember, cx, cy);
+    const rx = 156;
+    const ry = 98;
+    workerMembers.forEach((m, idx) => {
+      const angle = -Math.PI / 2 + (idx * Math.PI * 2) / workerMembers.length;
+      pushNode(m, cx + rx * Math.cos(angle), cy + ry * Math.sin(angle));
+    });
+  } else {
+    const rx = 156;
+    const ry = 98;
+    memberOrder.forEach((m, idx) => {
+      const angle = -Math.PI / 2 + (idx * Math.PI * 2) / memberOrder.length;
+      pushNode(m, cx + rx * Math.cos(angle), cy + ry * Math.sin(angle));
+    });
+  }
+
+  const edgeMap = new Map();
+  for (const msg of visibleMessages) {
+    const srcNode = nodeByName.get(msg.agent);
+    if (!srcNode) continue;
+    srcNode.seen = true;
+    srcNode.postCountUpToSeq += 1;
+    const isStepActive = activeMsg && msg.seq === activeMsg.seq;
+    if (isStepActive) srcNode.isActiveSender = true;
+
+    const rawMentions = Array.isArray(msg.mentions) ? msg.mentions : [];
+    const seenTargets = new Set();
+    let hasAllBroadcast = false;
+    for (const rawTarget of rawMentions) {
+      const target = String(rawTarget || "").trim();
+      if (!target) continue;
+      if (target === "all") {
+        hasAllBroadcast = true;
+        continue;
+      }
+      if (target !== msg.agent && nodeByName.has(target)) {
+        seenTargets.add(target);
+      }
+    }
+
+    const targets = [];
+    for (const t of seenTargets) {
+      targets.push({ name: t, broadcast: false });
+    }
+    if (hasAllBroadcast) {
+      for (const n of nodes) {
+        if (n.name !== msg.agent && !seenTargets.has(n.name)) {
+          targets.push({ name: n.name, broadcast: true });
+        }
+      }
+    }
+
+    for (const { name: dstName, broadcast } of targets) {
+      const dstNode = nodeByName.get(dstName);
+      if (!dstNode) continue;
+      if (!broadcast) dstNode.seen = true;
+      if (isStepActive) dstNode.isActiveTarget = true;
+
+      const key = `${msg.agent}->${dstName}`;
+      let edge = edgeMap.get(key);
+      if (!edge) {
+        edge = {
+          key,
+          src: msg.agent,
+          dst: dstName,
+          srcColorClass: srcNode.colorClass,
+          count: 0,
+          briefCount: 0,
+          lastSeq: 0,
+          isActive: false,
+          isBroadcast: broadcast,
+          hasReverse: false,
+          seqs: [],
+        };
+        edgeMap.set(key, edge);
+      }
+      edge.count += 1;
+      if (msg.kind === "brief") edge.briefCount += 1;
+      edge.lastSeq = msg.seq;
+      if (!broadcast) edge.isBroadcast = false;
+      if (isStepActive) {
+        edge.isActive = true;
+        edge.isBroadcast = broadcast;
+      }
+      edge.seqs.push(msg.seq);
+    }
+  }
+
+  const edges = [];
+  for (const edge of edgeMap.values()) {
+    edge.hasReverse = edgeMap.has(`${edge.dst}->${edge.src}`);
+    edges.push(edge);
+  }
+  edges.sort((a, b) => Number(a.isActive) - Number(b.isActive));
+
+  return {
+    width: W,
+    height: H,
+    isLive,
+    latestSeq,
+    effectiveSeq,
+    activeIndex,
+    totalMessages: allMessages.length,
+    activeMsg,
+    nodes,
+    nodeByName,
+    edges,
+  };
+}
+
+function createSvgEl(tag, attrs = {}) {
+  const el =
+    typeof document.createElementNS === "function"
+      ? document.createElementNS("http://www.w3.org/2000/svg", tag)
+      : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null) continue;
+    if (k === "class") {
+      const tokens = String(v).trim().split(/\s+/).filter(Boolean);
+      if (tokens.length && el.classList?.add) el.classList.add(...tokens);
+      el.setAttribute("class", tokens.join(" "));
+    } else {
+      el.setAttribute(k, String(v));
+    }
+  }
+  return el;
+}
+
+function clipPointToNodeBox(node, targetX, targetY, pad = 4) {
+  const dx = targetX - node.x;
+  const dy = targetY - node.y;
+  const hw = node.w / 2 + pad;
+  const hh = node.h / 2 + pad;
+  if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) {
+    return { x: node.x, y: node.y };
+  }
+  const sx = Math.abs(dx) > 0.001 ? hw / Math.abs(dx) : Infinity;
+  const sy = Math.abs(dy) > 0.001 ? hh / Math.abs(dy) : Infinity;
+  const t = Math.min(sx, sy, 1);
+  return { x: node.x + dx * t, y: node.y + dy * t };
+}
+
+function buildSwarmGraphSvg(snapshot, st, { onSelectNode, onSelectEdge }) {
+  const svg = createSvgEl("svg", {
+    class: "swarm-graph-svg",
+    viewBox: `0 0 ${snapshot.width} ${snapshot.height}`,
+    preserveAspectRatio: "xMidYMid meet",
+    role: "img",
+    "aria-label": `Swarm mention graph (${snapshot.nodes.length} agents, ${snapshot.edges.length} connections)`,
+  });
+
+  const defs = createSvgEl("defs");
+  const markers = [
+    { id: "swarm-arrow-muted", color: "var(--border-strong)" },
+    { id: "swarm-arrow-coord", color: "var(--accent)" },
+    { id: "swarm-arrow-w0", color: "var(--green)" },
+    { id: "swarm-arrow-w1", color: "var(--blue)" },
+    { id: "swarm-arrow-w2", color: "var(--amber)" },
+    { id: "swarm-arrow-w3", color: "var(--purple)" },
+  ];
+  for (const mk of markers) {
+    const marker = createSvgEl("marker", {
+      id: mk.id,
+      viewBox: "0 0 10 10",
+      refX: "8.5",
+      refY: "5",
+      markerWidth: "6",
+      markerHeight: "6",
+      orient: "auto-start-reverse",
+    });
+    const path = createSvgEl("path", { d: "M 1 1.5 L 9 5 L 1 8.5 z", fill: mk.color });
+    marker.appendChild(path);
+    defs.appendChild(marker);
+  }
+  svg.appendChild(defs);
+
+  const edgeLayer = createSvgEl("g", { class: "swarm-graph-edges" });
+  const labelLayer = createSvgEl("g", { class: "swarm-graph-edge-labels" });
+  const nodeLayer = createSvgEl("g", { class: "swarm-graph-nodes" });
+
+  for (const edge of snapshot.edges) {
+    const srcNode = snapshot.nodeByName.get(edge.src);
+    const dstNode = snapshot.nodeByName.get(edge.dst);
+    if (!srcNode || !dstNode) continue;
+
+    const dx = dstNode.x - srcNode.x;
+    const dy = dstNode.y - srcNode.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const nx = -dy / dist;
+    const ny = dx / dist;
+    const curveOffset = edge.hasReverse ? 22 : 10;
+    const midX = (srcNode.x + dstNode.x) / 2 + nx * curveOffset;
+    const midY = (srcNode.y + dstNode.y) / 2 + ny * curveOffset;
+
+    const startPt = clipPointToNodeBox(srcNode, midX, midY, 2);
+    const endPt = clipPointToNodeBox(dstNode, midX, midY, 6);
+
+    const isSelected = st.selectedGraphEdge === edge.key;
+    const matchesNodeFilter =
+      !st.selectedGraphNode || edge.src === st.selectedGraphNode || edge.dst === st.selectedGraphNode;
+    const isHighlighted = edge.isActive || isSelected;
+    const isMuted = !isHighlighted && !matchesNodeFilter;
+
+    const edgeClasses = ["swarm-graph-edge", edge.srcColorClass];
+    if (edge.isActive) edgeClasses.push("is-active");
+    if (isSelected) edgeClasses.push("is-selected");
+    if (isMuted) edgeClasses.push("is-muted");
+    if (edge.isBroadcast) edgeClasses.push("is-broadcast");
+
+    const strokeW = Math.min(3.2, 1.35 + Math.log2(Math.max(1, edge.count)) * 0.72);
+    const markerId = isSelected
+      ? "swarm-arrow-coord"
+      : edge.isActive
+        ? getSwarmAgentMarkerId(edge.srcColorClass)
+        : "swarm-arrow-muted";
+
+    const pathEl = createSvgEl("path", {
+      class: edgeClasses.join(" "),
+      d: `M ${startPt.x.toFixed(1)} ${startPt.y.toFixed(1)} Q ${midX.toFixed(1)} ${midY.toFixed(1)} ${endPt.x.toFixed(1)} ${endPt.y.toFixed(1)}`,
+      "stroke-width": (isHighlighted ? Math.max(2, strokeW + 0.35) : strokeW).toFixed(2),
+      "marker-end": `url(#${markerId})`,
+      "data-edge": edge.key,
+    });
+    pathEl.addEventListener("click", (ev) => {
+      ev.stopPropagation?.();
+      onSelectEdge(edge.key);
+    });
+    edgeLayer.appendChild(pathEl);
+
+    if (edge.count > 1 || isHighlighted) {
+      const lx = 0.25 * startPt.x + 0.5 * midX + 0.25 * endPt.x;
+      const ly = 0.25 * startPt.y + 0.5 * midY + 0.25 * endPt.y;
+      const lbl = edge.isBroadcast && edge.count === 1 ? "@all" : String(edge.count);
+      const pillW = Math.max(18, lbl.length * 6.5 + 8);
+      const pillH = 15;
+      const pillRect = createSvgEl("rect", {
+        class: `swarm-graph-edge-pill-bg${isHighlighted ? " is-active" : ""}`,
+        x: (lx - pillW / 2).toFixed(1),
+        y: (ly - pillH / 2).toFixed(1),
+        width: pillW.toFixed(1),
+        height: String(pillH),
+        rx: "5",
+      });
+      const pillTxt = createSvgEl("text", {
+        class: "swarm-graph-edge-pill-text",
+        x: lx.toFixed(1),
+        y: ly.toFixed(1),
+      });
+      pillTxt.textContent = lbl;
+      labelLayer.append(pillRect, pillTxt);
+    }
+  }
+
+  for (const node of snapshot.nodes) {
+    const isSelected = st.selectedGraphNode === node.name;
+    const nodeClasses = ["swarm-graph-node", node.colorClass];
+    if (node.isActiveSender || node.isActiveTarget) nodeClasses.push("is-active");
+    if (isSelected) nodeClasses.push("is-selected");
+    if (!node.seen) nodeClasses.push("is-unseen");
+    else if (node.killed && snapshot.isLive) nodeClasses.push("is-killed");
+
+    const g = createSvgEl("g", {
+      class: nodeClasses.join(" "),
+      tabindex: "0",
+      role: "button",
+      "aria-label": `@${node.name} (${node.status}, ${node.postCountUpToSeq} posts)`,
+      "data-agent": node.name,
+    });
+
+    const rx = node.x - node.w / 2;
+    const ry = node.y - node.h / 2;
+    const rect = createSvgEl("rect", {
+      class: "swarm-graph-node-rect",
+      x: rx.toFixed(1),
+      y: ry.toFixed(1),
+      width: String(node.w),
+      height: String(node.h),
+      rx: "8",
+    });
+
+    const dotFill = !node.seen
+      ? "var(--border-strong)"
+      : node.status === "working"
+        ? "var(--green)"
+        : node.status === "waiting"
+          ? "var(--amber)"
+          : "var(--text-muted)";
+    const dot = createSvgEl("circle", {
+      cx: (rx + 12).toFixed(1),
+      cy: node.y.toFixed(1),
+      r: "3.2",
+      fill: dotFill,
+    });
+
+    const maxChars = 13;
+    const shortName = node.name.length > maxChars ? `${node.name.slice(0, maxChars - 1)}…` : node.name;
+    const label = createSvgEl("text", {
+      class: "swarm-graph-node-label",
+      x: (rx + 20).toFixed(1),
+      y: node.y.toFixed(1),
+    });
+    label.textContent = `@${shortName}`;
+
+    const countTxt = createSvgEl("text", {
+      class: "swarm-graph-node-count",
+      x: (rx + node.w - 8).toFixed(1),
+      y: node.y.toFixed(1),
+    });
+    countTxt.textContent = String(node.postCountUpToSeq);
+
+    const handleActivate = (ev) => {
+      ev.stopPropagation?.();
+      onSelectNode(node.name);
+    };
+    g.addEventListener("click", handleActivate);
+    g.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault?.();
+        handleActivate(ev);
+      }
+    });
+
+    g.append(rect, dot, label, countTxt);
+    nodeLayer.appendChild(g);
+  }
+
+  svg.addEventListener("click", () => {
+    if (st.selectedGraphNode || st.selectedGraphEdge) {
+      st.selectedGraphNode = null;
+      st.selectedGraphEdge = null;
+      renderSwarmPane();
+    }
+  });
+
+  svg.append(edgeLayer, labelLayer, nodeLayer);
+  return svg;
+}
+
+function buildSwarmMessageCard(msg, st, { highlighted = false, onViewInBoard = null } = {}) {
+  const card = document.createElement("article");
+  card.className = `swarm-msg-card${highlighted ? " is-highlighted" : ""}`;
+  card.dataset.seq = String(msg.seq);
+
+  const mHead = document.createElement("div");
+  mHead.className = "swarm-msg-head";
+  const mLeft = document.createElement("span");
+  mLeft.className = "swarm-msg-meta-left";
+  const seqSpan = document.createElement("span");
+  seqSpan.className = "swarm-seq tabular";
+  seqSpan.textContent = `#${msg.seq}`;
+  const authorPill = document.createElement("span");
+  authorPill.className = `swarm-agent-pill ${getSwarmAgentColorClass(msg.agent, msg.role)}`;
+  authorPill.textContent = `@${msg.agent}`;
+  mLeft.append(seqSpan, authorPill);
+  if (msg.kind) {
+    const kindTag = document.createElement("span");
+    kindTag.className = "swarm-brief-tag";
+    kindTag.textContent = msg.kind;
+    mLeft.appendChild(kindTag);
+  }
+
+  const mRight = document.createElement("span");
+  mRight.className = "swarm-msg-meta-right";
+  if (msg.time) {
+    const timeEl = document.createElement("span");
+    timeEl.className = "swarm-msg-time tabular";
+    timeEl.textContent = formatSwarmShortTime(msg.time);
+    timeEl.title = msg.time;
+    mRight.appendChild(timeEl);
+  }
+  if (typeof onViewInBoard === "function") {
+    const boardBtn = document.createElement("button");
+    boardBtn.type = "button";
+    boardBtn.className = "inspector-action-btn";
+    boardBtn.textContent = "Board";
+    boardBtn.title = `Jump to #${msg.seq} in Board view`;
+    boardBtn.addEventListener("click", () => onViewInBoard(msg.seq));
+    mRight.appendChild(boardBtn);
+  }
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "inspector-action-btn";
+  copyBtn.textContent = "Copy";
+  copyBtn.addEventListener("click", () => copyTextWithFeedback(copyBtn, msg.text));
+  mRight.appendChild(copyBtn);
+
+  mHead.append(mLeft, mRight);
+
+  const bodyWrap = document.createElement("div");
+  bodyWrap.className = "prose swarm-msg-body";
+
+  const collapseInfo = getSwarmCollapseInfo(msg.text || "");
+  const renderBody = (expanded) => {
+    const srcText = collapseInfo.collapsible && !expanded
+      ? buildSwarmPreviewMarkdown(msg.text || "")
+      : (msg.text || "");
+    const mdFrag = renderMarkdownToFragment(srcText);
+    highlightSwarmMentionsInNode(mdFrag);
+    bodyWrap.replaceChildren(mdFrag);
+  };
+
+  let isExpanded = st.expandedSeqs.has(msg.seq);
+  renderBody(isExpanded);
+  card.append(mHead, bodyWrap);
+
+  if (collapseInfo.collapsible) {
+    const toggleLong = document.createElement("button");
+    toggleLong.type = "button";
+    toggleLong.className = "swarm-expand-btn";
+    const syncToggleLabel = () => {
+      toggleLong.textContent = isExpanded
+        ? "Show less"
+        : `Show all (${collapseInfo.lineCount} lines)`;
+      toggleLong.setAttribute("aria-expanded", String(isExpanded));
+    };
+    syncToggleLabel();
+    toggleLong.addEventListener("click", () => {
+      isExpanded = !isExpanded;
+      if (isExpanded) st.expandedSeqs.add(msg.seq);
+      else st.expandedSeqs.delete(msg.seq);
+      renderBody(isExpanded);
+      syncToggleLabel();
+    });
+    card.appendChild(toggleLong);
+  }
+
+  return card;
+}
+
+function buildSwarmPlaybackBar(snapshot, st, { compact = false } = {}) {
+  const msgs = getSortedSwarmMessages(st.data);
+  const total = msgs.length;
+  const hasMsgs = total > 0;
+  const activeStepNum = snapshot.activeIndex >= 0 ? snapshot.activeIndex + 1 : 0;
+  const timeShort = snapshot.activeMsg?.time ? formatSwarmShortTime(snapshot.activeMsg.time) : "";
+
+  if (compact) {
+    const banner = document.createElement("div");
+    banner.className = "swarm-playback-banner";
+    const lbl = document.createElement("span");
+    lbl.className = "swarm-playback-banner-label tabular";
+    lbl.textContent = `Playback · #${snapshot.effectiveSeq} (${activeStepNum}/${total})${timeShort ? ` · ${timeShort}` : ""}`;
+
+    const actions = document.createElement("div");
+    actions.className = "swarm-playback-banner-actions";
+
+    const prevBtn = document.createElement("button");
+    prevBtn.type = "button";
+    prevBtn.className = "inspector-action-btn swarm-playback-btn";
+    prevBtn.textContent = "⏮";
+    prevBtn.setAttribute("aria-label", "Previous swarm post");
+    prevBtn.disabled = !hasMsgs || snapshot.activeIndex <= 0;
+    prevBtn.addEventListener("click", () => stepSwarmPlayback(-1));
+
+    const playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.className = "inspector-action-btn swarm-playback-btn";
+    playBtn.textContent = st.playing ? "⏸" : "▶";
+    playBtn.setAttribute("aria-label", st.playing ? "Pause playback" : "Play swarm timeline");
+    playBtn.setAttribute("aria-pressed", String(st.playing));
+    playBtn.disabled = !hasMsgs;
+    playBtn.addEventListener("click", () => {
+      if (st.playing) {
+        stopSwarmPlayback();
+        renderSwarmPane();
+      } else {
+        startSwarmPlayback();
+      }
+    });
+
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.className = "inspector-action-btn swarm-playback-btn";
+    nextBtn.textContent = "⏭";
+    nextBtn.setAttribute("aria-label", "Next swarm post");
+    nextBtn.disabled = !hasMsgs || snapshot.isLive;
+    nextBtn.addEventListener("click", () => stepSwarmPlayback(1));
+
+    const liveBtn = document.createElement("button");
+    liveBtn.type = "button";
+    liveBtn.className = "inspector-action-btn swarm-playback-btn";
+    liveBtn.textContent = "Live";
+    liveBtn.addEventListener("click", () => setSwarmPlaybackLive());
+
+    actions.append(prevBtn, playBtn, nextBtn, liveBtn);
+    banner.append(lbl, actions);
+    return banner;
+  }
+
+  const bar = document.createElement("div");
+  bar.className = "swarm-playback-bar";
+  bar.setAttribute("role", "region");
+  bar.setAttribute("aria-label", "Swarm timeline playback");
+
+  const row = document.createElement("div");
+  row.className = "swarm-playback-row";
+
+  const controls = document.createElement("div");
+  controls.className = "swarm-playback-controls";
+
+  const prevBtn = document.createElement("button");
+  prevBtn.type = "button";
+  prevBtn.className = "inspector-action-btn swarm-playback-btn";
+  prevBtn.textContent = "⏮";
+  prevBtn.title = "Previous step";
+  prevBtn.setAttribute("aria-label", "Previous swarm post");
+  prevBtn.disabled = !hasMsgs || snapshot.activeIndex <= 0;
+  prevBtn.addEventListener("click", () => stepSwarmPlayback(-1));
+
+  const playBtn = document.createElement("button");
+  playBtn.type = "button";
+  playBtn.className = "inspector-action-btn swarm-playback-btn";
+  playBtn.textContent = st.playing ? "⏸ Pause" : "▶ Play";
+  playBtn.setAttribute("aria-pressed", String(st.playing));
+  playBtn.disabled = !hasMsgs;
+  playBtn.addEventListener("click", () => {
+    if (st.playing) {
+      stopSwarmPlayback();
+      renderSwarmPane();
+    } else {
+      startSwarmPlayback();
+    }
+  });
+
+  const nextBtn = document.createElement("button");
+  nextBtn.type = "button";
+  nextBtn.className = "inspector-action-btn swarm-playback-btn";
+  nextBtn.textContent = "⏭";
+  nextBtn.title = "Next step";
+  nextBtn.setAttribute("aria-label", "Next swarm post");
+  nextBtn.disabled = !hasMsgs || (snapshot.isLive && snapshot.activeIndex >= total - 1);
+  nextBtn.addEventListener("click", () => stepSwarmPlayback(1));
+
+  const speedBtn = document.createElement("button");
+  speedBtn.type = "button";
+  speedBtn.className = "inspector-action-btn swarm-playback-btn tabular";
+  speedBtn.textContent = `${st.playSpeed}×`;
+  speedBtn.title = "Toggle playback speed";
+  speedBtn.disabled = !hasMsgs;
+  speedBtn.addEventListener("click", () => {
+    st.playSpeed = st.playSpeed === 1 ? 2 : 1;
+    if (st.playing) {
+      startSwarmPlayback();
+    } else {
+      renderSwarmPane();
+    }
+  });
+
+  const liveBtn = document.createElement("button");
+  liveBtn.type = "button";
+  liveBtn.className = "inspector-action-btn swarm-playback-btn";
+  liveBtn.textContent = "Live";
+  liveBtn.setAttribute("aria-pressed", String(snapshot.isLive && !st.playing));
+  liveBtn.disabled = !hasMsgs;
+  liveBtn.addEventListener("click", () => setSwarmPlaybackLive());
+
+  controls.append(prevBtn, playBtn, nextBtn, speedBtn, liveBtn);
+
+  const statusEl = document.createElement("span");
+  statusEl.className = "swarm-playback-status tabular";
+  if (!hasMsgs) {
+    statusEl.textContent = "No posts yet";
+  } else if (snapshot.isLive) {
+    statusEl.textContent = `Live · #${snapshot.effectiveSeq} (${total}/${total})${timeShort ? ` · ${timeShort}` : ""}`;
+  } else {
+    statusEl.textContent = `#${snapshot.effectiveSeq} (${activeStepNum}/${total})${timeShort ? ` · ${timeShort}` : ""}`;
+  }
+
+  row.append(controls, statusEl);
+  bar.appendChild(row);
+
+  if (hasMsgs) {
+    const scrubber = document.createElement("input");
+    scrubber.type = "range";
+    scrubber.className = "swarm-playback-scrubber";
+    scrubber.min = "1";
+    scrubber.max = String(total);
+    scrubber.step = "1";
+    scrubber.value = String(Math.max(1, activeStepNum));
+    scrubber.setAttribute("aria-label", "Scrub swarm timeline");
+    scrubber.addEventListener("input", () => {
+      stopSwarmPlayback();
+      const idx = Math.max(0, Math.min(total - 1, Number(scrubber.value) - 1));
+      st.playbackSeq = idx >= total - 1 ? null : msgs[idx].seq;
+      renderSwarmPane();
+    });
+    bar.appendChild(scrubber);
+  }
+
+  return bar;
+}
+
 function renderSwarmPane() {
   const st = state.swarmState;
   const sid = state.activeChatId;
   syncSwarmBadges();
+
+  const prevFeed = inspectorContentEl?.querySelector?.(".swarm-feed") || null;
+  const prevFeedScrollTop = prevFeed ? prevFeed.scrollTop : null;
+  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  const wasSearchFocused = Boolean(activeEl?.classList?.contains?.("swarm-search-input"));
+  const prevSelStart = wasSearchFocused ? activeEl.selectionStart : null;
+  const prevSelEnd = wasSearchFocused ? activeEl.selectionEnd : null;
 
   const pane = document.createElement("div");
   pane.className = "swarm-pane";
@@ -10014,6 +10956,8 @@ function renderSwarmPane() {
     return;
   }
 
+  const snapshot = buildSwarmGraphSnapshot(data, st.playbackSeq);
+
   // Header toolbar
   const header = document.createElement("div");
   header.className = "pane-subbar swarm-header";
@@ -10039,24 +10983,212 @@ function renderSwarmPane() {
 
   const hRight = document.createElement("div");
   hRight.className = "pane-subbar-right";
-  const autoBtn = document.createElement("button");
-  autoBtn.type = "button";
-  autoBtn.className = "inspector-action-btn";
-  autoBtn.setAttribute("aria-pressed", String(st.autoScroll));
-  autoBtn.textContent = "Auto-scroll";
-  autoBtn.addEventListener("click", () => {
-    st.autoScroll = !st.autoScroll;
+
+  const viewSeg = document.createElement("div");
+  viewSeg.className = "swarm-view-seg";
+  viewSeg.setAttribute("role", "group");
+  viewSeg.setAttribute("aria-label", "Swarm view mode");
+
+  const boardViewBtn = document.createElement("button");
+  boardViewBtn.type = "button";
+  boardViewBtn.className = "swarm-view-btn";
+  boardViewBtn.dataset.swarmView = "board";
+  boardViewBtn.textContent = "Board";
+  boardViewBtn.setAttribute("aria-pressed", String(st.subView !== "graph"));
+  boardViewBtn.addEventListener("click", () => {
+    if (st.subView === "board") return;
+    st.subView = "board";
     renderSwarmPane();
   });
+
+  const graphViewBtn = document.createElement("button");
+  graphViewBtn.type = "button";
+  graphViewBtn.className = "swarm-view-btn";
+  graphViewBtn.dataset.swarmView = "graph";
+  graphViewBtn.textContent = "Graph";
+  graphViewBtn.setAttribute("aria-pressed", String(st.subView === "graph"));
+  graphViewBtn.addEventListener("click", () => {
+    if (st.subView === "graph") return;
+    st.subView = "graph";
+    renderSwarmPane();
+  });
+  viewSeg.append(boardViewBtn, graphViewBtn);
+  hRight.appendChild(viewSeg);
+
+  let feedElRef = null;
+  if (st.subView !== "graph") {
+    const autoBtn = document.createElement("button");
+    autoBtn.type = "button";
+    autoBtn.className = "inspector-action-btn";
+    autoBtn.dataset.swarmAction = "auto-scroll";
+    autoBtn.setAttribute("aria-pressed", String(st.autoScroll));
+    autoBtn.textContent = "Auto-scroll";
+    autoBtn.addEventListener("click", () => {
+      st.autoScroll = !st.autoScroll;
+      autoBtn.setAttribute("aria-pressed", String(st.autoScroll));
+      if (st.autoScroll && feedElRef) {
+        feedElRef.scrollTop = feedElRef.scrollHeight;
+      }
+    });
+    hRight.appendChild(autoBtn);
+  }
 
   const refreshBtn = document.createElement("button");
   refreshBtn.type = "button";
   refreshBtn.className = "inspector-action-btn";
   refreshBtn.textContent = "Refresh";
   refreshBtn.addEventListener("click", () => refreshSwarm({ force: true }));
-  hRight.append(autoBtn, refreshBtn);
+  hRight.appendChild(refreshBtn);
   header.append(hLeft, hRight);
 
+  if (st.subView === "graph") {
+    const graphWrap = document.createElement("div");
+    graphWrap.className = "swarm-graph-view";
+
+    const stage = document.createElement("div");
+    stage.className = "swarm-graph-stage";
+
+    const stageHead = document.createElement("div");
+    stageHead.className = "swarm-graph-stage-head";
+    const stageMeta = document.createElement("span");
+    stageMeta.className = "tabular";
+    stageMeta.textContent = `${snapshot.nodes.length} agents · ${snapshot.edges.length} links`;
+    const stageHint = document.createElement("span");
+    stageHint.textContent = st.selectedGraphNode
+      ? `Selected @${st.selectedGraphNode}`
+      : st.selectedGraphEdge
+        ? `Edge ${st.selectedGraphEdge.replace("->", " → ")}`
+        : "Click a node or arrow to inspect";
+    stageHead.append(stageMeta, stageHint);
+
+    const svgEl = buildSwarmGraphSvg(snapshot, st, {
+      onSelectNode: (name) => {
+        st.selectedGraphEdge = null;
+        st.selectedGraphNode = st.selectedGraphNode === name ? null : name;
+        renderSwarmPane();
+      },
+      onSelectEdge: (edgeKey) => {
+        st.selectedGraphNode = null;
+        st.selectedGraphEdge = st.selectedGraphEdge === edgeKey ? null : edgeKey;
+        renderSwarmPane();
+      },
+    });
+    stage.append(stageHead, svgEl);
+
+    const playbackBar = buildSwarmPlaybackBar(snapshot, st, { compact: false });
+    graphWrap.append(stage, playbackBar);
+
+    if (st.selectedGraphNode) {
+      const selNode = snapshot.nodeByName.get(st.selectedGraphNode);
+      if (selNode) {
+        const strip = document.createElement("div");
+        strip.className = "swarm-graph-selection-strip";
+        const info = document.createElement("div");
+        info.className = "swarm-graph-selection-info";
+        const titleRow = document.createElement("div");
+        titleRow.className = "swarm-msg-meta-left";
+        const nPill = document.createElement("span");
+        nPill.className = `swarm-agent-pill ${selNode.colorClass}`;
+        nPill.textContent = `@${selNode.name}`;
+        const nBadge = document.createElement("span");
+        nBadge.className = `swarm-state-badge is-${selNode.status}`;
+        const nDot = document.createElement("span");
+        nDot.className = "swarm-state-dot";
+        const nSt = document.createElement("span");
+        nSt.textContent = selNode.status === "waiting" && selNode.wakeMode
+          ? `waiting · ${selNode.wakeMode}`
+          : selNode.status;
+        nBadge.append(nDot, nSt);
+        titleRow.append(nPill, nBadge);
+
+        const mLine = document.createElement("div");
+        mLine.className = "swarm-member-meta tabular";
+        const mp = [];
+        if (selNode.modelLabel) mp.push(selNode.modelLabel);
+        if (selNode.workspaceMode && selNode.workspaceMode !== "inherit") mp.push(selNode.workspaceMode);
+        mp.push(`${selNode.postCountUpToSeq} ${selNode.postCountUpToSeq === 1 ? "post" : "posts"}`);
+        mLine.textContent = mp.join(" · ");
+        info.append(titleRow, mLine);
+
+        const acts = document.createElement("div");
+        acts.className = "swarm-graph-selection-actions";
+        const filterBoardBtn = document.createElement("button");
+        filterBoardBtn.type = "button";
+        filterBoardBtn.className = "inspector-action-btn";
+        filterBoardBtn.textContent = "Filter Board";
+        filterBoardBtn.addEventListener("click", () => {
+          st.agentFilter = selNode.name;
+          st.subView = "board";
+          renderSwarmPane();
+        });
+        acts.appendChild(filterBoardBtn);
+        if (selNode.conversationId && selNode.conversationId !== sid) {
+          const openChatBtn = document.createElement("button");
+          openChatBtn.type = "button";
+          openChatBtn.className = "inspector-action-btn";
+          openChatBtn.textContent = "Open chat ↗";
+          openChatBtn.addEventListener("click", () => {
+            state.swarmParentMap.set(selNode.conversationId, sid);
+            const matchSess = state.sessions.find((s) => s.sessionId === selNode.conversationId);
+            selectSession(selNode.conversationId, matchSess ? (matchSess.cwd || "") : "", { animate: true });
+          });
+          acts.appendChild(openChatBtn);
+        }
+        strip.append(info, acts);
+        graphWrap.appendChild(strip);
+      }
+    } else if (st.selectedGraphEdge) {
+      const selEdge = snapshot.edges.find((e) => e.key === st.selectedGraphEdge);
+      if (selEdge) {
+        const strip = document.createElement("div");
+        strip.className = "swarm-graph-selection-strip";
+        const info = document.createElement("div");
+        info.className = "swarm-graph-selection-info";
+        const lbl = document.createElement("div");
+        lbl.className = "swarm-member-meta tabular";
+        lbl.textContent = `@${selEdge.src} → @${selEdge.dst} · ${selEdge.count} ${selEdge.count === 1 ? "mention" : "mentions"} (seq ${selEdge.seqs.map((s) => `#${s}`).join(", ")})`;
+        info.appendChild(lbl);
+        const acts = document.createElement("div");
+        acts.className = "swarm-graph-selection-actions";
+        const jumpLast = document.createElement("button");
+        jumpLast.type = "button";
+        jumpLast.className = "inspector-action-btn";
+        jumpLast.textContent = `Jump #${selEdge.lastSeq}`;
+        jumpLast.addEventListener("click", () => {
+          stopSwarmPlayback();
+          st.playbackSeq = selEdge.lastSeq;
+          renderSwarmPane();
+        });
+        acts.appendChild(jumpLast);
+        strip.append(info, acts);
+        graphWrap.appendChild(strip);
+      }
+    }
+
+    if (snapshot.activeMsg) {
+      graphWrap.appendChild(
+        buildSwarmMessageCard(snapshot.activeMsg, st, {
+          highlighted: !snapshot.isLive,
+          onViewInBoard: (targetSeq) => {
+            st.highlightedSeq = targetSeq;
+            st.subView = "board";
+            renderSwarmPane();
+          },
+        }),
+      );
+    } else {
+      const emptyGraph = document.createElement("div");
+      emptyGraph.className = "pane-empty";
+      emptyGraph.textContent = "No board posts yet for this swarm.";
+      graphWrap.appendChild(emptyGraph);
+    }
+
+    pane.append(header, graphWrap);
+    inspectorContentEl.replaceChildren(pane);
+    return;
+  }
+
+  // Board View
   // Collapsible Roster section
   const rosterSection = document.createElement("details");
   rosterSection.className = "swarm-roster-details";
@@ -10067,7 +11199,24 @@ function renderSwarmPane() {
 
   const rosterSum = document.createElement("summary");
   rosterSum.className = "swarm-roster-summary";
-  rosterSum.textContent = `Roster (${data.members.length})`;
+  const rosterLeft = document.createElement("span");
+  rosterLeft.className = "swarm-roster-summary-left";
+  const rosterCaret = document.createElement("span");
+  rosterCaret.className = "swarm-roster-caret";
+  rosterCaret.setAttribute("aria-hidden", "true");
+  rosterCaret.textContent = "▸";
+  const rosterTitle = document.createElement("span");
+  rosterTitle.textContent = `Roster (${data.members.length})`;
+  rosterLeft.append(rosterCaret, rosterTitle);
+
+  const rosterMeta = document.createElement("span");
+  rosterMeta.className = "swarm-roster-summary-meta tabular";
+  const rMetaParts = [];
+  if (data.workingCount) rMetaParts.push(`${data.workingCount} working`);
+  if (data.waitingCount) rMetaParts.push(`${data.waitingCount} waiting`);
+  if (!data.workingCount && !data.waitingCount && data.killedCount) rMetaParts.push(`${data.killedCount} ended`);
+  rosterMeta.textContent = rMetaParts.join(" · ");
+  rosterSum.append(rosterLeft, rosterMeta);
   rosterSection.appendChild(rosterSum);
 
   const rosterGrid = document.createElement("div");
@@ -10112,7 +11261,8 @@ function renderSwarmPane() {
       jumpBtn.textContent = "↗";
       jumpBtn.title = `Open ${m.name}'s conversation`;
       jumpBtn.setAttribute("aria-label", `Open ${m.name} transcript`);
-      jumpBtn.addEventListener("click", () => {
+      jumpBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation?.();
         state.swarmParentMap.set(m.conversationId, sid);
         const matchSess = state.sessions.find((s) => s.sessionId === m.conversationId);
         selectSession(m.conversationId, matchSess ? (matchSess.cwd || "") : "", { animate: true });
@@ -10141,10 +11291,14 @@ function renderSwarmPane() {
   const chipRow = document.createElement("div");
   chipRow.className = "swarm-filter-chips";
 
+  const playbackMsgs = st.playbackSeq !== null
+    ? data.messages.filter((msg) => msg.seq <= st.playbackSeq)
+    : data.messages;
+
   const allChip = document.createElement("button");
   allChip.type = "button";
   allChip.className = "swarm-filter-chip";
-  allChip.textContent = `All (${data.messages.length})`;
+  allChip.textContent = `All (${playbackMsgs.length})`;
   allChip.setAttribute("aria-pressed", String(st.agentFilter === "all" && !st.onlyBriefs));
   allChip.addEventListener("click", () => {
     st.agentFilter = "all";
@@ -10153,7 +11307,7 @@ function renderSwarmPane() {
   });
   chipRow.appendChild(allChip);
 
-  const briefCount = data.messages.filter((msg) => msg.kind === "brief").length;
+  const briefCount = playbackMsgs.filter((msg) => msg.kind === "brief").length;
   if (briefCount > 0) {
     const briefsChip = document.createElement("button");
     briefsChip.type = "button";
@@ -10189,10 +11343,11 @@ function renderSwarmPane() {
 
   const feedEl = document.createElement("div");
   feedEl.className = "pane-scroll swarm-feed";
+  feedElRef = feedEl;
 
-  const populateFeed = () => {
+  const populateFeed = ({ preserveScroll = false } = {}) => {
     const needle = st.query.trim().toLowerCase();
-    const filtered = data.messages.filter((msg) => {
+    const filtered = playbackMsgs.filter((msg) => {
       if (st.onlyBriefs && msg.kind !== "brief") return false;
       if (st.agentFilter !== "all") {
         const matchesAuthor = msg.agent === st.agentFilter;
@@ -10207,6 +11362,7 @@ function renderSwarmPane() {
     });
 
     const frag = document.createDocumentFragment();
+    let highlightCard = null;
     if (!filtered.length) {
       const none = document.createElement("div");
       none.className = "pane-empty";
@@ -10214,93 +11370,45 @@ function renderSwarmPane() {
       frag.appendChild(none);
     } else {
       for (const msg of filtered) {
-        const card = document.createElement("article");
-        card.className = "swarm-msg-card";
-        card.dataset.seq = String(msg.seq);
-
-        const mHead = document.createElement("div");
-        mHead.className = "swarm-msg-head";
-        const mLeft = document.createElement("span");
-        mLeft.className = "swarm-msg-meta-left";
-        const seqSpan = document.createElement("span");
-        seqSpan.className = "swarm-seq tabular";
-        seqSpan.textContent = `#${msg.seq}`;
-        const authorPill = document.createElement("span");
-        authorPill.className = `swarm-agent-pill ${getSwarmAgentColorClass(msg.agent, msg.role)}`;
-        authorPill.textContent = `@${msg.agent}`;
-        mLeft.append(seqSpan, authorPill);
-        if (msg.kind) {
-          const kindTag = document.createElement("span");
-          kindTag.className = "swarm-brief-tag";
-          kindTag.textContent = msg.kind;
-          mLeft.appendChild(kindTag);
-        }
-
-        const mRight = document.createElement("span");
-        mRight.className = "swarm-msg-meta-right";
-        if (msg.time) {
-          const timeEl = document.createElement("span");
-          timeEl.className = "swarm-msg-time tabular";
-          timeEl.textContent = msg.time;
-          mRight.appendChild(timeEl);
-        }
-        const copyBtn = document.createElement("button");
-        copyBtn.type = "button";
-        copyBtn.className = "inspector-action-btn";
-        copyBtn.textContent = "Copy";
-        copyBtn.addEventListener("click", () => copyTextWithFeedback(copyBtn, msg.text));
-        mRight.appendChild(copyBtn);
-
-        mHead.append(mLeft, mRight);
-
-        const bodyWrap = document.createElement("div");
-        bodyWrap.className = "prose swarm-msg-body";
-        const mdFrag = renderMarkdownToFragment(msg.text || "");
-        highlightSwarmMentionsInNode(mdFrag);
-        bodyWrap.appendChild(mdFrag);
-
-        const lineCount = String(msg.text || "").split("\n").length;
-        const isLong = lineCount > 14 || String(msg.text || "").length > 900;
-        const isExpanded = st.expandedSeqs.has(msg.seq);
-        if (isLong && !isExpanded) {
-          bodyWrap.classList.add("is-clamped");
-        }
-
-        card.append(mHead, bodyWrap);
-
-        if (isLong) {
-          const toggleLong = document.createElement("button");
-          toggleLong.type = "button";
-          toggleLong.className = "inline-link-btn swarm-expand-btn";
-          toggleLong.textContent = isExpanded ? "Show less" : `Show full message (${lineCount} lines)`;
-          toggleLong.addEventListener("click", () => {
-            if (st.expandedSeqs.has(msg.seq)) st.expandedSeqs.delete(msg.seq);
-            else st.expandedSeqs.add(msg.seq);
-            renderSwarmPane();
-          });
-          card.appendChild(toggleLong);
-        }
-
+        const isTarget = st.highlightedSeq !== null && msg.seq === st.highlightedSeq;
+        const card = buildSwarmMessageCard(msg, st, { highlighted: isTarget });
+        if (isTarget) highlightCard = card;
         frag.appendChild(card);
       }
     }
 
     feedEl.replaceChildren(frag);
-    if (st.autoScroll) {
+    if (highlightCard) {
+      st.highlightedSeq = null;
+      highlightCard.scrollIntoView?.({ block: "center" });
+    } else if (st.autoScroll && !preserveScroll) {
       feedEl.scrollTop = feedEl.scrollHeight;
+    } else if (prevFeedScrollTop !== null) {
+      feedEl.scrollTop = prevFeedScrollTop;
     }
   };
 
   searchInput.addEventListener("input", () => {
     st.query = searchInput.value;
-    populateFeed();
+    populateFeed({ preserveScroll: true });
   });
 
   filterBar.append(chipRow, searchInput);
   populateFeed();
 
-  pane.append(header, rosterSection, filterBar, feedEl);
+  pane.appendChild(header);
+  if (st.playbackSeq !== null) {
+    pane.appendChild(buildSwarmPlaybackBar(snapshot, st, { compact: true }));
+  }
+  pane.append(rosterSection, filterBar, feedEl);
   inspectorContentEl.replaceChildren(pane);
+
+  if (wasSearchFocused && typeof searchInput.focus === "function") {
+    searchInput.focus();
+    if (typeof searchInput.setSelectionRange === "function" && prevSelStart !== null && prevSelEnd !== null) {
+      searchInput.setSelectionRange(prevSelStart, prevSelEnd);
+    }
+  }
 }
 
 // 5. Live Localhost Reverse-Proxy Browser Pane
@@ -10483,6 +11591,9 @@ function renderWorkspacePanel() {
   if (!inspectorContentEl) return;
   if (state.activeInspectorTab !== "terminal") {
     unmountOtherTerminals(null);
+  }
+  if (state.activeInspectorTab !== "swarm") {
+    stopSwarmPlayback();
   }
   if (state.activeInspectorTab === "environment") {
     renderEnvironmentPane();
@@ -11120,6 +12231,12 @@ function getAvailableSlashCommands() {
         byKey.set(key, c);
       }
     }
+    for (const c of AGY_CLIENT_SLASH_COMMANDS) {
+      const key = c.name.toLowerCase();
+      if (!byKey.has(key)) {
+        byKey.set(key, c);
+      }
+    }
     return mergeClientSlashCommands([...byKey.values()]);
   }
 
@@ -11135,6 +12252,12 @@ function getAvailableSlashCommands() {
     });
   }
   for (const c of discovered) {
+    const key = c.name.toLowerCase();
+    if (!byKey.has(key)) {
+      byKey.set(key, c);
+    }
+  }
+  for (const c of AGY_CLIENT_SLASH_COMMANDS) {
     const key = c.name.toLowerCase();
     if (!byKey.has(key)) {
       byKey.set(key, c);
@@ -11963,6 +13086,15 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
       ? []
       : [...state.attachments];
   if (!text.trim() && !attachments.length) return;
+
+  const swarmBoardMatch = /^\/swarm\s+(board|graph)\s*$/i.exec(text.trim());
+  if (swarmBoardMatch) {
+    if (textOverride === null) {
+      clearComposer();
+    }
+    openSwarmBoard({ subView: swarmBoardMatch[1].toLowerCase(), toggle: false });
+    return;
+  }
 
   const forkCmdMatch = sendOpts?.skipForkIntercept ? null : /^\/fork(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (forkCmdMatch) {
@@ -14234,6 +15366,52 @@ function connectAcpWebSocket() {
       return;
     }
 
+    if (evt.type === "node_status" && evt.nodeId) {
+      if (evt.revoked) {
+        state.nodes = (state.nodes || []).filter((n) => n.id !== evt.nodeId);
+      } else {
+        const nodes = Array.isArray(state.nodes) ? [...state.nodes] : [];
+        const idx = nodes.findIndex((n) => n.id === evt.nodeId);
+        const nextEntry = {
+          ...(idx >= 0 ? nodes[idx] : {}),
+          id: evt.nodeId,
+          label: evt.label || evt.nodeId,
+          online: Boolean(evt.online),
+          platform: evt.platform || "",
+          arch: evt.arch || "",
+          hostname: evt.hostname || "",
+          appVersion: evt.appVersion || "",
+          lastSeenAt: evt.lastSeenAt || null,
+          lastUsageSyncAt: evt.lastUsageSyncAt || null,
+          transcriptCount:
+            evt.transcriptCount !== undefined
+              ? evt.transcriptCount
+              : idx >= 0
+                ? nodes[idx].transcriptCount
+                : 0,
+          machineConfig: evt.machineConfig || {},
+        };
+        if (idx >= 0) nodes[idx] = nextEntry;
+        else nodes.push(nextEntry);
+        state.nodes = nodes;
+      }
+      if (activePairPayload && activePairPayload.nodeId && activePairPayload.nodeId === evt.nodeId) {
+        const displayLabel = evt.label || activePairPayload.label || evt.nodeId;
+        if (evt.online) {
+          setPairDialogStatus("online", `${displayLabel} connected!`);
+          showToast(`Connected ${displayLabel}`);
+          activePairPayload = null;
+          document.getElementById("pair-device-dialog")?.close?.();
+        } else if (evt.paired) {
+          setPairDialogStatus("paired", `Paired ${displayLabel}! Connecting spoke…`);
+        }
+      }
+      if (state.inSettings && state.activeSettingsPanel === "devices") {
+        renderDevicesPanel();
+      }
+      return;
+    }
+
     if (evt.type === "session_deleted" && evt.sessionId) {
       removeDeletedSessionFromState(evt.sessionId);
       return;
@@ -14532,8 +15710,14 @@ function connectAcpWebSocket() {
           applyLiveUsageToEnvState(evt.sessionId, evt.usage);
           refreshEnvironment({ force: true });
         }
+        if (evt.type === "session_update" && evt.swarmTool && !state.swarmState.loading) {
+          refreshSwarm({ force: true });
+        }
         if (evt.type === "turn_done") {
           applyLiveUsageToEnvState(evt.sessionId, evt.usage);
+          if (state.activeInspectorTab === "swarm" && !state.swarmState.data?.available && !state.swarmState.loading) {
+            refreshSwarm({ force: true });
+          }
         }
         if (evt.type === "session_update" && evt.updateKind === "metrics") {
           applyLiveUsageToEnvState(evt.sessionId, evt.usage);
@@ -15303,6 +16487,9 @@ function setView(view) {
       usageController?.clearUsageUrl();
       viewSettingsEl?.querySelector("h1")?.focus({ preventScroll: true });
       loadSecurityPanelData();
+      if (state.activeSettingsPanel === "devices") {
+        loadDevicesPanelData();
+      }
     } else if (state.inUsage) {
       viewUsageEl?.querySelector("h1")?.focus({ preventScroll: true });
       usageController?.activate();
@@ -15371,6 +16558,7 @@ document.getElementById("settings-nav").addEventListener("click", (e) => {
   if (nextPanel === state.activeSettingsPanel) return;
   activateSettingsPanel(nextPanel);
   if (nextPanel === "security") loadSecurityPanelData();
+  if (nextPanel === "devices") loadDevicesPanelData();
 });
 
 document.querySelectorAll(".seg-btn[data-theme]").forEach((btn) => {
@@ -15597,6 +16785,288 @@ function renderActiveSessions() {
   el.replaceChildren(frag);
 }
 
+let activePairPayload = null;
+let pairShellMode = /Windows/i.test(window.navigator?.userAgent || "") ? "powershell" : "posix";
+
+function formatPairCommand(pairData, includeCfAccess = false, shellMode = pairShellMode) {
+  if (!pairData?.code) return "";
+  const origin = window.location?.origin || "https://agy.ko6lvm.org";
+  if (shellMode === "powershell") {
+    const prefix = includeCfAccess
+      ? '$env:AGYREMOTE_CF_ACCESS_CLIENT_ID="<cf-client-id>"; $env:AGYREMOTE_CF_ACCESS_CLIENT_SECRET="<cf-client-secret>"; '
+      : "";
+    return `${prefix}$env:AGYREMOTE_PAIR_CODE="${pairData.code}"; node server.js --spoke --hub "${origin}"; Remove-Item Env:AGYREMOTE_PAIR_CODE`;
+  }
+  const prefix = includeCfAccess
+    ? 'AGYREMOTE_CF_ACCESS_CLIENT_ID="<cf-client-id>" AGYREMOTE_CF_ACCESS_CLIENT_SECRET="<cf-client-secret>" '
+    : "";
+  return `${prefix}AGYREMOTE_PAIR_CODE="${pairData.code}" node server.js --spoke --hub "${origin}"`;
+}
+
+function setPairDialogStatus(kind, text) {
+  const dotEl = document.getElementById("pair-device-status-dot");
+  const txtEl = document.getElementById("pair-device-status-text");
+  if (dotEl) {
+    const isActive = kind === "online" || kind === "paired";
+    dotEl.className = `device-status-dot ${isActive ? "is-online" : "is-offline"}`;
+  }
+  if (txtEl) txtEl.textContent = String(text || "");
+}
+
+function renderPairDialogResult(pairData) {
+  activePairPayload = pairData || null;
+  const resEl = document.getElementById("pair-device-result");
+  const codeEl = document.getElementById("pair-device-code");
+  const expEl = document.getElementById("pair-device-expiry");
+  const cmdEl = document.getElementById("pair-device-cmd");
+  const cfEl = document.getElementById("pair-device-cf-access");
+  const posixBtn = document.getElementById("pair-shell-posix");
+  const psBtn = document.getElementById("pair-shell-powershell");
+  const genBtn = document.getElementById("btn-generate-pair-code");
+  const cancelBtn = document.getElementById("btn-cancel-pair-device");
+  if (posixBtn) posixBtn.setAttribute("aria-pressed", pairShellMode === "posix" ? "true" : "false");
+  if (psBtn) psBtn.setAttribute("aria-pressed", pairShellMode === "powershell" ? "true" : "false");
+  if (!resEl) return;
+  if (!pairData) {
+    resEl.hidden = true;
+    if (codeEl) codeEl.textContent = "";
+    if (expEl) expEl.textContent = "";
+    if (cmdEl) cmdEl.textContent = "";
+    if (genBtn) {
+      genBtn.className = "primary-btn";
+      genBtn.textContent = "Generate code";
+    }
+    if (cancelBtn) {
+      cancelBtn.className = "secondary-btn";
+      cancelBtn.textContent = "Cancel";
+    }
+    setPairDialogStatus("waiting", "Waiting for device to connect…");
+    return;
+  }
+  resEl.hidden = false;
+  if (codeEl) codeEl.textContent = pairData.code || "";
+  if (expEl) expEl.textContent = pairData.expiresAt ? `Expires ${formatRelativeTime(pairData.expiresAt) || pairData.expiresAt}` : "";
+  if (cmdEl) cmdEl.textContent = formatPairCommand(pairData, Boolean(cfEl?.checked), pairShellMode);
+  if (genBtn) {
+    genBtn.className = "secondary-btn";
+    genBtn.textContent = "Regenerate";
+  }
+  if (cancelBtn) {
+    cancelBtn.className = "primary-btn";
+    cancelBtn.textContent = "Done";
+  }
+  setPairDialogStatus("waiting", `Waiting for ${pairData.label || pairData.nodeId || "device"} to connect…`);
+}
+
+function openPairDeviceDialog(prefill = null) {
+  const dlg = document.getElementById("pair-device-dialog");
+  const lblInput = document.getElementById("pair-device-label");
+  if (!dlg) return;
+  if (lblInput) {
+    lblInput.value = prefill?.label || "";
+    lblInput.readOnly = Boolean(prefill?.code);
+  }
+  renderPairDialogResult(prefill?.code ? prefill : null);
+  dlg.showModal?.();
+}
+
+async function loadDevicesPanelData() {
+  try {
+    const res = await apiFetch("/api/nodes");
+    if (typeof res.localLabel === "string") state.localNodeLabel = res.localLabel;
+    if (Array.isArray(res.nodes)) state.nodes = res.nodes;
+    renderDevicesPanel();
+  } catch {
+    // Ignore transient failure
+  }
+}
+
+function renderDevicesPanel() {
+  const localInput = document.getElementById("set-local-node-label");
+  if (localInput) {
+    localInput.value = state.localNodeLabel || "Linux";
+  }
+  const el = document.getElementById("devices-list");
+  if (!el) return;
+  const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+  if (!nodes.length) {
+    const empty = document.createElement("div");
+    empty.className = "muted";
+    empty.textContent = "No spokes paired yet. Click Add device to link your Mac or Windows PC.";
+    el.replaceChildren(empty);
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const n of nodes) {
+    const card = document.createElement("div");
+    card.className = "device-card";
+
+    const head = document.createElement("div");
+    head.className = "device-card-head";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "device-card-title-wrap";
+    const dot = document.createElement("span");
+    dot.className = `device-status-dot ${n.online ? "is-online" : "is-offline"}`;
+    dot.setAttribute("aria-hidden", "true");
+    const labelInput = document.createElement("input");
+    labelInput.type = "text";
+    labelInput.maxLength = 32;
+    labelInput.className = "ui-input device-label-input";
+    labelInput.value = n.label || n.id;
+    labelInput.setAttribute("aria-label", `Device label for ${n.id}`);
+    const idSpan = document.createElement("span");
+    idSpan.className = "muted mono";
+    idSpan.textContent = n.id;
+    titleWrap.append(dot, labelInput, idSpan);
+
+    const actions = document.createElement("div");
+    actions.className = "device-card-actions";
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "secondary-btn btn-xs";
+    saveBtn.textContent = "Save";
+    saveBtn.addEventListener("click", async () => {
+      const nextLabel = labelInput.value.trim();
+      if (!nextLabel) return;
+      try {
+        const res = await apiFetch(`/api/nodes/${encodeURIComponent(n.id)}`, {
+          method: "PATCH",
+          body: { label: nextLabel },
+        });
+        if (res.node) {
+          const idx = state.nodes.findIndex((x) => x.id === n.id);
+          if (idx >= 0) state.nodes[idx] = { ...state.nodes[idx], ...res.node };
+        }
+        renderDevicesPanel();
+        showToast(`Renamed ${nextLabel}`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    const rotateBtn = document.createElement("button");
+    rotateBtn.type = "button";
+    rotateBtn.className = "secondary-btn btn-xs";
+    rotateBtn.textContent = "Rotate";
+    rotateBtn.addEventListener("click", async () => {
+      try {
+        const res = await apiFetch(`/api/nodes/${encodeURIComponent(n.id)}/rotate`, { method: "POST" });
+        await loadDevicesPanelData();
+        openPairDeviceDialog({ ...res, label: n.label || n.id });
+        showToast(`Rotated token for ${n.label || n.id}`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    const revokeBtn = document.createElement("button");
+    revokeBtn.type = "button";
+    revokeBtn.className = "secondary-btn btn-xs";
+    revokeBtn.textContent = "Revoke";
+    revokeBtn.addEventListener("click", async () => {
+      try {
+        await apiFetch(`/api/nodes/${encodeURIComponent(n.id)}`, { method: "DELETE" });
+        state.nodes = state.nodes.filter((x) => x.id !== n.id);
+        renderDevicesPanel();
+        showToast(`Revoked ${n.label || n.id}`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    actions.append(saveBtn, rotateBtn, revokeBtn);
+    head.append(titleWrap, actions);
+
+    const meta = document.createElement("div");
+    meta.className = "device-card-meta muted tabular mono";
+    const statusText = n.online ? "Online" : "Offline";
+    const plat = [n.platform, n.arch].filter(Boolean).join("/") || "pending pair";
+    const seen = n.lastSeenAt ? `Seen ${formatRelativeTime(n.lastSeenAt)}` : "Never seen";
+    const synced = n.lastUsageSyncAt
+      ? `Usage ${formatRelativeTime(n.lastUsageSyncAt)} (${n.transcriptCount ?? 0} chats)`
+      : "No usage synced yet";
+    meta.textContent = `${statusText} · ${plat} · ${seen} · ${synced}`;
+
+    card.append(head, meta);
+    frag.appendChild(card);
+  }
+  el.replaceChildren(frag);
+}
+
+document.getElementById("btn-save-local-node-label")?.addEventListener("click", async () => {
+  const inp = document.getElementById("set-local-node-label");
+  const nextLabel = inp?.value?.trim() || "";
+  if (!nextLabel) return;
+  try {
+    const res = await apiFetch("/api/nodes/local", {
+      method: "PATCH",
+      body: { label: nextLabel },
+    });
+    state.localNodeLabel = res.localLabel || nextLabel;
+    renderDevicesPanel();
+    showToast(`Hub label updated to ${state.localNodeLabel}`);
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.getElementById("btn-add-device")?.addEventListener("click", () => {
+  openPairDeviceDialog(null);
+});
+
+document.getElementById("btn-close-pair-device")?.addEventListener("click", () => {
+  activePairPayload = null;
+  document.getElementById("pair-device-dialog")?.close?.();
+});
+
+document.getElementById("btn-cancel-pair-device")?.addEventListener("click", () => {
+  activePairPayload = null;
+  document.getElementById("pair-device-dialog")?.close?.();
+});
+
+document.getElementById("pair-device-dialog")?.addEventListener("close", () => {
+  activePairPayload = null;
+});
+
+document.getElementById("pair-shell-posix")?.addEventListener("click", () => {
+  pairShellMode = "posix";
+  renderPairDialogResult(activePairPayload);
+});
+
+document.getElementById("pair-shell-powershell")?.addEventListener("click", () => {
+  pairShellMode = "powershell";
+  renderPairDialogResult(activePairPayload);
+});
+
+document.getElementById("pair-device-cf-access")?.addEventListener("change", () => {
+  if (activePairPayload) renderPairDialogResult(activePairPayload);
+});
+
+document.getElementById("pair-device-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const label = document.getElementById("pair-device-label")?.value?.trim() || "Device";
+  try {
+    const res = await apiFetch("/api/nodes/pair-code", {
+      method: "POST",
+      body: { label },
+    });
+    renderPairDialogResult(res);
+    await loadDevicesPanelData();
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.getElementById("btn-copy-pair-cmd")?.addEventListener("click", async () => {
+  const cmd = document.getElementById("pair-device-cmd")?.textContent || "";
+  if (!cmd) return;
+  const ok = await writeClipboardText(cmd);
+  showToast(ok ? "Pairing command copied" : "Copy failed");
+});
+
 function applySettingsPayload(payload) {
   if (!payload || typeof payload !== "object") return;
   const savedTheme = getStoredTheme();
@@ -15647,6 +17117,7 @@ function syncSettingsUIFromState() {
 
   renderAllowlistChips();
   renderActiveSessions();
+  renderDevicesPanel();
 }
 
 document.getElementById("set-default-cwd").addEventListener("input", (e) => {
@@ -15950,6 +17421,8 @@ async function initApp() {
     state.workspaces = Array.isArray(boot.workspaces) ? boot.workspaces : [];
     state.projects = Array.isArray(boot.projects) ? boot.projects : [];
     state.skillCommands = Array.isArray(boot.skillCommands) ? boot.skillCommands : [];
+    state.nodes = Array.isArray(boot.nodes) ? boot.nodes : [];
+    state.localNodeLabel = typeof boot.localNodeLabel === "string" ? boot.localNodeLabel : "";
     applySettingsPayload({
       ...boot.settings,
       usingDefaultPassword: boot.usingDefaultPassword,

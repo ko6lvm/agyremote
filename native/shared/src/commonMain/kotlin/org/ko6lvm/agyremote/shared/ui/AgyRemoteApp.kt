@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
@@ -164,6 +165,18 @@ fun AgyRemoteApp(
                             }
                             else -> false
                         }
+                    } else if (
+                        evt.type == KeyEventType.KeyDown &&
+                        evt.isAltPressed &&
+                        !evt.isCtrlPressed &&
+                        !evt.isMetaPressed &&
+                        evt.key == Key.S &&
+                        state.authenticated &&
+                        !state.biometricLocked &&
+                        !(state.inspector.visible && state.inspector.activeTab == InspectorTab.Terminal)
+                    ) {
+                        store.openSwarmBoard(toggle = true)
+                        true
                     } else {
                         false
                     }
@@ -651,6 +664,7 @@ private fun WorkspaceShell(
                         onOpenFile = store::openWorkspaceFile,
                         onCloseFile = store::closeWorkspaceFile,
                         onRefreshSwarm = store::refreshSwarm,
+                        onSetSwarmSubView = store::setSwarmSubView,
                         onJumpToSession = { targetSid ->
                             store.selectSession(targetSid)
                             store.toggleInspector(false)
@@ -779,6 +793,7 @@ private fun WorkspaceShell(
                             onOpenFile = store::openWorkspaceFile,
                             onCloseFile = store::closeWorkspaceFile,
                             onRefreshSwarm = store::refreshSwarm,
+                            onSetSwarmSubView = store::setSwarmSubView,
                             onJumpToSession = { targetSid -> store.selectSession(targetSid) },
                             onTerminalInput = store::sendTerminalInput,
                             onTerminalSignal = store::sendTerminalSignal,

@@ -879,3 +879,148 @@ test("Usage & Quota HTML and CSS enforce unified scrolling, dialog scroll contai
   assert.ok(css.includes("@media (max-height: 520px)"));
   assert.ok(css.includes(".usage-cal-field .ui-input,\n.usage-cal-field .ui-select {\n  min-width: 0;"));
 });
+
+test("AgyUsage multi-device filter, sync/spend strip, partial calibration warning, and spoke chat badges", async () => {
+  const env = createMockUsageEnv("?view=usage&since=24h");
+  try {
+    const fetchUrls = [];
+    const mockOverview = {
+      windows: {
+        "24h": { chats_total: 2, calls: 4, total_tokens: 4000, total_cost_usd: 15.3, total_cost_excl_cache_usd: 10.0 },
+      },
+      quota: { pricing_mode: "auto", gemini_5h_cap_usd: 100, gemini_weekly_cap_usd: 160, claude_weekly_cap_usd: null, collapsed_projects: [], collapsed_nicknames: {} },
+      scan: { transcript_count: 2, scan_ms: 2, scanned_at: "2026-12-02T19:00:00Z" },
+    };
+
+    const makeUsageResp = (device = "all") => ({
+      window: { since: "24h", until: null, cutoff: "2026-12-01T19:00:00Z", upper: "2026-12-02T19:00:00Z" },
+      filters: { group: "grouped", pool: "all", project: "all", device, query: "", sort: "cost", dir: "desc" },
+      summary: {
+        chats_total: device === "mac" ? 1 : 2,
+        chats_partial: 0,
+        chats_new: device === "mac" ? 1 : 2,
+        calls: device === "mac" ? 2 : 4,
+        input_tokens: 3000,
+        cache_read_tokens: 0,
+        output_tokens: 1000,
+        total_tokens: 4000,
+        cache_hit_ratio: 0,
+        gemini_cost_usd: device === "mac" ? 3.8 : 15.3,
+        claude_cost_usd: 0,
+        total_cost_usd: device === "mac" ? 3.8 : 15.3,
+        gemini_cost_excl_cache_usd: device === "mac" ? 3.8 : 15.3,
+        claude_cost_excl_cache_usd: 0,
+        total_cost_excl_cache_usd: device === "mac" ? 3.8 : 15.3,
+        gemini_tokens: 4000,
+        claude_tokens: 0,
+        untagged_tokens: 0,
+        unpriced_tokens: 0,
+        switch_count: 0,
+        switch_re_uncached_tokens: 0,
+        switch_penalty_usd: 0,
+        auto_switch_count: 0,
+        auto_switch_re_uncached_tokens: 0,
+        auto_switch_penalty_usd: 0,
+        rewind_count: 0,
+        rewind_re_uncached_tokens: 0,
+        rewind_penalty_usd: 0,
+      },
+      quota: mockOverview.quota,
+      projects: [],
+      nodes: [
+        { node_id: "local", label: "Linux", online: true, synced_at: "2026-12-02T19:00:00Z", cost_usd: 11.5, calls: 2, chats: 1 },
+        { node_id: "mac", label: "Mac", online: false, synced_at: "2026-12-02T18:48:00Z", cost_usd: 3.8, calls: 2, chats: 1 },
+      ],
+      chats: [
+        {
+          cid: "cid-mac-1",
+          title: "Mac Build",
+          project_id: "p1",
+          project_name: "app",
+          node_id: "mac",
+          node_label: "Mac",
+          is_collapsed_project: false,
+          status: "NEW",
+          calls_in_window: 2,
+          calls_total: 2,
+          input_tokens: 1500,
+          cache_read_tokens: 0,
+          output_tokens: 500,
+          total_tokens: 2000,
+          gemini_cost: 3.8,
+          claude_cost: 0,
+          total_cost: 3.8,
+          switch_count: 0,
+          switch_penalty_usd: 0,
+          auto_switch_count: 0,
+          auto_switch_penalty_usd: 0,
+          rewind_count: 0,
+          rewind_penalty_usd: 0,
+          models: ["gemini-4-neon-high"],
+          model_breakdown: [{ model: "gemini-4-neon-high", family: "Gemini 4 Neon", pool: "gemini", priced: true, calls: 2, input_tokens: 1500, cache_read_tokens: 0, output_tokens: 500, total_tokens: 2000, cost_usd: 3.8 }],
+          last_active: "2026-12-02T18:45:00Z",
+          first_ts: "2026-12-02T18:40:00Z",
+          subagent_count: 0,
+        },
+      ],
+      models: [],
+      buckets: [],
+      rate_cards: [],
+      scan: mockOverview.scan,
+    });
+
+    const controller = env.AgyUsage.createUsageController({
+      isActiveView: () => true,
+      apiFetch: async (url) => {
+        fetchUrls.push(url);
+        if (url.startsWith("/api/usage/overview")) return mockOverview;
+        if (url.startsWith("/api/usage")) {
+          const qs = new URLSearchParams(url.split("?")[1] || "");
+          return makeUsageResp(qs.get("device") || "all");
+        }
+        if (url.startsWith("/api/quota")) {
+          return {
+            available: true,
+            calibrationPartial: true,
+            raw: {
+              available: true,
+              calibration_partial: true,
+              stale_nodes: [{ node_id: "mac", label: "Mac", online: false }],
+              buckets: [],
+            },
+          };
+        }
+        return {};
+      },
+    });
+
+    await controller.activate();
+
+    const devFilter = env.elementsById.get("usage-device-filter");
+    assert.equal(devFilter.hidden, false);
+    const devBtns = devFilter.querySelectorAll(".usage-device-btn");
+    assert.equal(devBtns.length, 3); // All, Linux, Mac
+    assert.equal(devBtns[0].getAttribute("aria-pressed"), "true");
+
+    const contentEl = env.elementsById.get("usage-tab-content");
+    const syncStrips = contentEl.querySelectorAll(".usage-sync-strip");
+    assert.equal(syncStrips.length, 1);
+    assert.ok(syncStrips[0].textContent.includes("Linux $11.50 (live)"));
+    assert.ok(syncStrips[0].textContent.includes("Mac $3.80"));
+    assert.equal(contentEl.querySelectorAll(".usage-sync-warn").length, 1);
+
+    // Per-chat table renders subtle Mac device badge for spoke chat
+    const badges = contentEl.querySelectorAll(".usage-badge");
+    assert.ok(badges.some((b) => b.textContent === "Mac"));
+
+    // Clicking Mac device filter sends device=mac to /api/usage and /api/usage/overview
+    devBtns[2].click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(fetchUrls.some((u) => u.startsWith("/api/usage?") && u.includes("device=mac")));
+    assert.ok(fetchUrls.some((u) => u.startsWith("/api/usage/overview?") && u.includes("device=mac")));
+
+    controller.destroy();
+  } finally {
+    env.cleanup();
+  }
+});

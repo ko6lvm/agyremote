@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { AuthStore, COOKIE_NAME } from "../lib/auth.js";
 import { ChatMetaStore } from "../lib/chat_meta.js";
 import { extractMentions, readSwarmState, SwarmWatcher } from "../lib/swarm.js";
+import { ThreadStore } from "../lib/threads.js";
 import { createAppServer } from "../server.js";
 
 function writeSwarmFixture(geminiRoot, sessionId, { swarmJson, membersJson, boardLines }) {
@@ -270,6 +273,187 @@ test("SwarmWatcher emits live updates and GET /api/sessions/:id/swarm serves swa
     assert.equal((await resMissing.json()).available, false);
   } finally {
     watcher.closeAll();
+    if (app) await app.shutdown();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("SwarmWatcher detects newly created swarm directory immediately via parent fs.watch and checkNow()", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-swarm-instant-"));
+  const sysGenDir = path.join(tmpRoot, "brain", "s-instant", ".system_generated");
+  fs.mkdirSync(sysGenDir, { recursive: true });
+
+  // Huge pollMs (60s) proves discovery happens via parent fs.watch, not polling
+  const watcher = new SwarmWatcher({ debounceMs: 25, pollMs: 60_000, geminiRoot: tmpRoot });
+  const events = [];
+  watcher.on("swarm_update", (evt) => events.push(evt));
+
+  try {
+    watcher.subscribe("s-instant");
+    assert.equal(events.length, 0);
+
+    const swarmDir = writeSwarmFixture(tmpRoot, "s-instant", {
+      swarmJson: { version: 1, backend: "local", swarm_id: "s-instant" },
+      membersJson: {
+        title: "Instant Swarm",
+        members: {
+          coordinator: { role: "coordinator", phase: "RUNNING", wake_mode: "working", killed: false },
+          w1: { role: "worker", phase: "RUNNING", wake_mode: "working", killed: false },
+        },
+      },
+      boardLines: [JSON.stringify({ seq: 1, agent: "coordinator", text: "@w1 start", time: "20:10" })],
+    });
+
+    const deadline = Date.now() + 800;
+    while (events.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(events.length >= 1, "Expected instant swarm_update via parent fs.watch without waiting for 60s poll");
+    assert.equal(events[events.length - 1].swarm.available, true);
+    assert.equal(events[events.length - 1].swarm.title, "Instant Swarm");
+
+    // checkNow() emits synchronously after a new board post without waiting for poll or debounce
+    const prevCount = events.length;
+    fs.appendFileSync(
+      path.join(swarmDir, "board.jsonl"),
+      "\n" + JSON.stringify({ seq: 2, agent: "w1", text: "@coordinator ready", time: "20:11" }),
+      "utf8",
+    );
+    watcher.checkNow("s-instant");
+    assert.equal(events.length, prevCount + 1);
+    assert.equal(events[events.length - 1].swarm.messages.length, 2);
+  } finally {
+    watcher.closeAll();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("server pokes SwarmWatcher on live swarmTool events and remaps stitched-thread swarm_update sessionId to root threadId", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-swarm-stitch-"));
+  const cfgDir = path.join(tmpRoot, "cfg");
+  fs.mkdirSync(cfgDir, { recursive: true });
+
+  const threadStore = new ThreadStore({ configDir: cfgDir });
+  threadStore.appendSegment({
+    rootSessionId: "ses_oc_root",
+    rootProvider: "opencode",
+    cwd: "/repo/app",
+    newSessionId: "agy-seg-2",
+    newProvider: "agy",
+    handoffMarkdown: "# Brief\nContinue on agy.",
+  });
+
+  const watcher = new EventEmitter();
+  const checkNowCalls = [];
+  const scheduleCheckCalls = [];
+  watcher.subscribe = () => {};
+  watcher.unsubscribe = () => {};
+  watcher.closeAll = () => {};
+  watcher.checkNow = (sid) => checkNowCalls.push(sid);
+  watcher.scheduleCheck = (sid, delayMs) => scheduleCheckCalls.push([sid, delayMs]);
+
+  const auth = new AuthStore({ configDir: cfgDir, envPassword: "pw" });
+  const { token } = auth.createSession({ ip: "127.0.0.1", userAgent: "node-test" });
+  const fakeAcp = new EventEmitter();
+  fakeAcp.getStatus = () => ({ connected: true, version: "1.5.19", name: "Mock" });
+  fakeAcp.listSessions = async () => [];
+  fakeAcp.shutdown = async () => {};
+  fakeAcp.chatModelStore = { resolve: () => ({ kind: "single", model: "gemini-4-neon", effort: "high", userMode: "default" }) };
+
+  let app = null;
+  try {
+    app = createAppServer({
+      host: "127.0.0.1",
+      port: 0,
+      configDir: cfgDir,
+      geminiRoot: tmpRoot,
+      auth,
+      threadStore,
+      chatMetaStore: new ChatMetaStore({ configDir: cfgDir }),
+      acpBridge: fakeAcp,
+      transcriptWatcher: { on() {}, subscribe() {}, unsubscribe() {}, closeAll() {} },
+      swarmWatcher: watcher,
+      terminalManager: { shutdownAll() {} },
+    });
+
+    await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    const swarmWsMsg = await new Promise((resolve, reject) => {
+      const sock = net.connect(port, "127.0.0.1", () => {
+        const key = crypto.randomBytes(16).toString("base64");
+        sock.write(
+          `GET /ws/acp?sessionId=ses_oc_root HTTP/1.1\r\n` +
+            `Host: 127.0.0.1:${port}\r\n` +
+            `Origin: ${base}\r\n` +
+            `Cookie: ${COOKIE_NAME}=${token}\r\n` +
+            `Upgrade: websocket\r\nConnection: Upgrade\r\n` +
+            `Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+        );
+      });
+      let upgraded = false;
+      let rawBuf = Buffer.alloc(0);
+      let triggered = false;
+      const timer = setTimeout(() => {
+        sock.destroy();
+        reject(new Error("Timed out waiting for stitched swarm_update WS message"));
+      }, 3000);
+      sock.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      sock.on("data", (chunk) => {
+        rawBuf = Buffer.concat([rawBuf, chunk]);
+        if (!upgraded) {
+          const hdrEnd = rawBuf.indexOf("\r\n\r\n");
+          if (hdrEnd === -1) return;
+          rawBuf = rawBuf.subarray(hdrEnd + 4);
+          upgraded = true;
+        }
+        while (rawBuf.length >= 2) {
+          const opcode = rawBuf[0] & 0x0f;
+          let len = rawBuf[1] & 0x7f;
+          let pos = 2;
+          if (len === 126) {
+            if (rawBuf.length < 4) break;
+            len = rawBuf.readUInt16BE(2);
+            pos = 4;
+          }
+          if (rawBuf.length < pos + len) break;
+          const payload = rawBuf.subarray(pos, pos + len);
+          rawBuf = rawBuf.subarray(pos + len);
+          if (opcode === 0x1) {
+            const msg = JSON.parse(payload.toString("utf8"));
+            if (msg.type === "acp_status" && !triggered) {
+              triggered = true;
+              fakeAcp.emit("session_event", {
+                sessionId: "agy-seg-2",
+                type: "session_update",
+                updateKind: "tool",
+                swarmTool: true,
+                toolName: "swarm",
+              });
+              watcher.emit("swarm_update", {
+                sessionId: "agy-seg-2",
+                swarm: { available: true, title: "Stitched Swarm", members: [], messages: [] },
+              });
+            } else if (msg.type === "swarm_update") {
+              clearTimeout(timer);
+              sock.destroy();
+              resolve(msg);
+              return;
+            }
+          }
+        }
+      });
+    });
+
+    assert.deepEqual(checkNowCalls, ["agy-seg-2"]);
+    assert.deepEqual(scheduleCheckCalls, [["agy-seg-2", 300]]);
+    assert.equal(swarmWsMsg.sessionId, "ses_oc_root");
+    assert.equal(swarmWsMsg.swarm?.title, "Stitched Swarm");
+  } finally {
     if (app) await app.shutdown();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

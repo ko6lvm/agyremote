@@ -168,8 +168,14 @@ test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM I
       return id;
     },
     clearInterval() {},
-    addEventListener() {},
-    removeEventListener() {},
+    __winListeners: {},
+    addEventListener(t, fn) { (win.__winListeners[t] ||= []).push(fn); },
+    removeEventListener(t, fn) {
+      if (win.__winListeners[t]) win.__winListeners[t] = win.__winListeners[t].filter((f) => f !== fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of win.__winListeners[ev.type] || []) fn(ev);
+    },
     getComputedStyle: () => ({ display: "block" }),
     fetch: async (url) => {
       fetchCalls.push(url);
@@ -627,8 +633,14 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     clearTimeout: (id) => clearTimeout(id),
     setInterval: () => 1,
     clearInterval() {},
-    addEventListener() {},
-    removeEventListener() {},
+    __winListeners: {},
+    addEventListener(t, fn) { (win.__winListeners[t] ||= []).push(fn); },
+    removeEventListener(t, fn) {
+      if (win.__winListeners[t]) win.__winListeners[t] = win.__winListeners[t].filter((f) => f !== fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of win.__winListeners[ev.type] || []) fn(ev);
+    },
     getComputedStyle: () => ({ display: "block" }),
     fetch: async (url, init = {}) => {
       const method = String(init?.method || "GET").toUpperCase();
@@ -640,7 +652,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
           reqBody = init.body;
         }
       }
-      if (win.__fetchLog) win.__fetchLog.push({ url, method, body: reqBody });
+      if (win.__fetchLog) win.__fetchLog.push({ url, method, headers: init?.headers || {}, body: reqBody });
 
       let payload;
       let status = 200;
@@ -1033,7 +1045,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.structuredClone = structuredClone;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, renderSwarmPane, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, formatPairCommand, renderPairDialogResult, loadDevicesPanelData };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
 
@@ -1841,6 +1853,186 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(inspectorContent.querySelectorAll(".swarm-msg-card").length, 1);
     assert.equal(inspectorContent.querySelectorAll(".swarm-msg-card")[0].dataset.seq, "1");
 
+    // 14b. Swarm Option A polish, in-place Auto-scroll & long-post collapse, Mention Graph & Chronological Playback
+    ex.state.swarmState.onlyBriefs = false;
+    ex.state.swarmState.agentFilter = "all";
+    const longBoardBody =
+      "@coordinator Report:\n```js\n" +
+      Array.from({ length: 16 }, (_, idx) => `const line${idx} = ${idx};`).join("\n") +
+      "\n```\nAlso saw @SerialName and @electric-sql";
+    const longInfo = ex.getSwarmCollapseInfo(longBoardBody);
+    assert.equal(longInfo.collapsible, true);
+    const longPreview = ex.buildSwarmPreviewMarkdown(longBoardBody);
+    assert.equal(longPreview.endsWith("```"), true);
+
+    fakeWs.emitMessage({
+      type: "swarm_update",
+      sessionId: "s-work",
+      swarm: {
+        available: true,
+        swarmId: "s-work",
+        title: "Review Swarm",
+        latestSeq: 3,
+        workingCount: 1,
+        waitingCount: 1,
+        killedCount: 1,
+        activeCount: 2,
+        members: [
+          { name: "coordinator", conversationId: "s-work", role: "coordinator", modelLabel: "Gemini 4 Neon", workspaceMode: "inherit", status: "working", lastReadSeq: 3, postCount: 2 },
+          { name: "worker-1", conversationId: "cid-w1", role: "worker", modelLabel: "Claude Opus 5.5", workspaceMode: "share", status: "waiting", wakeMode: "mentions", lastReadSeq: 2, postCount: 1 },
+          { name: "worker-2", conversationId: "cid-w2", role: "worker", modelLabel: "Gemini 4 Carbon", workspaceMode: "inherit", status: "killed", killed: true, lastReadSeq: 3, postCount: 0 },
+        ],
+        messages: [
+          { seq: 1, agent: "coordinator", role: "coordinator", text: "@worker-1 @worker-1 audit please", time: "2026-12-01 20:00:05", kind: "brief", mentions: ["worker-1"] },
+          { seq: 2, agent: "worker-1", role: "worker", text: longBoardBody, time: "2026-12-01 20:01:10", kind: null, mentions: ["coordinator", "SerialName", "electric-sql", "worker-1"] },
+          { seq: 3, agent: "coordinator", role: "coordinator", text: "@all wrapping up", time: "2026-12-01 20:02:00", kind: null, mentions: ["all"] },
+        ],
+      },
+    });
+
+    // Custom roster caret & in-place Auto-scroll toggle without pane teardown
+    assert.equal(inspectorContent.querySelectorAll(".swarm-roster-caret").length, 1);
+    const autoBtn = inspectorContent.querySelectorAll(".inspector-action-btn").find((b) => b.dataset.swarmAction === "auto-scroll");
+    assert.ok(autoBtn);
+    assert.equal(autoBtn.getAttribute("aria-pressed"), "true");
+    const feedBeforeToggle = inspectorContent.querySelectorAll(".swarm-feed")[0];
+    autoBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(ex.state.swarmState.autoScroll, false);
+    assert.equal(autoBtn.getAttribute("aria-pressed"), "false");
+    assert.equal(inspectorContent.querySelectorAll(".swarm-feed")[0], feedBeforeToggle);
+
+    // Long board message uses flat border-top .swarm-expand-btn and toggles in place
+    const expandBtns = inspectorContent.querySelectorAll(".swarm-expand-btn");
+    assert.equal(expandBtns.length, 1);
+    assert.match(expandBtns[0].textContent, /^Show all \(\d+ lines\)$/);
+    expandBtns[0].dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(ex.state.swarmState.expandedSeqs.has(2), true);
+    assert.equal(expandBtns[0].textContent, "Show less");
+    assert.equal(inspectorContent.querySelectorAll(".swarm-feed")[0], feedBeforeToggle);
+
+    // Pure graph snapshot filters out non-member @tokens, deduplicates mentions, and tracks playback steps
+    const snapLive = ex.buildSwarmGraphSnapshot(ex.state.swarmState.data, null);
+    assert.equal(snapLive.nodes.length, 3);
+    assert.equal(snapLive.nodeByName.has("SerialName"), false);
+    assert.equal(snapLive.nodeByName.has("electric-sql"), false);
+    assert.equal(snapLive.edges.some((e) => e.key === "coordinator->worker-1" && e.count === 2 && e.hasReverse), true);
+    assert.equal(snapLive.edges.some((e) => e.key === "worker-1->coordinator" && e.count === 1 && e.hasReverse), true);
+    assert.equal(snapLive.edges.some((e) => e.key === "coordinator->worker-2" && e.isBroadcast && e.isActive), true);
+
+    const snapStep1 = ex.buildSwarmGraphSnapshot(ex.state.swarmState.data, 1);
+    assert.equal(snapStep1.effectiveSeq, 1);
+    assert.equal(snapStep1.edges.length, 1);
+    assert.equal(snapStep1.edges[0].key, "coordinator->worker-1");
+    assert.equal(snapStep1.nodeByName.get("worker-2").seen, false);
+
+    // Switch to Graph sub-view and verify SVG nodes, edges, playback bar, and Board playback sync
+    const graphTabBtn = inspectorContent.querySelectorAll(".swarm-view-btn").find((b) => b.dataset.swarmView === "graph");
+    assert.ok(graphTabBtn);
+    graphTabBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(ex.state.swarmState.subView, "graph");
+    assert.equal(inspectorContent.querySelectorAll(".swarm-graph-svg").length, 1);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-graph-node").length, 3);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-graph-edge").length, 3);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-playback-bar").length, 1);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-playback-scrubber").length, 1);
+
+    ex.stepSwarmPlayback(-1);
+    assert.equal(ex.state.swarmState.playbackSeq, 2);
+    ex.stepSwarmPlayback(-1);
+    assert.equal(ex.state.swarmState.playbackSeq, 1);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-graph-edge").length, 1);
+
+    // Switching back to Board while scrubbed shows compact playback banner and filters feed to seq <= 1
+    const boardTabBtn = inspectorContent.querySelectorAll(".swarm-view-btn").find((b) => b.dataset.swarmView === "board");
+    assert.ok(boardTabBtn);
+    boardTabBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(inspectorContent.querySelectorAll(".swarm-playback-banner").length, 1);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-msg-card").length, 1);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-msg-card")[0].dataset.seq, "1");
+
+    ex.setSwarmPlaybackLive();
+    assert.equal(ex.state.swarmState.playbackSeq, null);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-playback-banner").length, 0);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-msg-card").length, 3);
+    ex.stopSwarmPlayback();
+
+    // 14c. /swarm board, /swarm graph client-side intercept & Alt+S toggle shortcut
+    win.document.body.classList.add("inspector-collapsed");
+    ex.state.activeInspectorTab = "environment";
+    const fetchBeforeSwarmCmd = win.__fetchLog.length;
+    await ex.sendPromptText("/swarm graph");
+    assert.equal(win.document.body.classList.contains("inspector-collapsed"), false);
+    assert.equal(ex.state.activeInspectorTab, "swarm");
+    assert.equal(ex.state.swarmState.subView, "graph");
+    assert.equal(
+      win.__fetchLog.slice(fetchBeforeSwarmCmd).some((r) => r.url.endsWith("/prompt")),
+      false,
+    );
+
+    await ex.sendPromptText("/swarm board");
+    assert.equal(ex.state.activeInspectorTab, "swarm");
+    assert.equal(ex.state.swarmState.subView, "board");
+
+    // Alt+S toggles inspector closed when already open on Swarm, then re-opens it to Swarm
+    let altSPrevented = false;
+    win.dispatchEvent({
+      type: "keydown",
+      altKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      key: "s",
+      code: "KeyS",
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 83,
+      preventDefault() { altSPrevented = true; },
+    });
+    assert.equal(altSPrevented, true);
+    assert.equal(win.document.body.classList.contains("inspector-collapsed"), true);
+
+    ex.state.activeInspectorTab = "changes";
+    win.dispatchEvent({
+      type: "keydown",
+      altKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      key: "ß", // macOS Option+S produces ß while code is KeyS
+      code: "KeyS",
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 83,
+      preventDefault() {},
+    });
+    assert.equal(win.document.body.classList.contains("inspector-collapsed"), false);
+    assert.equal(ex.state.activeInspectorTab, "swarm");
+
+    // 14d. Cached { available: false } is never cache-skipped on tab switch, and live swarmTool WS events trigger refreshSwarm
+    ex.state.swarmState.sessionId = "s-work";
+    ex.state.swarmState.data = { available: false, members: [], messages: [] };
+    ex.state.swarmState.loading = false;
+    const beforeNegFetch = win.__fetchLog.length;
+    await ex.refreshSwarm(); // force = false must still fetch when data.available === false
+    assert.equal(
+      win.__fetchLog.slice(beforeNegFetch).some((r) => r.url.endsWith("/api/sessions/s-work/swarm")),
+      true,
+    );
+
+    const beforeToolFetch = win.__fetchLog.length;
+    fakeWs.emitMessage({
+      type: "session_update",
+      sessionId: "s-work",
+      updateKind: "tool",
+      swarmTool: true,
+      busy: true,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      win.__fetchLog.slice(beforeToolFetch).some((r) => r.url.endsWith("/api/sessions/s-work/swarm")),
+      true,
+    );
+
     // 15. No stop-button halo or chat-enter drop animation in CSS; assistant blocks patch in place without re-printing earlier blocks
     const stylesCss = fs.readFileSync(path.join(ROOT_DIR, "public/styles.css"), "utf8");
     assert.equal(stylesCss.includes(".send-btn.is-stop::after"), false);
@@ -1977,6 +2169,12 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(/\.plan-mode-banner\.is-enter\b/.test(stylesCss), false);
     assert.match(stylesCss, /\.orch-pill-phase\.is-plan\s*\{[^}]*color:\s*var\(--green\)/);
     assert.match(stylesCss, /\.swarm-agent-pill\s*\{[^}]*background:\s*transparent/);
+    assert.match(stylesCss, /\.inspector-action-btn\[aria-pressed="true"\]\s*\{/);
+    assert.equal(stylesCss.includes(".swarm-msg-body.is-clamped"), false);
+    assert.match(stylesCss, /\.swarm-search-input\s*\{[^}]*min-width:\s*0/);
+    assert.match(stylesCss, /\.swarm-feed\s*\{[^}]*background:\s*var\(--bg-canvas\)/);
+    assert.match(stylesCss, /\.swarm-msg-card\s*\{[^}]*min-width:\s*0[^}]*background:\s*var\(--bg-surface\)/);
+    assert.match(stylesCss, /\.swarm-graph-selection-strip\s+\.swarm-state-badge\s*\{[^}]*margin-inline-start:\s*0/);
     assert.match(stylesCss, /\.tool-card\s*\{[^}]*border:\s*0/);
     assert.match(stylesCss, /\.inline-edit-card\s*\{[^}]*border:\s*0/);
     assert.match(stylesCss, /\.tool-group\s*\{[^}]*border:\s*0/);
@@ -3835,6 +4033,159 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.ok(detailRow);
     assert.ok(detailRow.textContent.includes("Cache 16K (80%)"));
     assert.ok(detailRow.textContent.includes("~$0.019"));
+
+    // 25f. External files open cleanly with a tiny "External" badge in Files pane and read rows (no escape error)
+    ex.state.activeChatId = "s-ext-1";
+    ex.state.activeSession = { sessionId: "s-ext-1", cwd: "/home/u/Projects/agyremote", provider: "agy", messages: [] };
+    assert.equal(ex.isExternalFilePath("server.js"), false);
+    assert.equal(ex.isExternalFilePath("/home/u/Projects/agyremote/server.js"), false);
+    assert.equal(ex.isExternalFilePath("artifacts/plan.md"), false);
+    assert.equal(ex.isExternalFilePath("/home/u/.gemini/antigravity-cli/brain/s-ext-1/walkthrough.md"), false);
+    assert.equal(ex.isExternalFilePath("/home/u/.config/agyremote/threads.json"), true);
+    assert.equal(ex.isExternalFilePath("~/.gemini/config/GEMINI.md"), true);
+    assert.equal(ex.isExternalFilePath("../other-repo/index.js"), true);
+
+    const extReadsEl = ex.buildMessageEl(
+      {
+        id: "a-ext-reads",
+        role: "assistant",
+        blocks: [
+          {
+            type: "reads",
+            items: [
+              { file: "server.js", path: "/home/u/Projects/agyremote/server.js", status: "completed" },
+              { file: "GEMINI.md", path: "/home/u/.gemini/config/GEMINI.md", status: "completed" },
+            ],
+          },
+        ],
+      },
+      { sessionId: "s-ext-1" },
+    );
+    for (const det of extReadsEl.querySelectorAll("details")) det._hydrate?.();
+    const readExtBadges = extReadsEl.querySelectorAll(".file-external-badge");
+    assert.equal(readExtBadges.length, 1);
+    assert.equal(readExtBadges[0].textContent, "External");
+
+    // Files pane renders External badge in subbar + narrow summary for external files, even in folderless chats
+    ex.state.activeInspectorTab = "files";
+    ex.state.treeCache.set("/home/u/Projects/agyremote", { sessionId: "s-ext-1", nodes: [], dirNodes: new Map() });
+    ex.state.activeFilePath = "~/.gemini/config/GEMINI.md";
+    ex.state.fileContentCache.set("s-ext-1:/home/u/Projects/agyremote:~/.gemini/config/GEMINI.md", {
+      path: "~/.gemini/config/GEMINI.md",
+      source: "external",
+      external: true,
+      kind: "markdown",
+      size: 20,
+      binary: false,
+      content: "# Global Rules\n",
+    });
+    ex.renderFilesPane();
+    const extPaneBadges = getEl("inspector-content").querySelectorAll(".file-external-badge");
+    assert.equal(extPaneBadges.length, 2);
+    assert.equal(extPaneBadges[0].textContent, "External");
+
+    // Normal workspace file has zero External badges
+    ex.state.activeFilePath = "server.js";
+    ex.state.fileContentCache.set("s-ext-1:/home/u/Projects/agyremote:server.js", {
+      path: "server.js",
+      source: "workspace",
+      external: false,
+      kind: "code",
+      size: 12,
+      binary: false,
+      content: "const x = 1;\n",
+    });
+    ex.renderFilesPane();
+    assert.equal(getEl("inspector-content").querySelectorAll(".file-external-badge").length, 0);
+
+    // Folderless chat (cwd: "") still displays opened external file instead of empty workspace placeholder
+    ex.state.activeChatId = "s-ext-nocwd";
+    ex.state.activeSession = { sessionId: "s-ext-nocwd", cwd: "", provider: "agy", projectKey: "__unassigned__", messages: [] };
+    ex.state.treeCache.set("", { sessionId: "s-ext-nocwd", nodes: [], dirNodes: new Map() });
+    ex.state.activeFilePath = "~/.gemini/config/GEMINI.md";
+    ex.state.fileContentCache.set("s-ext-nocwd::~/.gemini/config/GEMINI.md", {
+      path: "~/.gemini/config/GEMINI.md",
+      source: "external",
+      external: true,
+      kind: "markdown",
+      size: 20,
+      binary: false,
+      content: "# Global Rules\n",
+    });
+    ex.renderFilesPane();
+    assert.equal(getEl("inspector-content").querySelectorAll(".file-external-badge").length, 2);
+
+    // 26. Multi-device Settings -> Devices panel, Add Device dialog, X-AgyRemote-MultiNode header, and node_status isolation
+    assert.ok(win.__fetchLog.some((f) => f.headers?.["X-AgyRemote-MultiNode"] === "1"));
+
+    ex.state.localNodeLabel = "Linux";
+    ex.state.nodes = [
+      {
+        id: "mac",
+        label: "Mac",
+        online: true,
+        platform: "darwin",
+        arch: "arm64",
+        lastSeenAt: new Date().toISOString(),
+        lastUsageSyncAt: new Date().toISOString(),
+        transcriptCount: 12,
+      },
+    ];
+    ex.renderDevicesPanel();
+    assert.equal(getEl("set-local-node-label").value, "Linux");
+    const devCards = getEl("devices-list").querySelectorAll(".device-card");
+    assert.equal(devCards.length, 1);
+    const dots = devCards[0].querySelectorAll(".device-status-dot");
+    assert.equal(dots.length, 1);
+    assert.equal(dots[0].classList.contains("is-online"), true);
+
+    // node_status WS event updates state.nodes without touching state.acpStatus
+    ex.state.acpStatus = { connected: true, version: "1.0", lastError: null };
+    fakeWs.emitMessage({
+      type: "node_status",
+      nodeId: "mac",
+      label: "MacBook Pro",
+      online: false,
+      platform: "darwin",
+    });
+    assert.equal(ex.state.acpStatus.connected, true);
+    assert.equal(ex.state.nodes[0].online, false);
+    assert.equal(ex.state.nodes[0].label, "MacBook Pro");
+
+    // Pair dialog renders safe one-step --spoke --hub commands, shell toggle, button flip, CF Access toggle, and live auto-close
+    const dlgEl = getEl("pair-device-dialog");
+    dlgEl.showModal();
+    ex.renderPairDialogResult({
+      code: "agy_pair_1234",
+      nodeId: "win",
+      label: "Win",
+      expiresAt: new Date(Date.now() + 600000).toISOString(),
+    });
+    assert.equal(getEl("pair-device-result").hidden, false);
+    assert.equal(getEl("btn-generate-pair-code").textContent, "Regenerate");
+    assert.equal(getEl("btn-cancel-pair-device").textContent, "Done");
+    assert.match(getEl("pair-device-status-text").textContent, /Waiting for Win to connect/);
+    const plainCmd = getEl("pair-device-cmd").textContent;
+    assert.ok(plainCmd.includes('AGYREMOTE_PAIR_CODE="agy_pair_1234" node server.js --spoke --hub'));
+    assert.equal(plainCmd.includes("AGYREMOTE_CF_ACCESS_CLIENT_ID"), false);
+    getEl("pair-device-cf-access").checked = true;
+    getEl("pair-device-cf-access").dispatchEvent({ type: "change" });
+    assert.ok(getEl("pair-device-cmd").textContent.includes("AGYREMOTE_CF_ACCESS_CLIENT_ID"));
+
+    getEl("pair-shell-powershell").dispatchEvent({ type: "click" });
+    const psCmd = getEl("pair-device-cmd").textContent;
+    assert.ok(psCmd.includes('$env:AGYREMOTE_PAIR_CODE="agy_pair_1234"; node server.js --spoke --hub'));
+    assert.ok(psCmd.includes("$env:AGYREMOTE_CF_ACCESS_CLIENT_ID="));
+    assert.equal(getEl("pair-shell-powershell").getAttribute("aria-pressed"), "true");
+    assert.equal(getEl("pair-shell-posix").getAttribute("aria-pressed"), "false");
+
+    // node_status paired -> online transitions live waiting text and auto-closes modal
+    fakeWs.emitMessage({ type: "node_status", nodeId: "win", label: "Win", paired: true, online: false });
+    assert.match(getEl("pair-device-status-text").textContent, /Paired Win/);
+    assert.equal(dlgEl.open, true);
+    fakeWs.emitMessage({ type: "node_status", nodeId: "win", label: "Win", online: true });
+    assert.match(getEl("pair-device-status-text").textContent, /Win connected/);
+    assert.equal(dlgEl.open, false);
   } finally {
     for (const id of timers) clearTimeout(id);
   }
