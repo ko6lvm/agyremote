@@ -2060,6 +2060,16 @@ test("PUT /api/settings syncs cliToolPermission & dangerouslySkipPermissions to 
         hubApp.nodeRegistry.listNodes().find((n) => n.id === pairLocked.nodeId)?.online,
     );
 
+    const nodesBefore = await (await fetch(`${hubUrl}/api/nodes`, { headers: { Cookie: cookie } })).json();
+    const uBefore = nodesBefore.nodes.find((n) => n.id === pairUnlocked.nodeId);
+    const lBefore = nodesBefore.nodes.find((n) => n.id === pairLocked.nodeId);
+    assert.equal(uBefore?.machineConfig?.cliToolPermission, "request-review");
+    assert.equal(uBefore?.machineConfig?.allowNonWorkspaceAccess, false);
+    assert.equal(uBefore?.machineConfig?.dangerouslySkipPermissions, false);
+    assert.equal(lBefore?.machineConfig?.cliToolPermission, "request-review");
+    assert.equal(lBefore?.machineConfig?.allowNonWorkspaceAccess, false);
+    assert.equal(lBefore?.machineConfig?.dangerouslySkipPermissions, false);
+
     const putRes = await fetch(`${hubUrl}/api/settings`, {
       method: "PUT",
       headers: { Cookie: cookie, "Content-Type": "application/json" },
@@ -2083,7 +2093,7 @@ test("PUT /api/settings syncs cliToolPermission & dangerouslySkipPermissions to 
     assert.equal(hubCli.colorScheme, "dark");
     assert.ok(hubRestartCalls.some((c) => c.opts?.force === true && c.opts?.deferIfBusy === true));
 
-    // Unlocked spoke receives settings_sync, updates its settings.json & config.json, and schedules idle-safe restart
+    // Unlocked spoke receives settings_sync, updates its settings.json & config.json, pushes node_status_update, and schedules idle-safe restart
     await waitFor(() => {
       const sp = JSON.parse(fs.readFileSync(path.join(unlockedGemini, "settings.json"), "utf8"));
       return sp.toolPermission === "always-proceed" && sp.allowNonWorkspaceAccess === true;
@@ -2094,6 +2104,33 @@ test("PUT /api/settings syncs cliToolPermission & dangerouslySkipPermissions to 
     assert.equal(unlockedLoadedCfg.dangerouslySkipPermissions, true);
     assert.equal(unlockedLoadedCfg.cliToolPermission, "always-proceed");
     await waitFor(() => unlockedRestartCalls.some((c) => c.opts?.force === true && c.opts?.deferIfBusy === true));
+    await waitFor(() => {
+      const n = hubApp.nodeRegistry.listNodes().find((x) => x.id === pairUnlocked.nodeId);
+      return (
+        n?.machineConfig?.cliToolPermission === "always-proceed" &&
+        n?.machineConfig?.allowNonWorkspaceAccess === true &&
+        n?.machineConfig?.dangerouslySkipPermissions === true
+      );
+    });
+
+    // Browser PATCH /api/nodes/:id cannot spoof read-only CLI permission telemetry
+    const spoofPermRes = await (
+      await fetch(`${hubUrl}/api/nodes/${encodeURIComponent(pairUnlocked.nodeId)}`, {
+        method: "PATCH",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          machineConfig: {
+            defaultCwd: root,
+            cliToolPermission: "strict",
+            allowNonWorkspaceAccess: false,
+            dangerouslySkipPermissions: false,
+          },
+        }),
+      })
+    ).json();
+    assert.equal(spoofPermRes.node?.machineConfig?.cliToolPermission, "always-proceed");
+    assert.equal(spoofPermRes.node?.machineConfig?.allowNonWorkspaceAccess, true);
+    assert.equal(spoofPermRes.node?.machineConfig?.dangerouslySkipPermissions, true);
 
     // Locked spoke receives non-machine shared settings (nonWorkspaceFiles) but rejects cliToolPermission & dangerouslySkipPermissions
     await waitFor(() => loadConfig({ configDir: lockedCfg, geminiRoot: lockedGemini }).nonWorkspaceFiles === "allow");
@@ -2104,6 +2141,10 @@ test("PUT /api/settings syncs cliToolPermission & dangerouslySkipPermissions to 
     assert.equal(lockedLoadedCfg.cliToolPermission, "");
     assert.equal(lockedLoadedCfg.dangerouslySkipPermissions, false);
     assert.equal(lockedRestartCalls.length, 0);
+    const lAfter = hubApp.nodeRegistry.listNodes().find((n) => n.id === pairLocked.nodeId);
+    assert.equal(lAfter?.machineConfig?.cliToolPermission, "request-review");
+    assert.equal(lAfter?.machineConfig?.allowNonWorkspaceAccess, false);
+    assert.equal(lAfter?.machineConfig?.dangerouslySkipPermissions, false);
   } finally {
     await unlockedSpoke?.shutdown();
     await lockedSpoke?.shutdown();

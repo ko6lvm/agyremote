@@ -1063,7 +1063,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.structuredClone = structuredClone;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, renderPairDialogResult, loadDevicesPanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, renderPairDialogResult, loadDevicesPanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
 
@@ -4666,8 +4666,11 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     // Settings Permissions & Sandbox controls for native CLI settings sync + --dangerously-skip-permissions bind cleanly
     assert.ok(idxHtml.includes('id="set-cli-tool-permission"'));
     assert.ok(idxHtml.includes('id="set-skip-permissions"'));
+    const defOptMock = { value: "default", textContent: "Default (per settings)" };
+    getEl("set-default-mode").options = [defOptMock];
+    ex.state.acpStatus = { ...(ex.state.acpStatus || {}), dangerouslySkipPermissions: false };
     ex.state.settings.cliToolPermission = "always-proceed";
-    ex.state.settings.dangerouslySkipPermissions = true;
+    ex.state.settings.dangerouslySkipPermissions = false;
     ex.state.settings.cliSettings = {
       exists: true,
       toolPermission: "always-proceed",
@@ -4675,8 +4678,54 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     };
     ex.syncSettingsUIFromState();
     assert.equal(getEl("set-cli-tool-permission").value, "always-proceed");
-    assert.equal(getEl("set-skip-permissions").checked, true);
+    assert.equal(getEl("set-skip-permissions").checked, false);
     assert.ok(getEl("cli-tool-permission-desc").textContent.includes("always-proceed, non-workspace allowed"));
+    assert.equal(defOptMock.textContent, "Default (Always proceed (+ non-workspace))");
+
+    // Composer Mode dropdown rewrites raw descriptions cleanly and shows live Default resolution for Hub & Spokes
+    const getModeDescMap = () => {
+      const out = {};
+      for (const b of getEl("mode-menu-container").querySelectorAll("button")) {
+        out[b.dataset?.value] = b.querySelectorAll(".menu-item-desc")[0]?.textContent || "";
+      }
+      return out;
+    };
+    ex.state.activeChatId = "s-mode-live";
+    ex.state.activeSession = liveModeSess;
+    ex.state.loadedCache.set("s-mode-live", liveModeSess);
+    ex.state.settings.cliSettings = { exists: true, toolPermission: "always-proceed", allowNonWorkspaceAccess: false };
+    ex.syncComposerControls();
+    let modeDescs = getModeDescMap();
+    assert.equal(modeDescs.default, "Follows CLI settings · Always proceed");
+    assert.equal(modeDescs["accept-edits"], "Auto-approve workspace file edits");
+    assert.equal(modeDescs.plan, "Outline a plan before making edits");
+    assert.equal(modeDescs.turbo, "Auto-approve all tool calls in this chat");
+    assert.equal(getEl("mode-trigger").title, "Follows CLI settings · Always proceed");
+
+    ex.state.settings.cliSettings = { exists: true, toolPermission: "always-proceed", allowNonWorkspaceAccess: true };
+    ex.syncComposerControls();
+    assert.equal(getModeDescMap().default, "Follows CLI settings · Always proceed (+ non-workspace)");
+
+    ex.state.acpStatus = { ...(ex.state.acpStatus || {}), dangerouslySkipPermissions: true };
+    ex.syncComposerControls();
+    assert.equal(getModeDescMap().default, "Follows CLI settings · Skip all permissions");
+
+    ex.state.acpStatus = { ...(ex.state.acpStatus || {}), dangerouslySkipPermissions: false };
+    ex.state.nodes = [
+      ...(ex.state.nodes || []).filter((n) => n.id !== "pc"),
+      {
+        id: "pc",
+        label: "PC",
+        online: true,
+        capabilities: {},
+        machineConfig: { cliToolPermission: "request-review", allowNonWorkspaceAccess: false, dangerouslySkipPermissions: false },
+      },
+    ];
+    ex.state.activeChatId = "pc-1";
+    ex.state.activeSession = remoteCached;
+    ex.state.loadedCache.set("pc-1", remoteCached);
+    ex.syncComposerControls();
+    assert.equal(getModeDescMap().default, "Follows CLI settings · Request review");
   } finally {
     for (const id of timers) clearTimeout(id);
   }

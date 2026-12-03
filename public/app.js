@@ -41,10 +41,10 @@ const FALLBACK_CONFIG_OPTIONS = [
     name: "Mode",
     currentValue: "default",
     options: [
-      { value: "default", name: "Default", description: "Ask before edits and commands, per your permission settings." },
-      { value: "accept-edits", name: "Accept edits", description: "Approve workspace file edits" },
-      { value: "plan", name: "Plan", description: "Plan carefully before executing" },
-      { value: "turbo", name: "Turbo", description: "Auto-approve edits and commands via AgyRemote" },
+      { value: "default", name: "Default", description: "Follows CLI settings" },
+      { value: "accept-edits", name: "Accept edits", description: "Auto-approve workspace file edits" },
+      { value: "plan", name: "Plan", description: "Outline a plan before making edits" },
+      { value: "turbo", name: "Turbo", description: "Auto-approve all tool calls in this chat" },
     ],
   },
 ];
@@ -2027,6 +2027,78 @@ function splitModelId(rawModelId) {
   return { model: m, effort: null };
 }
 
+const CLI_TOOL_PERMISSION_LABELS = {
+  "always-proceed": "Always proceed",
+  "proceed-in-sandbox": "Proceed in sandbox",
+  "request-review": "Request review",
+  strict: "Strict",
+};
+
+function formatDefaultModeSummary(targetNodeId = getProviderTargetNodeId()) {
+  const isLocal = !targetNodeId || targetNodeId === "local";
+  let skipAll = false;
+  let perm = "";
+  let nonWs = false;
+
+  if (isLocal) {
+    skipAll = Boolean(
+      state.acpStatus?.dangerouslySkipPermissions ?? state.settings.dangerouslySkipPermissions,
+    );
+    perm = state.settings.cliSettings?.toolPermission || state.settings.cliToolPermission || "request-review";
+    nonWs = Boolean(state.settings.cliSettings?.allowNonWorkspaceAccess);
+  } else {
+    const node = getNodeById(targetNodeId);
+    const locked = Boolean(node?.capabilities?.lockMachineConfig);
+    const mc = node?.machineConfig || {};
+    skipAll =
+      mc.dangerouslySkipPermissions !== undefined
+        ? Boolean(mc.dangerouslySkipPermissions)
+        : !locked && Boolean(state.settings.dangerouslySkipPermissions);
+    perm = mc.cliToolPermission || (!locked && state.settings.cliToolPermission) || "";
+    nonWs =
+      mc.allowNonWorkspaceAccess !== undefined
+        ? Boolean(mc.allowNonWorkspaceAccess)
+        : !locked &&
+          Boolean(state.settings.cliToolPermission) &&
+          state.settings.nonWorkspaceFiles === "allow";
+  }
+
+  if (skipAll) {
+    return {
+      shortLabel: "Skip all permissions",
+      detailText: "Follows CLI settings · Skip all permissions",
+    };
+  }
+  if (perm) {
+    const label = CLI_TOOL_PERMISSION_LABELS[perm] || perm;
+    const suffix = nonWs && perm === "always-proceed" ? " (+ non-workspace)" : "";
+    return {
+      shortLabel: `${label}${suffix}`,
+      detailText: `Follows CLI settings · ${label}${suffix}`,
+    };
+  }
+  return {
+    shortLabel: "per CLI settings",
+    detailText: `Follows ${getNodeLabel(targetNodeId)} settings.json`,
+  };
+}
+
+function getAgyModeDescription(modeValue, fallbackDesc = "") {
+  if (modeValue === "default") {
+    return formatDefaultModeSummary().detailText;
+  }
+  if (modeValue === "accept-edits") {
+    return "Auto-approve workspace file edits";
+  }
+  if (modeValue === "plan") {
+    return "Outline a plan before making edits";
+  }
+  if (modeValue === "turbo") {
+    return "Auto-approve all tool calls in this chat";
+  }
+  return fallbackDesc;
+}
+
 function ensureTurboModeOption(opts = []) {
   if (!Array.isArray(opts)) return opts;
   const turboOpt = FALLBACK_CONFIG_OPTIONS[2].options.find((o) => o.value === "turbo");
@@ -3145,6 +3217,10 @@ function syncComposerControls() {
   const activeUserMode = ms.userMode || state.settings.defaultMode || "default";
   const curMode = modeOpt.options?.find((x) => x.value === activeUserMode);
   modeTriggerLabel.textContent = curMode?.name || activeUserMode || "Default";
+  const modeTriggerEl = document.getElementById("mode-trigger");
+  if (modeTriggerEl) {
+    modeTriggerEl.title = getAgyModeDescription(activeUserMode, curMode?.description || "");
+  }
 
   if (ms.kind === "orchestrator") {
     modelTriggerLabel.textContent = "Orchestrator (Custom)";
@@ -3162,7 +3238,8 @@ function syncComposerControls() {
     b.setAttribute("role", "menuitemradio");
     b.setAttribute("aria-checked", String(o.value === activeUserMode));
     b.dataset.value = o.value;
-    if (o.description) {
+    const desc = getAgyModeDescription(o.value, o.description || "");
+    if (desc) {
       const col = document.createElement("span");
       col.className = "menu-item-col";
       const t = document.createElement("span");
@@ -3170,7 +3247,7 @@ function syncComposerControls() {
       t.textContent = o.name;
       const d = document.createElement("span");
       d.className = "menu-item-desc";
-      d.textContent = o.description;
+      d.textContent = desc;
       col.append(t, d);
       b.appendChild(col);
     } else {
@@ -18580,7 +18657,16 @@ function syncSettingsUIFromState() {
   document.getElementById("set-expand-thinking").checked = s.expandThinking;
   document.getElementById("set-enter-send").checked = s.enterToSend;
   syncSettingsModelAndEffortOptions();
-  document.getElementById("set-default-mode").value = s.defaultMode;
+  const defModeSel = document.getElementById("set-default-mode");
+  if (defModeSel) {
+    defModeSel.value = s.defaultMode;
+    const defOpt = Array.from(defModeSel.options || defModeSel.childNodes || []).find(
+      (opt) => (opt?.value ?? opt?.getAttribute?.("value")) === "default",
+    );
+    if (defOpt) {
+      defOpt.textContent = `Default (${formatDefaultModeSummary("local").shortLabel})`;
+    }
+  }
   document.getElementById("set-compact-threshold").value = String(s.compactThreshold);
   document.getElementById("compact-threshold-readout").textContent = `${s.compactThreshold}%`;
   const cliToolPermEl = document.getElementById("set-cli-tool-permission");
