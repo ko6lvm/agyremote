@@ -2986,11 +2986,16 @@ export function createAppServer(opts = {}) {
         const rawReqId = decodeURIComponent(permMatch[1]);
         const body = await readJsonBody(req);
         const scoped = !spokeMode && nodeRegistry ? parseNodeScopedId(rawReqId) : null;
-        if (scoped) {
-          const forwarded = await nodeRegistry.forwardJsonRequest(scoped.nodeId, {
+        const targetNodeId =
+          scoped?.nodeId || resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+        if (targetNodeId) {
+          const innerReqId = scoped ? scoped.innerId : rawReqId;
+          const forwardBody = { ...body };
+          delete forwardBody.nodeId;
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
             method: "POST",
-            path: `/api/permissions/${encodeURIComponent(scoped.innerId)}`,
-            body,
+            path: `/api/permissions/${encodeURIComponent(innerReqId)}`,
+            body: forwardBody,
           });
           sendJson(res, forwarded.status, forwarded.data);
           return;
@@ -3008,11 +3013,16 @@ export function createAppServer(opts = {}) {
         const rawReqId = decodeURIComponent(qMatch[1]);
         const body = await readJsonBody(req);
         const scoped = !spokeMode && nodeRegistry ? parseNodeScopedId(rawReqId) : null;
-        if (scoped) {
-          const forwarded = await nodeRegistry.forwardJsonRequest(scoped.nodeId, {
+        const targetNodeId =
+          scoped?.nodeId || resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+        if (targetNodeId) {
+          const innerReqId = scoped ? scoped.innerId : rawReqId;
+          const forwardBody = { ...body };
+          delete forwardBody.nodeId;
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
             method: "POST",
-            path: `/api/questions/${encodeURIComponent(scoped.innerId)}`,
-            body,
+            path: `/api/questions/${encodeURIComponent(innerReqId)}`,
+            body: forwardBody,
           });
           sendJson(res, forwarded.status, forwarded.data);
           return;

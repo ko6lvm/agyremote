@@ -2314,6 +2314,75 @@ test("AcpBridge terminates child on initialize failure, cleans up failed createS
   }
 });
 
+test("AcpBridge Turbo mode auto-approves session/request_permission while two-phase Plan still blocks out-of-brain writes", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-turbo-test-"));
+  try {
+    const written = [];
+    const emitted = [];
+    const bridge = new AcpBridge(
+      () => ({ defaultMode: "turbo", allowlist: [] }),
+      { configDir: tmpDir, geminiRoot: tmpDir },
+    );
+    bridge._writeRpc = (obj) => written.push(obj);
+    bridge.on("session_event", (ev) => emitted.push(ev));
+
+    bridge.loadedSessions.set("s-turbo", {
+      sessionId: "s-turbo",
+      cwd: tmpDir,
+      busy: false,
+      modelState: { kind: "single", model: "gemini-4-neon", effort: "high", userMode: "turbo" },
+      transcript: { messages: [] },
+      pendingPermissions: new Map(),
+      pendingQuestions: new Map(),
+    });
+    bridge._handleServerRequestInternal({
+      id: 101,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s-turbo",
+        toolCall: { toolCallId: "tc-1", name: "run_command", kind: "execute", args: { CommandLine: "rm -rf /tmp/x" } },
+        options: [{ optionId: "allow_once", kind: "allow_once" }],
+      },
+    });
+    assert.equal(written.length, 1);
+    assert.equal(written[0].result?.outcome?.optionId, "allow_once");
+    assert.equal(emitted.some((e) => e.type === "permission_auto_approved" && e.rule === "mode(turbo)"), true);
+    assert.equal(bridge.pendingPermissions.size, 0);
+
+    // Two-phase orchestrator in plan phase must still ask permission for edits outside brain dir
+    bridge.loadedSessions.set("s-plan-turbo", {
+      sessionId: "s-plan-turbo",
+      cwd: tmpDir,
+      busy: false,
+      modelState: {
+        kind: "orchestrator",
+        userMode: "turbo",
+        orchestrator: {
+          planner: { model: "gemini-4-neon", effort: "high" },
+          executor: { model: "gemini-4-hydrogen", effort: "high" },
+          phase: "plan",
+        },
+      },
+      transcript: { messages: [] },
+      pendingPermissions: new Map(),
+      pendingQuestions: new Map(),
+    });
+    bridge._handleServerRequestInternal({
+      id: 102,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s-plan-turbo",
+        toolCall: { toolCallId: "tc-2", name: "edit_file", kind: "edit", args: { Path: path.join(tmpDir, "app.js") } },
+        options: [{ optionId: "allow_once", kind: "allow_once" }],
+      },
+    });
+    assert.equal(bridge.pendingPermissions.size, 1);
+    assert.equal(emitted.some((e) => e.type === "permission_request" && e.sessionId === "s-plan-turbo"), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 async function waitFor(pred, timeoutMs = 2000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {

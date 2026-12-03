@@ -4560,6 +4560,81 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(stitchRoot.messages.some((m) => m.id === "switch-2"), true);
     assert.equal(stitchRoot.messages.some((m) => m.id === "seg2:turn-1-m-1"), true);
     assert.equal(stitchRoot.messages.some((m) => m.id === "seg2:msg-5"), false);
+
+    // Turbo mode option appears in Mode dropdown even when live agy session only advertises 3 ACP modes, and in #set-default-mode HTML
+    const idxHtml = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+    assert.ok(idxHtml.includes('<option value="turbo">Turbo (auto-approve all)</option>'));
+    const liveModeSess = {
+      sessionId: "s-mode-live",
+      provider: "agy",
+      cwd: "/home/u/Projects/agyremote",
+      messages: [],
+      configOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          options: [
+            { value: "default", name: "Default" },
+            { value: "accept-edits", name: "Accept edits" },
+            { value: "plan", name: "Plan" },
+          ],
+          currentValue: "default",
+        },
+      ],
+      modelState: { kind: "single", model: "gemini-4-neon", effort: "high", userMode: "default" },
+      pendingPermissions: [],
+      pendingQuestions: [],
+      queuedMessages: [],
+    };
+    ex.state.activeChatId = "s-mode-live";
+    ex.state.activeSession = liveModeSess;
+    ex.state.loadedCache.set("s-mode-live", liveModeSess);
+    ex.syncComposerControls();
+    const turboModeBtn = getEl("mode-menu-container").querySelectorAll("button").find((b) => b.dataset?.value === "turbo");
+    assert.ok(turboModeBtn);
+
+    // Remote permission_request mounts scoped card, sends ?nodeId=pc on click, and clears on permission_resolved
+    remoteCached.pendingPermissions = [];
+    ex.state.activeChatId = "pc-1";
+    ex.state.activeSession = remoteCached;
+    ex.state.loadedCache.set("pc-1", remoteCached);
+    ex.renderMessages({ preserveScroll: false });
+    win.__fetchLog.length = 0;
+    fakeWs.emitMessage({
+      type: "permission_request",
+      sessionId: "pc-1",
+      request: {
+        requestId: "node:pc:perm-1",
+        sessionId: "pc-1",
+        title: "Write file",
+        options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 85));
+    const permCards = getEl("message-list").querySelectorAll(".permission-card");
+    assert.equal(permCards.length, 1);
+    assert.equal(permCards[0].dataset.requestId, "node:pc:perm-1");
+    const allowBtn = permCards[0].querySelectorAll(".perm-btn")[0];
+    assert.ok(allowBtn);
+    allowBtn.dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(
+      win.__fetchLog.some(
+        (r) => r.method === "POST" && r.url === "/api/permissions/node%3Apc%3Aperm-1?nodeId=pc",
+      ),
+    );
+    fakeWs.emitMessage({
+      type: "permission_request",
+      sessionId: "pc-1",
+      request: {
+        requestId: "node:pc:perm-2",
+        sessionId: "pc-1",
+        title: "Run shell",
+        options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+      },
+    });
+    fakeWs.emitMessage({ type: "permission_resolved", sessionId: "pc-1", requestId: "node:pc:perm-2" });
+    assert.equal(remoteCached.pendingPermissions.length, 0);
   } finally {
     for (const id of timers) clearTimeout(id);
   }

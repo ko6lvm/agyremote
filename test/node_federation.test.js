@@ -986,9 +986,12 @@ test("Milestone 2: Hub <-> Spoke HTTP/binary tunnel, live node_events, remote in
         this.emit("session_event", {
           type: "permission_request",
           sessionId,
-          requestId: "req-1",
-          toolCall: { title: "Edit README.md" },
-          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          request: {
+            requestId: "req-1",
+            sessionId,
+            title: "Edit README.md",
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          },
         });
       }, 15).unref?.();
       return { ok: true, userMessage, busy: true };
@@ -1212,7 +1215,7 @@ test("Milestone 2: Hub <-> Spoke HTTP/binary tunnel, live node_events, remote in
 
     const expectedReqId = `node:${pairCode.nodeId}:req-1`;
     await waitFor(() =>
-      hubWsEvents.some((e) => e.type === "permission_request" && e.requestId === expectedReqId),
+      hubWsEvents.some((e) => e.type === "permission_request" && e.request?.requestId === expectedReqId),
     );
     await waitFor(() =>
       hubWsEvents.some(
@@ -1228,6 +1231,29 @@ test("Milestone 2: Hub <-> Spoke HTTP/binary tunnel, live node_events, remote in
     assert.equal(permRes.status, 200);
     assert.deepEqual(spokeMockAcp.resolvedPerms[0], { requestId: "req-1", optionId: "allow", cancelled: false });
     await waitFor(() => hubWsEvents.some((e) => e.type === "turn_done" && e.sessionId === "sp-new-1"));
+
+    // Verify nested question_request scoping and unscoped ?nodeId= permission fallback routing
+    spokeMockAcp.pendingPermissions.set("req-2", { sessionId: "sp-new-1" });
+    spokeMockAcp.emit("session_event", {
+      type: "question_request",
+      sessionId: "sp-new-1",
+      request: { requestId: "q-1", sessionId: "sp-new-1", questions: [] },
+    });
+    await waitFor(() =>
+      hubWsEvents.some(
+        (e) => e.type === "question_request" && e.request?.requestId === `node:${pairCode.nodeId}:q-1`,
+      ),
+    );
+    const permFallbackRes = await fetch(
+      `${hubBaseUrl}/api/permissions/req-2?nodeId=${encodeURIComponent(pairCode.nodeId)}`,
+      {
+        method: "POST",
+        headers: { ...mnHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({ optionId: "allow" }),
+      },
+    );
+    assert.equal(permFallbackRes.status, 200);
+    assert.deepEqual(spokeMockAcp.resolvedPerms[1], { requestId: "req-2", optionId: "allow", cancelled: false });
 
     // 5. Remote inspector forwarding (env, tree, file, raw SVG CSP + >64 KiB binary PNG)
     const envRes = await fetch(

@@ -44,6 +44,7 @@ const FALLBACK_CONFIG_OPTIONS = [
       { value: "default", name: "Default", description: "Ask before edits and commands, per your permission settings." },
       { value: "accept-edits", name: "Accept edits", description: "Approve workspace file edits" },
       { value: "plan", name: "Plan", description: "Plan carefully before executing" },
+      { value: "turbo", name: "Turbo", description: "Auto-approve edits and commands via AgyRemote" },
     ],
   },
 ];
@@ -2023,9 +2024,20 @@ function splitModelId(rawModelId) {
   return { model: m, effort: null };
 }
 
+function ensureTurboModeOption(opts = []) {
+  if (!Array.isArray(opts)) return opts;
+  const turboOpt = FALLBACK_CONFIG_OPTIONS[2].options.find((o) => o.value === "turbo");
+  if (!turboOpt) return opts;
+  return opts.map((opt) => {
+    if (opt?.id !== "mode" || !Array.isArray(opt.options)) return opt;
+    if (opt.options.some((o) => o.value === "turbo")) return opt;
+    return { ...opt, options: [...opt.options, turboOpt] };
+  });
+}
+
 function getEffectiveConfigOptions() {
   if (!isSwitchingToProvider("agy") && state.activeSession?.configOptions?.length) {
-    return state.activeSession.configOptions;
+    return ensureTurboModeOption(state.activeSession.configOptions);
   }
   const ms = getEffectiveModelState();
   const effModel =
@@ -7450,10 +7462,16 @@ function renderLiveQuestionCard(req) {
       : { action: "cancel", cancelled: true };
 
     try {
-      const res = await apiFetch(`/api/questions/${encodeURIComponent(req.requestId)}`, {
-        method: "POST",
-        body: payload,
-      });
+      const res = await apiFetch(
+        appendNodeIdQuery(
+          `/api/questions/${encodeURIComponent(req.requestId)}`,
+          getSessionNodeId(state.activeSession),
+        ),
+        {
+          method: "POST",
+          body: payload,
+        },
+      );
       const sess = state.activeSession;
       if (sess) {
         sess.pendingQuestions = (sess.pendingQuestions || []).filter(
@@ -7852,10 +7870,16 @@ function renderPermissionCard(perm) {
     b.textContent = opt.name || opt.optionId;
     b.addEventListener("click", async () => {
       try {
-        await apiFetch(`/api/permissions/${encodeURIComponent(perm.requestId)}`, {
-          method: "POST",
-          body: { optionId: opt.optionId, cancelled: false },
-        });
+        await apiFetch(
+          appendNodeIdQuery(
+            `/api/permissions/${encodeURIComponent(perm.requestId)}`,
+            getSessionNodeId(state.activeSession),
+          ),
+          {
+            method: "POST",
+            body: { optionId: opt.optionId, cancelled: false },
+          },
+        );
         if (state.activeSession) {
           state.activeSession.pendingPermissions = (state.activeSession.pendingPermissions || []).filter(
             (x) => x.requestId !== perm.requestId,
@@ -17010,10 +17034,19 @@ function connectAcpWebSocket() {
       }
     } else if (evt.type === "permission_auto_approved" && evt.sessionId === state.activeChatId) {
       showToast(`Auto-approved (${evt.rule})`);
-    } else if (evt.type === "permission_request" && evt.sessionId === state.activeChatId && state.activeSession) {
-      const existing = state.activeSession.pendingPermissions || [];
+    } else if (evt.type === "permission_request" && cachedSess && evt.request?.requestId) {
+      const existing = cachedSess.pendingPermissions || [];
       if (!existing.some((p) => p.requestId === evt.request.requestId)) {
-        state.activeSession.pendingPermissions = [...existing, evt.request];
+        cachedSess.pendingPermissions = [...existing, evt.request];
+      }
+      if (evt.sessionId === state.activeChatId && state.activeSession) {
+        scheduleTailPatch({ immediate: true });
+      }
+    } else if (evt.type === "permission_resolved" && cachedSess && evt.requestId) {
+      cachedSess.pendingPermissions = (cachedSess.pendingPermissions || []).filter(
+        (p) => p?.requestId !== evt.requestId,
+      );
+      if (evt.sessionId === state.activeChatId && state.activeSession) {
         scheduleTailPatch({ immediate: true });
       }
     } else if (evt.type === "question_request" && cachedSess && evt.request?.requestId) {

@@ -7,6 +7,7 @@ import {
   ChatModelStore,
   computeEffectiveAcpTarget,
   inferModelStateFromDisk,
+  normalizeModelState,
   parseModelSpec,
   readCliOrchestratorDefaults,
   readPlanExecuteAnnotation,
@@ -328,6 +329,25 @@ test("inferModelStateFromDisk handles annotations, multi-model turns, conflict r
     assert.equal(reloaded.userMode, "accept-edits");
     assert.equal(reloaded.orchestrator.planner.model, "claude-opus-5-5");
     assert.equal(reloaded.orchestrator.phase, "execute");
+
+    // 6. Turbo mode persists in ChatModelStore and maps computeEffectiveAcpTarget to accept-edits (or plan during 2-phase plan)
+    const turboSingle = store.set("sess-turbo", { kind: "single", model: "gemini-4-neon", effort: "high", userMode: "turbo" }, { geminiRoot: root });
+    assert.equal(turboSingle.userMode, "turbo");
+    assert.deepEqual(computeEffectiveAcpTarget(turboSingle), {
+      model: "gemini-4-neon",
+      effort: "high",
+      mode: "accept-edits",
+      engine: "single",
+      isTwoPhasePlan: false,
+    });
+    const turboPlan = normalizeModelState({
+      kind: "orchestrator",
+      userMode: "turbo",
+      orchestrator: { planner: { model: "gemini-4-neon", effort: "high" }, executor: { model: "gemini-4-hydrogen", effort: "high" }, phase: "plan" },
+    });
+    assert.equal(turboPlan.userMode, "turbo");
+    assert.equal(computeEffectiveAcpTarget(turboPlan).mode, "plan");
+    assert.equal(computeEffectiveAcpTarget(turboPlan).isTwoPhasePlan, true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(cfgDir, { recursive: true, force: true });
