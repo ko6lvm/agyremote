@@ -272,6 +272,7 @@ export function createAppServer(opts = {}) {
       new NodeRegistry({
         configDir: configOpts.configDir,
         hmacSecret: auth.state.hmacSecret,
+        appVersion: APP_VERSION,
         getSharedSettings: () => extractSharedSettings(currentConfig),
         isLocalSessionFn: (sid) => isLocalSessionId(sid),
       });
@@ -570,6 +571,10 @@ export function createAppServer(opts = {}) {
     const forkRec = threadStore.getFork(rootId);
     const activeSid = activeSeg?.sessionId || rootId;
     const liveLoaded = registry.getLoadedSession(activeSid, provider);
+    const pendingCounts = registry.getSessionPendingCounts?.(activeSid, provider) || {
+      pendingPermissionCount: 0,
+      pendingQuestionCount: 0,
+    };
     const effBusy = typeof s.busy === "boolean" ? s.busy : Boolean(liveLoaded?.busy);
     const effBusyStartedAt = effBusy ? (s.busyStartedAt ?? liveLoaded?.busyStartedAt ?? null) : null;
     const rawTitle = typeof s.title === "string" ? s.title.trim() : "";
@@ -589,6 +594,8 @@ export function createAppServer(opts = {}) {
       provider,
       busy: effBusy,
       busyStartedAt: effBusyStartedAt,
+      pendingPermissionCount: Number(pendingCounts.pendingPermissionCount || 0),
+      pendingQuestionCount: Number(pendingCounts.pendingQuestionCount || 0),
       ...(forkRec
         ? {
             forkMode: forkRec.forkMode,
@@ -3558,6 +3565,25 @@ export function createAppServer(opts = {}) {
         return;
       }
 
+      if (method === "POST" && pathname === "/api/acp/restart") {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const targetProv =
+          body?.provider === "agy" || body?.provider === "opencode" ? body.provider : "all";
+        const force = Boolean(body?.force);
+        await registry.restartIfNeeded(currentConfig, {
+          provider: targetProv,
+          force: true,
+          deferIfBusy: !force,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          provider: targetProv,
+          acp: registry.getPrimaryStatus(),
+          providers: registry.getProvidersStatusMap(),
+        });
+        return;
+      }
+
       // Paired Nodes (Hub Devices) routes
       if (nodeRegistry && method === "GET" && pathname === "/api/nodes") {
         sendJson(res, 200, {
@@ -3574,6 +3600,29 @@ export function createAppServer(opts = {}) {
           nodeId: typeof body?.nodeId === "string" ? body.nodeId : "",
         });
         sendJson(res, 201, created);
+        return;
+      }
+
+      const nodeUpdateMatch = /^\/api\/nodes\/([^/]+)\/update$/.exec(pathname);
+      if (nodeRegistry && nodeUpdateMatch && method === "POST") {
+        const targetNodeId = decodeURIComponent(nodeUpdateMatch[1]);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const result = nodeRegistry.triggerNodeUpdate(targetNodeId, {
+          forceRestart: Boolean(body?.forceRestart),
+        });
+        sendJson(res, 202, result);
+        return;
+      }
+
+      const nodeAcpRestartMatch = /^\/api\/nodes\/([^/]+)\/acp\/restart$/.exec(pathname);
+      if (nodeRegistry && nodeAcpRestartMatch && method === "POST") {
+        const targetNodeId = decodeURIComponent(nodeAcpRestartMatch[1]);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const result = nodeRegistry.restartNodeAcp(targetNodeId, {
+          provider: typeof body?.provider === "string" ? body.provider : "all",
+          force: Boolean(body?.force),
+        });
+        sendJson(res, 202, result);
         return;
       }
 
@@ -4112,6 +4161,9 @@ export function createAppServer(opts = {}) {
 
   function hasAnyBusySession() {
     for (const bridge of registry.providers.values()) {
+      if (typeof bridge?.hasBusySessions === "function" && bridge.hasBusySessions()) {
+        return true;
+      }
       if (!bridge?.loadedSessions?.values) continue;
       for (const s of bridge.loadedSessions.values()) {
         if (s?.busy) return true;
@@ -4251,9 +4303,7 @@ export function createAppServer(opts = {}) {
     }
     if (Object.keys(cleanPatch).length > 0) {
       currentConfig = saveConfig(cleanPatch, configOpts);
-      if (!hasAnyBusySession()) {
-        await registry.restartIfNeeded(currentConfig);
-      }
+      await registry.restartIfNeeded(currentConfig, { deferIfBusy: true }).catch(() => {});
     }
     return {
       agyBin: currentConfig.agyBin || "",
@@ -4278,6 +4328,21 @@ export function createAppServer(opts = {}) {
     await new Promise((resolve) => server.close(() => resolve()));
   }
 
+  async function restartAcpProviders({ provider = "all", force = false } = {}) {
+    const cleanProv = provider === "agy" || provider === "opencode" ? provider : "all";
+    await registry.restartIfNeeded(currentConfig, {
+      provider: cleanProv,
+      force: true,
+      deferIfBusy: !force,
+    });
+    return {
+      ok: true,
+      provider: cleanProv,
+      acp: registry.getPrimaryStatus(),
+      providers: registry.getProvidersStatusMap(),
+    };
+  }
+
   return {
     server,
     acp,
@@ -4289,6 +4354,8 @@ export function createAppServer(opts = {}) {
     liveQuotaStore,
     threadStore,
     getSpokeInventory,
+    hasAnyBusySession,
+    restartAcpProviders,
     getDefaultTerminalCwd: () => currentConfig.defaultCwd || os.homedir(),
     applyHubSharedSettings,
     applyHubMachineConfig,

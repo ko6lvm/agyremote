@@ -2460,3 +2460,352 @@ test("Milestone 3: remote terminal multiplexing, scrollback reattach, close code
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Milestone 4 Hub-driven spoke --auto-update, idle-safe deferral, ACP restart routes, and background pending counts", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-m4-fed-"));
+  const hubCfg = path.join(root, "hub-cfg");
+  const hubGemini = path.join(root, "hub-gemini");
+  const hubProjects = path.join(root, "hub-projects");
+  const autoCfg = path.join(root, "auto-cfg");
+  const autoGemini = path.join(root, "auto-gemini");
+  const autoProjects = path.join(root, "auto-projects");
+  const lockedCfg = path.join(root, "locked-cfg");
+  const lockedGemini = path.join(root, "locked-gemini");
+  const lockedProjects = path.join(root, "locked-projects");
+  const plainCfg = path.join(root, "plain-cfg");
+  const plainGemini = path.join(root, "plain-gemini");
+  const plainProjects = path.join(root, "plain-projects");
+  for (const d of [
+    hubCfg,
+    hubGemini,
+    hubProjects,
+    autoCfg,
+    autoGemini,
+    autoProjects,
+    lockedCfg,
+    lockedGemini,
+    lockedProjects,
+    plainCfg,
+    plainGemini,
+    plainProjects,
+  ]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+
+  let hubBusy = true;
+  const hubRestartCalls = [];
+  const makeHubMockAgy = () => {
+    const b = new EventEmitter();
+    b.isEnabled = () => true;
+    b.getStatus = () => ({ provider: "agy", enabled: true, connected: true, version: "1.5.24" });
+    b.listSessions = async () => [];
+    b.getSessionPage = () => null;
+    b.getLoadedSession = () => null;
+    b.hasBusySessions = () => hubBusy;
+    b.getSessionPendingCounts = () => ({ pendingPermissionCount: 0, pendingQuestionCount: 0 });
+    b.restartIfNeeded = async (cfg, opts) => {
+      hubRestartCalls.push({ cfg, opts });
+      return { deferred: Boolean(opts?.deferIfBusy && hubBusy) };
+    };
+    b.shutdown = async () => {};
+    return b;
+  };
+
+  let spokeBusy = true;
+  let autoSessionsList = [
+    {
+      sessionId: "sp-pending-1",
+      cwd: autoProjects,
+      title: "Needs approval",
+      busy: true,
+      updatedAt: "2026-12-03T12:00:00Z",
+    },
+  ];
+  const spokeRestartCalls = [];
+  const makeSpokeMockAgy = (restartLog, { withPending = false } = {}) => {
+    const b = new EventEmitter();
+    b.isEnabled = () => true;
+    b.getStatus = () => ({ provider: "agy", enabled: true, connected: true, version: "1.5.24" });
+    b.listSessions = async () => (withPending ? autoSessionsList : []);
+    b.getSessionPage = () => null;
+    b.getLoadedSession = (sid) =>
+      withPending && sid === "sp-pending-1" ? { sessionId: sid, busy: spokeBusy } : null;
+    b.hasBusySessions = () => (withPending ? spokeBusy : false);
+    b.loadedSessions = {
+      values: () => (withPending ? [{ sessionId: "sp-pending-1", busy: spokeBusy }] : []),
+    };
+    b.getSessionPendingCounts = (sid) =>
+      withPending && sid === "sp-pending-1"
+        ? { pendingPermissionCount: 2, pendingQuestionCount: 1 }
+        : { pendingPermissionCount: 0, pendingQuestionCount: 0 };
+    b.restartIfNeeded = async (cfg, opts) => {
+      restartLog.push({ cfg, opts });
+    };
+    b.shutdown = async () => {};
+    return b;
+  };
+
+  const hubApp = createAppServer({
+    host: "127.0.0.1",
+    port: 0,
+    configDir: hubCfg,
+    homeDir: root,
+    geminiRoot: hubGemini,
+    projectsDir: hubProjects,
+    statuslinePaths: [],
+    acpBridge: makeHubMockAgy(),
+    enableOpenCodeInTest: false,
+    terminalManager: { shutdownAll() {} },
+  });
+
+  let autoSpoke = null;
+  let autoSpoke2 = null;
+  let lockedSpoke = null;
+  let plainSpoke = null;
+
+  try {
+    await new Promise((resolve) => hubApp.server.listen(0, "127.0.0.1", resolve));
+    const hubPort = hubApp.server.address().port;
+    const hubUrl = `http://127.0.0.1:${hubPort}`;
+    const cookie = await loginHubCookie(hubUrl, "admin");
+
+    // 1. Hub POST /api/acp/restart & applyHubMachineConfig use deferIfBusy: true when busy
+    const hubRestartRes = await fetch(`${hubUrl}/api/acp/restart`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "agy" }),
+    });
+    assert.equal(hubRestartRes.status, 200);
+    assert.ok(hubRestartCalls.some((c) => c.opts?.force === true && c.opts?.deferIfBusy === true && c.opts?.provider === "agy"));
+
+    hubRestartCalls.length = 0;
+    await hubApp.applyHubMachineConfig({ agyBin: "agy" });
+    assert.ok(hubRestartCalls.some((c) => c.opts?.deferIfBusy === true));
+    hubBusy = false;
+
+    const pairAuto = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "AutoSpoke" }),
+      })
+    ).json();
+    const pairLocked = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "LockedSpoke" }),
+      })
+    ).json();
+    const pairPlain = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "PlainSpoke" }),
+      })
+    ).json();
+
+    const prevPairEnv = process.env.AGYREMOTE_PAIR_CODE;
+    try {
+      process.env.AGYREMOTE_PAIR_CODE = pairAuto.code;
+      await runPairCli(["--pair", "--hub", hubUrl, "--label", "AutoSpoke"], { configDir: autoCfg });
+      process.env.AGYREMOTE_PAIR_CODE = pairLocked.code;
+      await runPairCli(["--pair", "--hub", hubUrl, "--label", "LockedSpoke"], { configDir: lockedCfg });
+      process.env.AGYREMOTE_PAIR_CODE = pairPlain.code;
+      await runPairCli(["--pair", "--hub", hubUrl, "--label", "PlainSpoke"], { configDir: plainCfg });
+    } finally {
+      if (prevPairEnv === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
+      else process.env.AGYREMOTE_PAIR_CODE = prevPairEnv;
+    }
+
+    let autoUpdateCalls = 0;
+    const autoExitCodes = [];
+    let autoMockAgy = makeSpokeMockAgy(spokeRestartCalls, { withPending: true });
+    let lockedUpdateCalls = 0;
+    const lockedRestartCalls = [];
+    const plainRestartCalls = [];
+
+    autoSpoke = new SpokeAgent({
+      configDir: autoCfg,
+      geminiRoot: autoGemini,
+      projectsDir: autoProjects,
+      homeDir: root,
+      statuslinePaths: [],
+      autoUpdate: true,
+      appVersion: "0.3.33",
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      updaterFn: async () => {
+        autoUpdateCalls += 1;
+        return {
+          ok: true,
+          updated: true,
+          status: "updated_pending_restart",
+          currentSha: "deadbeef",
+          shortSha: "deadbee",
+          checkedAt: new Date().toISOString(),
+        };
+      },
+      onRestartExit: (code) => autoExitCodes.push(code),
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: autoMockAgy,
+          enableOpenCodeInTest: false,
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+
+    lockedSpoke = new SpokeAgent({
+      configDir: lockedCfg,
+      geminiRoot: lockedGemini,
+      projectsDir: lockedProjects,
+      homeDir: root,
+      statuslinePaths: [],
+      autoUpdate: true,
+      lockMachineConfig: true,
+      appVersion: "0.3.33",
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      updaterFn: async () => {
+        lockedUpdateCalls += 1;
+        return { ok: true, updated: false, status: "up_to_date" };
+      },
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: makeSpokeMockAgy(lockedRestartCalls),
+          enableOpenCodeInTest: false,
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+
+    plainSpoke = new SpokeAgent({
+      configDir: plainCfg,
+      geminiRoot: plainProjects,
+      projectsDir: plainProjects,
+      homeDir: root,
+      statuslinePaths: [],
+      autoUpdate: false,
+      appVersion: "0.3.33",
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: makeSpokeMockAgy(plainRestartCalls),
+          enableOpenCodeInTest: false,
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+
+    await Promise.all([autoSpoke.start(), lockedSpoke.start(), plainSpoke.start()]);
+
+    // Outdated AutoSpoke receives hub_welcome(updateRecommended: true), runs updaterFn, and defers exit(75) while busy
+    await waitFor(() => autoUpdateCalls === 1);
+    await waitFor(() => {
+      const n = hubApp.nodeRegistry.listNodes().find((x) => x.id === pairAuto.nodeId);
+      return n?.updateStatus?.status === "updated_pending_restart" && n?.capabilities?.autoUpdate === true;
+    });
+    assert.equal(autoExitCodes.length, 0);
+    assert.equal(lockedUpdateCalls, 0);
+
+    // Locked and plain spokes reject manual POST /api/nodes/:id/update with 403
+    const lockedUpdRes = await fetch(`${hubUrl}/api/nodes/${encodeURIComponent(pairLocked.nodeId)}/update`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(lockedUpdRes.status, 403);
+
+    const plainUpdRes = await fetch(`${hubUrl}/api/nodes/${encodeURIComponent(pairPlain.nodeId)}/update`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(plainUpdRes.status, 403);
+
+    // Spoke inventory propagates pendingPermissionCount / pendingQuestionCount into Hub /api/sessions?nodes=1
+    await waitFor(async () => {
+      const sRes = await (await fetch(`${hubUrl}/api/sessions?nodes=1`, { headers: { Cookie: cookie } })).json();
+      const target = sRes.sessions?.find((s) => s.sessionId === "sp-pending-1");
+      return target && target.pendingPermissionCount === 2 && target.pendingQuestionCount === 1;
+    });
+
+    // Turn finishes on busy AutoSpoke -> deferred exit code 75 fires cleanly
+    spokeBusy = false;
+    autoMockAgy.emit("session_event", { type: "turn_done", sessionId: "sp-pending-1", busy: false });
+    await waitFor(() => autoExitCodes.includes(75));
+
+    await autoSpoke.shutdown();
+    autoSpoke = null;
+
+    // Reconnect idle updated AutoSpoke (now matching Hub version): test manual /update & /acp/restart
+    autoMockAgy = makeSpokeMockAgy(spokeRestartCalls, { withPending: true });
+    autoSpoke2 = new SpokeAgent({
+      configDir: autoCfg,
+      geminiRoot: autoGemini,
+      projectsDir: autoProjects,
+      homeDir: root,
+      statuslinePaths: [],
+      autoUpdate: true,
+      appVersion: "0.3.34",
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      updaterFn: async () => {
+        autoUpdateCalls += 1;
+        return {
+          ok: true,
+          updated: false,
+          status: "up_to_date",
+          currentSha: "deadbeef",
+          shortSha: "deadbee",
+          checkedAt: new Date().toISOString(),
+        };
+      },
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: autoMockAgy,
+          enableOpenCodeInTest: false,
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+    await autoSpoke2.start();
+    await waitFor(() => hubApp.nodeRegistry.listNodes().find((x) => x.id === pairAuto.nodeId)?.online);
+
+    // No automatic check when already at Hub version
+    assert.equal(autoUpdateCalls, 1);
+
+    // Manual Hub POST /api/nodes/:id/update triggers node_update_check -> updaterFn runs -> up_to_date
+    const manualUpdRes = await fetch(`${hubUrl}/api/nodes/${encodeURIComponent(pairAuto.nodeId)}/update`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(manualUpdRes.status, 202);
+    await waitFor(() => autoUpdateCalls === 2);
+    await waitFor(() => {
+      const n = hubApp.nodeRegistry.listNodes().find((x) => x.id === pairAuto.nodeId);
+      return n?.updateStatus?.status === "up_to_date";
+    });
+
+    // Hub POST /api/nodes/:id/acp/restart triggers node_acp_restart -> spoke restartIfNeeded
+    const prevRestarts = spokeRestartCalls.length;
+    const acpRes = await fetch(`${hubUrl}/api/nodes/${encodeURIComponent(pairAuto.nodeId)}/acp/restart`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "agy" }),
+    });
+    assert.equal(acpRes.status, 202);
+    await waitFor(() => spokeRestartCalls.length > prevRestarts);
+    assert.equal(spokeRestartCalls[spokeRestartCalls.length - 1].opts?.provider, "agy");
+  } finally {
+    await autoSpoke?.shutdown();
+    await autoSpoke2?.shutdown();
+    await lockedSpoke?.shutdown();
+    await plainSpoke?.shutdown();
+    await hubApp.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

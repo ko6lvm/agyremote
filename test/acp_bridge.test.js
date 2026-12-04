@@ -13,6 +13,7 @@ import {
   parseElicitationForm,
 } from "../lib/acp_bridge.js";
 import { ChatModelStore } from "../lib/model_state.js";
+import { makeLiveMessageId } from "../lib/event_normalizer.js";
 import { readTranscriptPageFromDisk } from "../lib/transcript_reader.js";
 
 function createFakeAcpChild() {
@@ -2634,3 +2635,133 @@ async function waitFor(pred, timeoutMs = 2000) {
   }
   throw new Error("Timed out in acp_bridge test");
 }
+
+test("makeLiveMessageId generates unique msg-N IDs and AcpBridge backfills missing live tool calls from disk", async () => {
+  const seenIds = new Set();
+  for (let i = 0; i < 20; i++) {
+    const id = makeLiveMessageId();
+    assert.match(id, /^msg-\d+$/);
+    assert.equal(seenIds.has(id), false);
+    seenIds.add(id);
+  }
+
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-toolsync-cfg-"));
+  const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-toolsync-gem-"));
+  const { child } = createFakeAcpChild();
+
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: true,
+    sandbox: false,
+    defaultCwd: "/home/ryankim/Projects/agyremote",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    geminiRoot,
+    diskToolSyncLagMs: 0,
+  });
+
+  try {
+    const created = await bridge.createSession({ cwd: cfg.defaultCwd });
+    const sid = created.sessionId;
+    const logDir = path.join(geminiRoot, "brain", sid, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    const logPath = path.join(logDir, "transcript_full.jsonl");
+
+    const events = [];
+    bridge.on("session_event", (e) => events.push(e));
+
+    const promptText = "Slow: check disk tool backfill";
+    await bridge.sendPrompt(sid, { text: promptText });
+    await waitFor(() => Boolean(child._activePromptRpcId));
+
+    child.stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Tail note..." } },
+        },
+      }) + "\n",
+    );
+    await waitFor(() => events.some((e) => e.updateKind === "prose"));
+
+    // Disk log has a PLANNER_RESPONSE with a run_command tool call that agy acp never emitted over ACP
+    const rows = [
+      { type: "USER_INPUT", content: `<USER_REQUEST>\n${promptText}\n</USER_REQUEST>` },
+      {
+        type: "PLANNER_RESPONSE",
+        model: "gemini-pro-orchestrator-neon",
+        thinking: "Checking repo state",
+        tool_calls: [
+          {
+            id: "tc-disk-1",
+            name: "run_command",
+            args: { CommandLine: "git status -s" },
+          },
+        ],
+      },
+      {
+        type: "GENERIC",
+        content: "Command exited with code 0\n\nCommand output:\nM server.js",
+      },
+    ];
+    fs.writeFileSync(logPath, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const diskPage = readTranscriptPageFromDisk(sid, { cwd: cfg.defaultCwd, geminiRoot });
+    assert.equal(bridge.syncLiveDiskProgress(sid, diskPage), true);
+
+    const diskSyncEv = events.find((e) => e.type === "session_update" && e.updateKind === "disk_sync");
+    assert.ok(diskSyncEv);
+    assert.ok((diskSyncEv.tailMessage?.blocks || []).some((b) => b.type === "commands"));
+    assert.ok((diskSyncEv.tailMessage?.blocks || []).some((b) => b.type === "prose" && b.markdown.includes("Tail note...")));
+
+    // Also verify turn_error reconciles additional disk tool calls missed during a failing/interrupted turn
+    const rows2 = [
+      ...rows,
+      {
+        type: "PLANNER_RESPONSE",
+        tool_calls: [
+          { id: "tc-disk-2", name: "read_file", args: { Path: "/home/ryankim/Projects/agyremote/package.json" } },
+        ],
+      },
+      { type: "GENERIC", content: "File contents OK" },
+    ];
+    fs.writeFileSync(logPath, rows2.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+    const turnErrP = new Promise((resolve) => {
+      const h = (e) => {
+        if (e.type === "turn_error") {
+          bridge.off("session_event", h);
+          resolve(e);
+        }
+      };
+      bridge.on("session_event", h);
+    });
+    const rpcId = child._activePromptRpcId;
+    child._activePromptRpcId = null;
+    child.stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: rpcId,
+        error: { code: -32000, message: "Upstream interrupted" },
+      }) + "\n",
+    );
+    const errEv = await turnErrP;
+    assert.equal(errEv.messagesReconciled, true);
+    assert.ok(
+      errEv.reconciledMessages.some((m) =>
+        (m.blocks || []).some((b) => b.type === "reads"),
+      ),
+    );
+  } finally {
+    await bridge.shutdown();
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});

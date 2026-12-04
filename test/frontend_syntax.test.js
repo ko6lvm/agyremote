@@ -1043,6 +1043,32 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         };
       } else if (url.startsWith("/api/sessions/ses_oc_1") && method === "DELETE") {
         payload = { ok: true, deleted: true, sessionId: "ses_oc_1", provider: "opencode" };
+      } else if (/^\/api\/sessions\/([^/]+)\/fork$/.test(url.split("?")[0]) && method === "POST") {
+        const cleanForkUrl = url.split("?")[0];
+        const fSid = decodeURIComponent(/^\/api\/sessions\/([^/]+)\/fork$/.exec(cleanForkUrl)[1]);
+        const qNode = new URL("http://127.0.0.1" + url).searchParams.get("nodeId") || "";
+        payload = {
+          sessionId: `${fSid}-fork`,
+          provider: "agy",
+          canDelete: true,
+          canFork: true,
+          forkMode: "agy_seed",
+          forkedFrom: { sessionId: fSid, title: "Origin" },
+          cwd: qNode === "pc" ? "C:\\Users\\ryan\\proj" : "/home/u/Projects/agyremote",
+          title: "Forked Remote Chat",
+          messages: [],
+        };
+      } else if (url.split("?")[0] === "/api/workspace/file") {
+        payload = { path: "src/main.js", content: "export const ok = true;\n", binary: false };
+      } else if (/^\/api\/nodes\/([^/]+)\/(?:update|acp\/restart)$/.test(url.split("?")[0]) && method === "POST") {
+        payload = { ok: true, nodeId: decodeURIComponent(url.split("/")[3]) };
+      } else if (url.split("?")[0] === "/api/acp/restart" && method === "POST") {
+        payload = {
+          ok: true,
+          provider: reqBody?.provider || "all",
+          acp: { connected: true, version: "1.5.25", pendingRestart: false },
+          providers: { agy: { connected: true, version: "1.5.25" } },
+        };
       } else {
         payload = { hasDiskHistory: true, source: "disk", sessionId: "s-active", cwd: "/home/u/Projects/agyremote", messages: [] };
       }
@@ -1064,7 +1090,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.structuredClone = structuredClone;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, renderPairDialogResult, loadDevicesPanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
 
@@ -4806,6 +4832,166 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     locTerm2.ws.emitClose(4429, "Terminal cap reached");
     ex.renderTerminalPane();
     assert.equal(ex.state.terminalsByCwd.get("/tmp/loc2").ws, null);
+
+    // Milestone 4:
+    // 1. Background approval indicator dot (uncached sidebar row + collapsed folder) on permission_request & clear
+    ex.state.sessions = [
+      {
+        sessionId: "bg-appr-1",
+        cwd: "/tmp/bgproj",
+        projectKey: "bgproj",
+        projectName: "bgproj",
+        title: "Background approval",
+        busy: true,
+        updatedAt: "2026-12-03T12:00:00Z",
+      },
+    ];
+    ex.state.loadedCache.delete("bg-appr-1");
+    ex.renderChatList();
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-approval-dot").length, 0);
+
+    fakeWs.emitMessage({
+      type: "permission_request",
+      sessionId: "bg-appr-1",
+      request: { requestId: "req-bg-1", toolCallId: "tc-bg-1", title: "Edit file" },
+    });
+    assert.equal(ex.getSessionPendingApprovalCount(ex.state.sessions[0]).total, 1);
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-approval-dot").length, 1);
+
+    // Collapsing project folder bubbles amber dot to folder toggle
+    ex.state.collapsedProjects.add("bgproj");
+    ex.renderChatList();
+    const collapsedToggle = getEl("chat-list").querySelectorAll(".project-folder-toggle")[0];
+    assert.ok(collapsedToggle);
+    assert.equal(Array.from(collapsedToggle.querySelectorAll(".chat-approval-dot")).length, 1);
+    ex.state.collapsedProjects.delete("bgproj");
+
+    fakeWs.emitMessage({
+      type: "permission_resolved",
+      sessionId: "bg-appr-1",
+      requestId: "req-bg-1",
+    });
+    assert.equal(ex.getSessionPendingApprovalCount(ex.state.sessions[0]).total, 0);
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-approval-dot").length, 0);
+
+    // 2. Remote intra-device /fork retains nodeId, nodeLabel, nodeOnline, offline in state.sessions & loadedCache
+    ex.state.nodes = [
+      {
+        id: "pc",
+        label: "Windows PC",
+        online: true,
+        platform: "win32",
+        arch: "x64",
+        appVersion: "0.3.34",
+        gitSha: "deadbeef123",
+        providers: {
+          agy: { enabled: true, connected: true, version: "1.5.25" },
+          opencode: { enabled: true, connected: true, version: "0.9.1" },
+        },
+        capabilities: { autoUpdate: true },
+        updateStatus: {
+          status: "updated_pending_restart",
+          currentSha: "deadbeef123",
+          checkedAt: "2026-12-03T12:00:00Z",
+        },
+        machineConfig: { defaultCwd: "C:\\Users\\ryan", opencodeEnabled: true },
+      },
+    ];
+    ex.state.nodeDefaults = {
+      pc: { label: "Windows PC", online: true, platform: "win32", pathSep: "\\", defaultParentDir: "C:\\Users\\ryan\\Projects" },
+    };
+    const pcOrigin = {
+      sessionId: "pc-orig-1",
+      nodeId: "pc",
+      nodeLabel: "Windows PC",
+      nodeOnline: true,
+      offline: false,
+      provider: "agy",
+      cwd: "C:\\Users\\ryan\\proj",
+      projectKey: "pc:C:\\Users\\ryan\\proj",
+      projectName: "proj",
+      messages: [],
+    };
+    ex.state.loadedCache.set("pc-orig-1", pcOrigin);
+    ex.state.activeChatId = "pc-orig-1";
+    ex.state.activeSession = pcOrigin;
+    await ex.forkConversation(pcOrigin);
+    const forkedItem = ex.state.sessions.find((s) => s.sessionId === "pc-orig-1-fork");
+    assert.ok(forkedItem);
+    assert.equal(forkedItem.nodeId, "pc");
+    assert.equal(forkedItem.nodeLabel, "Windows PC");
+    assert.equal(forkedItem.nodeOnline, true);
+    assert.equal(forkedItem.offline, false);
+    assert.equal(ex.state.loadedCache.get("pc-orig-1-fork")?.nodeId, "pc");
+
+    // 3. Windows spoke file picker joins attachments with \ and folder dialog uses Windows placeholder
+    ex.state.attachments = [];
+    ex.state.treeCache.set(ex.treeCacheKey("pc", "C:\\Users\\ryan\\proj"), {
+      sessionId: "pc-orig-1-fork",
+      nodes: [{ type: "file", path: "src/main.js", source: "workspace" }],
+    });
+    await ex.openFilePickerDialog();
+    const pickerBtns = Array.from(getEl("file-picker-list").querySelectorAll("button"));
+    assert.equal(pickerBtns.length, 1);
+    await pickerBtns[0].dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(ex.state.attachments[0]?.path, "C:\\Users\\ryan\\proj\\src\\main.js");
+
+    ex.openFolderDialog();
+    assert.equal(getEl("folder-dialog-input").placeholder, "C:\\Users\\user\\Projects\\repo");
+
+    // 4. Devices panel shows opencode status, gitSha, capability/update tags, Restart ACP & Update; Pair dialog shows autostart command
+    ex.renderDevicesPanel();
+    const devicesHtmlText = getEl("devices-list").textContent;
+    assert.ok(devicesHtmlText.includes("opencode 0.9.1"));
+    assert.ok(devicesHtmlText.includes("deadbee"));
+    assert.ok(devicesHtmlText.includes("auto-update"));
+    assert.ok(devicesHtmlText.includes("Updated -> deadbee (restart pending)"));
+    const devBtns = Array.from(getEl("devices-list").querySelectorAll("button")).map((b) => b.textContent);
+    assert.ok(devBtns.includes("Restart ACP"));
+    assert.ok(devBtns.includes("Update"));
+
+    ex.renderPairDialogResult({ code: "PAIR-9999", expiresAt: "2026-12-03T12:15:00Z" });
+    assert.equal(getEl("pair-autostart-cmd").textContent, "node server.js --install-autostart --auto-update");
+
+    // 5. Tail-scoped assistant upsert prevents colliding historical msg-N ID from mutating older turns
+    const colSess = {
+      sessionId: "col-1",
+      busy: true,
+      messages: [
+        { id: "msg-1", role: "user", text: "Turn 0" },
+        { id: "msg-2", role: "assistant", blocks: [{ type: "prose", markdown: "Old answer" }] },
+        { id: "msg-1000", role: "user", text: "Turn 1", _optimistic: true },
+      ],
+    };
+    ex.state.loadedCache.set("col-1", colSess);
+    ex.state.activeChatId = "col-1";
+    ex.state.activeSession = colSess;
+    fakeWs.emitMessage({
+      type: "session_update",
+      updateKind: "user_message",
+      sessionId: "col-1",
+      busy: true,
+      tailMessage: { id: "msg-1", role: "user", text: "Turn 1", attachments: [] },
+    });
+    assert.equal(colSess.messages[0].text, "Turn 0");
+    assert.equal(colSess.messages[2].text, "Turn 1");
+    assert.equal(colSess.messages[2]._optimistic, undefined);
+
+    fakeWs.emitMessage({
+      type: "session_update",
+      updateKind: "tool",
+      sessionId: "col-1",
+      busy: true,
+      tailMessage: {
+        id: "msg-2",
+        role: "assistant",
+        blocks: [{ type: "commands", items: [{ command: "ls", status: "completed", exitCode: 0 }] }],
+      },
+    });
+    assert.equal(colSess.messages[1].blocks[0].type, "prose");
+    assert.equal(colSess.messages.length, 4);
+    assert.equal(colSess.messages[3].blocks[0].type, "commands");
   } finally {
     for (const id of timers) clearTimeout(id);
   }

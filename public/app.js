@@ -596,12 +596,30 @@ function mergeSessionMeta(target, meta) {
   if (typeof meta.acpAttached === "boolean") target.acpAttached = meta.acpAttached;
   if (Array.isArray(meta.pendingPermissions)) target.pendingPermissions = meta.pendingPermissions;
   if (Array.isArray(meta.pendingQuestions)) target.pendingQuestions = meta.pendingQuestions;
+  if (typeof meta.pendingPermissionCount === "number") {
+    target.pendingPermissionCount = Math.max(0, meta.pendingPermissionCount);
+  }
+  if (typeof meta.pendingQuestionCount === "number") {
+    target.pendingQuestionCount = Math.max(0, meta.pendingQuestionCount);
+  }
   if (Array.isArray(meta.queuedMessages)) target.queuedMessages = meta.queuedMessages;
   if (Array.isArray(meta.additionalDirectories)) target.additionalDirectories = meta.additionalDirectories;
   if (typeof meta.nodeId === "string") target.nodeId = meta.nodeId;
   if (typeof meta.nodeLabel === "string") target.nodeLabel = meta.nodeLabel;
   if (typeof meta.nodeOnline === "boolean") target.nodeOnline = meta.nodeOnline;
   if (typeof meta.offline === "boolean") target.offline = meta.offline;
+}
+
+function getSessionPendingApprovalCount(s) {
+  if (!s || s.offline) return { permissions: 0, questions: 0, total: 0 };
+  const cached = s.messages ? s : state.loadedCache.get(s.sessionId);
+  const permissions = Array.isArray(cached?.pendingPermissions)
+    ? cached.pendingPermissions.length
+    : Math.max(0, Number(s.pendingPermissionCount || 0));
+  const questions = Array.isArray(cached?.pendingQuestions)
+    ? cached.pendingQuestions.length
+    : Math.max(0, Number(s.pendingQuestionCount || 0));
+  return { permissions, questions, total: permissions + questions };
 }
 
 function showToast(message) {
@@ -4008,6 +4026,18 @@ function buildSidebarChatRow(s, { showProjectHint = false } = {}) {
   btn.appendChild(main);
 
   const loaded = state.loadedCache.get(s.sessionId);
+  const pendingAppr = getSessionPendingApprovalCount(s);
+  if (pendingAppr.total > 0) {
+    const apprDot = document.createElement("span");
+    apprDot.className = "chat-approval-dot";
+    apprDot.title =
+      pendingAppr.permissions > 0 && pendingAppr.questions > 0
+        ? "Waiting for approval & answer"
+        : pendingAppr.questions > 0
+          ? "Waiting for your answer"
+          : "Waiting for approval";
+    btn.appendChild(apprDot);
+  }
   const isBusy = Boolean(loaded ? loaded.busy : s.busy);
   if (isBusy) {
     const busyDot = document.createElement("span");
@@ -4222,6 +4252,8 @@ function renderChatList() {
   for (const folder of sortedFolders) {
     const label = folder.label || folderLabels.get(folder.key) || folder.key;
     const isCollapsed = !q && state.collapsedProjects.has(folder.key);
+    const hasHiddenApproval =
+      isCollapsed && folder.items.some((s) => getSessionPendingApprovalCount(s).total > 0);
     const hasHiddenBusy =
       isCollapsed &&
       folder.items.some((s) => {
@@ -4266,6 +4298,12 @@ function renderChatList() {
       toggle.appendChild(nodeTag);
     }
     toggle.appendChild(countEl);
+    if (hasHiddenApproval) {
+      const folderAppr = document.createElement("span");
+      folderAppr.className = "chat-approval-dot";
+      folderAppr.title = "Waiting for approval inside folder";
+      toggle.appendChild(folderAppr);
+    }
     if (hasHiddenBusy) {
       const folderBusy = document.createElement("span");
       folderBusy.className = "chat-busy-dot";
@@ -12912,10 +12950,18 @@ async function openFilePickerDialog() {
             showToast("Cannot attach binary file as text");
             return;
           }
+          const sep = getNodeDefaults(nodeId).pathSep || "/";
+          const relPath = sep === "\\" ? f.path.replaceAll("/", "\\") : f.path;
+          const cleanCwd =
+            sep === "\\" ? cwd.replace(/[\\/]+$/, "") : cwd.replace(/\/+$/, "");
+          const joinedPath =
+            f.source === "artifacts" || !cleanCwd
+              ? relPath
+              : `${cleanCwd}${sep}${relPath.replace(/^[\\/]+/, "")}`;
           state.attachments.push({
             kind: "file",
             name: f.path,
-            path: f.source === "artifacts" || !cwd ? f.path : `${cwd}/${f.path}`.replace(/\/+/g, "/"),
+            path: joinedPath,
             mimeType: "text/plain",
             text: data.content || "",
           });
@@ -12952,6 +12998,8 @@ function openFolderDialog() {
   const inp = document.getElementById("folder-dialog-input");
   const form = document.getElementById("folder-dialog-form");
   if (!dlg || !inp || !form) return;
+  const defs = getNodeDefaults(getActiveNodeId());
+  inp.placeholder = defs.pathSep === "\\" ? "C:\\Users\\user\\Projects\\repo" : "~/Projects/repo";
   inp.value = "";
   form.onsubmit = (e) => {
     e.preventDefault();
@@ -14129,14 +14177,11 @@ async function cancelActiveTurn() {
   }
 }
 
+const EPHEMERAL_LIVE_MSG_ID_RE = /^(?:msg-\d+|optimistic-[a-z0-9-]+)$/i;
+
 function upsertUserMessageOnSession(sess, serverMsg) {
   if (!sess || !serverMsg || serverMsg.role !== "user") return;
   if (!Array.isArray(sess.messages)) sess.messages = [];
-  const exactIdx = serverMsg.id ? sess.messages.findIndex((m) => m?.id === serverMsg.id) : -1;
-  if (exactIdx >= 0) {
-    sess.messages[exactIdx] = serverMsg;
-    return;
-  }
   const normText = String(serverMsg.text || "").trim();
   const optIdx = sess.messages.findIndex(
     (m) => m?.role === "user" && m._optimistic && String(m.text || "").trim() === normText,
@@ -14156,6 +14201,11 @@ function upsertUserMessageOnSession(sess, serverMsg) {
         if (domNode?.dataset) domNode.dataset.msgId = serverMsg.id;
       }
     }
+    return;
+  }
+  const exactIdx = serverMsg.id ? sess.messages.findIndex((m) => m?.id === serverMsg.id) : -1;
+  if (exactIdx >= 0) {
+    sess.messages[exactIdx] = serverMsg;
     return;
   }
   sess.messages.push(serverMsg);
@@ -16344,7 +16394,7 @@ function mergeDiskPageIntoSession(sess, page) {
       }
       const trailingStart = lastCanonicalIdx + 1;
       const trailingLive = sess.messages.slice(trailingStart);
-      if (trailingLive.length && trailingLive.every((m) => /^msg-\d+$/.test(stripPref(m.id)))) {
+      if (trailingLive.length && trailingLive.every((m) => EPHEMERAL_LIVE_MSG_ID_RE.test(stripPref(m.id)))) {
         const incomingMaxTurn = incoming.reduce((mx, m) => {
           const tm = /^turn-(\d+)-m-\d+$/.exec(stripPref(m.id));
           return tm ? Math.max(mx, Number(tm[1])) : mx;
@@ -16353,10 +16403,14 @@ function mergeDiskPageIntoSession(sess, page) {
         const diskUsers = incoming.filter((m) => m.role === "user");
         const lastLiveUser = liveUsers[liveUsers.length - 1];
         const lastDiskUser = diskUsers[diskUsers.length - 1];
+        const liveTxt = (lastLiveUser?.text || "").trim();
+        const diskTxt = (lastDiskUser?.text || "").trim();
         const liveUserMatchedOnDisk =
           !lastLiveUser ||
-          (lastDiskUser &&
-            (lastDiskUser.text || "").trim() === (lastLiveUser.text || "").trim());
+          (Boolean(diskTxt) &&
+            (diskTxt === liveTxt ||
+              diskTxt.includes(liveTxt) ||
+              (liveTxt !== "(Attached context)" && liveTxt.includes(diskTxt))));
         if (incomingMaxTurn > maxCanonicalTurn && liveUserMatchedOnDisk) {
           for (let li = trailingLive.length - 1; li >= 0; li--) {
             const lm = trailingLive[li];
@@ -16556,19 +16610,27 @@ function connectAcpWebSocket() {
           s.pendingQuestions = [];
           s.queuedMessages = [];
           const li = state.sessions.find((item) => item.sessionId === s.sessionId);
-          if (li && li.busy) {
+          if (li && (li.busy || li.pendingPermissionCount || li.pendingQuestionCount)) {
             li.busy = false;
             li.busyStartedAt = null;
+            li.pendingPermissionCount = 0;
+            li.pendingQuestionCount = 0;
+            li._seenPermReqIds?.clear?.();
+            li._seenQuestReqIds?.clear?.();
           }
         }
         for (const li of state.sessions) {
           if (li.nodeId && li.nodeId !== "local") continue;
           const sProv = li.provider || "agy";
           const lost = (sProv === "agy" && agyDisconnected) || (sProv === "opencode" && ocDisconnected);
-          if (lost && li.busy) {
-            clearedBusy = true;
+          if (lost && (li.busy || li.pendingPermissionCount || li.pendingQuestionCount)) {
+            if (li.busy) clearedBusy = true;
             li.busy = false;
             li.busyStartedAt = null;
+            li.pendingPermissionCount = 0;
+            li.pendingQuestionCount = 0;
+            li._seenPermReqIds?.clear?.();
+            li._seenQuestReqIds?.clear?.();
           }
         }
       }
@@ -16623,6 +16685,12 @@ function connectAcpWebSocket() {
           arch: evt.arch || "",
           hostname: evt.hostname || "",
           appVersion: evt.appVersion || "",
+          gitSha:
+            evt.gitSha !== undefined
+              ? evt.gitSha
+              : idx >= 0
+                ? nodes[idx].gitSha || ""
+                : "",
           lastSeenAt: evt.lastSeenAt || null,
           lastUsageSyncAt: evt.lastUsageSyncAt || null,
           transcriptCount:
@@ -16657,6 +16725,12 @@ function connectAcpWebSocket() {
               : idx >= 0
                 ? nodes[idx].usageScan ?? null
                 : null,
+          updateStatus:
+            evt.updateStatus !== undefined
+              ? evt.updateStatus
+              : idx >= 0
+                ? nodes[idx].updateStatus ?? null
+                : null,
         };
         if (idx >= 0) nodes[idx] = nextEntry;
         else nodes.push(nextEntry);
@@ -16673,6 +16747,10 @@ function connectAcpWebSocket() {
           if (!nowOnline) {
             s.busy = false;
             s.busyStartedAt = null;
+            s.pendingPermissionCount = 0;
+            s.pendingQuestionCount = 0;
+            s._seenPermReqIds?.clear?.();
+            s._seenQuestReqIds?.clear?.();
           }
         }
         for (const p of state.projects) {
@@ -16898,9 +16976,17 @@ function connectAcpWebSocket() {
         cachedSess.pendingQuestions = [];
         cachedSess.queuedMessages = [];
       }
+      let hadApproval = false;
       if (listItem) {
+        hadApproval =
+          Number(listItem.pendingPermissionCount || 0) > 0 ||
+          Number(listItem.pendingQuestionCount || 0) > 0;
         listItem.busy = false;
         listItem.busyStartedAt = null;
+        listItem.pendingPermissionCount = 0;
+        listItem.pendingQuestionCount = 0;
+        listItem._seenPermReqIds?.clear?.();
+        listItem._seenQuestReqIds?.clear?.();
       }
       if (evt.sessionId === state.activeChatId) {
         renderAcpStatus();
@@ -16911,7 +16997,7 @@ function connectAcpWebSocket() {
           reconcileCachedSession(evt.sessionId, cachedSess.cwd);
         }
       }
-      if (wasBusy) {
+      if (wasBusy || hadApproval) {
         renderChatList();
       }
       return;
@@ -17008,7 +17094,14 @@ function connectAcpWebSocket() {
               };
             }
           }
-          const idx = cachedSess.messages.findIndex((m) => m.id === tail.id);
+          let lastUserIdx = -1;
+          for (let mi = cachedSess.messages.length - 1; mi >= 0; mi--) {
+            if (cachedSess.messages[mi]?.role === "user") {
+              lastUserIdx = mi;
+              break;
+            }
+          }
+          const idx = cachedSess.messages.findIndex((m, mi) => mi > lastUserIdx && m.id === tail.id);
           if (idx >= 0) {
             cachedSess.messages[idx] = tail;
           } else {
@@ -17038,6 +17131,10 @@ function connectAcpWebSocket() {
         (!isGenericSessionTitle(candidateTitle) || isGenericSessionTitle(listItem.title))
       ) {
         listItem.title = candidateTitle;
+      }
+      if (evt.type === "turn_done" || evt.type === "turn_error") {
+        listItem.pendingQuestionCount = 0;
+        listItem._seenQuestReqIds?.clear?.();
       }
       if (
         evt.type === "session_update" ||
@@ -17153,8 +17250,9 @@ function connectAcpWebSocket() {
           refreshEnvironment({ force: true });
         }
       }
-    } else if (evt.type === "permission_auto_approved" && cachedSess) {
-      if (evt.requestId || evt.toolCallId) {
+    } else if (evt.type === "permission_auto_approved") {
+      let approvalChanged = false;
+      if (cachedSess && (evt.requestId || evt.toolCallId)) {
         const before = (cachedSess.pendingPermissions || []).length;
         cachedSess.pendingPermissions = (cachedSess.pendingPermissions || []).filter(
           (p) =>
@@ -17163,52 +17261,133 @@ function connectAcpWebSocket() {
               (evt.toolCallId && p?.toolCallId === evt.toolCallId)
             ),
         );
-        if (
-          cachedSess.pendingPermissions.length !== before &&
-          evt.sessionId === state.activeChatId &&
-          state.activeSession
-        ) {
-          scheduleTailPatch({ immediate: true });
+        if (cachedSess.pendingPermissions.length !== before) {
+          approvalChanged = true;
+          if (listItem) {
+            listItem.pendingPermissionCount = cachedSess.pendingPermissions.length;
+          }
+          if (evt.sessionId === state.activeChatId && state.activeSession) {
+            scheduleTailPatch({ immediate: true });
+          }
+        }
+      } else if (listItem && (evt.requestId || evt.toolCallId)) {
+        const seen = listItem._seenPermReqIds;
+        let matched = false;
+        if (seen) {
+          for (const [rid, tcid] of seen.entries()) {
+            if ((evt.requestId && rid === evt.requestId) || (evt.toolCallId && tcid === evt.toolCallId)) {
+              seen.delete(rid);
+              matched = true;
+            }
+          }
+        }
+        if (matched || (evt.requestId && Number(listItem.pendingPermissionCount || 0) > 0)) {
+          listItem.pendingPermissionCount = Math.max(0, Number(listItem.pendingPermissionCount || 0) - 1);
+          approvalChanged = true;
         }
       }
-    } else if (evt.type === "permission_request" && cachedSess && evt.request?.requestId) {
-      const existing = cachedSess.pendingPermissions || [];
-      if (!existing.some((p) => p.requestId === evt.request.requestId)) {
-        cachedSess.pendingPermissions = [...existing, evt.request];
+      if (approvalChanged) renderChatList();
+    } else if (evt.type === "permission_request" && evt.request?.requestId) {
+      let approvalChanged = false;
+      const reqId = evt.request.requestId;
+      const tcId = evt.request.toolCallId || "";
+      if (cachedSess) {
+        const existing = cachedSess.pendingPermissions || [];
+        if (!existing.some((p) => p.requestId === reqId)) {
+          cachedSess.pendingPermissions = [...existing, evt.request];
+          approvalChanged = true;
+        }
+        if (listItem) {
+          listItem.pendingPermissionCount = cachedSess.pendingPermissions.length;
+        }
+        if (evt.sessionId === state.activeChatId && state.activeSession) {
+          scheduleTailPatch({ immediate: true });
+        }
+      } else if (listItem) {
+        if (!(listItem._seenPermReqIds instanceof Map)) listItem._seenPermReqIds = new Map();
+        if (!listItem._seenPermReqIds.has(reqId)) {
+          listItem._seenPermReqIds.set(reqId, tcId);
+          listItem.pendingPermissionCount = Math.max(0, Number(listItem.pendingPermissionCount || 0) + 1);
+          approvalChanged = true;
+        }
       }
-      if (evt.sessionId === state.activeChatId && state.activeSession) {
-        scheduleTailPatch({ immediate: true });
+      if (approvalChanged) renderChatList();
+    } else if (evt.type === "permission_resolved" && evt.requestId) {
+      let approvalChanged = false;
+      if (cachedSess) {
+        const before = (cachedSess.pendingPermissions || []).length;
+        cachedSess.pendingPermissions = (cachedSess.pendingPermissions || []).filter(
+          (p) => p?.requestId !== evt.requestId,
+        );
+        if (cachedSess.pendingPermissions.length !== before) approvalChanged = true;
+        if (listItem) {
+          listItem.pendingPermissionCount = cachedSess.pendingPermissions.length;
+        }
+        if (evt.sessionId === state.activeChatId && state.activeSession) {
+          scheduleTailPatch({ immediate: true });
+        }
+      } else if (listItem) {
+        listItem._seenPermReqIds?.delete?.(evt.requestId);
+        if (Number(listItem.pendingPermissionCount || 0) > 0) {
+          listItem.pendingPermissionCount = Math.max(0, Number(listItem.pendingPermissionCount || 0) - 1);
+          approvalChanged = true;
+        }
       }
-    } else if (evt.type === "permission_resolved" && cachedSess && evt.requestId) {
-      cachedSess.pendingPermissions = (cachedSess.pendingPermissions || []).filter(
-        (p) => p?.requestId !== evt.requestId,
-      );
-      if (evt.sessionId === state.activeChatId && state.activeSession) {
-        scheduleTailPatch({ immediate: true });
+      if (approvalChanged) renderChatList();
+    } else if (evt.type === "question_request" && evt.request?.requestId) {
+      let approvalChanged = false;
+      const reqId = evt.request.requestId;
+      if (cachedSess) {
+        const existing = cachedSess.pendingQuestions || [];
+        if (!existing.some((q) => q.requestId === reqId)) {
+          cachedSess.pendingQuestions = [...existing, evt.request];
+          approvalChanged = true;
+        }
+        if (listItem) {
+          listItem.pendingQuestionCount = cachedSess.pendingQuestions.length;
+        }
+        if (evt.sessionId === state.activeChatId && state.activeSession) {
+          scheduleTailPatch({ immediate: true });
+          renderAcpStatus();
+        }
+      } else if (listItem) {
+        if (!(listItem._seenQuestReqIds instanceof Set)) listItem._seenQuestReqIds = new Set();
+        if (!listItem._seenQuestReqIds.has(reqId)) {
+          listItem._seenQuestReqIds.add(reqId);
+          listItem.pendingQuestionCount = Math.max(0, Number(listItem.pendingQuestionCount || 0) + 1);
+          approvalChanged = true;
+        }
       }
-    } else if (evt.type === "question_request" && cachedSess && evt.request?.requestId) {
-      const existing = cachedSess.pendingQuestions || [];
-      if (!existing.some((q) => q.requestId === evt.request.requestId)) {
-        cachedSess.pendingQuestions = [...existing, evt.request];
+      if (approvalChanged) renderChatList();
+    } else if (evt.type === "question_resolved" && evt.requestId) {
+      let approvalChanged = false;
+      if (cachedSess) {
+        const before = (cachedSess.pendingQuestions || []).length;
+        cachedSess.pendingQuestions = (cachedSess.pendingQuestions || []).filter(
+          (q) => q.requestId !== evt.requestId,
+        );
+        if (cachedSess.pendingQuestions.length !== before) approvalChanged = true;
+        if (listItem) {
+          listItem.pendingQuestionCount = cachedSess.pendingQuestions.length;
+        }
+        markInlineQuestionBlocksResolved(
+          cachedSess,
+          evt.toolCallId || "",
+          evt.answers || [],
+          evt.action || "accept",
+        );
+        if (evt.sessionId === state.activeChatId && state.activeSession) {
+          scheduleTailPatch({ immediate: true });
+          renderAcpStatus();
+        }
+      } else if (listItem) {
+        listItem._seenQuestReqIds?.delete?.(evt.requestId);
+        if (Number(listItem.pendingQuestionCount || 0) > 0) {
+          listItem.pendingQuestionCount = Math.max(0, Number(listItem.pendingQuestionCount || 0) - 1);
+          approvalChanged = true;
+        }
       }
-      if (evt.sessionId === state.activeChatId && state.activeSession) {
-        scheduleTailPatch({ immediate: true });
-        renderAcpStatus();
-      }
-    } else if (evt.type === "question_resolved" && cachedSess && evt.requestId) {
-      cachedSess.pendingQuestions = (cachedSess.pendingQuestions || []).filter(
-        (q) => q.requestId !== evt.requestId,
-      );
-      markInlineQuestionBlocksResolved(
-        cachedSess,
-        evt.toolCallId || "",
-        evt.answers || [],
-        evt.action || "accept",
-      );
-      if (evt.sessionId === state.activeChatId && state.activeSession) {
-        scheduleTailPatch({ immediate: true });
-        renderAcpStatus();
-      }
+      if (approvalChanged) renderChatList();
     } else if (evt.type === "queue_updated" && cachedSess) {
       cachedSess.queuedMessages = Array.isArray(evt.queuedMessages) ? evt.queuedMessages : [];
       if (evt.sessionId === state.activeChatId && state.activeSession) {
@@ -17397,7 +17576,8 @@ async function reconcileCachedSession(sessionId, cwd, { signal } = {}) {
       const hasTurnInHist =
         Array.isArray(hist.messages) && hist.messages.some((m) => /^turn-\d+-m-\d+$/.test(m?.id || ""));
       const hasEphemeralMsg =
-        Array.isArray(cached.messages) && cached.messages.some((m) => /^msg-\d+$/.test(m?.id || ""));
+        Array.isArray(cached.messages) &&
+        cached.messages.some((m) => EPHEMERAL_LIVE_MSG_ID_RE.test(m?.id || ""));
       if (hasTurnInHist && hasEphemeralMsg) {
         if (!cached.hasMore) {
           cached.messages = [...hist.messages];
@@ -17406,7 +17586,7 @@ async function reconcileCachedSession(sessionId, cwd, { signal } = {}) {
           cached.nextBefore = hist.nextBefore ?? 0;
           cached.remainingTurns = hist.remainingTurns ?? 0;
         } else {
-          cached.messages = cached.messages.filter((m) => !/^msg-\d+$/.test(m?.id || ""));
+          cached.messages = cached.messages.filter((m) => !EPHEMERAL_LIVE_MSG_ID_RE.test(m?.id || ""));
           mergeRes = mergeDiskPageIntoSession(cached, hist);
         }
         changed = true;
@@ -17853,6 +18033,25 @@ async function forkConversation(targetSession, { followUpPrompt = "", attachment
     if (!Array.isArray(forked.pendingQuestions)) forked.pendingQuestions = [];
     if (!Array.isArray(forked.queuedMessages)) forked.queuedMessages = [];
 
+    const forkedNodeId = forked.nodeId || getSessionNodeId(targetSession) || "local";
+    const forkedNode = forkedNodeId !== "local" ? getNodeById(forkedNodeId) : null;
+    const forkedNodeOnline =
+      forkedNodeId === "local"
+        ? true
+        : typeof forked.nodeOnline === "boolean"
+          ? forked.nodeOnline
+          : Boolean(forkedNode?.online ?? targetSession.nodeOnline);
+    const forkedOffline =
+      forkedNodeId === "local" ? false : Boolean(forked.offline ?? !forkedNodeOnline);
+    const forkedNodeLabel =
+      forked.nodeLabel || targetSession.nodeLabel || forkedNode?.label || getNodeLabel(forkedNodeId);
+    forked.nodeId = forkedNodeId;
+    if (forkedNodeId !== "local") {
+      forked.nodeLabel = forkedNodeLabel;
+      forked.nodeOnline = forkedNodeOnline;
+      forked.offline = forkedOffline;
+    }
+
     const forkedProjKey = getSessionProjectInfo(forked).key;
     if (state.collapsedProjects.delete(forkedProjKey)) {
       saveCollapsedProjects();
@@ -17874,6 +18073,14 @@ async function forkConversation(targetSession, { followUpPrompt = "", attachment
       projectWorkspacePaths: Array.isArray(forked.projectWorkspacePaths)
         ? forked.projectWorkspacePaths
         : [],
+      ...(forkedNodeId !== "local"
+        ? {
+            nodeId: forkedNodeId,
+            nodeLabel: forkedNodeLabel,
+            nodeOnline: forkedNodeOnline,
+            offline: forkedOffline,
+          }
+        : {}),
       title: forked.title || "Forked conversation",
       acpTitle: forked.acpTitle || forked.title || "Forked conversation",
       hasCustomTitle: Boolean(forked.hasCustomTitle),
@@ -18283,6 +18490,10 @@ function formatPairCommand(pairData, includeCfAccess = false, shellMode = pairSh
   return `${prefix}AGYREMOTE_PAIR_CODE="${pairData.code}" node server.js --spoke --hub "${origin}"`;
 }
 
+function formatAutostartCommand() {
+  return "node server.js --install-autostart --auto-update";
+}
+
 function setPairDialogStatus(kind, text) {
   const dotEl = document.getElementById("pair-device-status-dot");
   const txtEl = document.getElementById("pair-device-status-text");
@@ -18299,6 +18510,7 @@ function renderPairDialogResult(pairData) {
   const codeEl = document.getElementById("pair-device-code");
   const expEl = document.getElementById("pair-device-expiry");
   const cmdEl = document.getElementById("pair-device-cmd");
+  const autostartEl = document.getElementById("pair-autostart-cmd");
   const cfEl = document.getElementById("pair-device-cf-access");
   const posixBtn = document.getElementById("pair-shell-posix");
   const psBtn = document.getElementById("pair-shell-powershell");
@@ -18312,6 +18524,7 @@ function renderPairDialogResult(pairData) {
     if (codeEl) codeEl.textContent = "";
     if (expEl) expEl.textContent = "";
     if (cmdEl) cmdEl.textContent = "";
+    if (autostartEl) autostartEl.textContent = "";
     if (genBtn) {
       genBtn.className = "primary-btn";
       genBtn.textContent = "Generate code";
@@ -18327,6 +18540,7 @@ function renderPairDialogResult(pairData) {
   if (codeEl) codeEl.textContent = pairData.code || "";
   if (expEl) expEl.textContent = pairData.expiresAt ? `Expires ${formatRelativeTime(pairData.expiresAt) || pairData.expiresAt}` : "";
   if (cmdEl) cmdEl.textContent = formatPairCommand(pairData, Boolean(cfEl?.checked), pairShellMode);
+  if (autostartEl) autostartEl.textContent = formatAutostartCommand();
   if (genBtn) {
     genBtn.className = "secondary-btn";
     genBtn.textContent = "Regenerate";
@@ -18442,6 +18656,66 @@ function renderDevicesPanel() {
       }
     });
 
+    const mc = n.machineConfig || {};
+    const locked = Boolean(n.capabilities?.lockMachineConfig);
+    const upd = n.updateStatus && typeof n.updateStatus === "object" ? n.updateStatus : null;
+    const updStatus = upd?.status || "";
+    const updBusy = updStatus === "checking" || updStatus === "restarting";
+    const canUpdate = Boolean(n.capabilities?.autoUpdate) && !locked;
+
+    const restartAcpBtn = document.createElement("button");
+    restartAcpBtn.type = "button";
+    restartAcpBtn.className = "secondary-btn btn-xs";
+    restartAcpBtn.textContent = "Restart ACP";
+    restartAcpBtn.disabled = !n.online;
+    restartAcpBtn.addEventListener("click", async () => {
+      restartAcpBtn.disabled = true;
+      try {
+        await apiFetch(`/api/nodes/${encodeURIComponent(n.id)}/acp/restart`, {
+          method: "POST",
+          body: { provider: "all" },
+        });
+        showToast(`ACP restart requested for ${n.label || n.id}`);
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        renderDevicesPanel();
+      }
+    });
+
+    const updateBtn = document.createElement("button");
+    updateBtn.type = "button";
+    updateBtn.className = "secondary-btn btn-xs";
+    updateBtn.textContent =
+      updStatus === "checking" ? "Checking…" : updStatus === "restarting" ? "Restarting…" : "Update";
+    updateBtn.disabled = !n.online || updBusy;
+    updateBtn.addEventListener("click", async () => {
+      updateBtn.disabled = true;
+      try {
+        await apiFetch(`/api/nodes/${encodeURIComponent(n.id)}/update`, {
+          method: "POST",
+          body: {},
+        });
+        const idx = state.nodes.findIndex((x) => x.id === n.id);
+        if (idx >= 0) {
+          state.nodes[idx] = {
+            ...state.nodes[idx],
+            updateStatus: {
+              ...(state.nodes[idx].updateStatus || {}),
+              status: "checking",
+              checkedAt: new Date().toISOString(),
+              error: null,
+            },
+          };
+        }
+        renderDevicesPanel();
+        showToast(`Update check triggered for ${n.label || n.id}`);
+      } catch (err) {
+        showToast(err.message);
+        renderDevicesPanel();
+      }
+    });
+
     const revokeBtn = document.createElement("button");
     revokeBtn.type = "button";
     revokeBtn.className = "secondary-btn btn-xs";
@@ -18458,7 +18732,9 @@ function renderDevicesPanel() {
       }
     });
 
-    actions.append(saveBtn, rotateBtn, revokeBtn);
+    actions.append(saveBtn, restartAcpBtn);
+    if (canUpdate) actions.append(updateBtn);
+    actions.append(rotateBtn, revokeBtn);
     head.append(titleWrap, actions);
 
     const meta = document.createElement("div");
@@ -18469,7 +18745,21 @@ function renderDevicesPanel() {
     const agySummary = agy?.connected
       ? `agy ${agy.version || "live"}`.trim()
       : agy?.lastError
-        ? `ACP error: ${agy.lastError}`
+        ? `agy error: ${agy.lastError}`
+        : null;
+    const oc = n.providers?.opencode;
+    const showOc = Boolean(oc && (mc.opencodeEnabled || oc.connected || oc.lastError));
+    const ocSummary = showOc
+      ? oc.connected
+        ? `opencode ${oc.version || "live"}`.trim()
+        : oc.lastError
+          ? `opencode error: ${oc.lastError}`
+          : "opencode connecting"
+      : null;
+    const verSummary = n.appVersion
+      ? `v${n.appVersion}${n.gitSha ? ` (${String(n.gitSha).slice(0, 7)})` : ""}`
+      : n.gitSha
+        ? String(n.gitSha).slice(0, 7)
         : null;
     const seen = !n.online ? (n.lastSeenAt ? `Last seen ${formatRelativeTime(n.lastSeenAt)}` : "Never seen") : null;
     const synced = n.lastUsageSyncAt
@@ -18479,12 +18769,39 @@ function renderDevicesPanel() {
       statusText,
       plat,
       agySummary,
-      n.appVersion ? `v${n.appVersion}` : null,
+      ocSummary,
+      verSummary,
       seen,
       synced,
     ]
       .filter(Boolean)
       .join(" · ");
+
+    const badges = document.createElement("div");
+    badges.className = "device-card-badges mono";
+    const appendBadge = (labelText, tone = "") => {
+      const tag = document.createElement("span");
+      tag.className = tone ? `device-cap-tag ${tone}` : "device-cap-tag";
+      tag.textContent = labelText;
+      badges.appendChild(tag);
+    };
+    if (n.capabilities?.autoUpdate) appendBadge("auto-update");
+    if (n.capabilities?.noTerminal) appendBadge("no-terminal");
+    if (locked) appendBadge("locked");
+    if (updStatus) {
+      const shortSha = (upd.currentSha || "").slice(0, 7);
+      if (updStatus === "checking") appendBadge("Checking for update…", "is-warn");
+      else if (updStatus === "restarting") appendBadge("Restarting for update…", "is-warn");
+      else if (updStatus === "updated_pending_restart") {
+        appendBadge(`Updated -> ${shortSha || "latest"} (restart pending)`, "is-warn");
+      } else if (updStatus === "up_to_date") {
+        appendBadge(`Up to date${shortSha ? ` (${shortSha})` : ""}`, "is-good");
+      } else if (updStatus === "rollback" || updStatus === "error") {
+        appendBadge(upd.error ? `Update ${updStatus}: ${upd.error}` : `Update ${updStatus}`, "is-error");
+      } else {
+        appendBadge(upd.error ? `Update ${updStatus}: ${upd.error}` : `Update ${updStatus}`, "is-warn");
+      }
+    }
 
     const diag = document.createElement("div");
     diag.className = "device-card-diag muted";
@@ -18507,9 +18824,6 @@ function renderDevicesPanel() {
     mcSummary.className = "device-mc-toggle";
     mcSummary.textContent = "Machine config";
     mcDetails.appendChild(mcSummary);
-
-    const mc = n.machineConfig || {};
-    const locked = Boolean(n.capabilities?.lockMachineConfig);
 
     const mcGrid = document.createElement("div");
     mcGrid.className = "device-mc-grid";
@@ -18597,7 +18911,11 @@ function renderDevicesPanel() {
     mcActions.append(lockHint, mcSaveBtn);
     mcDetails.append(mcGrid, mcChecks, mcActions);
 
-    card.append(head, meta, diag, mcDetails);
+    if (badges.childNodes.length) {
+      card.append(head, meta, badges, diag, mcDetails);
+    } else {
+      card.append(head, meta, diag, mcDetails);
+    }
     frag.appendChild(card);
   }
   el.replaceChildren(frag);
@@ -18673,6 +18991,13 @@ document.getElementById("btn-copy-pair-cmd")?.addEventListener("click", async ()
   if (!cmd) return;
   const ok = await writeClipboardText(cmd);
   showToast(ok ? "Pairing command copied" : "Copy failed");
+});
+
+document.getElementById("btn-copy-pair-autostart")?.addEventListener("click", async () => {
+  const cmd = document.getElementById("pair-autostart-cmd")?.textContent || "";
+  if (!cmd) return;
+  const ok = await writeClipboardText(cmd);
+  showToast(ok ? "Autostart command copied" : "Copy failed");
 });
 
 function applySettingsPayload(payload) {
@@ -18887,6 +19212,35 @@ pwFormEl.addEventListener("submit", async (e) => {
     curEl.select();
   } finally {
     if (submitBtn) submitBtn.disabled = false;
+  }
+});
+
+document.getElementById("btn-restart-local-acp")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiFetch("/api/acp/restart", {
+      method: "POST",
+      body: { provider: "all" },
+    });
+    if (res?.acp) {
+      state.acpStatus = res.acp;
+    }
+    if (res?.providers && typeof res.providers === "object") {
+      state.providers = res.providers;
+    }
+    state.providerCatalogs = {};
+    renderAcpStatus();
+    syncComposerControls();
+    showToast(
+      res?.acp?.pendingRestart
+        ? "ACP restart queued (will run after active turn)"
+        : "ACP processes restarted",
+    );
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 });
 

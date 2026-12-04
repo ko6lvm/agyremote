@@ -800,6 +800,14 @@
                 <button id="btn-settings-open-usage-config" type="button" class="secondary-btn">Configure collapsed projects &amp; caps</button>
               </div>
 
+              <div class="setting-row">
+                <div class="setting-info">
+                  <span class="setting-label">Restart ACP processes</span>
+                  <span class="setting-desc">Reload <code>agy acp</code> and <code>opencode acp</code> immediately (safe between turns).</span>
+                </div>
+                <button id="btn-restart-local-acp" type="button" class="secondary-btn">Restart ACP</button>
+              </div>
+
               <div class="setting-divider" aria-hidden="true"></div>
               <h3 class="settings-subheading">OpenCode ACP</h3>
 
@@ -1258,6 +1266,13 @@
           <pre id="pair-device-cmd" class="pair-cmd-pre mono"></pre>
           <div class="pair-result-actions">
             <button id="btn-copy-pair-cmd" type="button" class="secondary-btn btn-xs">Copy pairing command</button>
+          </div>
+          <div class="pair-cmd-head">
+            <span class="setting-desc">Then optionally install permanent background autostart (with Hub-driven auto-update):</span>
+          </div>
+          <pre id="pair-autostart-cmd" class="pair-cmd-pre mono"></pre>
+          <div class="pair-result-actions">
+            <button id="btn-copy-pair-autostart" type="button" class="secondary-btn btn-xs">Copy autostart command</button>
           </div>
         </div>
       </div>

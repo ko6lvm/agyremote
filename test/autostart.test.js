@@ -208,3 +208,48 @@ test("installSpokeAutostart requires spoke.json and supports install/uninstall o
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("resolveAutostartSpec preserves --auto-update across platforms and strips it with --lock-machine-config", () => {
+  const macSpec = resolveAutostartSpec({
+    argv: ["--install-autostart", "--auto-update", "--config-dir", "/Users/dev/.config/agy-spoke"],
+    platform: "darwin",
+    homeDir: "/Users/dev",
+    execPath: "/usr/local/bin/node",
+    scriptPath: "/Users/dev/agyremote/server.js",
+  });
+  assert.ok(macSpec.spokeArgs.includes("--auto-update"));
+  const macPlist = buildLaunchdPlistXml(macSpec);
+  assert.ok(macPlist.includes("<string>--auto-update</string>"));
+
+  const winSpec = resolveAutostartSpec({
+    argv: ["--install-autostart", "--auto-update", "--config-dir", "C:\\Users\\ryan\\.config\\agy-spoke"],
+    platform: "win32",
+    homeDir: "C:\\Users\\ryan",
+    execPath: "C:\\Program Files\\nodejs\\node.exe",
+    scriptPath: "C:\\agyremote\\server.js",
+  });
+  assert.ok(winSpec.spokeArgs.includes("--auto-update"));
+  const winXml = buildWindowsTaskXml({ ...winSpec, userId: "DESKTOP\\ryan" }).xmlText;
+  assert.ok(winXml.includes("--auto-update"));
+
+  const linuxUnit = buildLinuxSystemdUnit(
+    resolveAutostartSpec({
+      argv: ["--install-autostart", "--auto-update", "--config-dir", "/home/u/.config/agy-spoke"],
+      platform: "linux",
+      homeDir: "/home/u",
+      execPath: "/usr/bin/node",
+      scriptPath: "/home/u/agyremote/server.js",
+    }),
+  );
+  assert.ok(linuxUnit.includes("--auto-update"));
+
+  const lockedSpec = resolveAutostartSpec({
+    argv: ["--install-autostart", "--auto-update", "--lock-machine-config", "--config-dir", "/home/u/.config/agy-spoke"],
+    platform: "linux",
+    homeDir: "/home/u",
+    execPath: "/usr/bin/node",
+    scriptPath: "/home/u/agyremote/server.js",
+  });
+  assert.ok(lockedSpec.spokeArgs.includes("--lock-machine-config"));
+  assert.equal(lockedSpec.spokeArgs.includes("--auto-update"), false);
+});
