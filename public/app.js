@@ -44,7 +44,7 @@ const FALLBACK_CONFIG_OPTIONS = [
       { value: "default", name: "Default", description: "Follows CLI settings" },
       { value: "accept-edits", name: "Accept edits", description: "Auto-approve workspace file edits" },
       { value: "plan", name: "Plan", description: "Outline a plan before making edits" },
-      { value: "turbo", name: "Turbo", description: "Auto-approve all tool calls in this chat" },
+      { value: "turbo", name: "Turbo", description: "Auto-approve tools in this chat (asks on plans)" },
     ],
   },
 ];
@@ -2094,7 +2094,7 @@ function getAgyModeDescription(modeValue, fallbackDesc = "") {
     return "Outline a plan before making edits";
   }
   if (modeValue === "turbo") {
-    return "Auto-approve all tool calls in this chat";
+    return "Auto-approve tools in this chat (asks on plans)";
   }
   return fallbackDesc;
 }
@@ -18676,7 +18676,7 @@ function syncSettingsUIFromState() {
     const detected = s.cliSettings.parseError
       ? s.cliSettings.parseError
       : `${s.cliSettings.toolPermission || "request-review"}${s.cliSettings.allowNonWorkspaceAccess ? ", non-workspace allowed" : ""}`;
-    cliToolPermDescEl.textContent = `Syncs toolPermission & allowNonWorkspaceAccess into ~/.gemini/antigravity-cli/settings.json on Hub & unlocked Spokes (Hub detected: ${detected}).`;
+    cliToolPermDescEl.textContent = `Syncs toolPermission & allowNonWorkspaceAccess into ~/.gemini/antigravity-cli/settings.json on Hub & unlocked Spokes while keeping plan review at asks-for-review (Hub detected: ${detected}).`;
   }
   const skipPermEl = document.getElementById("set-skip-permissions");
   if (skipPermEl) skipPermEl.checked = Boolean(s.dangerouslySkipPermissions);

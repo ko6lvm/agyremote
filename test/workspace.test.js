@@ -1721,8 +1721,9 @@ test("readCliSettingsSnapshot and syncCliSettingsFile surgically merge sparse se
     assert.equal(noopRes.changed, false);
     assert.equal(fs.existsSync(settingsPath), false);
 
-    // 3. Seed user settings with unrelated keys and merge toolPermission + allowNonWorkspaceAccess
+    // 3. Seed user settings with unrelated keys & always-proceed artifactReviewPolicy, and merge toolPermission + allowNonWorkspaceAccess
     const initial = {
+      artifactReviewPolicy: "always-proceed",
       colorScheme: "colorblind-friendly dark",
       orchestrator: { planner: "Gemini 4 Neon (XHigh)", executor: "Gemini 4 Hydrogen (XHigh)" },
       trustedWorkspaces: ["/home/u/Projects/agyremote"],
@@ -1737,9 +1738,11 @@ test("readCliSettingsSnapshot and syncCliSettingsFile surgically merge sparse se
     assert.equal(apply1.ok, true);
     assert.equal(apply1.changed, true);
     assert.equal(apply1.skipped, false);
+    assert.equal(apply1.artifactReviewPolicy, "asks-for-review");
     const after1 = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
     assert.equal(after1.toolPermission, "always-proceed");
     assert.equal(after1.allowNonWorkspaceAccess, true);
+    assert.equal(Object.hasOwn(after1, "artifactReviewPolicy"), false);
     assert.equal(after1.colorScheme, "colorblind-friendly dark");
     assert.deepEqual(after1.orchestrator, initial.orchestrator);
     assert.deepEqual(after1.trustedWorkspaces, initial.trustedWorkspaces);
@@ -1758,6 +1761,7 @@ test("readCliSettingsSnapshot and syncCliSettingsFile surgically merge sparse se
     assert.equal(snapLoaded.parseError, null);
     assert.equal(snapLoaded.toolPermission, "always-proceed");
     assert.equal(snapLoaded.allowNonWorkspaceAccess, true);
+    assert.equal(snapLoaded.artifactReviewPolicy, "asks-for-review");
 
     // 4. Setting CLI system defaults (request-review + ask) removes keys sparsely while preserving others
     const resetSparse = syncCliSettingsFile(

@@ -6,7 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import readline from "node:readline";
-import { AcpBridge, matchesAllowlist, parseElicitationForm } from "../lib/acp_bridge.js";
+import {
+  AcpBridge,
+  isPlanApprovalRequest,
+  matchesAllowlist,
+  parseElicitationForm,
+} from "../lib/acp_bridge.js";
 import { ChatModelStore } from "../lib/model_state.js";
 import { readTranscriptPageFromDisk } from "../lib/transcript_reader.js";
 
@@ -2465,6 +2470,157 @@ test("AcpBridge passes --dangerously-skip-permissions only when enabled and defe
   } finally {
     bridge.proc = null;
     bridge.loadedSessions.clear();
+    await bridge.shutdown();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge never auto-approves implementation plans under Turbo or allowlist and blocks single-model Plan mutating workspace tools", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-plan-guard-"));
+  const written = [];
+  const emitted = [];
+  const bridge = new AcpBridge(
+    () => ({
+      defaultMode: "turbo",
+      allowlist: ["edit_file(src.js)", "edit_file(brain/)", "command(npm test)", "command(git status)"],
+    }),
+    { configDir: tmpDir, geminiRoot: tmpDir },
+  );
+  bridge._writeRpc = (obj) => written.push(obj);
+  bridge.on("session_event", (ev) => emitted.push(ev));
+
+  try {
+    // 1. Direct unit checks for isPlanApprovalRequest()
+    assert.equal(
+      isPlanApprovalRequest({ name: "write_file", args: { ArtifactMetadata: { RequestFeedback: true } } }),
+      true,
+    );
+    assert.equal(
+      isPlanApprovalRequest({ name: "write_file", args: { Path: "/tmp/brain/implementation_plan.md" } }),
+      true,
+    );
+    assert.equal(isPlanApprovalRequest({ name: "exit_plan_mode", args: {} }), true);
+    assert.equal(
+      isPlanApprovalRequest({ name: "review", title: "Review implementation plan" }),
+      true,
+    );
+    assert.equal(
+      isPlanApprovalRequest(
+        { name: "tool", title: "Draft outline" },
+        [{ optionId: "proceed", name: "Proceed with plan", kind: "allow_once" }],
+      ),
+      true,
+    );
+    assert.equal(isPlanApprovalRequest({ name: "run_command", args: { CommandLine: "git status" } }), false);
+
+    // 2. Under userMode: "turbo" + matching allowlist, plan/artifact review requests still prompt the user
+    bridge.loadedSessions.set("s-turbo-plan-check", {
+      sessionId: "s-turbo-plan-check",
+      cwd: tmpDir,
+      busy: false,
+      modelState: { kind: "single", model: "gemini-4-neon", effort: "high", userMode: "turbo" },
+      transcript: { messages: [] },
+      pendingPermissions: new Map(),
+      pendingQuestions: new Map(),
+    });
+    const planPermCalls = [
+      {
+        id: 201,
+        toolCall: {
+          toolCallId: "tc-p1",
+          name: "write_file",
+          kind: "write",
+          args: {
+            Path: path.join(tmpDir, "brain", "s-turbo-plan-check", "plan.md"),
+            ArtifactMetadata: { RequestFeedback: true },
+          },
+        },
+      },
+      {
+        id: 202,
+        toolCall: {
+          toolCallId: "tc-p2",
+          name: "write_file",
+          kind: "write",
+          args: { Path: path.join(tmpDir, "brain", "s-turbo-plan-check", "implementation_plan.md") },
+        },
+      },
+      {
+        id: 203,
+        toolCall: { toolCallId: "tc-p3", name: "exit_plan_mode", kind: "other", args: {} },
+      },
+      {
+        id: 204,
+        toolCall: { toolCallId: "tc-p4", name: "custom", title: "Review implementation plan", kind: "other" },
+      },
+    ];
+    for (const c of planPermCalls) {
+      bridge._handleServerRequestInternal({
+        id: c.id,
+        method: "session/request_permission",
+        params: {
+          sessionId: "s-turbo-plan-check",
+          toolCall: c.toolCall,
+          options: [{ optionId: "allow_once", kind: "allow_once" }],
+        },
+      });
+    }
+    assert.equal(written.length, 0);
+    assert.equal(bridge.pendingPermissions.size, 4);
+    assert.equal(emitted.some((e) => e.type === "permission_auto_approved"), false);
+
+    // 3. Under single-model userMode: "plan", mutating workspace tools are blocked even when allowlisted,
+    //    while non-feedback brain notes inside brain/<sessionId>/ are permitted by allowlist.
+    bridge.loadedSessions.set("s-single-plan", {
+      sessionId: "s-single-plan",
+      cwd: tmpDir,
+      busy: false,
+      modelState: { kind: "single", model: "gemini-4-neon", effort: "high", userMode: "plan" },
+      transcript: { messages: [] },
+      pendingPermissions: new Map(),
+      pendingQuestions: new Map(),
+    });
+    bridge._handleServerRequestInternal({
+      id: 301,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s-single-plan",
+        toolCall: { toolCallId: "tc-sp1", name: "edit_file", kind: "edit", args: { Path: path.join(tmpDir, "src.js") } },
+        options: [{ optionId: "allow_once", kind: "allow_once" }],
+      },
+    });
+    bridge._handleServerRequestInternal({
+      id: 302,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s-single-plan",
+        toolCall: { toolCallId: "tc-sp2", name: "run_command", kind: "execute", args: { CommandLine: "npm test" } },
+        options: [{ optionId: "allow_once", kind: "allow_once" }],
+      },
+    });
+    assert.equal(written.length, 0);
+    assert.equal(bridge.pendingPermissions.size, 6);
+
+    const brainDir = path.join(tmpDir, "brain", "s-single-plan");
+    fs.mkdirSync(brainDir, { recursive: true });
+    bridge._handleServerRequestInternal({
+      id: 303,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s-single-plan",
+        toolCall: {
+          toolCallId: "tc-sp3",
+          name: "edit",
+          kind: "edit",
+          args: { Path: path.join(brainDir, "scratch.md") },
+        },
+        options: [{ optionId: "allow_once", kind: "allow_once" }],
+      },
+    });
+    assert.equal(written.length, 1);
+    assert.equal(written[0].id, 303);
+    assert.equal(written[0].result?.outcome?.optionId, "allow_once");
+  } finally {
     await bridge.shutdown();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

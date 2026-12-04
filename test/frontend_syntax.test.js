@@ -4699,7 +4699,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(modeDescs.default, "Follows CLI settings · Always proceed");
     assert.equal(modeDescs["accept-edits"], "Auto-approve workspace file edits");
     assert.equal(modeDescs.plan, "Outline a plan before making edits");
-    assert.equal(modeDescs.turbo, "Auto-approve all tool calls in this chat");
+    assert.equal(modeDescs.turbo, "Auto-approve tools in this chat (asks on plans)");
     assert.equal(getEl("mode-trigger").title, "Follows CLI settings · Always proceed");
 
     ex.state.settings.cliSettings = { exists: true, toolPermission: "always-proceed", allowNonWorkspaceAccess: true };

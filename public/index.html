@@ -682,7 +682,7 @@
               <div class="setting-row">
                 <div class="setting-info">
                   <label class="setting-label" for="set-cli-tool-permission">Native CLI tool permission</label>
-                  <span id="cli-tool-permission-desc" class="setting-desc">Syncs <code>toolPermission</code> &amp; <code>allowNonWorkspaceAccess</code> into user-editable <code>~/.gemini/antigravity-cli/settings.json</code> on Hub &amp; unlocked Spokes.</span>
+                  <span id="cli-tool-permission-desc" class="setting-desc">Syncs <code>toolPermission</code> &amp; <code>allowNonWorkspaceAccess</code> into user-editable <code>~/.gemini/antigravity-cli/settings.json</code> on Hub &amp; unlocked Spokes while keeping <code>artifactReviewPolicy</code> at <code>asks-for-review</code> so plans still ask.</span>
                 </div>
                 <select id="set-cli-tool-permission" class="ui-select">
                   <option value="">Keep local settings.json unchanged</option>
@@ -696,7 +696,7 @@
               <div class="setting-row">
                 <div class="setting-info">
                   <label class="setting-label" for="set-skip-permissions">Skip all ACP permissions</label>
-                  <span class="setting-desc">Pass <code>--dangerously-skip-permissions</code> when launching <code>agy acp</code> (synced to unlocked Spokes; bypasses all ACP tool prompts natively).</span>
+                  <span class="setting-desc">Pass <code>--dangerously-skip-permissions</code> when launching <code>agy acp</code> (bypasses all ACP prompts across modes; keep off and use Native CLI tool permission → Always proceed to keep Plan review gates active).</span>
                 </div>
                 <input id="set-skip-permissions" class="ui-switch" type="checkbox">
               </div>
