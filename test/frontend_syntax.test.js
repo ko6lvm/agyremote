@@ -624,6 +624,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       }
       addEventListener(t, fn) { (this._h[t] ||= []).push(fn); }
       emitMessage(obj) { (this._h.message || []).forEach((fn) => fn({ data: JSON.stringify(obj) })); }
+      emitClose(code, reason = "") { this.readyState = 3; (this._h.close || []).forEach((fn) => fn({ code, reason })); }
       send(d) { this.sent.push(String(d)); }
       close() {}
     },
@@ -1063,7 +1064,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.structuredClone = structuredClone;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, renderPairDialogResult, loadDevicesPanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, renderPairDialogResult, loadDevicesPanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
 
@@ -4726,6 +4727,85 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     ex.state.loadedCache.set("pc-1", remoteCached);
     ex.syncComposerControls();
     assert.equal(getModeDescMap().default, "Follows CLI settings · Request review");
+
+    // Milestone 3: Browser tab removed, Remote Terminal URL + cacheKey isolation, contractPath, offline & --no-terminal empty states
+    assert.equal(idxHtml.includes('data-inspector-tab="browser"'), false);
+    assert.equal(fs.readFileSync(path.join(ROOT_DIR, "public", "styles.css"), "utf8").includes(".browser-pane"), false);
+    assert.equal(ex.termCacheKey("local", "/home/u/proj"), "/home/u/proj");
+    assert.equal(ex.termCacheKey("pc", "C:\\Users\\ryan\\app"), "pc:C:\\Users\\ryan\\app");
+    assert.equal(ex.contractPath("C:\\Users\\ryan\\Projects\\app", "pc"), "~\\Projects\\app");
+    assert.equal(ex.contractPath("/Users/alice/Projects/app", "mac"), "~/Projects/app");
+
+    // Unassigned remote chat does NOT leak Hub Linux defaultCwd into terminal CWD
+    ex.state.settings.defaultCwd = "/home/linux/hub-only";
+    ex.state.nodes = [
+      ...(ex.state.nodes || []).filter((n) => n.id !== "pc"),
+      {
+        id: "pc",
+        label: "PC",
+        online: true,
+        capabilities: {},
+        machineConfig: { defaultCwd: "C:\\Users\\ryan" },
+      },
+    ];
+    ex.state.activeChatId = "pc-unassigned";
+    ex.state.activeSession = { sessionId: "pc-unassigned", nodeId: "pc", cwd: "", messages: [] };
+    assert.equal(ex.getActiveTerminalCwd(), "C:\\Users\\ryan");
+    ex.state.activeInspectorTab = "terminal";
+    ex.renderTerminalPane();
+    const remoteTerm = ex.state.terminalsByCwd.get("pc:C:\\Users\\ryan");
+    assert.ok(remoteTerm && remoteTerm.ws);
+    assert.ok(remoteTerm.ws.url.includes("nodeId=pc"));
+    assert.ok(remoteTerm.ws.url.includes("nodes=1"));
+    remoteTerm.ws.emitMessage({ type: "ready", cwd: "C:\\Users\\ryan\\Projects", backend: "conpty-py", cols: 80, rows: 24 });
+    assert.ok((remoteTerm.subbarLabelEl?.textContent || "").includes("PC ·"));
+
+    // --no-terminal capability renders clean flat empty state
+    ex.state.nodes = ex.state.nodes.map((n) =>
+      n.id === "pc" ? { ...n, capabilities: { noTerminal: true } } : n,
+    );
+    ex.renderTerminalPane();
+    assert.ok(inspectorContent.textContent.includes("--no-terminal"));
+
+    // Offline spoke renders offline empty state and online node_status reconnects
+    fakeWs.emitMessage({
+      type: "node_status",
+      nodeId: "pc",
+      label: "PC",
+      online: false,
+      capabilities: {},
+      machineConfig: { defaultCwd: "C:\\Users\\ryan" },
+    });
+    assert.ok(inspectorContent.textContent.includes("PC is offline"));
+
+    // Revoking node purges its cached terminals
+    assert.ok(ex.state.terminalsByCwd.has("pc:C:\\Users\\ryan"));
+    fakeWs.emitMessage({ type: "node_status", nodeId: "pc", revoked: true });
+    assert.equal(ex.state.terminalsByCwd.has("pc:C:\\Users\\ryan"), false);
+
+    // 4403 / 4429 close-code loop guards: local --no-terminal renders disabled state & stops retrying
+    ex.state.activeChatId = "local-1";
+    ex.state.activeSession = { sessionId: "local-1", cwd: "/tmp/loc", messages: [] };
+    ex.state.activeInspectorTab = "terminal";
+    ex.renderTerminalPane();
+    const locTerm = ex.state.terminalsByCwd.get("/tmp/loc");
+    assert.ok(locTerm && locTerm.ws);
+    const firstWs = locTerm.ws;
+    firstWs.readyState = 3;
+    firstWs.emitMessage({ type: "error", code: 4403, error: "Terminal is disabled on this node (--no-terminal)" });
+    firstWs.emitClose(4403, "Terminal is disabled on this node (--no-terminal)");
+    assert.ok(inspectorContent.textContent.includes("--no-terminal"));
+    ex.renderTerminalPane();
+    assert.equal(ex.state.terminalsByCwd.get("/tmp/loc").ws, null);
+
+    // 4429 prevents tight reconnect retries on re-render
+    ex.state.activeChatId = "local-2";
+    ex.state.activeSession = { sessionId: "local-2", cwd: "/tmp/loc2", messages: [] };
+    ex.renderTerminalPane();
+    const locTerm2 = ex.state.terminalsByCwd.get("/tmp/loc2");
+    locTerm2.ws.emitClose(4429, "Terminal cap reached");
+    ex.renderTerminalPane();
+    assert.equal(ex.state.terminalsByCwd.get("/tmp/loc2").ws, null);
   } finally {
     for (const id of timers) clearTimeout(id);
   }

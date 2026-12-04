@@ -2152,3 +2152,311 @@ test("PUT /api/settings syncs cliToolPermission & dangerouslySkipPermissions to 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Milestone 3: remote terminal multiplexing, scrollback reattach, close codes (4401/4403/4404/4502/4503), capabilities on node_status, and --autostart-service unpaired exit", async () => {
+  const root = makeTempDir("agy-m3-term-");
+  const hubCfg = path.join(root, "hub-cfg");
+  const hubGem = path.join(root, "hub-gem");
+  const spCfg = path.join(root, "sp-cfg");
+  const spGem = path.join(root, "sp-gem");
+  const ntCfg = path.join(root, "nt-cfg");
+  const ntGem = path.join(root, "nt-gem");
+  const workDir = path.join(root, "work");
+  fs.mkdirSync(workDir, { recursive: true });
+  const unpairedCfg = path.join(root, "unpaired-cfg");
+
+  // --autostart-service exits cleanly (returns null instead of throwing) when spoke.json does not exist yet
+  const skippedAuto = await runSpokeCli(["--autostart-service", "--config-dir", unpairedCfg], {
+    skipInternalServer: true,
+  });
+  assert.equal(skippedAuto, null);
+
+  const hubApp = createAppServer({
+    host: "127.0.0.1",
+    port: 0,
+    configDir: hubCfg,
+    geminiRoot: hubGem,
+    homeDir: root,
+    statuslinePaths: [],
+    acpBridge: Object.assign(new EventEmitter(), {
+      providerId: "agy",
+      status: "connected",
+      version: "1.0.0",
+      name: "MockAgy",
+      lastError: null,
+      loadedSessions: new Map(),
+      ensureStarted: async () => {},
+      start: async () => {},
+      restart: async () => {},
+      shutdown: async () => {},
+      listSessions: async () => [],
+      subscribeClient: () => {},
+      unsubscribeClient: () => {},
+      isSessionBusy: () => false,
+    }),
+    enableOpenCodeInTest: false,
+    terminalManager: { shutdownAll() {} },
+  });
+
+  await new Promise((r) => hubApp.server.listen(0, "127.0.0.1", r));
+  const hubPort = hubApp.server.address().port;
+  const hubUrl = `http://127.0.0.1:${hubPort}`;
+  const cookie = await loginHubCookie(hubUrl);
+
+  const pairMain = hubApp.nodeRegistry.createPairCode({ label: "LinuxSpoke" });
+  const redeemedMain = hubApp.nodeRegistry.redeemPairCode({ code: pairMain.code, platform: "linux", appVersion: "0.3.33" });
+  const pairNt = hubApp.nodeRegistry.createPairCode({ label: "LockedTerm" });
+  const redeemedNt = hubApp.nodeRegistry.redeemPairCode({ code: pairNt.code, platform: "linux", appVersion: "0.3.33" });
+
+  // Defense-in-depth URL normalization blocks traversal through forwardHttpRequest
+  await assert.rejects(
+    () => hubApp.nodeRegistry.forwardHttpRequest(redeemedMain.nodeId, { method: "GET", path: "/api/sessions/../settings" }),
+    (err) => err?.statusCode === 503 || err?.statusCode === 403,
+  );
+
+  let mainSpoke = null;
+  let ntSpoke = null;
+  const openClients = [];
+  const openTermWs = (qs, customCookie = cookie) => {
+    const c = new WsClient(`ws://127.0.0.1:${hubPort}/ws/terminal?${qs}`, {
+      headers: { Cookie: customCookie },
+      autoReconnect: false,
+      pingIntervalMs: 0,
+      sleepCheckIntervalMs: 0,
+    });
+    const events = [];
+    let closedInfo = null;
+    c.on("message", (raw) => {
+      try {
+        events.push(JSON.parse(String(raw)));
+      } catch {
+        // Ignore
+      }
+    });
+    c.on("close", () => {
+      closedInfo = { code: c.lastCloseCode, reason: c.lastCloseReason };
+    });
+    c.on("error", () => {});
+    c.connect();
+    openClients.push(c);
+    return { client: c, events, getClosed: () => closedInfo };
+  };
+
+  try {
+    // Capture node_status event emitted to /ws/node listeners to verify capabilities are included
+    const statusEvents = [];
+    hubApp.nodeRegistry.on("node_status", (e) => statusEvents.push(e));
+
+    mainSpoke = new SpokeAgent({
+      hubUrl,
+      token: redeemedMain.token,
+      nodeId: redeemedMain.nodeId,
+      configDir: spCfg,
+      geminiRoot: spGem,
+      homeDir: root,
+      statuslinePaths: [],
+      syncIntervalMs: 0,
+      wsOptions: { autoReconnect: false, pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: Object.assign(new EventEmitter(), {
+            providerId: "agy",
+            status: "connected",
+            version: "1.0.0",
+            name: "MockAgy",
+            lastError: null,
+            loadedSessions: new Map(),
+            ensureStarted: async () => {},
+            start: async () => {},
+            restart: async () => {},
+            shutdown: async () => {},
+            listSessions: async () => [],
+            subscribeClient: () => {},
+            unsubscribeClient: () => {},
+            isSessionBusy: () => false,
+          }),
+          enableOpenCodeInTest: false,
+        }),
+    });
+
+    ntSpoke = new SpokeAgent({
+      hubUrl,
+      token: redeemedNt.token,
+      nodeId: redeemedNt.nodeId,
+      configDir: ntCfg,
+      geminiRoot: ntGem,
+      homeDir: root,
+      statuslinePaths: [],
+      noTerminal: true,
+      syncIntervalMs: 0,
+      wsOptions: { autoReconnect: false, pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: Object.assign(new EventEmitter(), {
+            providerId: "agy",
+            status: "connected",
+            version: "1.0.0",
+            name: "MockAgy",
+            lastError: null,
+            loadedSessions: new Map(),
+            ensureStarted: async () => {},
+            start: async () => {},
+            restart: async () => {},
+            shutdown: async () => {},
+            listSessions: async () => [],
+            subscribeClient: () => {},
+            unsubscribeClient: () => {},
+            isSessionBusy: () => false,
+          }),
+          enableOpenCodeInTest: false,
+        }),
+    });
+
+    await mainSpoke.start();
+    await ntSpoke.start();
+
+    await waitFor(
+      () =>
+        hubApp.nodeRegistry.listNodes().find((n) => n.id === redeemedMain.nodeId)?.online &&
+        hubApp.nodeRegistry.listNodes().find((n) => n.id === redeemedNt.nodeId)?.capabilities?.noTerminal === true,
+    );
+    assert.ok(
+      statusEvents.some((e) => e.nodeId === redeemedNt.nodeId && e.capabilities?.noTerminal === true),
+      "_buildNodeStatusEvent should expose capabilities",
+    );
+
+    // 1. Unknown node -> 4404 close code
+    const tUnknown = openTermWs(`nodeId=no-such-node&nodes=1&cwd=${encodeURIComponent(workDir)}`);
+    await waitFor(() => tUnknown.getClosed() !== null);
+    assert.equal(tUnknown.getClosed().code, 4404);
+    assert.ok(tUnknown.events.some((e) => e.type === "error" && e.code === 4404));
+
+    // 2. --no-terminal spoke -> 4403 close code
+    const tDisabled = openTermWs(`nodeId=${encodeURIComponent(redeemedNt.nodeId)}&nodes=1&cwd=${encodeURIComponent(workDir)}`);
+    await waitFor(() => tDisabled.getClosed() !== null);
+    assert.equal(tDisabled.getClosed().code, 4403);
+    assert.ok(tDisabled.events.some((e) => e.type === "error" && e.code === 4403));
+
+    // 3. Interactive remote shell on mainSpoke: ready, input/output, resize, and scrollback reattach
+    const t1 = openTermWs(`nodeId=${encodeURIComponent(redeemedMain.nodeId)}&nodes=1&cwd=${encodeURIComponent(workDir)}&cols=82&rows=25`);
+    await waitFor(() => t1.events.some((e) => e.type === "ready" && e.backend === "pty"));
+    assert.equal(t1.events.find((e) => e.type === "ready")?.cwd, workDir);
+    t1.client.sendJson({ type: "input", data: "echo M3_REMOTE_TERM_OK\r" });
+    await waitFor(() =>
+      t1.events.some((e) => e.type === "output" && String(e.data || "").includes("M3_REMOTE_TERM_OK")),
+    );
+    t1.client.stop(1000, "done");
+
+    const t2 = openTermWs(`nodeId=${encodeURIComponent(redeemedMain.nodeId)}&nodes=1&cwd=${encodeURIComponent(workDir)}`);
+    await waitFor(() => t2.events.some((e) => e.type === "ready"));
+    assert.ok(
+      String(t2.events.find((e) => e.type === "ready")?.scrollback || "").includes("M3_REMOTE_TERM_OK"),
+    );
+
+    // 4. Deleting auth session AND POST /api/logout revoke active /ws/terminal clients with 4401
+    const secondLoginCookie = await loginHubCookie(hubUrl);
+    const tAuth = openTermWs(
+      `nodeId=${encodeURIComponent(redeemedMain.nodeId)}&nodes=1&cwd=${encodeURIComponent(workDir)}`,
+      secondLoginCookie,
+    );
+    await waitFor(() => tAuth.events.some((e) => e.type === "ready"));
+    const sessList = await (await fetch(`${hubUrl}/api/auth/sessions`, { headers: { Cookie: cookie } })).json();
+    const otherSid = sessList.sessions.find((s) => !s.current)?.sid;
+    assert.ok(otherSid);
+    const delSessRes = await fetch(`${hubUrl}/api/auth/sessions/${encodeURIComponent(otherSid)}`, {
+      method: "DELETE",
+      headers: { Cookie: cookie },
+    });
+    assert.equal(delSessRes.status, 200);
+    await waitFor(() => tAuth.getClosed() !== null);
+    assert.equal(tAuth.getClosed().code, 4401);
+
+    const logoutCookie = await loginHubCookie(hubUrl);
+    const tLogout = openTermWs(
+      `nodeId=${encodeURIComponent(redeemedMain.nodeId)}&nodes=1&cwd=${encodeURIComponent(workDir)}`,
+      logoutCookie,
+    );
+    await waitFor(() => tLogout.events.some((e) => e.type === "ready"));
+    const logoutRes = await fetch(`${hubUrl}/api/logout`, {
+      method: "POST",
+      headers: { Cookie: logoutCookie },
+    });
+    assert.equal(logoutRes.status, 200);
+    await waitFor(() => tLogout.getClosed() !== null);
+    assert.equal(tLogout.getClosed().code, 4401);
+
+    // 4b. Pre-0.3.33 spoke without terminalMux capability is rejected cleanly with 4403
+    const pairOld = hubApp.nodeRegistry.createPairCode({ label: "OldSpoke" });
+    const redeemedOld = hubApp.nodeRegistry.redeemPairCode({ code: pairOld.code, platform: "linux", appVersion: "0.3.32" });
+    const fakeOldWs = Object.assign(new EventEmitter(), {
+      closed: false,
+      writableLength: 0,
+      onceDrain() {},
+      sendJson() { return true; },
+      sendBinary() { return true; },
+      close() { this.closed = true; },
+    });
+    hubApp.nodeRegistry.attachNodeSocket(redeemedOld.nodeId, fakeOldWs);
+    const tOld = openTermWs(`nodeId=${encodeURIComponent(redeemedOld.nodeId)}&nodes=1`);
+    await waitFor(() => tOld.getClosed() !== null);
+    assert.equal(tOld.getClosed().code, 4403);
+
+    // 4c. Spoke with terminalMux that never answers term_open times out cleanly with 4504
+    const pairHang = hubApp.nodeRegistry.createPairCode({ label: "HangSpoke" });
+    const redeemedHang = hubApp.nodeRegistry.redeemPairCode({ code: pairHang.code, platform: "linux", appVersion: "0.3.33" });
+    const prevTimeout = hubApp.nodeRegistry.termOpenTimeoutMs;
+    hubApp.nodeRegistry.termOpenTimeoutMs = 80;
+    const fakeHangWs = Object.assign(new EventEmitter(), {
+      closed: false,
+      writableLength: 0,
+      onceDrain() {},
+      sendJson() { return true; },
+      sendBinary() { return true; },
+      close() { this.closed = true; },
+    });
+    hubApp.nodeRegistry.attachNodeSocket(redeemedHang.nodeId, fakeHangWs);
+    fakeHangWs.emit("message", Buffer.from(JSON.stringify({
+      type: "node_hello",
+      appVersion: "0.3.33",
+      capabilities: { noTerminal: false, terminalMux: true },
+    })), false);
+    const tHang = openTermWs(`nodeId=${encodeURIComponent(redeemedHang.nodeId)}&nodes=1`);
+    await waitFor(() => tHang.getClosed() !== null);
+    assert.equal(tHang.getClosed().code, 4504);
+    hubApp.nodeRegistry.termOpenTimeoutMs = prevTimeout;
+
+    // 5. Socket replacement (sleep/wake before ping timeout) closes live remote /ws/terminal cleanly with 4502
+    const tReplaceTarget = openTermWs(`nodeId=${encodeURIComponent(redeemedMain.nodeId)}&nodes=1&cwd=${encodeURIComponent(workDir)}`);
+    await waitFor(() => tReplaceTarget.events.some((e) => e.type === "ready"));
+    const fakeReplacementWs = Object.assign(new EventEmitter(), {
+      closed: false,
+      writableLength: 0,
+      onceDrain() {},
+      sendJson() { return true; },
+      sendBinary() { return true; },
+      close() { this.closed = true; },
+    });
+    hubApp.nodeRegistry.attachNodeSocket(redeemedMain.nodeId, fakeReplacementWs);
+    await waitFor(() => tReplaceTarget.getClosed() !== null);
+    assert.equal(tReplaceTarget.getClosed().code, 4502);
+
+    // 6. Spoke disconnect / shutdown closes remaining remote browser /ws/terminal cleanly with 4502, and subsequent open gets 4503
+    hubApp.nodeRegistry.closeAll();
+    await mainSpoke.shutdown();
+    mainSpoke = null;
+    await waitFor(() => t2.getClosed() !== null);
+    assert.equal(t2.getClosed().code, 4502);
+
+    const tOffline = openTermWs(`nodeId=${encodeURIComponent(redeemedMain.nodeId)}&nodes=1&cwd=${encodeURIComponent(workDir)}`);
+    await waitFor(() => tOffline.getClosed() !== null);
+    assert.equal(tOffline.getClosed().code, 4503);
+  } finally {
+    for (const c of openClients) c.stop(1000, "cleanup");
+    await ntSpoke?.shutdown();
+    await mainSpoke?.shutdown();
+    await hubApp.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

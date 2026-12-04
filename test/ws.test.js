@@ -163,3 +163,52 @@ test("RFC 6455 WebSocket handshake, 7-bit, 16-bit, fragmented frames, and auth r
     await new Promise((r) => server.close(r));
   }
 });
+
+test("WsConnection.close truncates multi-byte UTF-8 close reasons to <= 123 bytes", async () => {
+  const server = http.createServer((_req, res) => res.end("ok"));
+  const closeReason = "🎉".repeat(60); // 240 UTF-8 bytes
+  const hub = attachWebSocketServer(server, {
+    authorize: () => ({ ok: true, pathname: "/ws/test" }),
+    onConnection(ws) {
+      ws.close(4503, closeReason);
+    },
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  try {
+    const closePayload = await new Promise((resolve, reject) => {
+      const sock = net.connect(port, "127.0.0.1", () => {
+        const key = crypto.randomBytes(16).toString("base64");
+        sock.write(
+          `GET /ws/test HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+        );
+      });
+      let upgraded = false;
+      let rawBuf = Buffer.alloc(0);
+      sock.on("data", (chunk) => {
+        rawBuf = Buffer.concat([rawBuf, chunk]);
+        if (!upgraded) {
+          const idx = rawBuf.indexOf("\r\n\r\n");
+          if (idx === -1) return;
+          rawBuf = rawBuf.subarray(idx + 4);
+          upgraded = true;
+        }
+        const parsed = decodeServerFrames(rawBuf);
+        const closeFrame = parsed.frames.find((f) => f.opcode === 0x8);
+        if (closeFrame) {
+          sock.destroy();
+          resolve(closeFrame.payload);
+        }
+      });
+      sock.on("error", reject);
+    });
+    assert.ok(closePayload.length <= 125);
+    assert.equal(closePayload.readUInt16BE(0), 4503);
+    const decodedReason = closePayload.subarray(2).toString("utf8");
+    assert.equal(decodedReason.includes("\uFFFD"), false);
+    assert.ok(Buffer.byteLength(decodedReason, "utf8") <= 123);
+  } finally {
+    hub.closeAll();
+    await new Promise((r) => server.close(r));
+  }
+});

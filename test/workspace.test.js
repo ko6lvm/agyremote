@@ -29,7 +29,6 @@ import {
   readCliSettingsSnapshot,
   syncCliSettingsFile,
 } from "../lib/config.js";
-import { listLocalListeners } from "../lib/browser_proxy.js";
 import { createAppServer } from "../server.js";
 
 test("resolveContained and readWorkspaceFile reject traversal and symlink escapes while supporting file:// URIs", () => {
@@ -149,12 +148,6 @@ test("parseUnifiedDiff extracts line numbers and counts cleanly", () => {
   assert.equal(files[0].lines[0].kind, "hunk");
   assert.equal(files[0].lines[2].oldLn, 11);
   assert.equal(files[0].lines[3].newLn, 11);
-});
-
-test("listLocalListeners excludes server port", () => {
-  const listeners = listLocalListeners(5003);
-  assert.ok(Array.isArray(listeners));
-  assert.ok(listeners.every((l) => l.port !== 5003));
 });
 
 test("parseSessionTranscriptUsage keeps uncached input_tokens non-zero and parseActiveContextBreakdown computes categories & top consumers", () => {

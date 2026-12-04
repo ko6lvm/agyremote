@@ -15,7 +15,6 @@ import {
   getClientIp,
   isOriginAllowed,
 } from "./lib/auth.js";
-import { handleProxyRequest, listLocalListeners } from "./lib/browser_proxy.js";
 import { ChatMetaStore } from "./lib/chat_meta.js";
 import {
   SHARED_SETTINGS_KEYS,
@@ -35,6 +34,7 @@ import { CompositeUsageStore } from "./lib/composite_usage.js";
 import { LiveQuotaStore, normalizeQuotaPayload } from "./lib/quota.js";
 import { NodeRegistry } from "./lib/node_registry.js";
 import { formatNodeScopedId, parseNodeScopedId } from "./lib/node_tunnel.js";
+import { installSpokeAutostart, uninstallSpokeAutostart } from "./lib/autostart.js";
 import { runPairCli, runSpokeCli } from "./lib/spoke_agent.js";
 import { AntigravityProjectStore, isGenericSessionTitle } from "./lib/projects.js";
 import { createDefaultProviderRegistry } from "./lib/provider_registry.js";
@@ -411,10 +411,26 @@ export function createAppServer(opts = {}) {
   function isUsingDefaultPassword() {
     return Boolean(auth?.usingDefaultPassword?.());
   }
-  const terminals = opts.terminalManager || new TerminalManager();
+  const terminals = opts.terminalManager || new TerminalManager({ configDir: opts.configDir });
   const transcriptWatcher = opts.transcriptWatcher || new TranscriptWatcher({ geminiRoot: opts.geminiRoot });
   const swarmWatcher = opts.swarmWatcher || new SwarmWatcher({ geminiRoot: opts.geminiRoot });
   const acpClients = new Set();
+  const terminalClients = new Set();
+
+  function closeClientsForSession({ targetSid = null, excludeSid = null } = {}) {
+    for (const group of [acpClients, terminalClients]) {
+      for (const client of group) {
+        if (!client?.ws || client.ws.closed) continue;
+        if (targetSid && client.sid !== targetSid) continue;
+        if (excludeSid && (!client.sid || client.sid === excludeSid)) continue;
+        try {
+          client.ws.close(4401, "Session revoked");
+        } catch {
+          // Ignore close error
+        }
+      }
+    }
+  }
   const createdWorkspaces = new Set();
   const workspaceListOpts = () => ({
     homeDir: opts.homeDir,
@@ -1635,6 +1651,7 @@ export function createAppServer(opts = {}) {
       }
       if (authRes.authenticated && authRes.sid) {
         auth.revokeSession(authRes.sid);
+        closeClientsForSession({ targetSid: authRes.sid });
       }
       const clearCookie = buildSessionCookie("", 0, req);
       sendJson(res, 200, { ok: true }, { "Set-Cookie": clearCookie });
@@ -1665,15 +1682,6 @@ export function createAppServer(opts = {}) {
 
     if (spokeMode && (pathname.startsWith("/api/auth/") || pathname === "/api/nodes" || pathname.startsWith("/api/nodes/"))) {
       sendJson(res, 404, { error: "Not Found" });
-      return;
-    }
-
-    // Authenticated Loopback Browser Proxy: /api/proxy/:port(/*)?
-    const proxyMatch = /^\/api\/proxy\/(\d+)(\/.*)?$/.exec(pathname);
-    if (proxyMatch) {
-      const targetPort = proxyMatch[1];
-      const restPath = `${proxyMatch[2] || "/"}${urlObj.search || ""}`;
-      handleProxyRequest(req, res, targetPort, restPath, effectivePort);
       return;
     }
 
@@ -3488,11 +3496,6 @@ export function createAppServer(opts = {}) {
         return;
       }
 
-      if (method === "GET" && pathname === "/api/browser/listeners") {
-        sendJson(res, 200, { listeners: listLocalListeners(effectivePort) });
-        return;
-      }
-
       // Settings routes
       if (method === "GET" && pathname === "/api/settings") {
         sendJson(res, 200, {
@@ -3628,11 +3631,7 @@ export function createAppServer(opts = {}) {
       if (method === "POST" && pathname === "/api/auth/password") {
         const body = await readJsonBody(req, AUTH_BODY_LIMIT);
         const result = auth.rotatePassword(body.currentPassword, body.newPassword, authRes.sid);
-        for (const client of acpClients) {
-          if (client.sid && client.sid !== authRes.sid && !client.ws.closed) {
-            client.ws.close(4401, "Session revoked");
-          }
-        }
+        closeClientsForSession({ excludeSid: authRes.sid });
         if (authRes.authMethod === "bearer") {
           const payload = { ok: true, usingDefaultPassword: false };
           if (result.refreshed) {
@@ -3664,15 +3663,15 @@ export function createAppServer(opts = {}) {
           sendJson(res, 404, { error: "Session not found" });
           return;
         }
-        for (const client of acpClients) {
-          if (client.sid === targetSid && !client.ws.closed) {
-            client.ws.close(4401, "Session revoked");
-          }
-        }
+        closeClientsForSession({ targetSid });
         sendJson(res, 200, { ok: true, revokedCurrent: targetSid === authRes.sid });
         return;
       }
     } catch (err) {
+      if (res.headersSent || res.writableEnded) {
+        if (!res.destroyed) res.destroy();
+        return;
+      }
       const status = err.statusCode || 500;
       sendJson(res, status, {
         error: err.message || "Internal Server Error",
@@ -3985,10 +3984,106 @@ export function createAppServer(opts = {}) {
       }
 
       if (authInfo.pathname === "/ws/terminal") {
-        const cwd = authInfo.urlObj.searchParams.get("cwd") || currentConfig.defaultCwd;
-        const cols = Number(authInfo.urlObj.searchParams.get("cols") || 100);
-        const rows = Number(authInfo.urlObj.searchParams.get("rows") || 30);
-        const ptySession = terminals.getOrCreate(cwd, { cols, rows });
+        const termClient = { ws, sid: authInfo.sid, nodeId: "local" };
+        terminalClients.add(termClient);
+        const clampInt = (raw, min, max, fallback) => {
+          const n = Math.round(Number(raw));
+          return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+        };
+        const cols = clampInt(authInfo.urlObj.searchParams.get("cols"), 20, 500, 100);
+        const rows = clampInt(authInfo.urlObj.searchParams.get("rows"), 5, 500, 30);
+        const rawCwd = authInfo.urlObj.searchParams.get("cwd") || "";
+        const targetNodeId = !spokeMode && nodeRegistry ? resolveTargetNodeId(null, authInfo.urlObj) : null;
+
+        if (targetNodeId) {
+          termClient.nodeId = targetNodeId;
+          let channel = null;
+          try {
+            channel = nodeRegistry.openRemoteTerminal(targetNodeId, ws, { cwd: rawCwd, cols, rows });
+          } catch (err) {
+            const wsCode = Number(
+              err?.wsCode ||
+                (err?.statusCode === 404 || err?.statusCode === 400
+                  ? 4404
+                  : err?.statusCode === 403
+                    ? 4403
+                    : 4503),
+            );
+            const errMsg = String(err?.message || "Remote terminal unavailable");
+            try {
+              ws.sendJson({ type: "error", code: wsCode, error: errMsg });
+            } catch {
+              // Ignore send failure
+            }
+            ws.close(wsCode, errMsg.slice(0, 120));
+            terminalClients.delete(termClient);
+            return;
+          }
+
+          ws.on("message", (raw) => {
+            let msg;
+            try {
+              msg = JSON.parse(String(raw));
+            } catch {
+              return;
+            }
+            if (!msg || typeof msg !== "object") return;
+            if (msg.type === "input") {
+              const dataStr = typeof msg.data === "string" ? msg.data : String(msg.data || "");
+              if (dataStr && dataStr.length <= 256 * 1024) {
+                nodeRegistry.sendRemoteTerminalControl(targetNodeId, channel.channelId, "term_in", { data: dataStr });
+              }
+            } else if (msg.type === "resize") {
+              nodeRegistry.sendRemoteTerminalControl(targetNodeId, channel.channelId, "term_resize", {
+                cols: clampInt(msg.cols, 20, 500, 100),
+                rows: clampInt(msg.rows, 5, 500, 30),
+              });
+            } else if (msg.type === "signal") {
+              nodeRegistry.sendRemoteTerminalControl(targetNodeId, channel.channelId, "term_signal", {
+                sig: String(msg.sig || "SIGINT"),
+              });
+            } else if (msg.type === "clear") {
+              nodeRegistry.sendRemoteTerminalControl(targetNodeId, channel.channelId, "term_clear", {});
+            } else if (msg.type === "restart") {
+              nodeRegistry.sendRemoteTerminalControl(targetNodeId, channel.channelId, "term_restart", {});
+            }
+          });
+
+          ws.on("close", () => {
+            terminalClients.delete(termClient);
+            nodeRegistry.closeRemoteTerminal(targetNodeId, channel.channelId);
+          });
+          return;
+        }
+
+        if (noTerminal) {
+          const msgText = "Terminal is disabled on this node (--no-terminal)";
+          try {
+            ws.sendJson({ type: "error", code: 4403, error: msgText });
+          } catch {
+            // Ignore send failure
+          }
+          ws.close(4403, msgText);
+          terminalClients.delete(termClient);
+          return;
+        }
+
+        const cwd = rawCwd || currentConfig.defaultCwd;
+        let ptySession;
+        try {
+          ptySession = terminals.getOrCreate(cwd, { cols, rows });
+        } catch (err) {
+          const wsCode = Number(err?.wsCode || (err?.statusCode === 429 ? 4429 : 4500));
+          const errMsg = String(err?.message || "Failed to start terminal");
+          try {
+            ws.sendJson({ type: "error", code: wsCode, error: errMsg });
+          } catch {
+            // Ignore send failure
+          }
+          ws.close(wsCode, errMsg.slice(0, 120));
+          terminalClients.delete(termClient);
+          return;
+        }
         ptySession.attach(ws, { cols, rows });
 
         ws.on("message", (raw) => {
@@ -4000,13 +4095,15 @@ export function createAppServer(opts = {}) {
           }
           if (!msg || typeof msg !== "object") return;
           if (msg.type === "input") ptySession.write(msg.data || "");
-          else if (msg.type === "resize") ptySession.resize(Number(msg.cols || 100), Number(msg.rows || 30));
-          else if (msg.type === "signal") ptySession.signal(msg.sig || "SIGINT");
+          else if (msg.type === "resize") {
+            ptySession.resize(clampInt(msg.cols, 20, 500, 100), clampInt(msg.rows, 5, 500, 30));
+          } else if (msg.type === "signal") ptySession.signal(msg.sig || "SIGINT");
           else if (msg.type === "clear") ptySession.clearScrollback();
           else if (msg.type === "restart") ptySession.restart();
         });
 
         ws.on("close", () => {
+          terminalClients.delete(termClient);
           ptySession.detach(ws);
         });
       }
@@ -4175,6 +4272,7 @@ export function createAppServer(opts = {}) {
     swarmWatcher.closeAll();
     nodeRegistry?.closeAll();
     wsHub.closeAll();
+    terminalClients.clear();
     terminals.shutdownAll();
     await registry.shutdownAll();
     await new Promise((resolve) => server.close(() => resolve()));
@@ -4191,6 +4289,7 @@ export function createAppServer(opts = {}) {
     liveQuotaStore,
     threadStore,
     getSpokeInventory,
+    getDefaultTerminalCwd: () => currentConfig.defaultCwd || os.homedir(),
     applyHubSharedSettings,
     applyHubMachineConfig,
     shutdown,
@@ -4229,6 +4328,25 @@ async function main() {
     );
     return;
   }
+  if (cliArgs.includes("--install-autostart")) {
+    const res = installSpokeAutostart({
+      argv: cliArgs,
+      scriptPath: fileURLToPath(import.meta.url),
+    });
+    for (const w of res.warnings || []) console.warn(`Autostart warning: ${w}`);
+    console.log(
+      `Installed AgyRemote spoke autostart (${res.backend}${res.targetPath ? `: ${res.targetPath}` : res.taskName ? `: ${res.taskName}` : ""}).`,
+    );
+    if (res.logFile) console.log(`Spoke log file: ${res.logFile}`);
+    return;
+  }
+  if (cliArgs.includes("--uninstall-autostart")) {
+    const res = uninstallSpokeAutostart();
+    console.log(
+      `Removed AgyRemote spoke autostart (${res.backend}${res.targetPath ? `: ${res.targetPath}` : res.taskName ? `: ${res.taskName}` : ""}).`,
+    );
+    return;
+  }
   if (cliArgs.includes("--spoke")) {
     await runSpokeCli(cliArgs, { createServerFn: createAppServer, appVersion: APP_VERSION });
     return;
@@ -4236,7 +4354,11 @@ async function main() {
 
   const host = process.env.HOST || "127.0.0.1";
   const port = Number(process.env.PORT || 5003);
-  const { server, registry, shutdown } = createAppServer({ host, port });
+  const { server, registry, shutdown } = createAppServer({
+    host,
+    port,
+    noTerminal: cliArgs.includes("--no-terminal"),
+  });
 
   // Warm up enabled ACP providers in background so HTTP binds immediately
   registry.ensureStartedAll().then((results) => {

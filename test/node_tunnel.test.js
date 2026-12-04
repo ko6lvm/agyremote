@@ -4,6 +4,7 @@ import {
   PriorityWsSender,
   TUNNEL_BIN_HTTP_REQ_CHUNK,
   TUNNEL_BIN_HTTP_RES_CHUNK,
+  TUNNEL_BIN_TERM_OUT,
   decodeTunnelBinaryChunk,
   encodeTunnelBinaryChunk,
   formatNodeScopedId,
@@ -173,4 +174,63 @@ test("PriorityWsSender preempts Lane 1 bulk queue with Lane 0 realtime frames an
   drainCb();
   assert.equal(sent.length, 3);
   assert.equal(sent[2].payload.type, "http_res_end");
+});
+
+test("PriorityWsSender 3-lane scheduler fair-interleaves laneTerm with lane1 while letting lane0 preempt both", () => {
+  const termFrame = encodeTunnelBinaryChunk(TUNNEL_BIN_TERM_OUT, 7, Buffer.from("term-hello"));
+  const decodedTerm = decodeTunnelBinaryChunk(termFrame);
+  assert.equal(decodedTerm.typeByte, TUNNEL_BIN_TERM_OUT);
+  assert.equal(decodedTerm.streamId, 7);
+  assert.equal(decodedTerm.payload.toString("utf8"), "term-hello");
+
+  const sent = [];
+  let drainCb = null;
+  const fakeWs = {
+    closed: false,
+    connected: true,
+    writableLength: 512 * 1024, // Start backpressured so queues build before drain
+    sendJson(obj) {
+      sent.push({ kind: "json", payload: obj });
+      return true;
+    },
+    sendBinary(buf) {
+      sent.push({ kind: "bin", decoded: decodeTunnelBinaryChunk(buf) });
+      return true;
+    },
+    onceDrain(cb) {
+      drainCb = cb;
+    },
+  };
+
+  const sender = new PriorityWsSender(fakeWs, { highWaterBytes: 1024 });
+  sender.sendBulkBinary(encodeTunnelBinaryChunk(TUNNEL_BIN_HTTP_RES_CHUNK, 1, Buffer.from("b1")));
+  sender.sendBulkBinary(encodeTunnelBinaryChunk(TUNNEL_BIN_HTTP_RES_CHUNK, 1, Buffer.from("b2")));
+  sender.sendTermBinary(encodeTunnelBinaryChunk(TUNNEL_BIN_TERM_OUT, 9, Buffer.from("t1")));
+  sender.sendTermBinary(encodeTunnelBinaryChunk(TUNNEL_BIN_TERM_OUT, 9, Buffer.from("t2")));
+  sender.sendTermJson({ type: "term_exit", channelId: 9, code: 0 });
+  // Neither lower lane should send while backpressured
+  assert.equal(sent.length, 0);
+  assert.equal(typeof drainCb, "function");
+
+  // Lane 0 realtime preempts even during backpressure
+  sender.sendRealtime({ type: "term_signal", channelId: 9, sig: "SIGINT" });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].payload.type, "term_signal");
+
+  // Unblock socket: laneTerm and lane1 interleave 1:1 and term_exit stays FIFO behind t1 & t2
+  fakeWs.writableLength = 0;
+  drainCb();
+  assert.equal(sent.length, 6);
+  assert.deepEqual(
+    sent.slice(1).map((x) =>
+      x.kind === "json" ? `json:${x.payload.type}` : `${x.decoded.typeByte}:${x.decoded.payload.toString("utf8")}`,
+    ),
+    [
+      `${TUNNEL_BIN_TERM_OUT}:t1`,
+      `${TUNNEL_BIN_HTTP_RES_CHUNK}:b1`,
+      `${TUNNEL_BIN_TERM_OUT}:t2`,
+      `${TUNNEL_BIN_HTTP_RES_CHUNK}:b2`,
+      "json:term_exit",
+    ],
+  );
 });

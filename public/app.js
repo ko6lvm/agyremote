@@ -215,12 +215,7 @@ const state = {
   },
   swarmParentMap: new Map(), // workerSessionId -> coordinatorSessionId
   quotaState: { data: null, loading: false, syncing: false, lastAutoSyncAt: 0 },
-  terminalsByCwd: new Map(), // cwd -> { cwd, ws, view, cols, rows, exited, exitCode, title, dimEl, subbarLabelEl }
-  listeners: [],
-  browserUrl: "http://127.0.0.1:5001",
-  browserMobile: false,
-  browserConsoleOpen: false,
-  browserLogs: [],
+  terminalsByCwd: new Map(), // cacheKey -> { cacheKey, nodeId, cwd, resolvedCwd, backend, ws, view, cols, rows, exited, exitCode, lastCloseCode, lastError, lastConnectAttemptAt, title, dimEl, subbarLabelEl }
   activeSettingsPanel: "general",
   activeView: "chat",
   inSettings: false,
@@ -279,7 +274,7 @@ if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
 }
 
 // Animation helpers & capabilities
-const INSPECTOR_TAB_ORDER = ["environment", "changes", "swarm", "terminal", "files", "browser"];
+const INSPECTOR_TAB_ORDER = ["environment", "changes", "swarm", "terminal", "files"];
 const SETTINGS_PANEL_ORDER = ["general", "models", "permissions", "acp", "devices", "security"];
 
 function prefersReducedMotion() {
@@ -657,10 +652,14 @@ function getDateGroupLabel(isoStr) {
   return "Older";
 }
 
-function contractPath(p) {
-  const hit = state.workspaces.find((w) => w.path === p);
+function contractPath(p, nodeId = getActiveNodeId()) {
+  const nid = nodeId || "local";
+  const hit = state.workspaces.find((w) => w.path === p && (w.nodeId || "local") === nid);
   if (hit) return hit.label;
-  return String(p || "").replace(/^\/home\/[^/]+/, "~");
+  return String(p || "")
+    .replace(/^\/home\/[^/]+/, "~")
+    .replace(/^\/Users\/[^/]+/, "~")
+    .replace(/^[A-Za-z]:\\Users\\[^\\]+/i, "~");
 }
 
 function truncatePathTail(rawPath, maxChars = 42) {
@@ -757,6 +756,9 @@ function appendNodeIdQuery(url, nodeId = getActiveNodeId()) {
 }
 
 function getActiveCwd() {
+  if (state.draftNewChat) {
+    return state.draftProject?.cwd || "";
+  }
   if (state.activeSession) {
     return state.activeSession.cwd || "";
   }
@@ -764,16 +766,28 @@ function getActiveCwd() {
 }
 
 function getActiveTerminalCwd() {
-  return state.activeSession?.cwd || state.settings.defaultCwd || "";
+  const nid = getActiveNodeId();
+  if (state.draftNewChat) {
+    if (state.draftProject?.cwd) return state.draftProject.cwd;
+    if (nid !== "local") return getNodeById(nid)?.machineConfig?.defaultCwd || "";
+    return state.settings.defaultCwd || "";
+  }
+  if (state.activeSession?.cwd) {
+    return state.activeSession.cwd;
+  }
+  if (nid !== "local") {
+    return getNodeById(nid)?.machineConfig?.defaultCwd || "";
+  }
+  return state.settings.defaultCwd || "";
 }
 
 function formatActiveChatSubtitle(sess) {
   if (!sess) return "";
+  const nid = getSessionNodeId(sess);
   let base = "";
   if (sess.projectName) base = sess.projectName;
   else if (sess.projectKey === "__unassigned__" || !sess.cwd) base = "Unassigned";
-  else base = contractPath(sess.cwd);
-  const nid = getSessionNodeId(sess);
+  else base = contractPath(sess.cwd, nid);
   if (nid !== "local") {
     return `${base} · ${sess.nodeLabel || getNodeLabel(nid)}`;
   }
@@ -783,7 +797,7 @@ function formatActiveChatSubtitle(sess) {
 function formatActiveChatSubtitleTitle(sess) {
   if (!sess) return "";
   const proj = formatActiveChatSubtitle(sess);
-  const pathLabel = sess.cwd ? contractPath(sess.cwd) : "";
+  const pathLabel = sess.cwd ? contractPath(sess.cwd, getSessionNodeId(sess)) : "";
   if (proj && pathLabel && pathLabel !== proj) {
     return `${proj} · ${pathLabel}`;
   }
@@ -8980,7 +8994,7 @@ function renderMarkdownToFragment(
   return frag;
 }
 
-// Right Draggable Workspace Panel (Environment, Changes, Terminal, Files, Browser)
+// Right Draggable Workspace Panel (Environment, Changes, Swarm, Terminal, Files)
 function buildCodeLinesTable(text, highlightRange = null) {
   const table = document.createElement("table");
   table.className = "code-table";
@@ -10676,27 +10690,93 @@ function makeFallbackTerminalView(cols, rows) {
   return view;
 }
 
-function unmountOtherTerminals(activeCwd) {
+function unmountOtherTerminals(activeCacheKey) {
   for (const [key, term] of state.terminalsByCwd.entries()) {
-    if (key !== activeCwd) term.view?.unmount?.();
+    if (key !== activeCacheKey) term.view?.unmount?.();
   }
 }
 
-function ensureTerminalSession(cwd) {
-  const key = cwd || getActiveTerminalCwd();
-  let term = state.terminalsByCwd.get(key);
-  if (term && term.ws && term.ws.readyState <= WebSocket.OPEN) {
-    return term;
+const TERMINAL_NO_AUTO_RECONNECT_CODES = new Set([4401, 4403, 4404, 4429, 4503, 4504]);
+
+function termCacheKey(nodeId = "local", cwd = "") {
+  const nid = nodeId && nodeId !== "local" ? nodeId : "local";
+  return nid === "local" ? String(cwd || "") : `${nid}:${String(cwd || "")}`;
+}
+
+function formatTermSubbarLabel(term) {
+  const pathStr = term.resolvedCwd || term.cwd || "";
+  const shortPath = pathStr ? contractPath(pathStr, term.nodeId) : "~";
+  const hostPrefix = term.nodeId !== "local" ? `${getNodeLabel(term.nodeId)} · ` : "";
+  const modeTag = term.title || (term.backend === "pipe" ? "pipe" : "pty");
+  return `${hostPrefix}${modeTag} · ${shortPath}`;
+}
+
+function closeNodeTerminalSockets(nodeId) {
+  if (!nodeId || nodeId === "local") return;
+  for (const term of state.terminalsByCwd.values()) {
+    if (term.nodeId !== nodeId) continue;
+    const oldWs = term.ws;
+    term.ws = null;
+    try {
+      oldWs?.close?.();
+    } catch {
+      // Ignore close error
+    }
+  }
+}
+
+function purgeNodeTerminals(nodeId) {
+  if (!nodeId || nodeId === "local") return;
+  for (const [key, term] of [...state.terminalsByCwd.entries()]) {
+    if (term.nodeId !== nodeId) continue;
+    const oldWs = term.ws;
+    term.ws = null;
+    try {
+      oldWs?.close?.();
+    } catch {
+      // Ignore close error
+    }
+    term.view?.unmount?.();
+    state.terminalsByCwd.delete(key);
+  }
+}
+
+function ensureTerminalSession(cwd, nodeId = getActiveNodeId(), { forceReconnect = false } = {}) {
+  const nid = nodeId && nodeId !== "local" ? nodeId : "local";
+  const rawCwd = typeof cwd === "string" ? cwd : getActiveTerminalCwd();
+  const cacheKey = termCacheKey(nid, rawCwd);
+  let term = state.terminalsByCwd.get(cacheKey);
+  if (!forceReconnect && term) {
+    if (term.ws && term.ws.readyState <= WebSocket.OPEN) {
+      return term;
+    }
+    if (TERMINAL_NO_AUTO_RECONNECT_CODES.has(term.lastCloseCode)) {
+      return term;
+    }
+    if (term.lastCloseCode === 4502 && Date.now() - (term.lastConnectAttemptAt || 0) < 3000) {
+      return term;
+    }
+  }
+  if (forceReconnect && term) {
+    term.lastCloseCode = null;
+    term.lastError = "";
   }
   if (!term) {
     term = {
-      cwd: key,
+      cacheKey,
+      nodeId: nid,
+      cwd: rawCwd,
+      resolvedCwd: rawCwd,
+      backend: "pty",
       ws: null,
       view: null,
       cols: 80,
       rows: 24,
       exited: false,
       exitCode: null,
+      lastCloseCode: null,
+      lastError: "",
+      lastConnectAttemptAt: 0,
       title: "",
       dimEl: null,
       subbarLabelEl: null,
@@ -10704,7 +10784,7 @@ function ensureTerminalSession(cwd) {
     const ViewCtor = globalThis.AgyTerminal?.TerminalView;
     const sendInput = (data) => {
       if (!data) return;
-      const cur = ensureTerminalSession(key);
+      const cur = state.terminalsByCwd.get(cacheKey) || term;
       if (cur.exited) {
         if (cur.ws?.readyState === WebSocket.OPEN) {
           cur.ws.send(JSON.stringify({ type: "restart" }));
@@ -10713,9 +10793,27 @@ function ensureTerminalSession(cwd) {
       }
       if (cur.ws?.readyState === WebSocket.OPEN) {
         cur.ws.send(JSON.stringify({ type: "input", data }));
-      } else {
-        showToast("Terminal reconnecting...");
+        return;
       }
+      if (
+        cur.lastCloseCode === 4401 ||
+        cur.lastCloseCode === 4403 ||
+        cur.lastCloseCode === 4404 ||
+        cur.lastCloseCode === 4429 ||
+        cur.lastCloseCode === 4504
+      ) {
+        showToast(cur.lastError || "Terminal is unavailable on this device");
+        return;
+      }
+      if (cur.nodeId !== "local" && !isNodeOnline(cur.nodeId)) {
+        showToast(`${getNodeLabel(cur.nodeId)} is offline`);
+        return;
+      }
+      const now = Date.now();
+      if (!cur.ws && now - (cur.lastConnectAttemptAt || 0) >= 1500) {
+        ensureTerminalSession(rawCwd, nid, { forceReconnect: true });
+      }
+      showToast("Terminal reconnecting...");
     };
     const handleResize = (cols, rows) => {
       term.cols = cols;
@@ -10728,7 +10826,7 @@ function ensureTerminalSession(cwd) {
     const handleTitle = (title) => {
       term.title = title;
       if (term.subbarLabelEl) {
-        term.subbarLabelEl.textContent = title ? `${title} · ${contractPath(key)}` : `pty · ${contractPath(key)}`;
+        term.subbarLabelEl.textContent = formatTermSubbarLabel(term);
       }
     };
     term.view = ViewCtor
@@ -10740,17 +10838,57 @@ function ensureTerminalSession(cwd) {
           onTitle: handleTitle,
         })
       : makeFallbackTerminalView(term.cols, term.rows);
-    state.terminalsByCwd.set(key, term);
+    state.terminalsByCwd.set(cacheKey, term);
+  } else {
+    // Refresh LRU order
+    state.terminalsByCwd.delete(cacheKey);
+    state.terminalsByCwd.set(cacheKey, term);
+  }
+
+  // Cap open unmounted terminal sockets to avoid exhausting MAX_TERMINALS on Hub/Spoke
+  let openCount = 0;
+  for (const t of state.terminalsByCwd.values()) {
+    if (t.ws && t.ws.readyState <= WebSocket.OPEN) openCount += 1;
+  }
+  if (openCount >= 6) {
+    for (const t of state.terminalsByCwd.values()) {
+      if (t.cacheKey !== cacheKey && t.ws && t.ws.readyState <= WebSocket.OPEN) {
+        try {
+          t.ws.close();
+        } catch {
+          // Ignore close error
+        }
+        t.ws = null;
+        break;
+      }
+    }
+  }
+
+  if (term.ws) {
+    try {
+      term.ws.close();
+    } catch {
+      // Ignore
+    }
+    term.ws = null;
   }
 
   const size = term.view.getSize?.() || { cols: term.cols || 80, rows: term.rows || 24 };
   term.cols = size.cols;
   term.rows = size.rows;
+  term.lastConnectAttemptAt = Date.now();
 
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(
-    `${proto}//${window.location.host}/ws/terminal?cwd=${encodeURIComponent(key)}&cols=${term.cols}&rows=${term.rows}`,
-  );
+  const qs = new URLSearchParams({
+    cwd: rawCwd,
+    cols: String(term.cols),
+    rows: String(term.rows),
+    nodes: "1",
+  });
+  if (nid !== "local") {
+    qs.set("nodeId", nid);
+  }
+  const ws = new WebSocket(`${proto}//${window.location.host}/ws/terminal?${qs.toString()}`);
   term.ws = ws;
 
   ws.addEventListener("message", (ev) => {
@@ -10764,12 +10902,24 @@ function ensureTerminalSession(cwd) {
     if (msg.type === "ready") {
       term.exited = Boolean(msg.exited);
       term.exitCode = msg.exitCode ?? null;
+      term.lastCloseCode = null;
+      term.lastError = "";
+      if (typeof msg.cwd === "string" && msg.cwd) {
+        term.resolvedCwd = msg.cwd;
+      }
+      if (typeof msg.backend === "string" && msg.backend) {
+        term.backend = msg.backend;
+      }
+      if (term.subbarLabelEl) {
+        term.subbarLabelEl.textContent = formatTermSubbarLabel(term);
+      }
       term.view.reset();
       if (msg.scrollback) {
         term.view.write(msg.scrollback);
       }
       let resizedByFit = false;
-      if (state.activeInspectorTab === "terminal" && getActiveTerminalCwd() === key) {
+      const activeKey = termCacheKey(getActiveNodeId(), getActiveTerminalCwd());
+      if (state.activeInspectorTab === "terminal" && activeKey === cacheKey) {
         resizedByFit = Boolean(term.view.fit());
         term.view.scrollToBottom();
       }
@@ -10793,11 +10943,39 @@ function ensureTerminalSession(cwd) {
       term.exited = true;
       term.exitCode = msg.code ?? 0;
       term.view.write(`\r\n\x1b[31m[Process exited with code ${term.exitCode}]\x1b[0m\r\n`);
+    } else if (msg.type === "error") {
+      term.lastCloseCode = Number(msg.code || 4500);
+      term.lastError = String(msg.error || "Terminal unavailable");
+      term.view.write(`\r\n\x1b[31m[${term.lastError}]\x1b[0m\r\n`);
+      if (
+        term.lastCloseCode === 4403 &&
+        state.activeInspectorTab === "terminal" &&
+        termCacheKey(getActiveNodeId(), getActiveTerminalCwd()) === cacheKey
+      ) {
+        renderTerminalPane();
+      }
     }
   });
 
-  ws.addEventListener("close", () => {
-    if (term.ws === ws) term.ws = null;
+  ws.addEventListener("close", (ev) => {
+    if (term.ws !== ws) return;
+    term.ws = null;
+    if (ev?.code) {
+      term.lastCloseCode = ev.code;
+    }
+    if ((ev?.code === 4502 || ev?.code === 4503 || ev?.code === 4504) && !term.lastError) {
+      const reason = ev?.reason || "Connection lost";
+      term.lastError = reason;
+      term.view.write(`\r\n\x1b[33m[${reason}]\x1b[0m\r\n`);
+    }
+    if (
+      ev?.code === 4403 &&
+      state.activeInspectorTab === "terminal" &&
+      termCacheKey(getActiveNodeId(), getActiveTerminalCwd()) === cacheKey
+    ) {
+      if (!term.lastError && ev?.reason) term.lastError = ev.reason;
+      renderTerminalPane();
+    }
   });
 
   return term;
@@ -10805,17 +10983,31 @@ function ensureTerminalSession(cwd) {
 
 function renderTerminalPane() {
   const activeNodeId = getActiveNodeId();
-  if (activeNodeId !== "local") {
+  if (activeNodeId !== "local" && !isNodeOnline(activeNodeId)) {
     unmountOtherTerminals(null);
     const wrap = document.createElement("div");
     wrap.className = "pane-empty";
-    wrap.textContent = `Interactive remote terminal for ${getNodeLabel(activeNodeId)} arrives in Milestone 3.`;
+    wrap.textContent = `${getNodeLabel(activeNodeId)} is offline — terminal reconnects automatically when awake.`;
     inspectorContentEl.replaceChildren(wrap);
     return;
   }
+  const activeNode = activeNodeId !== "local" ? getNodeById(activeNodeId) : null;
   const cwd = getActiveTerminalCwd();
-  unmountOtherTerminals(cwd);
-  const term = ensureTerminalSession(cwd);
+  const cacheKey = termCacheKey(activeNodeId, cwd);
+  const existingTerm = state.terminalsByCwd.get(cacheKey);
+  if (activeNode?.capabilities?.noTerminal || existingTerm?.lastCloseCode === 4403) {
+    unmountOtherTerminals(null);
+    const wrap = document.createElement("div");
+    wrap.className = "pane-empty";
+    wrap.textContent =
+      existingTerm?.lastError ||
+      `Interactive terminal is disabled on ${getNodeLabel(activeNodeId)} (--no-terminal).`;
+    inspectorContentEl.replaceChildren(wrap);
+    return;
+  }
+
+  unmountOtherTerminals(cacheKey);
+  const term = ensureTerminalSession(cwd, activeNodeId);
 
   const pane = document.createElement("div");
   pane.className = "term-pane";
@@ -10824,7 +11016,7 @@ function renderTerminalPane() {
   subbar.className = "pane-subbar";
   const label = document.createElement("span");
   label.className = "truncate";
-  label.textContent = term.title ? `${term.title} · ${contractPath(cwd)}` : `pty · ${contractPath(cwd)}`;
+  label.textContent = formatTermSubbarLabel(term);
   term.subbarLabelEl = label;
 
   const actions = document.createElement("div");
@@ -10853,11 +11045,13 @@ function renderTerminalPane() {
   restartBtn.addEventListener("click", () => {
     term.exited = false;
     term.exitCode = null;
+    term.lastCloseCode = null;
+    term.lastError = "";
     term.view.reset();
     if (term.ws?.readyState === WebSocket.OPEN) {
       term.ws.send(JSON.stringify({ type: "restart" }));
     } else {
-      ensureTerminalSession(cwd);
+      ensureTerminalSession(cwd, activeNodeId, { forceReconnect: true });
     }
     term.view.focus();
   });
@@ -12378,183 +12572,10 @@ function renderSwarmPane() {
   }
 }
 
-// 5. Live Localhost Reverse-Proxy Browser Pane
-function resolveProxySrc(rawUrl) {
-  const input = String(rawUrl || "").trim();
-  if (/^:\d+/.test(input)) {
-    const rest = input.slice(1);
-    const slash = rest.indexOf("/");
-    const port = slash === -1 ? rest : rest.slice(0, slash);
-    const tail = slash === -1 ? "/" : rest.slice(slash);
-    return `/api/proxy/${port}${tail}`;
-  }
-  try {
-    const u = new URL(input);
-    if (u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "::1") {
-      const port = u.port || (u.protocol === "https:" ? "443" : "80");
-      return `/api/proxy/${port}${u.pathname || "/"}${u.search || ""}`;
-    }
-  } catch {
-    // Fall through
-  }
-  return null;
-}
-
-async function refreshListeners() {
-  try {
-    const res = await apiFetch("/api/browser/listeners");
-    state.listeners = Array.isArray(res.listeners) ? res.listeners : [];
-    if (state.listeners.length && !state.listeners.some((l) => l.url === state.browserUrl)) {
-      if (!state.browserUrl) state.browserUrl = state.listeners[0].url;
-    }
-  } catch {
-    state.listeners = [];
-  }
-  if (state.activeInspectorTab === "browser") renderBrowserPane();
-}
-
-function logBrowserEvent(text) {
-  const stamp = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  state.browserLogs.push(`[${stamp}] ${text}`);
-  if (state.browserLogs.length > 50) state.browserLogs.shift();
-}
-
-function renderBrowserPane() {
-  const activeNodeId = getActiveNodeId();
-  if (activeNodeId !== "local") {
-    const wrap = document.createElement("div");
-    wrap.className = "pane-empty";
-    wrap.textContent = `Browser preview for remote device ${getNodeLabel(activeNodeId)} arrives in Milestone 3.`;
-    inspectorContentEl.replaceChildren(wrap);
-    return;
-  }
-  const pane = document.createElement("div");
-  pane.className = "browser-pane";
-
-  const bar = document.createElement("div");
-  bar.className = "browser-bar";
-
-  const reloadBtn = document.createElement("button");
-  reloadBtn.type = "button";
-  reloadBtn.className = "inspector-action-btn";
-  reloadBtn.textContent = "↻";
-  reloadBtn.setAttribute("aria-label", "Reload preview");
-
-  const urlInput = document.createElement("input");
-  urlInput.type = "text";
-  urlInput.className = "browser-url";
-  urlInput.value = state.browserUrl;
-  urlInput.placeholder = "http://127.0.0.1:5001 or :3000";
-  urlInput.setAttribute("aria-label", "Preview URL");
-  urlInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      state.browserUrl = urlInput.value.trim() || "http://127.0.0.1:5001";
-      logBrowserEvent(`Navigate -> ${state.browserUrl}`);
-      renderBrowserPane();
-    }
-  });
-
-  const presetSel = document.createElement("select");
-  presetSel.className = "pane-select";
-  presetSel.style.display = "inline-block";
-  presetSel.setAttribute("aria-label", "Active local listeners");
-  if (!state.listeners.length) {
-    const opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = "No listeners";
-    presetSel.appendChild(opt);
-  } else {
-    for (const l of state.listeners) {
-      const opt = document.createElement("option");
-      opt.value = l.url;
-      opt.textContent = l.label;
-      opt.selected = l.url === state.browserUrl;
-      presetSel.appendChild(opt);
-    }
-  }
-  presetSel.addEventListener("change", () => {
-    if (!presetSel.value) return;
-    state.browserUrl = presetSel.value;
-    logBrowserEvent(`Select listener -> ${state.browserUrl}`);
-    renderBrowserPane();
-  });
-
-  const vpBtn = document.createElement("button");
-  vpBtn.type = "button";
-  vpBtn.className = "inspector-action-btn";
-  vpBtn.textContent = state.browserMobile ? "Mobile" : "Desktop";
-  vpBtn.addEventListener("click", () => {
-    state.browserMobile = !state.browserMobile;
-    renderBrowserPane();
-  });
-
-  bar.append(reloadBtn, urlInput, presetSel, vpBtn);
-
-  const viewport = document.createElement("div");
-  viewport.className = `browser-viewport ${state.browserMobile ? "is-mobile" : ""}`;
-  const frame = document.createElement("div");
-  frame.className = "browser-frame";
-
-  const proxySrc = resolveProxySrc(state.browserUrl);
-  if (!proxySrc) {
-    const errDiv = document.createElement("div");
-    errDiv.className = "pane-empty";
-    errDiv.textContent = "Only loopback URLs (http://127.0.0.1:<port> or :<port>) can be previewed through AgyRemote's local proxy.";
-    frame.appendChild(errDiv);
-  } else {
-    const iframe = document.createElement("iframe");
-    iframe.className = "browser-iframe";
-    iframe.title = "Localhost preview";
-    iframe.src = proxySrc;
-    iframe.addEventListener("load", () => {
-      logBrowserEvent(`Loaded ${proxySrc}`);
-      if (state.browserConsoleOpen && consoleLogsEl) {
-        consoleLogsEl.textContent = state.browserLogs.join("\n") || "Ready";
-      }
-    });
-    reloadBtn.addEventListener("click", () => {
-      refreshListeners();
-      iframe.src = proxySrc;
-    });
-    frame.appendChild(iframe);
-  }
-  if (!proxySrc) {
-    reloadBtn.addEventListener("click", () => refreshListeners());
-  }
-
-  viewport.appendChild(frame);
-
-  const consoleWrap = document.createElement("div");
-  consoleWrap.className = "browser-console";
-  const cBar = document.createElement("div");
-  cBar.className = "browser-console-bar";
-  const cMeta = document.createElement("span");
-  cMeta.className = "tabular";
-  cMeta.textContent = `Proxy log · ${state.browserLogs.length} events · ${state.listeners.length} active ports`;
-  const cToggle = document.createElement("button");
-  cToggle.type = "button";
-  cToggle.className = "inspector-action-btn";
-  cToggle.textContent = state.browserConsoleOpen ? "Hide" : "Show";
-  cToggle.addEventListener("click", () => {
-    state.browserConsoleOpen = !state.browserConsoleOpen;
-    renderBrowserPane();
-  });
-  cBar.append(cMeta, cToggle);
-  consoleWrap.appendChild(cBar);
-
-  let consoleLogsEl = null;
-  if (state.browserConsoleOpen) {
-    consoleLogsEl = document.createElement("div");
-    consoleLogsEl.className = "browser-console-logs";
-    consoleLogsEl.textContent = state.browserLogs.join("\n") || "Waiting for proxy navigation...";
-    consoleWrap.appendChild(consoleLogsEl);
-  }
-
-  pane.append(bar, viewport, consoleWrap);
-  inspectorContentEl.replaceChildren(pane);
-}
-
 function renderWorkspacePanel() {
+  if (!INSPECTOR_TAB_ORDER.includes(state.activeInspectorTab)) {
+    state.activeInspectorTab = "environment";
+  }
   document.querySelectorAll(".inspector-tab[data-inspector-tab]").forEach((btn) => {
     const selected = btn.dataset.inspectorTab === state.activeInspectorTab;
     btn.setAttribute("aria-selected", String(selected));
@@ -12570,10 +12591,7 @@ function renderWorkspacePanel() {
   if (state.activeInspectorTab !== "swarm") {
     stopSwarmPlayback();
   }
-  if (state.activeInspectorTab === "environment") {
-    renderEnvironmentPane();
-    refreshEnvironment();
-  } else if (state.activeInspectorTab === "changes") {
+  if (state.activeInspectorTab === "changes") {
     renderChangesPane();
     refreshChanges();
   } else if (state.activeInspectorTab === "swarm") {
@@ -12585,8 +12603,9 @@ function renderWorkspacePanel() {
     renderFilesPane();
     refreshFileTree();
   } else {
-    renderBrowserPane();
-    refreshListeners();
+    state.activeInspectorTab = "environment";
+    renderEnvironmentPane();
+    refreshEnvironment();
   }
 }
 
@@ -16591,6 +16610,7 @@ function connectAcpWebSocket() {
         }
         if (state.deviceFilter === evt.nodeId) state.deviceFilter = "all";
         if (state.draftDeviceFilter === evt.nodeId) state.draftDeviceFilter = "all";
+        purgeNodeTerminals(evt.nodeId);
       } else {
         const nodes = Array.isArray(state.nodes) ? [...state.nodes] : [];
         const idx = nodes.findIndex((n) => n.id === evt.nodeId);
@@ -16675,14 +16695,34 @@ function connectAcpWebSocket() {
             cs.queuedMessages = [];
           }
         }
+        if (!nowOnline) {
+          closeNodeTerminalSockets(evt.nodeId);
+        }
         if (nowOnline && !prevOnline) {
+          for (const term of state.terminalsByCwd.values()) {
+            if (term.nodeId !== evt.nodeId) continue;
+            if (
+              term.lastCloseCode === 4502 ||
+              term.lastCloseCode === 4503 ||
+              term.lastCloseCode === 4504 ||
+              (term.lastCloseCode === 4403 &&
+                !evt.capabilities?.noTerminal &&
+                (!evt.appVersion || evt.capabilities?.terminalMux))
+            ) {
+              term.lastCloseCode = null;
+              term.lastError = "";
+            }
+          }
           scheduleRemoteInventoryRefresh(100);
-          if (state.activeSession && getActiveNodeId() === evt.nodeId) {
-            reconcileCachedSession(state.activeSession.sessionId, state.activeSession.cwd);
+          if ((state.activeSession || state.draftNewChat) && getActiveNodeId() === evt.nodeId) {
+            if (state.activeSession) {
+              reconcileCachedSession(state.activeSession.sessionId, state.activeSession.cwd);
+            }
             if (state.activeInspectorTab === "environment") refreshEnvironment({ force: true });
             else if (state.activeInspectorTab === "changes") refreshChanges({ force: true });
             else if (state.activeInspectorTab === "files") refreshFileTree({ force: true });
             else if (state.activeInspectorTab === "swarm") refreshSwarm({ force: true });
+            else if (state.activeInspectorTab === "terminal") renderTerminalPane();
           }
         }
       }
@@ -16715,6 +16755,7 @@ function connectAcpWebSocket() {
         else if (state.activeInspectorTab === "changes") refreshChanges({ force: true });
         else if (state.activeInspectorTab === "files") refreshFileTree({ force: true });
         else if (state.activeInspectorTab === "swarm") refreshSwarm({ force: true });
+        else if (state.activeInspectorTab === "terminal") renderTerminalPane();
       }
       if (state.draftNewChat) {
         renderMessages({ preserveScroll: false });
@@ -17523,6 +17564,7 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
   activeChatCwdEl.textContent = formatActiveChatSubtitle(state.activeSession);
   activeChatCwdEl.title = formatActiveChatSubtitleTitle(state.activeSession);
   if (state.activeInspectorTab === "environment") renderEnvironmentPane();
+  else if (state.activeInspectorTab === "terminal") renderTerminalPane();
   messageListEl.innerHTML = `<div class="pane-empty">Loading session history...</div>`;
 
   try {
@@ -17613,6 +17655,7 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
   } catch (err) {
     if (err.name === "AbortError") return;
     if (state.activeChatId === sessionId) {
+      renderWorkspacePanel();
       if (err?.data?.offline || err?.status === 503) {
         const div = document.createElement("div");
         div.className = "pane-empty";
@@ -18407,6 +18450,7 @@ function renderDevicesPanel() {
       try {
         await apiFetch(`/api/nodes/${encodeURIComponent(n.id)}`, { method: "DELETE" });
         state.nodes = state.nodes.filter((x) => x.id !== n.id);
+        purgeNodeTerminals(n.id);
         renderDevicesPanel();
         showToast(`Revoked ${n.label || n.id}`);
       } catch (err) {
