@@ -147,6 +147,7 @@ const state = {
   serverInfo: null,
   localNodeLabel: "",
   nodes: [],
+  customizationsSummary: null,
   nodeDefaults: {},
   skillCommandsByNode: {},
   deviceFilter: "all",
@@ -247,6 +248,7 @@ const state = {
     compactThreshold: 80,
     cliToolPermission: "",
     dangerouslySkipPermissions: false,
+    syncGlobalCustomizations: false,
     cliSettings: null,
     sandbox: false,
     nonWorkspaceFiles: "ask",
@@ -9197,8 +9199,9 @@ async function refreshEnvironment({ force = false } = {}) {
   }
 
   let stale = false;
+  let envData = null;
   try {
-    const envData = await apiFetch(
+    envData = await apiFetch(
       appendNodeIdQuery(
         `/api/workspace/environment?sessionId=${encodeURIComponent(sid)}&cwd=${encodeURIComponent(cwd)}&provider=${encodeURIComponent(provider)}`,
         nodeId,
@@ -9226,8 +9229,6 @@ async function refreshEnvironment({ force = false } = {}) {
       } else {
         state.skillCommandsByNode[nodeId] = envData.skillCommands;
       }
-      syncComposerSlashHighlights();
-      if (slashMenuEl && !slashMenuEl.hidden) updateSlashMenu();
     }
   } catch (err) {
     if (
@@ -9255,6 +9256,21 @@ async function refreshEnvironment({ force = false } = {}) {
     ) {
       state.envState.loading = false;
       if (state.activeInspectorTab === "environment") renderEnvironmentPane();
+    }
+  }
+
+  if (
+    !stale &&
+    envData &&
+    state.envState.data === envData &&
+    provider === "agy" &&
+    Array.isArray(envData.skillCommands)
+  ) {
+    try {
+      syncComposerSlashHighlights();
+      if (slashMenuEl && !slashMenuEl.hidden) updateSlashMenu();
+    } catch {
+      // Never let transient composer DOM/selection errors disrupt environment refresh.
     }
   }
 }
@@ -13760,12 +13776,25 @@ function syncComposerEmptyState() {
   syncSendButtonState();
 }
 
+function safeNodeContains(root, target) {
+  if (!root || !target || typeof root.contains !== "function") return false;
+  try {
+    return Boolean(root.contains(target));
+  } catch {
+    return false;
+  }
+}
+
 function getComposerSelectionRange() {
-  const sel = window.getSelection();
+  const sel = window.getSelection?.();
   if (!sel || sel.rangeCount === 0) return null;
-  const range = sel.getRangeAt(0);
-  if (!promptInputEl.contains(range.commonAncestorContainer)) return null;
-  return { sel, range };
+  try {
+    const range = sel.getRangeAt(0);
+    if (!range || !safeNodeContains(promptInputEl, range.commonAncestorContainer)) return null;
+    return { sel, range };
+  } catch {
+    return null;
+  }
 }
 
 function setComposerCaret(node, offset) {
@@ -14610,13 +14639,13 @@ function closestInsideComposer(node, selector) {
   const el = node.nodeType === 1 ? node : node.parentElement;
   if (!el) return null;
   const hit = el.closest(selector);
-  return hit && promptInputEl.contains(hit) && hit !== promptInputEl ? hit : null;
+  return hit && safeNodeContains(promptInputEl, hit) && hit !== promptInputEl ? hit : null;
 }
 
 function composerContainsNode(root, target) {
   if (!root || !target) return false;
   if (root === target) return true;
-  if (typeof root.contains === "function") return root.contains(target);
+  if (typeof root.contains === "function") return safeNodeContains(root, target);
   for (const ch of root.childNodes || []) {
     if (composerContainsNode(ch, target)) return true;
   }
@@ -15826,7 +15855,7 @@ promptInputEl.addEventListener("click", () => {
 
 promptInputEl.addEventListener("blur", (e) => {
   const nextFocus = e.relatedTarget;
-  if (nextFocus && slashMenuEl.contains(nextFocus)) return;
+  if (safeNodeContains(slashMenuEl, nextFocus)) return;
   slashMenuEl.hidden = true;
 });
 
@@ -16730,6 +16759,12 @@ function connectAcpWebSocket() {
               ? evt.updateStatus
               : idx >= 0
                 ? nodes[idx].updateStatus ?? null
+                : null,
+          customizationsStatus:
+            evt.customizationsStatus !== undefined
+              ? evt.customizationsStatus
+              : idx >= 0
+                ? nodes[idx].customizationsStatus ?? null
                 : null,
         };
         if (idx >= 0) nodes[idx] = nextEntry;
@@ -18569,10 +18604,29 @@ async function loadDevicesPanelData() {
     const res = await apiFetch("/api/nodes");
     if (typeof res.localLabel === "string") state.localNodeLabel = res.localLabel;
     if (Array.isArray(res.nodes)) state.nodes = res.nodes;
+    if (res.customizationsSummary && typeof res.customizationsSummary === "object") {
+      state.customizationsSummary = res.customizationsSummary;
+    }
     renderDevicesPanel();
   } catch {
     // Ignore transient failure
   }
+}
+
+function formatCustomizationsSummaryText(summary) {
+  const counts = summary?.counts;
+  if (!counts || typeof counts !== "object") {
+    return "Syncs ~/.gemini/config/GEMINI.md, rules/*.md, and skills/* from this Hub to unlocked spokes. Extra spoke-local skills are preserved.";
+  }
+  const parts = [];
+  if (counts.hasGeminiMd) parts.push("GEMINI.md");
+  const extraRules = Math.max(0, Number(counts.ruleFiles || 0) - (counts.hasGeminiMd ? 1 : 0));
+  if (extraRules > 0) parts.push(`${extraRules} rule${extraRules === 1 ? "" : "s"}`);
+  const skillCount = Number(counts.skills || 0);
+  parts.push(`${skillCount} skill${skillCount === 1 ? "" : "s"}`);
+  const fileCount = Number(counts.files || 0);
+  const truncNote = summary?.truncated ? " · size/count cap hit" : "";
+  return `Syncs ~/.gemini/config/GEMINI.md, rules/*.md, and skills/* to unlocked spokes (Hub: ${parts.join(" · ")}, ${fileCount} file${fileCount === 1 ? "" : "s"}${truncNote}).`;
 }
 
 function renderDevicesPanel() {
@@ -18580,9 +18634,24 @@ function renderDevicesPanel() {
   if (localInput) {
     localInput.value = state.localNodeLabel || "Linux";
   }
+  const syncSwitch = document.getElementById("set-sync-global-customizations");
+  if (syncSwitch) {
+    syncSwitch.checked = Boolean(state.settings.syncGlobalCustomizations);
+  }
+  const syncDesc = document.getElementById("sync-customizations-desc");
+  if (syncDesc) {
+    syncDesc.textContent = formatCustomizationsSummaryText(state.customizationsSummary);
+  }
+  const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+  const syncNowBtn = document.getElementById("btn-sync-customizations-now");
+  if (syncNowBtn) {
+    const hasEligibleSpoke = nodes.some(
+      (n) => n.online && !n.capabilities?.lockMachineConfig && n.capabilities?.customizationsSync,
+    );
+    syncNowBtn.disabled = !hasEligibleSpoke;
+  }
   const el = document.getElementById("devices-list");
   if (!el) return;
-  const nodes = Array.isArray(state.nodes) ? state.nodes : [];
   if (!nodes.length) {
     const empty = document.createElement("div");
     empty.className = "muted";
@@ -18788,6 +18857,19 @@ function renderDevicesPanel() {
     if (n.capabilities?.autoUpdate) appendBadge("auto-update");
     if (n.capabilities?.noTerminal) appendBadge("no-terminal");
     if (locked) appendBadge("locked");
+    const cust = n.customizationsStatus && typeof n.customizationsStatus === "object" ? n.customizationsStatus : null;
+    const hubCustHash = state.customizationsSummary?.bundleHash || "";
+    if (!locked && (state.settings.syncGlobalCustomizations || cust?.error)) {
+      if (!n.capabilities?.customizationsSync) {
+        appendBadge("Skills sync needs v0.3.35+", "is-warn");
+      } else if (cust?.error) {
+        appendBadge(`Skills sync error: ${cust.error}`, "is-error");
+      } else if (hubCustHash && cust?.bundleHash === hubCustHash) {
+        appendBadge("Rules & skills synced", "is-good");
+      } else if (n.online) {
+        appendBadge("Rules & skills out of sync", "is-warn");
+      }
+    }
     if (updStatus) {
       const shortSha = (upd.currentSha || "").slice(0, 7);
       if (updStatus === "checking") appendBadge("Checking for update…", "is-warn");
@@ -18939,6 +19021,45 @@ document.getElementById("btn-save-local-node-label")?.addEventListener("click", 
   }
 });
 
+document.getElementById("set-sync-global-customizations")?.addEventListener("change", async (e) => {
+  const checked = Boolean(e.target?.checked);
+  const prev = Boolean(state.settings.syncGlobalCustomizations);
+  state.settings.syncGlobalCustomizations = checked;
+  try {
+    const saved = await apiFetch("/api/settings", {
+      method: "PUT",
+      body: { syncGlobalCustomizations: checked },
+    });
+    applySettingsPayload(saved);
+    await loadDevicesPanelData();
+    showToast(checked ? "Global rules & skills sync enabled" : "Global rules & skills sync disabled");
+  } catch (err) {
+    state.settings.syncGlobalCustomizations = prev;
+    if (e.target) e.target.checked = prev;
+    showToast(err.message);
+  }
+});
+
+document.getElementById("btn-sync-customizations-now")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-sync-customizations-now");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiFetch("/api/nodes/sync-customizations", {
+      method: "POST",
+      body: { force: true },
+    });
+    if (res.customizationsSummary && typeof res.customizationsSummary === "object") {
+      state.customizationsSummary = res.customizationsSummary;
+    }
+    await loadDevicesPanelData();
+    const sent = Number(res.sentCount || 0);
+    showToast(sent > 0 ? `Synced rules & skills to ${sent} spoke${sent === 1 ? "" : "s"}` : "No eligible online spokes to sync");
+  } catch (err) {
+    showToast(err.message);
+    renderDevicesPanel();
+  }
+});
+
 document.getElementById("btn-add-device")?.addEventListener("click", () => {
   openPairDeviceDialog(null);
 });
@@ -19049,6 +19170,8 @@ function syncSettingsUIFromState() {
   }
   const skipPermEl = document.getElementById("set-skip-permissions");
   if (skipPermEl) skipPermEl.checked = Boolean(s.dangerouslySkipPermissions);
+  const syncCustEl = document.getElementById("set-sync-global-customizations");
+  if (syncCustEl) syncCustEl.checked = Boolean(s.syncGlobalCustomizations);
   document.getElementById("set-sandbox").checked = s.sandbox;
   document.getElementById("set-nonworkspace-files").value = s.nonWorkspaceFiles;
   document.getElementById("set-internet-policy").value = s.internetPolicy;
@@ -19281,6 +19404,7 @@ document.getElementById("btn-settings-save").addEventListener("click", async () 
     compactThreshold: s.compactThreshold,
     cliToolPermission: s.cliToolPermission || "",
     dangerouslySkipPermissions: Boolean(s.dangerouslySkipPermissions),
+    syncGlobalCustomizations: Boolean(s.syncGlobalCustomizations),
     sandbox: s.sandbox,
     nonWorkspaceFiles: s.nonWorkspaceFiles,
     internetPolicy: s.internetPolicy,

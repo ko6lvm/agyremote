@@ -5465,6 +5465,10 @@ body.is-resizing .inspector-resizer::after {
   .device-label-edit-row {
     width: 100%;
   }
+  .device-sync-controls {
+    width: 100%;
+    justify-content: flex-end;
+  }
   .device-label-edit-row .ui-input {
     flex: 1;
     width: auto;
@@ -9365,12 +9369,20 @@ dialog::backdrop {
   flex: none;
 }
 
+.device-sync-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
 .device-label-edit-row .ui-input {
   min-width: 0;
   width: 160px;
 }
 
 .device-label-edit-row button,
+.device-sync-controls button,
 .devices-head-row > button,
 .device-card-actions button {
   flex: none;

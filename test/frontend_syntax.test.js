@@ -1060,6 +1060,27 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         };
       } else if (url.split("?")[0] === "/api/workspace/file") {
         payload = { path: "src/main.js", content: "export const ok = true;\n", binary: false };
+      } else if (url.split("?")[0] === "/api/nodes" && method === "GET") {
+        payload = {
+          localLabel: "Linux",
+          nodes: [],
+          customizationsSummary: {
+            enabled: Boolean(win.__syncGlobalCustomizations),
+            bundleHash: "hub-hash-1",
+            counts: { hasGeminiMd: true, ruleFiles: 1, skills: 2, skillNames: ["s1", "s2"], files: 4 },
+          },
+        };
+      } else if (url.split("?")[0] === "/api/nodes/sync-customizations" && method === "POST") {
+        payload = {
+          ok: true,
+          sentCount: 1,
+          skippedCount: 0,
+          customizationsSummary: {
+            enabled: true,
+            bundleHash: "hub-hash-1",
+            counts: { hasGeminiMd: true, ruleFiles: 1, skills: 2, skillNames: ["s1", "s2"], files: 4 },
+          },
+        };
       } else if (/^\/api\/nodes\/([^/]+)\/(?:update|acp\/restart)$/.test(url.split("?")[0]) && method === "POST") {
         payload = { ok: true, nodeId: decodeURIComponent(url.split("/")[3]) };
       } else if (url.split("?")[0] === "/api/acp/restart" && method === "POST") {
@@ -1090,7 +1111,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.structuredClone = structuredClone;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
 
@@ -4992,6 +5013,99 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(colSess.messages[1].blocks[0].type, "prose");
     assert.equal(colSess.messages.length, 4);
     assert.equal(colSess.messages[3].blocks[0].type, "commands");
+
+    // 6. Firefox/Gecko restricted selection container never throws Node.contains or poisons Environment refresh
+    const origGetSelEnv = win.getSelection;
+    const origPromptContains = getEl("prompt-input").contains;
+    const origFetchEnv = win.fetch;
+    try {
+      const restrictedObj = {};
+      getEl("prompt-input").contains = (target) => {
+        if (target === restrictedObj) {
+          throw new TypeError("Node.contains: Argument 1 does not implement interface Node.");
+        }
+        return origPromptContains.call(getEl("prompt-input"), target);
+      };
+      win.getSelection = () => ({
+        rangeCount: 1,
+        getRangeAt: () => ({ commonAncestorContainer: restrictedObj }),
+      });
+      assert.equal(ex.safeNodeContains(getEl("prompt-input"), restrictedObj), false);
+      assert.equal(ex.getComposerSelectionRange(), null);
+
+      win.fetch = async (url, init) => {
+        if (String(url).startsWith("/api/workspace/environment")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                environment: [["Workspace", "~/Projects/agyremote"]],
+                context: { used: 1000, size: 1048576, usedPct: 0.1 },
+                rules: [],
+                skills: [],
+                skillCommands: [{ name: "/safe-skill", desc: "Safe skill", scope: "global" }],
+              }),
+          };
+        }
+        return origFetchEnv(url, init);
+      };
+      ex.state.draftNewChat = false;
+      ex.state.activeInspectorTab = "environment";
+      ex.state.activeChatId = "s-gecko-env";
+      ex.state.activeSession = {
+        sessionId: "s-gecko-env",
+        provider: "agy",
+        cwd: "/home/u/Projects/agyremote",
+        messages: [],
+      };
+      await ex.refreshEnvironment({ force: true });
+      assert.equal(ex.state.envState.error, null);
+      assert.ok(ex.state.envState.data);
+      assert.ok(ex.state.skillCommands.some((c) => c.name === "/safe-skill"));
+      assert.equal(
+        getEl("inspector-content").textContent.includes("Environment refresh failed"),
+        false,
+      );
+    } finally {
+      win.getSelection = origGetSelEnv;
+      getEl("prompt-input").contains = origPromptContains;
+      win.fetch = origFetchEnv;
+    }
+
+    // 7. Devices panel renders global rules & skills sync toggle, Hub summary, Sync now state & per-spoke badges
+    ex.state.settings.syncGlobalCustomizations = true;
+    ex.state.customizationsSummary = {
+      enabled: true,
+      bundleHash: "hub-hash-1",
+      counts: { hasGeminiMd: true, ruleFiles: 1, skills: 2, skillNames: ["s1", "s2"], files: 4 },
+    };
+    ex.state.nodes = [
+      {
+        id: "pc",
+        label: "Windows",
+        online: true,
+        capabilities: { autoUpdate: true, customizationsSync: true },
+        customizationsStatus: { bundleHash: "hub-hash-1", fileCount: 4 },
+      },
+      {
+        id: "mac-old",
+        label: "OldMac",
+        online: true,
+        capabilities: { customizationsSync: false },
+      },
+    ];
+    ex.renderDevicesPanel();
+    assert.equal(getEl("set-sync-global-customizations").checked, true);
+    assert.equal(getEl("btn-sync-customizations-now").disabled, false);
+    assert.match(getEl("sync-customizations-desc").textContent, /GEMINI\.md · 2 skills/);
+    const devBadgesText = getEl("devices-list").textContent;
+    assert.ok(devBadgesText.includes("Rules & skills synced"));
+    assert.ok(devBadgesText.includes("Skills sync needs v0.3.35+"));
+
+    ex.state.nodes[0].customizationsStatus = { bundleHash: "older-hash", fileCount: 2 };
+    ex.renderDevicesPanel();
+    assert.ok(getEl("devices-list").textContent.includes("Rules & skills out of sync"));
   } finally {
     for (const id of timers) clearTimeout(id);
   }

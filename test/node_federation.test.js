@@ -41,6 +41,10 @@ import { resolveContained } from "../lib/workspace.js";
 import { WsClient } from "../lib/ws_client.js";
 import { createAppServer } from "../server.js";
 
+const PKG_VERSION = JSON.parse(
+  fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+).version;
+
 function writeSummaryDb(geminiRoot, rows) {
   fs.mkdirSync(geminiRoot, { recursive: true });
   const db = new DatabaseSync(path.join(geminiRoot, "conversation_summaries.db"));
@@ -2749,7 +2753,7 @@ test("Milestone 4 Hub-driven spoke --auto-update, idle-safe deferral, ACP restar
       homeDir: root,
       statuslinePaths: [],
       autoUpdate: true,
-      appVersion: "0.3.34",
+      appVersion: PKG_VERSION,
       syncIntervalMs: 0,
       wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
       updaterFn: async () => {
@@ -2805,6 +2809,256 @@ test("Milestone 4 Hub-driven spoke --auto-update, idle-safe deferral, ACP restar
     await autoSpoke2?.shutdown();
     await lockedSpoke?.shutdown();
     await plainSpoke?.shutdown();
+    await hubApp.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Hub global rules & skills sync pushes opt-in over /ws/node, updates spoke skillCommandsByNode, and skips locked spokes", async () => {
+  const root = makeTempDir("agy-node-cust-sync-");
+  const hubHome = path.join(root, "hub-home");
+  const spokeHome = path.join(root, "spoke-home");
+  const lockedHome = path.join(root, "locked-home");
+
+  const hubCfg = path.join(root, "hub-cfg");
+  const hubGemini = path.join(hubHome, ".gemini", "antigravity-cli");
+  const hubProjects = path.join(hubHome, ".gemini", "config", "projects");
+  const hubCustCfg = path.join(hubHome, ".gemini", "config");
+
+  const spokeCfg = path.join(root, "spoke-cfg");
+  const spokeGemini = path.join(spokeHome, ".gemini", "antigravity-cli");
+  const spokeProjects = path.join(spokeHome, ".gemini", "config", "projects");
+  const spokeCustCfg = path.join(spokeHome, ".gemini", "config");
+
+  const lockedCfg = path.join(root, "locked-cfg");
+  const lockedGemini = path.join(lockedHome, ".gemini", "antigravity-cli");
+  const lockedProjects = path.join(lockedHome, ".gemini", "config", "projects");
+  const lockedCustCfg = path.join(lockedHome, ".gemini", "config");
+
+  fs.mkdirSync(path.join(hubCustCfg, "skills", "hub-check"), { recursive: true });
+  fs.mkdirSync(path.join(hubGemini, "brain"), { recursive: true });
+  fs.mkdirSync(hubProjects, { recursive: true });
+  fs.mkdirSync(path.join(spokeGemini, "brain"), { recursive: true });
+  fs.mkdirSync(spokeProjects, { recursive: true });
+  fs.mkdirSync(path.join(lockedGemini, "brain"), { recursive: true });
+  fs.mkdirSync(lockedProjects, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(hubCustCfg, "GEMINI.md"),
+    `# Hub Global Rules\nSee [hub-check](file://${hubCustCfg}/skills/hub-check/SKILL.md)\n`,
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(hubCustCfg, "skills", "hub-check", "SKILL.md"),
+    "---\nname: hub-check\ndescription: Hub synced skill\n---\n# Hub Check\n",
+    "utf8",
+  );
+
+  const makeMockAgy = () => {
+    const b = new EventEmitter();
+    b.getStatus = () => ({ connected: true, version: "1.5.25", lastError: null });
+    b.listSessions = async () => [];
+    b.getSessionPage = () => null;
+    b.getLoadedSession = () => null;
+    b.hasBusySessions = () => false;
+    b.loadedSessions = { values: () => [] };
+    b.getSessionPendingCounts = () => ({ pendingPermissionCount: 0, pendingQuestionCount: 0 });
+    b.restartIfNeeded = async () => {};
+    b.shutdown = async () => {};
+    return b;
+  };
+
+  const hubApp = createAppServer({
+    host: "127.0.0.1",
+    port: 0,
+    configDir: hubCfg,
+    homeDir: hubHome,
+    geminiRoot: hubGemini,
+    projectsDir: hubProjects,
+    statuslinePaths: [],
+    acpBridge: makeMockAgy(),
+    enableOpenCodeInTest: false,
+    terminalManager: { shutdownAll() {} },
+  });
+
+  let unlockedSpoke = null;
+  let unlockedSpoke2 = null;
+  let lockedSpoke = null;
+
+  try {
+    await new Promise((resolve) => hubApp.server.listen(0, "127.0.0.1", resolve));
+    const hubPort = hubApp.server.address().port;
+    const hubUrl = `http://127.0.0.1:${hubPort}`;
+    const cookie = await loginHubCookie(hubUrl, "admin");
+
+    const pairUnlocked = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "MacBook" }),
+      })
+    ).json();
+    const pairLocked = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "LockedBox" }),
+      })
+    ).json();
+
+    const prevPairEnv = process.env.AGYREMOTE_PAIR_CODE;
+    try {
+      process.env.AGYREMOTE_PAIR_CODE = pairUnlocked.code;
+      await runPairCli(["--pair", "--hub", hubUrl, "--label", "MacBook"], { configDir: spokeCfg });
+      process.env.AGYREMOTE_PAIR_CODE = pairLocked.code;
+      await runPairCli(["--pair", "--hub", hubUrl, "--label", "LockedBox"], { configDir: lockedCfg });
+    } finally {
+      if (prevPairEnv === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
+      else process.env.AGYREMOTE_PAIR_CODE = prevPairEnv;
+    }
+
+    unlockedSpoke = new SpokeAgent({
+      configDir: spokeCfg,
+      geminiRoot: spokeGemini,
+      projectsDir: spokeProjects,
+      homeDir: spokeHome,
+      statuslinePaths: [],
+      appVersion: PKG_VERSION,
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: makeMockAgy(),
+          enableOpenCodeInTest: false,
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+    lockedSpoke = new SpokeAgent({
+      configDir: lockedCfg,
+      geminiRoot: lockedGemini,
+      projectsDir: lockedProjects,
+      homeDir: lockedHome,
+      lockMachineConfig: true,
+      statuslinePaths: [],
+      appVersion: PKG_VERSION,
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: makeMockAgy(),
+          enableOpenCodeInTest: false,
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+
+    await Promise.all([unlockedSpoke.start(), lockedSpoke.start()]);
+    await waitFor(() => {
+      const list = hubApp.nodeRegistry.listNodes();
+      return (
+        list.find((n) => n.id === pairUnlocked.nodeId)?.online &&
+        list.find((n) => n.id === pairLocked.nodeId)?.online
+      );
+    });
+
+    // 1. Opt-in default is off: nothing synced on connect
+    assert.equal(fs.existsSync(path.join(spokeCustCfg, "GEMINI.md")), false);
+    assert.equal(fs.existsSync(path.join(lockedCustCfg, "GEMINI.md")), false);
+
+    // 2. Enable syncGlobalCustomizations -> unlocked spoke syncs, rewrites path, and refreshes skillCommandsByNode
+    const settingsRes = await fetch(`${hubUrl}/api/settings`, {
+      method: "PUT",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ syncGlobalCustomizations: true }),
+    });
+    assert.equal(settingsRes.status, 200);
+
+    await waitFor(() => fs.existsSync(path.join(spokeCustCfg, "skills", "hub-check", "SKILL.md")));
+    const syncedMd = fs.readFileSync(path.join(spokeCustCfg, "GEMINI.md"), "utf8");
+    assert.match(syncedMd, new RegExp(`file://${spokeCustCfg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/skills/hub-check/SKILL\\.md`));
+
+    await waitFor(async () => {
+      const boot = await (
+        await fetch(`${hubUrl}/api/bootstrap?nodes=1`, { headers: { Cookie: cookie } })
+      ).json();
+      const spokeSkills = boot.skillCommandsByNode?.[pairUnlocked.nodeId] || [];
+      return spokeSkills.some((c) => c.name === "/hub-check");
+    });
+
+    // Locked spoke never writes synced files and targeted manual sync returns 403
+    assert.equal(fs.existsSync(path.join(lockedCustCfg, "GEMINI.md")), false);
+    const lockedPushRes = await fetch(`${hubUrl}/api/nodes/sync-customizations`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ nodeId: pairLocked.nodeId, force: true }),
+    });
+    assert.equal(lockedPushRes.status, 403);
+
+    const nodesRes = await (await fetch(`${hubUrl}/api/nodes`, { headers: { Cookie: cookie } })).json();
+    assert.equal(nodesRes.customizationsSummary?.enabled, true);
+    const unlockedMeta = nodesRes.nodes.find((n) => n.id === pairUnlocked.nodeId);
+    assert.equal(unlockedMeta?.capabilities?.customizationsSync, true);
+    assert.equal(unlockedMeta?.customizationsStatus?.bundleHash, nodesRes.customizationsSummary?.bundleHash);
+
+    // 3. Reconnecting spoke with matching bundleHash skips unnecessary resend
+    await unlockedSpoke.shutdown();
+    unlockedSpoke = null;
+
+    let syncEventCount = 0;
+    unlockedSpoke2 = new SpokeAgent({
+      configDir: spokeCfg,
+      geminiRoot: spokeGemini,
+      projectsDir: spokeProjects,
+      homeDir: spokeHome,
+      statuslinePaths: [],
+      appVersion: PKG_VERSION,
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: makeMockAgy(),
+          enableOpenCodeInTest: false,
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+    unlockedSpoke2.on("customizations_synced", () => {
+      syncEventCount += 1;
+    });
+    await unlockedSpoke2.start();
+    await waitFor(() => hubApp.nodeRegistry.listNodes().find((n) => n.id === pairUnlocked.nodeId)?.online);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(syncEventCount, 0);
+
+    // 4. Add a new skill on Hub + manual POST /api/nodes/sync-customizations updates spoke immediately
+    fs.mkdirSync(path.join(hubCustCfg, "skills", "hub-second"), { recursive: true });
+    fs.writeFileSync(
+      path.join(hubCustCfg, "skills", "hub-second", "SKILL.md"),
+      "---\nname: hub-second\ndescription: Second synced skill\n---\n",
+      "utf8",
+    );
+    const manualRes = await fetch(`${hubUrl}/api/nodes/sync-customizations`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ force: false }),
+    });
+    assert.equal(manualRes.status, 202);
+    const manualJson = await manualRes.json();
+    assert.equal(manualJson.sentCount, 1);
+
+    await waitFor(() => syncEventCount === 1);
+    await waitFor(async () => {
+      const boot = await (
+        await fetch(`${hubUrl}/api/bootstrap?nodes=1`, { headers: { Cookie: cookie } })
+      ).json();
+      const spokeSkills = boot.skillCommandsByNode?.[pairUnlocked.nodeId] || [];
+      return spokeSkills.some((c) => c.name === "/hub-second");
+    });
+  } finally {
+    await unlockedSpoke?.shutdown();
+    await unlockedSpoke2?.shutdown();
+    await lockedSpoke?.shutdown();
     await hubApp.shutdown();
     fs.rmSync(root, { recursive: true, force: true });
   }

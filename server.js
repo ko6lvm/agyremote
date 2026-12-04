@@ -32,6 +32,10 @@ import {
 } from "./lib/config.js";
 import { CompositeUsageStore } from "./lib/composite_usage.js";
 import { LiveQuotaStore, normalizeQuotaPayload } from "./lib/quota.js";
+import {
+  GlobalCustomizationsWatcher,
+  collectGlobalCustomizationsSnapshot,
+} from "./lib/customizations_sync.js";
 import { NodeRegistry } from "./lib/node_registry.js";
 import { formatNodeScopedId, parseNodeScopedId } from "./lib/node_tunnel.js";
 import { installSpokeAutostart, uninstallSpokeAutostart } from "./lib/autostart.js";
@@ -1437,6 +1441,71 @@ export function createAppServer(opts = {}) {
     }
   }
 
+  let customizationsWatcher = null;
+
+  function getCustomizationsSummary() {
+    try {
+      const snap = collectGlobalCustomizationsSnapshot({
+        homeDir: opts.homeDir,
+        geminiRoot: opts.geminiRoot,
+        includeContent: false,
+      });
+      return {
+        enabled: Boolean(currentConfig.syncGlobalCustomizations),
+        bundleHash: snap.bundleHash,
+        counts: snap.counts,
+        truncated: Boolean(snap.truncated),
+        skippedCount: Number(snap.skippedCount || 0),
+        generatedAt: snap.generatedAt,
+      };
+    } catch {
+      return {
+        enabled: Boolean(currentConfig.syncGlobalCustomizations),
+        bundleHash: "",
+        counts: { hasGeminiMd: false, ruleFiles: 0, skills: 0, skillNames: [], files: 0, totalBytes: 0 },
+        truncated: false,
+        skippedCount: 0,
+        generatedAt: new Date().toISOString(),
+      };
+    }
+  }
+
+  function syncCustomizationsWatcherState({ pushIfEnabled = false } = {}) {
+    if (spokeMode || !nodeRegistry) return;
+    if (currentConfig.syncGlobalCustomizations) {
+      if (!customizationsWatcher) {
+        customizationsWatcher = new GlobalCustomizationsWatcher({
+          homeDir: opts.homeDir,
+          geminiRoot: opts.geminiRoot,
+        });
+        customizationsWatcher.on("changed", (snapshot) => {
+          if (!currentConfig.syncGlobalCustomizations || serverShuttingDown) return;
+          try {
+            nodeRegistry.broadcastCustomizationsSync(snapshot, { force: false });
+          } catch {
+            // Ignore broadcast errors
+          }
+        });
+        customizationsWatcher.start();
+      }
+      if (pushIfEnabled) {
+        try {
+          const snapshot = collectGlobalCustomizationsSnapshot({
+            homeDir: opts.homeDir,
+            geminiRoot: opts.geminiRoot,
+            includeContent: true,
+          });
+          nodeRegistry.broadcastCustomizationsSync(snapshot, { force: false });
+        } catch {
+          // Ignore push errors
+        }
+      }
+    } else if (customizationsWatcher) {
+      customizationsWatcher.close();
+      customizationsWatcher = null;
+    }
+  }
+
   if (nodeRegistry) {
     nodeRegistry.on("quota_push", ({ nodeId, snapshot }) => {
       liveQuotaStore.ingestRemoteStatusline(nodeId, snapshot);
@@ -1449,6 +1518,19 @@ export function createAppServer(opts = {}) {
         if (!client.ws.closed) {
           client.ws.sendJson({ type: "node_status", ...evt });
         }
+      }
+    });
+    nodeRegistry.on("node_hello", ({ nodeId }) => {
+      if (!currentConfig.syncGlobalCustomizations || serverShuttingDown) return;
+      try {
+        const snapshot = collectGlobalCustomizationsSnapshot({
+          homeDir: opts.homeDir,
+          geminiRoot: opts.geminiRoot,
+          includeContent: true,
+        });
+        nodeRegistry.syncNodeCustomizations(nodeId, snapshot, { force: false });
+      } catch {
+        // Ignore expected skips (locked/unsupported/offline)
       }
     });
     nodeRegistry.on("node_event", ({ nodeId, event }) => {
@@ -1481,6 +1563,7 @@ export function createAppServer(opts = {}) {
         }
       }
     });
+    syncCustomizationsWatcherState({ pushIfEnabled: false });
   }
 
   const server = http.createServer(async (req, res) => {
@@ -3524,6 +3607,7 @@ export function createAppServer(opts = {}) {
           delete body.cliToolPermission;
           delete body.dangerouslySkipPermissions;
         }
+        const prevSyncCustom = Boolean(currentConfig.syncGlobalCustomizations);
         currentConfig = saveConfig(body, configOpts);
         const cliSettingsSync =
           !spokeMode || !lockMachineConfig
@@ -3537,6 +3621,9 @@ export function createAppServer(opts = {}) {
           .catch(() => {});
         if (!spokeMode && nodeRegistry) {
           nodeRegistry.broadcastSharedSettings(extractSharedSettings(currentConfig));
+          syncCustomizationsWatcherState({
+            pushIfEnabled: Boolean(currentConfig.syncGlobalCustomizations) && !prevSyncCustom,
+          });
         }
         sendJson(res, 200, {
           ...toPublicConfig(currentConfig, configOpts),
@@ -3550,10 +3637,14 @@ export function createAppServer(opts = {}) {
       }
 
       if (method === "POST" && pathname === "/api/settings/reset") {
+        const prevSyncCustom = Boolean(currentConfig.syncGlobalCustomizations);
         currentConfig = resetConfig(configOpts);
         await registry.restartIfNeeded(currentConfig, { deferIfBusy: true }).catch(() => {});
         if (!spokeMode && nodeRegistry) {
           nodeRegistry.broadcastSharedSettings(extractSharedSettings(currentConfig));
+          syncCustomizationsWatcherState({
+            pushIfEnabled: Boolean(currentConfig.syncGlobalCustomizations) && !prevSyncCustom,
+          });
         }
         sendJson(res, 200, {
           ...toPublicConfig(currentConfig, configOpts),
@@ -3589,6 +3680,7 @@ export function createAppServer(opts = {}) {
         sendJson(res, 200, {
           localLabel: nodeRegistry.getLocalLabel(),
           nodes: nodeRegistry.listNodes(),
+          customizationsSummary: getCustomizationsSummary(),
         });
         return;
       }
@@ -3600,6 +3692,25 @@ export function createAppServer(opts = {}) {
           nodeId: typeof body?.nodeId === "string" ? body.nodeId : "",
         });
         sendJson(res, 201, created);
+        return;
+      }
+
+      if (nodeRegistry && method === "POST" && pathname === "/api/nodes/sync-customizations") {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const force = body?.force !== false;
+        const targetNodeId = typeof body?.nodeId === "string" ? body.nodeId.trim() : "";
+        const snapshot = collectGlobalCustomizationsSnapshot({
+          homeDir: opts.homeDir,
+          geminiRoot: opts.geminiRoot,
+          includeContent: true,
+        });
+        const result = targetNodeId
+          ? nodeRegistry.syncNodeCustomizations(targetNodeId, snapshot, { force })
+          : nodeRegistry.broadcastCustomizationsSync(snapshot, { force });
+        sendJson(res, 202, {
+          ...result,
+          customizationsSummary: getCustomizationsSummary(),
+        });
         return;
       }
 
@@ -4320,6 +4431,8 @@ export function createAppServer(opts = {}) {
     clearAllTitleWatches();
     transcriptWatcher.closeAll();
     swarmWatcher.closeAll();
+    customizationsWatcher?.close?.();
+    customizationsWatcher = null;
     nodeRegistry?.closeAll();
     wsHub.closeAll();
     terminalClients.clear();

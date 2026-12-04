@@ -808,8 +808,14 @@ export class TerminalView {
       }
       if (ctrl && key.toLowerCase() === "c") {
         const sel = window.getSelection?.();
-        if (sel && !sel.isCollapsed && this.screenEl.contains(sel.anchorNode)) {
-          return;
+        if (sel && !sel.isCollapsed && sel.anchorNode) {
+          let inScreen = false;
+          try {
+            inScreen = Boolean(this.screenEl.contains(sel.anchorNode));
+          } catch {
+            inScreen = false;
+          }
+          if (inScreen) return;
         }
         e.preventDefault();
         this._emitUserInput("\x03");
