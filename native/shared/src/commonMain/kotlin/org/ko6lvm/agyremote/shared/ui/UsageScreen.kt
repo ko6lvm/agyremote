@@ -1,5 +1,6 @@
 package org.ko6lvm.agyremote.shared.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -71,9 +72,11 @@ import org.ko6lvm.agyremote.shared.model.UsageChatRow
 import org.ko6lvm.agyremote.shared.model.UsageModelRow
 import org.ko6lvm.agyremote.shared.model.UsageQuotaConfig
 import org.ko6lvm.agyremote.shared.state.AgyAppState
+import org.ko6lvm.agyremote.shared.ui.components.AgyAnimatedDisclosure
 import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
 import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
+import org.ko6lvm.agyremote.shared.ui.components.AgyRotatingChevron
 import org.ko6lvm.agyremote.shared.ui.components.AgySearchInput
 import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
 import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
@@ -314,7 +317,7 @@ fun UsageScreen(
                     }
 
                     // Inline custom range popover
-                    if (showCustomRange) {
+                    AgyAnimatedDisclosure(expanded = showCustomRange) {
                         Surface(
                             color = palette.bgSurface,
                             shape = RoundedCornerShape(10.dp),
@@ -552,12 +555,7 @@ fun UsageScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 ) {
                                                     if (hasTiers) {
-                                                        Icon(
-                                                            imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                                                            contentDescription = null,
-                                                            tint = palette.textMuted,
-                                                            modifier = Modifier.size(14.dp),
-                                                        )
+                                                        AgyRotatingChevron(expanded = expanded, size = 14.dp)
                                                     } else {
                                                         Spacer(Modifier.width(14.dp))
                                                     }
@@ -583,29 +581,31 @@ fun UsageScreen(
                                                 Text("$${formatDecimal(totalCost, 3)}", fontSize = 13.sp, style = tnum, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                                             }
 
-                                            if (expanded && hasTiers) {
-                                                tiers.forEach { tier ->
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(start = 36.dp, top = 2.dp, bottom = 4.dp),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                    ) {
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Text(
-                                                                text = tier.effort.ifBlank { tier.model },
-                                                                fontSize = 12.sp,
-                                                                color = palette.textSecondary,
-                                                            )
-                                                            Text(
-                                                                text = "${tier.calls} calls · ${formatTokensCompact(tier.totalTokens)} tok",
-                                                                fontSize = 11.sp,
-                                                                style = tnum,
-                                                                color = palette.textMuted,
-                                                            )
+                                            AgyAnimatedDisclosure(expanded = expanded && hasTiers) {
+                                                Column(modifier = Modifier.fillMaxWidth()) {
+                                                    tiers.forEach { tier ->
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(start = 36.dp, top = 2.dp, bottom = 4.dp),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = tier.effort.ifBlank { tier.model },
+                                                                    fontSize = 12.sp,
+                                                                    color = palette.textSecondary,
+                                                                )
+                                                                Text(
+                                                                    text = "${tier.calls} calls · ${formatTokensCompact(tier.totalTokens)} tok",
+                                                                    fontSize = 11.sp,
+                                                                    style = tnum,
+                                                                    color = palette.textMuted,
+                                                                )
+                                                            }
+                                                            Text("$${formatDecimal(tier.costUsd, 3)}", fontSize = 12.sp, style = tnum, color = palette.textSecondary)
                                                         }
-                                                        Text("$${formatDecimal(tier.costUsd, 3)}", fontSize = 12.sp, style = tnum, color = palette.textSecondary)
                                                     }
                                                 }
                                             }
@@ -1126,100 +1126,104 @@ private fun BurnTimelineCard(
                 )
             }
 
-            if (mode == "table") {
-                val activeBuckets = remember(buckets) { buckets.filter { it.calls > 0 || it.totalCost > 0.0 || it.monitorCost > 0.0 } }
-                if (activeBuckets.isEmpty()) {
-                    Text("No active buckets in this range.", fontSize = 12.sp, color = palette.textMuted)
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        activeBuckets.takeLast(24).forEach { b ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(b.label, fontSize = 12.sp, style = tnum, color = palette.textPrimary, modifier = Modifier.weight(1f))
-                                Text("${b.calls} calls · ${formatTokensCompact(b.totalTokens)}", fontSize = 11.5.sp, style = tnum, color = palette.textMuted, modifier = Modifier.padding(end = 10.dp))
-                                Text(
-                                    text = "$${formatDecimal(b.totalCost, 3)}" + if (b.monitorCost > 0.0) " (+$${formatDecimal(b.monitorCost, 3)} mon)" else "",
-                                    fontSize = 12.sp,
-                                    style = tnum,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.textPrimary,
-                                )
-                            }
-                            HorizontalDivider(color = palette.borderSubtle)
-                        }
-                    }
-                }
-            } else {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(124.dp)
-                        .pointerInput(buckets) {
-                            detectTapGestures { offset ->
-                                if (buckets.isNotEmpty() && size.width > 0) {
-                                    val idx = ((offset.x / size.width) * buckets.size).toInt().coerceIn(0, buckets.lastIndex)
-                                    selectedIdx = idx
+            AnimatedContent(targetState = mode, label = "burnTimelineMode") { curMode ->
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (curMode == "table") {
+                        val activeBuckets = remember(buckets) { buckets.filter { it.calls > 0 || it.totalCost > 0.0 || it.monitorCost > 0.0 } }
+                        if (activeBuckets.isEmpty()) {
+                            Text("No active buckets in this range.", fontSize = 12.sp, color = palette.textMuted)
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                activeBuckets.takeLast(24).forEach { b ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(b.label, fontSize = 12.sp, style = tnum, color = palette.textPrimary, modifier = Modifier.weight(1f))
+                                        Text("${b.calls} calls · ${formatTokensCompact(b.totalTokens)}", fontSize = 11.5.sp, style = tnum, color = palette.textMuted, modifier = Modifier.padding(end = 10.dp))
+                                        Text(
+                                            text = "$${formatDecimal(b.totalCost, 3)}" + if (b.monitorCost > 0.0) " (+$${formatDecimal(b.monitorCost, 3)} mon)" else "",
+                                            fontSize = 12.sp,
+                                            style = tnum,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.textPrimary,
+                                        )
+                                    }
+                                    HorizontalDivider(color = palette.borderSubtle)
                                 }
                             }
-                        },
-                ) {
-                    val n = buckets.size
-                    if (n == 0) return@Canvas
-                    val slotW = size.width / n
-                    val barW = (slotW * 0.72f).coerceAtLeast(3f)
-                    val gap = (slotW - barW) / 2f
+                        }
+                    } else {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(124.dp)
+                                .pointerInput(buckets) {
+                                    detectTapGestures { offset ->
+                                        if (buckets.isNotEmpty() && size.width > 0) {
+                                            val idx = ((offset.x / size.width) * buckets.size).toInt().coerceIn(0, buckets.lastIndex)
+                                            selectedIdx = idx
+                                        }
+                                    }
+                                },
+                        ) {
+                            val n = buckets.size
+                            if (n == 0) return@Canvas
+                            val slotW = size.width / n
+                            val barW = (slotW * 0.72f).coerceAtLeast(3f)
+                            val gap = (slotW - barW) / 2f
 
-                    buckets.forEachIndexed { idx, b ->
-                        val x = idx * slotW + gap
-                        val gemH = ((b.geminiCost / maxCost) * (size.height - 8f)).toFloat()
-                        val claudeH = ((b.claudeCost / maxCost) * (size.height - 8f)).toFloat()
-                        val monH = ((b.monitorCost / maxCost) * (size.height - 8f)).toFloat()
-                        if (idx == selectedIdx) {
-                            drawRoundRect(
-                                color = palette.bgSurfaceHover,
-                                topLeft = Offset(idx * slotW, 0f),
-                                size = Size(slotW, size.height),
-                                cornerRadius = CornerRadius(4f, 4f),
-                            )
+                            buckets.forEachIndexed { idx, b ->
+                                val x = idx * slotW + gap
+                                val gemH = ((b.geminiCost / maxCost) * (size.height - 8f)).toFloat()
+                                val claudeH = ((b.claudeCost / maxCost) * (size.height - 8f)).toFloat()
+                                val monH = ((b.monitorCost / maxCost) * (size.height - 8f)).toFloat()
+                                if (idx == selectedIdx) {
+                                    drawRoundRect(
+                                        color = palette.bgSurfaceHover,
+                                        topLeft = Offset(idx * slotW, 0f),
+                                        size = Size(slotW, size.height),
+                                        cornerRadius = CornerRadius(4f, 4f),
+                                    )
+                                }
+                                if (gemH > 0.5f) {
+                                    drawRoundRect(
+                                        color = palette.blue,
+                                        topLeft = Offset(x, size.height - gemH),
+                                        size = Size(barW, gemH),
+                                        cornerRadius = CornerRadius(3f, 3f),
+                                    )
+                                }
+                                if (claudeH > 0.5f) {
+                                    drawRoundRect(
+                                        color = palette.purple,
+                                        topLeft = Offset(x, size.height - gemH - claudeH),
+                                        size = Size(barW, claudeH),
+                                        cornerRadius = CornerRadius(3f, 3f),
+                                    )
+                                }
+                                if (monH > 0.5f) {
+                                    drawRoundRect(
+                                        color = palette.amber,
+                                        topLeft = Offset(x, size.height - gemH - claudeH - monH),
+                                        size = Size(barW, monH),
+                                        cornerRadius = CornerRadius(2f, 2f),
+                                    )
+                                }
+                            }
                         }
-                        if (gemH > 0.5f) {
-                            drawRoundRect(
-                                color = palette.blue,
-                                topLeft = Offset(x, size.height - gemH),
-                                size = Size(barW, gemH),
-                                cornerRadius = CornerRadius(3f, 3f),
-                            )
-                        }
-                        if (claudeH > 0.5f) {
-                            drawRoundRect(
-                                color = palette.purple,
-                                topLeft = Offset(x, size.height - gemH - claudeH),
-                                size = Size(barW, claudeH),
-                                cornerRadius = CornerRadius(3f, 3f),
-                            )
-                        }
-                        if (monH > 0.5f) {
-                            drawRoundRect(
-                                color = palette.amber,
-                                topLeft = Offset(x, size.height - gemH - claudeH - monH),
-                                size = Size(barW, monH),
-                                cornerRadius = CornerRadius(2f, 2f),
-                            )
-                        }
-                    }
-                }
 
-                // Non-overlapping X-axis ticks (max 5 evenly distributed ticks)
-                val step = (buckets.size / 5).coerceAtLeast(1)
-                val ticks = remember(buckets, step) {
-                    buckets.indices.filter { idx -> idx % step == 0 || idx == buckets.lastIndex }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    ticks.take(6).forEach { idx ->
-                        Text(buckets[idx].label, fontSize = 10.5.sp, style = tnum, color = palette.textMuted, maxLines = 1)
+                        // Non-overlapping X-axis ticks (max 5 evenly distributed ticks)
+                        val step = (buckets.size / 5).coerceAtLeast(1)
+                        val ticks = remember(buckets, step) {
+                            buckets.indices.filter { idx -> idx % step == 0 || idx == buckets.lastIndex }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            ticks.take(6).forEach { idx ->
+                                Text(buckets[idx].label, fontSize = 10.5.sp, style = tnum, color = palette.textMuted, maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
@@ -1325,7 +1329,7 @@ private fun UsageChatRowView(
             }
         }
 
-        if (expanded && row.subagents.isNotEmpty()) {
+        AgyAnimatedDisclosure(expanded = expanded && row.subagents.isNotEmpty()) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(start = 42.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),

@@ -543,6 +543,12 @@ data class TurnMessage(
     val toModelLabel: String = "",
     val reusedSession: Boolean = false,
     val handoff: JsonObject? = null,
+    // Top-level fork_banner message fields
+    val parentTitle: String = "",
+    val parentSessionId: String = "",
+    val forkMode: String = "",
+    val briefMarkdown: String = "",
+    val estTokens: Int = 0,
 )
 
 @Serializable

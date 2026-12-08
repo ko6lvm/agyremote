@@ -70,7 +70,7 @@ actual fun createPlatformHttpClient(block: HttpClientConfig<*>.() -> Unit): Http
     }
 
 actual fun platformUserAgent(): String =
-    "AgyRemote-Android/0.4.8 (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
+    "AgyRemote-Android/0.5.0 (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
 
 actual fun defaultDeviceName(): String {
     val model = Build.MODEL?.trim().orEmpty()

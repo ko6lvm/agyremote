@@ -221,4 +221,35 @@ class BlockGroupingTest {
         assertEquals("add", parsed[4].kind)
         assertEquals("12", parsed[4].newLineStr)
     }
+
+    @Test
+    fun resolvesPlanModeEnterExitAndPendingCopy() {
+        val enterPending = resolvePlanModeBannerCopy(isEnter = true, status = "pending", fallbackTitle = "")
+        assertEquals("Entering plan mode...", enterPending.title)
+        assertEquals("", enterPending.caption)
+
+        val enterInProgress = resolvePlanModeBannerCopy(isEnter = true, status = "in_progress", fallbackTitle = "Custom")
+        assertEquals("Entering plan mode...", enterInProgress.title)
+        assertEquals("", enterInProgress.caption)
+
+        val enterCompletedDefault = resolvePlanModeBannerCopy(isEnter = true, status = "completed", fallbackTitle = "")
+        assertEquals("Entered plan mode", enterCompletedDefault.title)
+        assertEquals("", enterCompletedDefault.caption)
+
+        val enterCompletedCustom = resolvePlanModeBannerCopy(
+            isEnter = true,
+            status = "completed",
+            fallbackTitle = "Entered planning",
+        )
+        assertEquals("Entered planning", enterCompletedCustom.title)
+        assertEquals("", enterCompletedCustom.caption)
+
+        val exitPending = resolvePlanModeBannerCopy(isEnter = false, status = "pending", fallbackTitle = "")
+        assertEquals("Entering execution mode...", exitPending.title)
+        assertEquals("Exited plan mode", exitPending.caption)
+
+        val exitCompleted = resolvePlanModeBannerCopy(isEnter = false, status = "completed", fallbackTitle = "Ignored")
+        assertEquals("Entered execution mode", exitCompleted.title)
+        assertEquals("Exited plan mode", exitCompleted.caption)
+    }
 }

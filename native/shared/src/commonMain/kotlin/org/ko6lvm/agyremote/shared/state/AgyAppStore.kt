@@ -259,6 +259,8 @@ data class AgyAppState(
     val verbosity: String = "low",
     val expandThinking: Boolean = false,
     val enterToSend: Boolean = true,
+    val sidebarWidthDp: Float = 264f,
+    val inspectorWidthDp: Float = 440f,
     val biometricLocked: Boolean = false,
     val biometricLockEnabled: Boolean = false,
     val backgroundKeepAliveEnabled: Boolean = true,
@@ -628,6 +630,8 @@ class AgyAppStore(
                 verbosity = prefs.verbosity.takeIf { v -> v in setOf("low", "normal", "verbose") } ?: "low",
                 expandThinking = prefs.expandThinking,
                 enterToSend = prefs.enterToSend,
+                sidebarWidthDp = prefs.sidebarWidthDp.coerceIn(220f, 400f),
+                inspectorWidthDp = prefs.inspectorWidthDp.coerceIn(320f, 680f),
             )
         }
 
@@ -835,6 +839,8 @@ class AgyAppStore(
                 verbosity = st.verbosity,
                 expandThinking = st.expandThinking,
                 enterToSend = st.enterToSend,
+                sidebarWidthDp = st.sidebarWidthDp,
+                inspectorWidthDp = st.inspectorWidthDp,
             ),
         )
     }
@@ -862,6 +868,16 @@ class AgyAppStore(
 
     fun setEnterToSend(enabled: Boolean) {
         _state.update { it.copy(enterToSend = enabled) }
+        persistPreferences()
+    }
+
+    fun setPaneWidths(sidebarDp: Float? = null, inspectorDp: Float? = null) {
+        _state.update { st ->
+            st.copy(
+                sidebarWidthDp = sidebarDp?.coerceIn(220f, 400f) ?: st.sidebarWidthDp,
+                inspectorWidthDp = inspectorDp?.coerceIn(320f, 680f) ?: st.inspectorWidthDp,
+            )
+        }
         persistPreferences()
     }
 

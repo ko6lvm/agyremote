@@ -1,9 +1,20 @@
 package org.ko6lvm.agyremote.shared.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -20,6 +31,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -27,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +50,64 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
+
+@Composable
+fun AgyAnimatedDisclosure(
+    expanded: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = expanded,
+        modifier = modifier,
+        enter = expandVertically(tween(durationMillis = 220, easing = FastOutSlowInEasing)) +
+            fadeIn(tween(durationMillis = 180)),
+        exit = shrinkVertically(tween(durationMillis = 200, easing = FastOutSlowInEasing)) +
+            fadeOut(tween(durationMillis = 140)),
+    ) {
+        content()
+    }
+}
+
+@Composable
+fun AgyRotatingChevron(
+    expanded: Boolean,
+    tint: Color = LocalAgyPalette.current.textMuted,
+    size: Dp = 13.dp,
+    modifier: Modifier = Modifier,
+) {
+    val angle by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "chevronRotation",
+    )
+    Icon(
+        imageVector = AgyIcons.ChevronRight,
+        contentDescription = null,
+        tint = tint,
+        modifier = modifier
+            .size(size)
+            .graphicsLayer { rotationZ = angle },
+    )
+}
+
+@Composable
+fun Modifier.pressSqueeze(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = 0.97f,
+    enabled: Boolean = true,
+): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) pressedScale else 1f,
+        animationSpec = tween(durationMillis = 110),
+        label = "pressSqueeze",
+    )
+    return this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
 
 /**
  * Borderless 32dp icon button matching `.icon-btn` in public/styles.css.
@@ -54,15 +126,22 @@ fun AgyIconButton(
     enabled: Boolean = true,
 ) {
     val palette = LocalAgyPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
     val bg = if (active) palette.bgSurfaceHover else Color.Transparent
     val borderMod = if (bordered) Modifier.border(1.dp, palette.border, RoundedCornerShape(9.dp)) else Modifier
     Box(
         modifier = modifier
+            .pressSqueeze(interactionSource = interactionSource, pressedScale = 0.94f, enabled = enabled)
             .size(size)
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .then(borderMod)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                onClick = onClick,
+            )
             .alpha(if (enabled) 1f else 0.45f),
         contentAlignment = Alignment.Center,
     ) {
@@ -107,13 +186,20 @@ fun AgySurfaceButton(
         else -> palette.textPrimary
     }
 
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
         color = bg,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, borderColor),
         modifier = modifier
+            .pressSqueeze(interactionSource = interactionSource, pressedScale = 0.97f, enabled = enabled)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                onClick = onClick,
+            )
             .alpha(if (enabled) 1f else 0.48f),
     ) {
         Row(
@@ -158,15 +244,22 @@ fun AgyPillTrigger(
     height: Dp = 30.dp,
 ) {
     val palette = LocalAgyPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
         color = if (active) palette.bgSurfaceHover else Color.Transparent,
         shape = RoundedCornerShape(9.dp),
         border = BorderStroke(1.dp, if (active) palette.border else palette.borderSubtle),
         modifier = modifier
+            .pressSqueeze(interactionSource = interactionSource, pressedScale = 0.97f, enabled = enabled)
             .height(height)
             .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
             .clip(RoundedCornerShape(9.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                onClick = onClick,
+            )
             .alpha(if (enabled) 1f else 0.48f),
     ) {
         Row(
@@ -381,14 +474,21 @@ fun AgySendButton(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalAgyPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
     val bg = if (isQueue) palette.textPrimary else palette.accent
     Box(
         modifier = modifier
+            .pressSqueeze(interactionSource = interactionSource, pressedScale = 0.92f, enabled = enabled)
             .size(32.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(bg)
             .alpha(if (enabled) 1f else 0.42f)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -410,14 +510,21 @@ fun AgyStopButton(
     enabled: Boolean = true,
 ) {
     val palette = LocalAgyPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
+            .pressSqueeze(interactionSource = interactionSource, pressedScale = 0.92f, enabled = enabled)
             .size(32.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(palette.bgSurface)
             .border(1.dp, palette.red, RoundedCornerShape(10.dp))
             .alpha(if (enabled) 1f else 0.42f)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

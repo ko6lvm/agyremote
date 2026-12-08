@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -119,6 +120,7 @@ import org.ko6lvm.agyremote.shared.ui.components.AgyScrollBottomFab
 import org.ko6lvm.agyremote.shared.ui.components.AgySearchInput
 import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
 import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
+import org.ko6lvm.agyremote.shared.ui.components.pressSqueeze
 import org.ko6lvm.agyremote.shared.ui.theme.AgyTheme
 import org.ko6lvm.agyremote.shared.ui.theme.DensityMode
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyDensity
@@ -146,6 +148,7 @@ fun AgyRemoteApp(
         val searchFocusRequester = remember { FocusRequester() }
         var showNewChatDialog by remember { mutableStateOf(false) }
         var showNewFolderDialog by remember { mutableStateOf(false) }
+        var showCommandPalette by remember { mutableStateOf(false) }
         var showSidebarDesktop by remember { mutableStateOf(true) }
         var lastContentView by remember { mutableStateOf(AppView.Chat) }
         LaunchedEffect(state.activeView) {
@@ -158,29 +161,36 @@ fun AgyRemoteApp(
             modifier = Modifier
                 .fillMaxSize()
                 .onPreviewKeyEvent { evt ->
-                    if (evt.type == KeyEventType.KeyDown && (evt.isCtrlPressed || evt.isMetaPressed)) {
-                        when (evt.key) {
+                    if (evt.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val terminalFocused = state.activeView == AppView.Chat &&
+                        state.inspector.visible &&
+                        state.inspector.activeTab == InspectorTab.Terminal
+                    when {
+                        evt.isCtrlPressed || evt.isMetaPressed -> when (evt.key) {
                             Key.K -> {
-                                showSidebarDesktop = true
-                                runCatching { searchFocusRequester.requestFocus() }
-                                true
+                                if (state.authenticated && !state.biometricLocked) {
+                                    showCommandPalette = !showCommandPalette
+                                    true
+                                } else false
                             }
-                            Key.B -> {
+                            Key.B, Key.Backslash -> {
                                 showSidebarDesktop = !showSidebarDesktop
                                 true
                             }
                             Key.I -> {
-                                store.toggleInspector()
-                                true
+                                if (state.authenticated && !state.biometricLocked) {
+                                    store.toggleInspector()
+                                    true
+                                } else false
                             }
                             Key.N -> {
-                                if (state.authenticated) {
+                                if (state.authenticated && !state.biometricLocked) {
                                     showNewChatDialog = true
                                     true
                                 } else false
                             }
                             Key.Comma -> {
-                                if (state.authenticated) {
+                                if (state.authenticated && !state.biometricLocked) {
                                     if (state.activeView == AppView.Settings) {
                                         store.openView(lastContentView)
                                     } else {
@@ -191,20 +201,85 @@ fun AgyRemoteApp(
                             }
                             else -> false
                         }
-                    } else if (
-                        evt.type == KeyEventType.KeyDown &&
-                        evt.isAltPressed &&
-                        !evt.isCtrlPressed &&
-                        !evt.isMetaPressed &&
-                        evt.key == Key.S &&
-                        state.authenticated &&
-                        !state.biometricLocked &&
-                        !(state.inspector.visible && state.inspector.activeTab == InspectorTab.Terminal)
-                    ) {
-                        store.openSwarmBoard(toggle = true)
-                        true
-                    } else {
-                        false
+                        evt.isAltPressed && !evt.isCtrlPressed && !evt.isMetaPressed -> {
+                            if (!state.authenticated || state.biometricLocked || terminalFocused) {
+                                false
+                            } else {
+                                when (evt.key) {
+                                    Key.S -> {
+                                        store.openSwarmBoard(toggle = true)
+                                        true
+                                    }
+                                    Key.N -> {
+                                        showNewChatDialog = true
+                                        true
+                                    }
+                                    Key.One, Key.Two, Key.Three, Key.Four, Key.Five -> {
+                                        val tabIdx = when (evt.key) {
+                                            Key.One -> 0
+                                            Key.Two -> 1
+                                            Key.Three -> 2
+                                            Key.Four -> 3
+                                            else -> 4
+                                        }
+                                        val tab = InspectorTab.entries.getOrNull(tabIdx)
+                                        if (tab != null) {
+                                            store.openView(AppView.Chat)
+                                            store.selectInspectorTab(tab)
+                                            true
+                                        } else false
+                                    }
+                                    Key.DirectionUp, Key.DirectionDown -> {
+                                        val list = state.filteredSessions
+                                        if (list.isEmpty()) {
+                                            false
+                                        } else {
+                                            val curIdx = list.indexOfFirst { it.sessionId == state.activeSessionId }
+                                            val nextIdx = if (evt.key == Key.DirectionUp) {
+                                                if (curIdx <= 0) list.lastIndex else curIdx - 1
+                                            } else {
+                                                if (curIdx < 0 || curIdx >= list.lastIndex) 0 else curIdx + 1
+                                            }
+                                            store.openView(AppView.Chat)
+                                            store.selectSession(list[nextIdx].sessionId)
+                                            true
+                                        }
+                                    }
+                                    else -> false
+                                }
+                            }
+                        }
+                        !evt.isCtrlPressed && !evt.isMetaPressed && !evt.isAltPressed && evt.key == Key.Escape -> {
+                            if (
+                                !state.authenticated ||
+                                state.biometricLocked ||
+                                terminalFocused ||
+                                showCommandPalette ||
+                                showNewChatDialog ||
+                                showNewFolderDialog
+                            ) {
+                                false
+                            } else when {
+                                state.activeView == AppView.Settings -> {
+                                    store.openView(lastContentView)
+                                    true
+                                }
+                                state.activeView == AppView.Usage -> {
+                                    store.openView(AppView.Chat)
+                                    true
+                                }
+                                state.activeView == AppView.Chat && state.inspector.visible && state.inspector.openFile != null -> {
+                                    store.closeWorkspaceFile()
+                                    true
+                                }
+                                state.activeView == AppView.Chat && state.inspector.visible -> {
+                                    store.toggleInspector(false)
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
+                        else -> false
                     }
                 },
             color = LocalAgyPalette.current.bgCanvas,
@@ -251,6 +326,7 @@ fun AgyRemoteApp(
                             searchFocusRequester = searchFocusRequester,
                             onOpenNewChat = { showNewChatDialog = true },
                             onOpenNewFolder = { showNewFolderDialog = true },
+                            onOpenCommandPalette = { showCommandPalette = true },
                         )
                     }
                 }
@@ -292,8 +368,190 @@ fun AgyRemoteApp(
                     onDismiss = { showNewFolderDialog = false },
                 )
             }
+
+            if (showCommandPalette && state.authenticated && !state.biometricLocked) {
+                val paletteItems = remember(
+                    state.sessions,
+                    state.activeSessionId,
+                    state.themeMode,
+                    state.nodes,
+                    state.inspector.visible,
+                ) {
+                    buildCommandPaletteItems(
+                        state = state,
+                        store = store,
+                        onOpenNewChat = { showNewChatDialog = true },
+                        onOpenNewFolder = { showNewFolderDialog = true },
+                        onToggleSidebar = { showSidebarDesktop = !showSidebarDesktop },
+                        onFocusSearch = {
+                            showSidebarDesktop = true
+                            runCatching { searchFocusRequester.requestFocus() }
+                        },
+                    )
+                }
+                CommandPaletteDialog(
+                    items = paletteItems,
+                    onDismiss = { showCommandPalette = false },
+                )
+            }
         }
     }
+}
+
+private fun buildCommandPaletteItems(
+    state: AgyAppState,
+    store: AgyAppStore,
+    onOpenNewChat: () -> Unit,
+    onOpenNewFolder: () -> Unit,
+    onToggleSidebar: () -> Unit,
+    onFocusSearch: () -> Unit,
+): List<CommandPaletteItem> {
+    val items = mutableListOf<CommandPaletteItem>()
+    items += CommandPaletteItem(
+        id = "action-new-chat",
+        title = "New conversation",
+        subtitle = "Create a new chat in a folder or host",
+        category = "Actions",
+        shortcut = "Alt+N",
+        onExecute = onOpenNewChat,
+    )
+    items += CommandPaletteItem(
+        id = "action-new-folder",
+        title = "Add workspace folder",
+        subtitle = "Register a project directory in the sidebar",
+        category = "Actions",
+        onExecute = onOpenNewFolder,
+    )
+    items += CommandPaletteItem(
+        id = "action-toggle-sidebar",
+        title = "Toggle sidebar",
+        subtitle = "Show or hide the workspace conversation list",
+        category = "Actions",
+        shortcut = "⌘\\",
+        onExecute = onToggleSidebar,
+    )
+    items += CommandPaletteItem(
+        id = "action-toggle-inspector",
+        title = "Toggle workspace inspector",
+        subtitle = "Open or close the right inspector drawer",
+        category = "Actions",
+        shortcut = "⌘I",
+        onExecute = { store.toggleInspector() },
+    )
+    items += CommandPaletteItem(
+        id = "action-focus-search",
+        title = "Filter sidebar conversations",
+        subtitle = "Jump to the sidebar search field",
+        category = "Actions",
+        onExecute = onFocusSearch,
+    )
+    items += CommandPaletteItem(
+        id = "action-open-usage",
+        title = "Open Usage & Quota",
+        subtitle = "Inspect token burn, safety monitors, and rate tables",
+        category = "Actions",
+        onExecute = { store.openView(AppView.Usage) },
+    )
+    items += CommandPaletteItem(
+        id = "action-open-settings",
+        title = "Open Settings",
+        subtitle = "Models, permissions, storage, and security",
+        category = "Actions",
+        shortcut = "⌘,",
+        onExecute = { store.openSettings(SettingsTab.General) },
+    )
+    if (state.nodes.isNotEmpty()) {
+        items += CommandPaletteItem(
+            id = "action-open-devices",
+            title = "Open Devices & Nodes",
+            subtitle = "Manage connected spokes and pairing codes",
+            category = "Actions",
+            onExecute = { store.openSettings(SettingsTab.Devices) },
+        )
+    }
+
+    val active = state.activeSession
+    if (active != null) {
+        if (active.nodeOnline && !active.busy) {
+            items += CommandPaletteItem(
+                id = "chat-fork-active",
+                title = "Fork active conversation",
+                subtitle = "Create a balanced branch from ${active.displayTitle}",
+                category = "Chat",
+                onExecute = { store.forkSession(active.sessionId) },
+            )
+        }
+        items += CommandPaletteItem(
+            id = "chat-archive-active",
+            title = if (active.archived) "Restore active conversation" else "Archive active conversation",
+            subtitle = active.displayTitle,
+            category = "Chat",
+            onExecute = { store.setSessionArchived(active.sessionId, !active.archived) },
+        )
+        items += CommandPaletteItem(
+            id = "chat-open-swarm",
+            title = "Open Swarm board",
+            subtitle = "Inspect active team messages and roster graph",
+            category = "Inspector",
+            shortcut = "Alt+S",
+            onExecute = { store.openSwarmBoard() },
+        )
+    }
+
+    InspectorTab.entries.forEachIndexed { idx, tab ->
+        items += CommandPaletteItem(
+            id = "inspector-${tab.name}",
+            title = "Inspector: ${tab.label}",
+            subtitle = "Switch workspace inspector to ${tab.label}",
+            category = "Inspector",
+            shortcut = "Alt+${idx + 1}",
+            onExecute = {
+                store.openView(AppView.Chat)
+                store.selectInspectorTab(tab)
+            },
+        )
+    }
+
+    ThemeMode.entries.forEach { mode ->
+        items += CommandPaletteItem(
+            id = "theme-${mode.name}",
+            title = "Theme: ${mode.name}",
+            subtitle = if (state.themeMode == mode) "Current appearance" else "Switch theme mode",
+            category = "Theme",
+            onExecute = { store.setThemeMode(mode) },
+        )
+    }
+
+    SettingsTab.entries
+        .filter { it != SettingsTab.Devices || state.nodes.isNotEmpty() }
+        .forEach { tab ->
+            items += CommandPaletteItem(
+                id = "settings-${tab.name}",
+                title = "Settings: ${tab.label}",
+                subtitle = "Open ${tab.label} preferences",
+                category = "Settings",
+                onExecute = { store.openSettings(tab) },
+            )
+        }
+
+    state.sessions
+        .sortedBy { it.archived }
+        .take(60)
+        .forEach { session ->
+            val nodeTag = session.nodeLabel?.takeIf { state.nodes.isNotEmpty() && it.isNotBlank() }?.let { " · $it" } ?: ""
+            val archivedTag = if (session.archived) " · Archived" else ""
+            items += CommandPaletteItem(
+                id = "session-${session.sessionId}",
+                title = session.displayTitle,
+                subtitle = "${session.displayProject}$nodeTag$archivedTag",
+                category = "Chats",
+                onExecute = {
+                    store.openView(AppView.Chat)
+                    store.selectSession(session.sessionId)
+                },
+            )
+        }
+    return items
 }
 
 @Composable
@@ -535,6 +793,7 @@ private fun WorkspaceShell(
     searchFocusRequester: FocusRequester,
     onOpenNewChat: () -> Unit,
     onOpenNewFolder: () -> Unit,
+    onOpenCommandPalette: () -> Unit = {},
 ) {
     val palette = LocalAgyPalette.current
     var renamingSession by remember { mutableStateOf<SessionSummary?>(null) }
@@ -546,8 +805,14 @@ private fun WorkspaceShell(
     var showModelPicker by remember { mutableStateOf(false) }
     var showHandoffPreview by remember { mutableStateOf(false) }
     var showWorkspaceFilePicker by remember { mutableStateOf(false) }
-    var sidebarWidthDp by remember { mutableFloatStateOf(264f) }
-    var inspectorWidthDp by remember { mutableFloatStateOf(440f) }
+    var sidebarWidthDp by remember(state.sidebarWidthDp) { mutableFloatStateOf(state.sidebarWidthDp) }
+    var inspectorWidthDp by remember(state.inspectorWidthDp) { mutableFloatStateOf(state.inspectorWidthDp) }
+    LaunchedEffect(sidebarWidthDp, inspectorWidthDp) {
+        if (sidebarWidthDp != state.sidebarWidthDp || inspectorWidthDp != state.inspectorWidthDp) {
+            delay(350L)
+            store.setPaneWidths(sidebarWidthDp, inspectorWidthDp)
+        }
+    }
     val density = LocalDensity.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -701,6 +966,10 @@ private fun WorkspaceShell(
                                 store.openSettings(SettingsTab.Devices)
                                 scope.launch { drawerState.close() }
                             },
+                            onOpenCommandPalette = {
+                                scope.launch { drawerState.close() }
+                                onOpenCommandPalette()
+                            },
                             onLogout = store::logout,
                         )
                     }
@@ -788,6 +1057,7 @@ private fun WorkspaceShell(
                             onOpenUsage = { store.openView(AppView.Usage) },
                             onOpenSettings = { store.openSettings(SettingsTab.General) },
                             onOpenDevicesSettings = { store.openSettings(SettingsTab.Devices) },
+                            onOpenCommandPalette = onOpenCommandPalette,
                             onLogout = store::logout,
                         )
                     }
@@ -1163,6 +1433,7 @@ private fun SidebarContent(
     onOpenUsage: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDevicesSettings: () -> Unit = onOpenSettings,
+    onOpenCommandPalette: () -> Unit = {},
     onLogout: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
@@ -1194,6 +1465,25 @@ private fun SidebarContent(
             }
             if (isCompact) {
                 AgyIconButton(icon = AgyIcons.Close, contentDescription = "Close sidebar", onClick = onCloseMobileDrawer)
+            } else {
+                val cmdInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    onClick = onOpenCommandPalette,
+                    interactionSource = cmdInteraction,
+                    color = palette.bgCanvas,
+                    shape = RoundedCornerShape(7.dp),
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                    modifier = Modifier.pressSqueeze(interactionSource = cmdInteraction, pressedScale = 0.95f),
+                ) {
+                    Text(
+                        text = "⌘K",
+                        fontFamily = fonts.mono,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textMuted,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
             }
         }
 
@@ -1437,6 +1727,7 @@ private fun SidebarContent(
                 if (!isCollapsed) {
                     items(group.sessions, key = { it.sessionId }) { session ->
                         SessionRow(
+                            modifier = Modifier.animateItem(),
                             session = session,
                             selected = state.activeView == AppView.Chat && session.sessionId == state.activeSessionId,
                             unread = session.sessionId in state.unreadSessionIds,
@@ -1725,6 +2016,7 @@ private fun SessionRow(
     onFork: () -> Unit,
     onToggleArchive: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
@@ -1733,7 +2025,7 @@ private fun SessionRow(
     val canFork = session.nodeOnline && !session.busy
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(9.dp))
             .background(if (selected) palette.bgSurface else Color.Transparent)
@@ -2113,6 +2405,15 @@ private fun ChatPane(
                                 isLastAssistant = isLastAsst,
                                 fallbackChecklist = if (isLastAsst) sessionFallbackChecklist else null,
                                 onOpenSwarmBoard = onOpenSwarmBoard,
+                                onAnchorBottomScroll = {
+                                    if (isNearBottom && state.activeMessages.isNotEmpty()) {
+                                        val targetIdx = state.activeMessages.size + if (active.busy) 2 else 1
+                                        scope.launch {
+                                            delay(60L)
+                                            listState.animateScrollToItem(targetIdx)
+                                        }
+                                    }
+                                },
                             )
                         }
                     }

@@ -73,6 +73,8 @@ data class PersistedAppPreferences(
     val verbosity: String = "low",
     val expandThinking: Boolean = false,
     val enterToSend: Boolean = true,
+    val sidebarWidthDp: Float = 264f,
+    val inspectorWidthDp: Float = 440f,
 )
 
 @Serializable

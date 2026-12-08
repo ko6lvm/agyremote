@@ -70,8 +70,10 @@ import org.ko6lvm.agyremote.shared.model.NormalizedBlock
 import org.ko6lvm.agyremote.shared.model.PendingPermission
 import org.ko6lvm.agyremote.shared.model.PendingQuestion
 import org.ko6lvm.agyremote.shared.model.TurnMessage
+import org.ko6lvm.agyremote.shared.ui.components.AgyAnimatedDisclosure
 import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
 import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
+import org.ko6lvm.agyremote.shared.ui.components.AgyRotatingChevron
 import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
@@ -407,6 +409,30 @@ fun buildTurnMetricsView(message: TurnMessage): TurnMetricsView {
     )
 }
 
+data class PlanModeBannerCopy(
+    val title: String,
+    val caption: String,
+)
+
+fun resolvePlanModeBannerCopy(
+    isEnter: Boolean,
+    status: String,
+    fallbackTitle: String = "",
+): PlanModeBannerCopy {
+    val isPending = status == "pending" || status == "in_progress"
+    return if (isEnter) {
+        PlanModeBannerCopy(
+            title = if (isPending) "Entering plan mode..." else fallbackTitle.ifBlank { "Entered plan mode" },
+            caption = "",
+        )
+    } else {
+        PlanModeBannerCopy(
+            title = if (isPending) "Entering execution mode..." else "Entered execution mode",
+            caption = "Exited plan mode",
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MessageItemView(
@@ -418,6 +444,7 @@ fun MessageItemView(
     isLastAssistant: Boolean = false,
     fallbackChecklist: LiveChecklist? = null,
     onOpenSwarmBoard: (() -> Unit)? = null,
+    onAnchorBottomScroll: () -> Unit = {},
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
@@ -496,7 +523,11 @@ fun MessageItemView(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(6.dp))
-                                        .clickable { userExpanded = !userExpanded }
+                                        .clickable {
+                                            val next = !userExpanded
+                                            userExpanded = next
+                                            if (next) onAnchorBottomScroll()
+                                        }
                                         .padding(vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -568,6 +599,18 @@ fun MessageItemView(
                 costUsd = costUsd,
                 briefMarkdown = briefMd,
                 onOpenFile = onOpenFile,
+                onExpand = onAnchorBottomScroll,
+            )
+        }
+
+        "fork_banner" -> {
+            ForkBannerDivider(
+                parentTitle = message.parentTitle,
+                forkMode = message.forkMode,
+                estTokens = message.estTokens,
+                briefMarkdown = message.briefMarkdown,
+                onOpenFile = onOpenFile,
+                onExpand = onAnchorBottomScroll,
             )
         }
 
@@ -617,6 +660,7 @@ fun MessageItemView(
                                     verbosity = verbosity,
                                     expandThinking = expandThinking,
                                     onOpenSwarmBoard = onOpenSwarmBoard,
+                                    onExpand = onAnchorBottomScroll,
                                 )
                             }
                             is BlockCluster.ActivityRun -> {
@@ -628,6 +672,7 @@ fun MessageItemView(
                                     verbosity = verbosity,
                                     expandThinking = expandThinking,
                                     onOpenSwarmBoard = onOpenSwarmBoard,
+                                    onExpand = onAnchorBottomScroll,
                                 )
                             }
                         }
@@ -644,6 +689,7 @@ fun MessageItemView(
                         title = split.checklistTitle,
                         steps = split.checklistSteps,
                         defaultExpanded = isLastAssistant || hasInProg,
+                        onExpand = onAnchorBottomScroll,
                     )
                 }
 
@@ -676,7 +722,11 @@ fun MessageItemView(
                                         .clip(RoundedCornerShape(5.dp))
                                         .then(
                                             if (metricsView.hasDetailToggle) {
-                                                Modifier.clickable { metricsDetailOpen = !metricsDetailOpen }
+                                                Modifier.clickable {
+                                                    val next = !metricsDetailOpen
+                                                    metricsDetailOpen = next
+                                                    if (next) onAnchorBottomScroll()
+                                                }
                                             } else {
                                                 Modifier
                                             },
@@ -720,7 +770,7 @@ fun MessageItemView(
                                 }
                             }
                         }
-                        if (metricsDetailOpen && metricsView.detailText.isNotEmpty()) {
+                        AgyAnimatedDisclosure(expanded = metricsDetailOpen && metricsView.detailText.isNotEmpty()) {
                             Surface(
                                 color = palette.bgSurface,
                                 shape = RoundedCornerShape(6.dp),
@@ -751,6 +801,7 @@ private fun ActivityGroupView(
     verbosity: String,
     expandThinking: Boolean,
     onOpenSwarmBoard: (() -> Unit)?,
+    onExpand: () -> Unit = {},
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
@@ -766,17 +817,16 @@ private fun ActivityGroupView(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { expanded = !expanded }
+                .clickable {
+                    val next = !expanded
+                    expanded = next
+                    if (next) onExpand()
+                }
                 .padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                contentDescription = null,
-                tint = palette.textMuted,
-                modifier = Modifier.size(14.dp),
-            )
+            AgyRotatingChevron(expanded = expanded, size = 14.dp)
             Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
             Text(
                 text = summary.label,
@@ -805,7 +855,7 @@ private fun ActivityGroupView(
                 }
             }
         }
-        if (expanded) {
+        AgyAnimatedDisclosure(expanded = expanded) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -820,6 +870,7 @@ private fun ActivityGroupView(
                         verbosity = verbosity,
                         expandThinking = expandThinking,
                         onOpenSwarmBoard = onOpenSwarmBoard,
+                        onExpand = onExpand,
                     )
                 }
             }
@@ -835,6 +886,7 @@ fun NormalizedBlockView(
     verbosity: String = "low",
     expandThinking: Boolean = false,
     onOpenSwarmBoard: (() -> Unit)? = null,
+    onExpand: () -> Unit = {},
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
@@ -864,17 +916,16 @@ fun NormalizedBlockView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { expanded = !expanded }
+                        .clickable {
+                            val next = !expanded
+                            expanded = next
+                            if (next) onExpand()
+                        }
                         .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(13.dp),
-                    )
+                    AgyRotatingChevron(expanded = expanded)
                     Text(
                         text = "Thought process",
                         fontSize = 12.5.sp,
@@ -882,7 +933,7 @@ fun NormalizedBlockView(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                if (expanded) {
+                AgyAnimatedDisclosure(expanded = expanded) {
                     Text(
                         text = trimmed,
                         fontSize = 12.5.sp,
@@ -902,17 +953,16 @@ fun NormalizedBlockView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { expanded = !expanded }
+                        .clickable {
+                            val next = !expanded
+                            expanded = next
+                            if (next) onExpand()
+                        }
                         .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(13.dp),
-                    )
+                    AgyRotatingChevron(expanded = expanded)
                     Text(
                         text = summaryText,
                         fontSize = 12.5.sp,
@@ -920,7 +970,7 @@ fun NormalizedBlockView(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                if (expanded) {
+                AgyAnimatedDisclosure(expanded = expanded) {
                     Column(
                         modifier = Modifier.padding(start = 18.dp, top = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1004,17 +1054,16 @@ fun NormalizedBlockView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { groupExpanded = !groupExpanded }
+                        .clickable {
+                            val next = !groupExpanded
+                            groupExpanded = next
+                            if (next) onExpand()
+                        }
                         .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = if (groupExpanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(13.dp),
-                    )
+                    AgyRotatingChevron(expanded = groupExpanded)
                     Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
                     Text(
                         text = titleText,
@@ -1036,7 +1085,7 @@ fun NormalizedBlockView(
                         }
                     }
                 }
-                if (groupExpanded) {
+                AgyAnimatedDisclosure(expanded = groupExpanded) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1052,6 +1101,7 @@ fun NormalizedBlockView(
                                 output = entry.output,
                                 status = entry.status,
                                 defaultOpen = verbosity == "verbose",
+                                onExpand = onExpand,
                             )
                         }
                     }
@@ -1075,17 +1125,16 @@ fun NormalizedBlockView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { expanded = !expanded }
+                        .clickable {
+                            val next = !expanded
+                            expanded = next
+                            if (next) onExpand()
+                        }
                         .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(13.dp),
-                    )
+                    AgyRotatingChevron(expanded = expanded)
                     Box(Modifier.size(6.dp).clip(CircleShape).background(editDotColor))
                     Text(
                         text = "Edited",
@@ -1129,7 +1178,7 @@ fun NormalizedBlockView(
                         )
                     }
                 }
-                if (expanded && diffLines.isNotEmpty()) {
+                AgyAnimatedDisclosure(expanded = expanded && diffLines.isNotEmpty()) {
                     DiffLinesCard(lines = diffLines)
                 }
             }
@@ -1137,6 +1186,7 @@ fun NormalizedBlockView(
 
         "plan_mode" -> {
             val isEnter = block.action == "enter" || block.name == "enter_plan_mode"
+            val copy = resolvePlanModeBannerCopy(isEnter, block.status, block.title)
             val borderColor = when (block.status) {
                 "pending", "in_progress" -> palette.amber
                 "failed", "error" -> palette.red
@@ -1153,29 +1203,52 @@ fun NormalizedBlockView(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = block.body.isNotBlank()) { expanded = !expanded },
+                            .clickable(enabled = block.body.isNotBlank()) {
+                                val next = !expanded
+                                expanded = next
+                                if (next) onExpand()
+                            },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            text = block.title.ifBlank {
-                                if (isEnter) "Entered plan mode" else "Exited plan mode"
-                            },
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = borderColor,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(borderColor))
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = copy.title,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = borderColor,
+                                )
+                                if (copy.caption.isNotEmpty()) {
+                                    Text(
+                                        text = copy.caption,
+                                        fontSize = 11.5.sp,
+                                        color = palette.textMuted,
+                                    )
+                                }
+                            }
+                        }
                         if (block.body.isNotBlank()) {
-                            Text(
-                                text = if (expanded) "Hide plan" else "View plan",
-                                fontSize = 11.5.sp,
-                                color = palette.textMuted,
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = if (expanded) "Hide plan" else "View plan",
+                                    fontSize = 11.5.sp,
+                                    color = palette.textMuted,
+                                )
+                                AgyRotatingChevron(expanded = expanded)
+                            }
                         }
                     }
-                    if (expanded && block.body.isNotBlank()) {
-                        HorizontalDivider(color = palette.borderSubtle)
-                        MarkdownView(markdown = block.body.trim(), baseFontSize = 13.5.sp, onOpenFileLink = onOpenFile)
+                    AgyAnimatedDisclosure(expanded = expanded && block.body.isNotBlank()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HorizontalDivider(color = palette.borderSubtle)
+                            MarkdownView(markdown = block.body.trim(), baseFontSize = 13.5.sp, onOpenFileLink = onOpenFile)
+                        }
                     }
                 }
             }
@@ -1196,16 +1269,15 @@ fun NormalizedBlockView(
             var expanded by remember(stableKey, verbosity) { mutableStateOf(verbosity == "verbose") }
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        val next = !expanded
+                        expanded = next
+                        if (next) onExpand()
+                    }.padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(13.dp),
-                    )
+                    AgyRotatingChevron(expanded = expanded)
                     Text(
                         text = "Subagents (${block.items.size})",
                         fontSize = 12.5.sp,
@@ -1221,7 +1293,7 @@ fun NormalizedBlockView(
                         )
                     }
                 }
-                if (expanded) {
+                AgyAnimatedDisclosure(expanded = expanded) {
                     Column(
                         modifier = Modifier.padding(start = 18.dp, top = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1301,6 +1373,7 @@ fun NormalizedBlockView(
                 reusedSession = block.reusedSession,
                 tokens = block.actualTokens ?: block.estTokens.takeIf { it > 0 },
                 costUsd = block.actualCostUsd ?: block.estCostUsd,
+                onExpand = onExpand,
             )
         }
 
@@ -1314,18 +1387,17 @@ fun NormalizedBlockView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = block.output.isNotBlank()) { expanded = !expanded }
+                        .clickable(enabled = block.output.isNotBlank()) {
+                            val next = !expanded
+                            expanded = next
+                            if (next) onExpand()
+                        }
                         .padding(vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (block.output.isNotBlank()) {
-                        Icon(
-                            imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                            contentDescription = null,
-                            tint = palette.textMuted,
-                            modifier = Modifier.size(13.dp),
-                        )
+                        AgyRotatingChevron(expanded = expanded)
                     }
                     Text(
                         text = label,
@@ -1340,7 +1412,7 @@ fun NormalizedBlockView(
                         Text(block.stat, fontSize = 11.sp, color = palette.textMuted)
                     }
                 }
-                if (expanded && block.output.isNotBlank()) {
+                AgyAnimatedDisclosure(expanded = expanded && block.output.isNotBlank()) {
                     Surface(
                         color = palette.bgCode,
                         shape = RoundedCornerShape(9.dp),
@@ -1380,6 +1452,7 @@ private fun CommandRow(
     output: String,
     status: String,
     defaultOpen: Boolean = false,
+    onExpand: () -> Unit = {},
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
@@ -1394,7 +1467,11 @@ private fun CommandRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = output.isNotBlank()) { expanded = !expanded }
+                .clickable(enabled = output.isNotBlank()) {
+                    val next = !expanded
+                    expanded = next
+                    if (next) onExpand()
+                }
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1423,7 +1500,7 @@ private fun CommandRow(
                 Text(duration, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
             }
         }
-        if (expanded && output.isNotBlank()) {
+        AgyAnimatedDisclosure(expanded = expanded && output.isNotBlank()) {
             Surface(
                 color = palette.bgCode,
                 shape = RoundedCornerShape(9.dp),
@@ -1655,6 +1732,7 @@ private fun ProviderSwitchDivider(
     costUsd: Double?,
     briefMarkdown: String = "",
     onOpenFile: ((String) -> Unit)? = null,
+    onExpand: () -> Unit = {},
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
@@ -1677,17 +1755,16 @@ private fun ProviderSwitchDivider(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = briefMarkdown.isNotBlank()) { expanded = !expanded },
+                    .clickable(enabled = briefMarkdown.isNotBlank()) {
+                        val next = !expanded
+                        expanded = next
+                        if (next) onExpand()
+                    },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (briefMarkdown.isNotBlank()) {
-                    Icon(
-                        imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(13.dp),
-                    )
+                    AgyRotatingChevron(expanded = expanded)
                 }
                 Text(
                     text = "Handoff: $fromName → $toName",
@@ -1705,13 +1782,89 @@ private fun ProviderSwitchDivider(
                     )
                 }
             }
-            if (expanded && briefMarkdown.isNotBlank()) {
-                HorizontalDivider(color = palette.borderSubtle)
-                MarkdownView(
-                    markdown = briefMarkdown,
-                    baseFontSize = 12.5.sp,
-                    onOpenFileLink = onOpenFile,
+            AgyAnimatedDisclosure(expanded = expanded && briefMarkdown.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HorizontalDivider(color = palette.borderSubtle)
+                    MarkdownView(
+                        markdown = briefMarkdown,
+                        baseFontSize = 12.5.sp,
+                        onOpenFileLink = onOpenFile,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForkBannerDivider(
+    parentTitle: String,
+    forkMode: String,
+    estTokens: Int,
+    briefMarkdown: String = "",
+    onOpenFile: ((String) -> Unit)? = null,
+    onExpand: () -> Unit = {},
+) {
+    val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
+    var expanded by remember(parentTitle, briefMarkdown) { mutableStateOf(false) }
+    val cleanBrief = briefMarkdown.trim()
+    val hasBody = cleanBrief.isNotEmpty()
+    val metaLabel = if (forkMode == "native") {
+        "native fork"
+    } else if (estTokens > 0) {
+        "~${formatTokensCompact(estTokens.toLong())} context"
+    } else {
+        "context handoff"
+    }
+
+    Surface(
+        color = palette.bgSurface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, palette.green),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = hasBody) {
+                        val next = !expanded
+                        expanded = next
+                        if (next) onExpand()
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(palette.green))
+                Text(
+                    text = "Forked from ${parentTitle.ifBlank { "previous conversation" }}",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                Text(
+                    text = metaLabel,
+                    fontSize = 11.5.sp,
+                    fontFamily = fonts.mono,
+                    color = palette.textMuted,
+                )
+                if (hasBody) {
+                    AgyRotatingChevron(expanded = expanded)
+                }
+            }
+            AgyAnimatedDisclosure(expanded = expanded && hasBody) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HorizontalDivider(color = palette.borderSubtle)
+                    MarkdownView(
+                        markdown = cleanBrief,
+                        baseFontSize = 12.5.sp,
+                        onOpenFileLink = onOpenFile,
+                    )
+                }
             }
         }
     }
@@ -2106,6 +2259,7 @@ private fun TurnChecklistCard(
     title: String,
     steps: List<ChecklistStep>,
     defaultExpanded: Boolean,
+    onExpand: () -> Unit = {},
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
@@ -2124,11 +2278,16 @@ private fun TurnChecklistCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded }
+                    .clickable {
+                        val next = !expanded
+                        expanded = next
+                        if (next) onExpand()
+                    }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                AgyRotatingChevron(expanded = expanded)
                 Text(
                     text = summary,
                     fontSize = 12.5.sp,
@@ -2150,7 +2309,11 @@ private fun TurnChecklistCard(
                     border = BorderStroke(1.dp, palette.border),
                     modifier = Modifier
                         .clip(RoundedCornerShape(7.dp))
-                        .clickable { expanded = !expanded },
+                        .clickable {
+                            val next = !expanded
+                            expanded = next
+                            if (next) onExpand()
+                        },
                 ) {
                     Text(
                         text = if (expanded) "Collapse" else "Expand",
@@ -2160,33 +2323,35 @@ private fun TurnChecklistCard(
                     )
                 }
             }
-            if (expanded) {
-                HorizontalDivider(color = palette.borderSubtle)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    steps.forEach { step ->
-                        val (glyph, color) = when (step.status) {
-                            "done" -> "✓" to palette.green
-                            "in_progress" -> "●" to palette.accent
-                            "failed" -> "×" to palette.red
-                            "skipped" -> "–" to palette.textMuted
-                            else -> "○" to palette.textMuted
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(glyph, fontSize = 12.sp, color = color)
-                            Text(
-                                text = step.title,
-                                fontSize = 12.5.sp,
-                                color = if (step.status == "done" || step.status == "skipped") palette.textSecondary else palette.textPrimary,
-                            )
+            AgyAnimatedDisclosure(expanded = expanded) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = palette.borderSubtle)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        steps.forEach { step ->
+                            val (glyph, color) = when (step.status) {
+                                "done" -> "✓" to palette.green
+                                "in_progress" -> "●" to palette.accent
+                                "failed" -> "×" to palette.red
+                                "skipped" -> "–" to palette.textMuted
+                                else -> "○" to palette.textMuted
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(glyph, fontSize = 12.sp, color = color)
+                                Text(
+                                    text = step.title,
+                                    fontSize = 12.5.sp,
+                                    color = if (step.status == "done" || step.status == "skipped") palette.textSecondary else palette.textPrimary,
+                                )
+                            }
                         }
                     }
                 }

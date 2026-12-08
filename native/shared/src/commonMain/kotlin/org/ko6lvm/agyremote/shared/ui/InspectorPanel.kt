@@ -96,9 +96,11 @@ import org.ko6lvm.agyremote.shared.terminal.TERM_FLAG_UNDERLINE
 import org.ko6lvm.agyremote.shared.terminal.TermCell
 import org.ko6lvm.agyremote.shared.terminal.TermColor
 import org.ko6lvm.agyremote.shared.terminal.TerminalBuffer
+import org.ko6lvm.agyremote.shared.ui.components.AgyAnimatedDisclosure
 import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
 import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
+import org.ko6lvm.agyremote.shared.ui.components.AgyRotatingChevron
 import org.ko6lvm.agyremote.shared.ui.components.AgySearchInput
 import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
 import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
@@ -739,12 +741,7 @@ private fun ChangedFileItem(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
-                    imageVector = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                    contentDescription = null,
-                    tint = palette.textMuted,
-                    modifier = Modifier.size(14.dp),
-                )
+                AgyRotatingChevron(expanded = expanded, size = 14.dp)
                 Text(
                     text = file.name,
                     fontSize = 12.sp,
@@ -771,7 +768,7 @@ private fun ChangedFileItem(
                         },
                 )
             }
-            if (expanded && file.lines.isNotEmpty()) {
+            AgyAnimatedDisclosure(expanded = expanded && file.lines.isNotEmpty()) {
                 DiffLinesCard(lines = file.lines)
             }
         }
@@ -1385,12 +1382,7 @@ private fun SwarmTabView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
-                    imageVector = if (rosterExpanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                    contentDescription = null,
-                    tint = palette.textMuted,
-                    modifier = Modifier.size(13.dp),
-                )
+                AgyRotatingChevron(expanded = rosterExpanded)
                 Text(
                     text = "Roster (${swarm.members.size})",
                     fontSize = 12.sp,
@@ -1403,7 +1395,7 @@ private fun SwarmTabView(
                 }
             }
 
-            if (rosterExpanded && swarm.members.isNotEmpty()) {
+            AgyAnimatedDisclosure(expanded = rosterExpanded && swarm.members.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
