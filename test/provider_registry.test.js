@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { AuthStore, COOKIE_NAME } from "../lib/auth.js";
 import { ChatMetaStore } from "../lib/chat_meta.js";
 import { ProviderRegistry } from "../lib/provider_registry.js";
@@ -892,6 +894,101 @@ test("createAppServer supports unified single-chat bidirectional handoff (agy ->
     assert.equal(delMixedRes.status, 400);
   } finally {
     if (app) await app.shutdown();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("server.js main() boots cleanly via registry.getProvider('agy') and spoke_agent uses getProvider", async () => {
+  const serverPath = fileURLToPath(new URL("../server.js", import.meta.url));
+  const spokeAgentPath = fileURLToPath(new URL("../lib/spoke_agent.js", import.meta.url));
+
+  const serverSrc = fs.readFileSync(serverPath, "utf8");
+  const spokeSrc = fs.readFileSync(spokeAgentPath, "utf8");
+  assert.equal(serverSrc.includes(".getBridge"), false);
+  assert.equal(spokeSrc.includes(".getBridge"), false);
+  assert.match(serverSrc, /registry\.getProvider\("agy"\)\?\.refreshCliModelsCatalog\?\.\(\)/);
+  assert.match(spokeSrc, /agent\.registry\?\.getProvider\?\.\("agy"\)\?\.refreshCliModelsCatalog\?\.\(\)/);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-main-"));
+  const cfgDir = path.join(tmp, "config");
+  fs.mkdirSync(cfgDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(cfgDir, "config.json"),
+    JSON.stringify({ agyBin: "/nonexistent-agy-bin", opencodeEnabled: false }),
+    "utf8",
+  );
+
+  let child = null;
+  try {
+    let stdout = "";
+    let stderr = "";
+    child = spawn(process.execPath, [serverPath], {
+      env: {
+        ...process.env,
+        HOME: tmp,
+        AGYREMOTE_CONFIG_DIR: cfgDir,
+        AGYREMOTE_AGY_BIN: "/nonexistent-agy-bin",
+        HOST: "127.0.0.1",
+        PORT: "0",
+        ...(process.platform !== "win32" ? { PATH: "" } : {}),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const listeningMarker = "AgyRemote listening at http://127.0.0.1:";
+    const exitPromise = new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    });
+
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error(`Timed out waiting for server.js startup.\nstdout:\n${stdout}\nstderr:\n${stderr}`));
+      }, 10_000);
+
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk.toString("utf8");
+        if (!settled && stdout.includes(listeningMarker)) {
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk.toString("utf8");
+      });
+      exitPromise.then(
+        ({ code, signal }) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(new Error(`server.js exited prematurely (code=${code}, signal=${signal}).\nstdout:\n${stdout}\nstderr:\n${stderr}`));
+          }
+        },
+        (err) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(err);
+          }
+        },
+      );
+    });
+
+    assert.equal(stderr.includes("TypeError"), false);
+    assert.equal(stderr.includes("getBridge"), false);
+
+    child.kill("SIGTERM");
+    const { code } = await exitPromise;
+    assert.equal(code, 0);
+    child = null;
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+    }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { AuthStore, COOKIE_NAME } from "../lib/auth.js";
 import { ChatMetaStore } from "../lib/chat_meta.js";
+import { StateStore } from "../lib/state_store.js";
 import { createAppServer } from "../server.js";
 
 test("ChatMetaStore persists custom titles, archive flags, resets, prunes empty entries, and validates IDs", () => {
@@ -204,6 +205,37 @@ test("createAppServer merges chat_meta into /api/bootstrap and /api/sessions and
     assert.equal(bgEvent.busy, false);
   } finally {
     if (app) await app.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ChatMetaStore delegates to StateStore and persists projectId overrides and resets", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-chatmeta-sql-"));
+  let stateStore = null;
+  try {
+    stateStore = new StateStore({ configDir: dir });
+    const proj = stateStore.registerProject({
+      nodeId: "local",
+      name: "Target Project",
+      workspacePaths: ["/tmp/target-proj"],
+    }).project;
+
+    const meta = new ChatMetaStore({ configDir: dir, stateStore });
+    const moved = meta.update("sess-move", { title: "Moved Chat", projectId: proj.id });
+    assert.equal(moved.customTitle, "Moved Chat");
+    assert.equal(moved.projectOverrideId, proj.id);
+    assert.equal(meta.get("sess-move").projectOverrideId, proj.id);
+
+    // Clearing projectId keeps title while resetting project override
+    const clearedProj = meta.update("sess-move", { projectId: null });
+    assert.equal(clearedProj.customTitle, "Moved Chat");
+    assert.equal(clearedProj.projectOverrideId, undefined);
+
+    // Clearing title as well prunes the entry
+    meta.update("sess-move", { title: "" });
+    assert.deepEqual(meta.getAll(), {});
+  } finally {
+    stateStore?.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

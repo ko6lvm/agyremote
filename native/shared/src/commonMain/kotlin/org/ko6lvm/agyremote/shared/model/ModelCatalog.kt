@@ -20,16 +20,19 @@ object AgyModelCatalog {
 
     val agyModels: List<KnownAgyModel> = listOf(
         KnownAgyModel("gemini-4-neon", "Gemini 4 Neon", listOf("low", "medium", "high", "xhigh")),
-        KnownAgyModel("gemini-4-hydrogen", "Gemini 4 Hydrogen", listOf("low", "medium", "high", "xhigh")),
         KnownAgyModel("gemini-4-carbon", "Gemini 4 Carbon", listOf("low", "medium", "high")),
-        KnownAgyModel("gemini-4-argon", "Gemini 4 Argon", listOf("low", "medium", "high")),
-        KnownAgyModel("gemini-3.8-flash", "Gemini 3.8 Flash", listOf("low", "medium", "high")),
+        KnownAgyModel("gemini-4-hydrogen", "Gemini 4 Hydrogen", listOf("low", "medium", "high", "xhigh")),
         KnownAgyModel("claude-opus-5-5", "Claude Opus 5.5", listOf("low", "medium", "high")),
         KnownAgyModel("claude-sonnet-5-5", "Claude Sonnet 5.5", listOf("low", "medium", "high")),
+    )
+
+    private val legacyAgyModels: List<KnownAgyModel> = listOf(
+        KnownAgyModel("gemini-4-argon", "Gemini 4 Argon", listOf("low", "medium", "high")),
+        KnownAgyModel("gemini-3.8-flash", "Gemini 3.8 Flash", listOf("low", "medium", "high")),
         KnownAgyModel("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)", emptyList()),
     )
 
-    private val byId: Map<String, KnownAgyModel> = agyModels.associateBy { it.id }
+    private val byId: Map<String, KnownAgyModel> = (legacyAgyModels + agyModels).associateBy { it.id }
 
     fun isPresetModelId(modelId: String): Boolean = modelId.trim() in nativePresets
 

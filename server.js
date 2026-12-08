@@ -22,6 +22,7 @@ import {
   expandHome,
   extractSharedSettings,
   extractUsageQuotaConfig,
+  getConfigDir,
   isExecutableFile,
   loadConfig,
   resetConfig,
@@ -40,8 +41,15 @@ import { NodeRegistry } from "./lib/node_registry.js";
 import { formatNodeScopedId, parseNodeScopedId } from "./lib/node_tunnel.js";
 import { installSpokeAutostart, uninstallSpokeAutostart } from "./lib/autostart.js";
 import { runPairCli, runSpokeCli } from "./lib/spoke_agent.js";
-import { AntigravityProjectStore, isGenericSessionTitle } from "./lib/projects.js";
+import { AntigravityProjectStore, isGenericSessionTitle, isWithinDir } from "./lib/projects.js";
 import { createDefaultProviderRegistry } from "./lib/provider_registry.js";
+import { StateStore } from "./lib/state_store.js";
+import {
+  applyAutoArchive,
+  inspectStorageUsage,
+  runConversationCompact,
+  runStorageCleanup,
+} from "./lib/storage_retention.js";
 import { DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT } from "./lib/model_state.js";
 import { pickModelRates } from "./lib/pricing.js";
 import {
@@ -73,6 +81,7 @@ import {
   getFileTree,
   getGitChanges,
   getGitSummary,
+  listSubdirectories,
   listWorkspaces,
   parseSessionTranscriptUsage,
   readWorkspaceFile,
@@ -98,7 +107,7 @@ const APP_VERSION = readPackageVersion();
 
 const AUTH_BODY_LIMIT = 4096;
 const JSON_BODY_LIMIT = 128 * 1024;
-const PROMPT_BODY_LIMIT = 10 * 1024 * 1024;
+const PROMPT_BODY_LIMIT = 16 * 1024 * 1024;
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -245,6 +254,18 @@ export function createAppServer(opts = {}) {
 
   let currentConfig = loadConfig(configOpts);
   const auth = spokeMode ? null : opts.auth || new AuthStore({ ...configOpts, authPath: opts.authPath });
+  const stateStore = spokeMode
+    ? opts.stateStore || null
+    : opts.stateStore ||
+      new StateStore({
+        configDir: configOpts.configDir,
+        stateDbPath: opts.stateDbPath,
+      });
+  if (!spokeMode && stateStore && !opts.chatMetaStore) {
+    stateStore.migrateLegacyChatMeta(
+      opts.metaPath || path.join(getConfigDir(configOpts), "chat_meta.json"),
+    );
+  }
   const chatMetaStore =
     opts.chatMetaStore ||
     (spokeMode
@@ -252,7 +273,7 @@ export function createAppServer(opts = {}) {
           get: () => ({ title: null, customTitle: null, archived: false, archivedAt: null, updatedAt: null }),
           update: () => ({}),
         }
-      : new ChatMetaStore({ ...configOpts, metaPath: opts.metaPath }));
+      : new ChatMetaStore({ ...configOpts, metaPath: opts.metaPath, stateStore }));
   const threadStore = opts.threadStore || new ThreadStore(configOpts);
   const projectStore =
     opts.projectStore ||
@@ -260,6 +281,8 @@ export function createAppServer(opts = {}) {
       geminiRoot: opts.geminiRoot,
       projectsDir: opts.projectsDir,
       homeDir: opts.homeDir,
+      stateStore,
+      localNodeLabel: opts.localLabel || os.hostname(),
     });
   const rawUsageStore =
     opts.usageStore ||
@@ -267,8 +290,15 @@ export function createAppServer(opts = {}) {
       geminiRoot: opts.geminiRoot,
       projectsDir: opts.projectsDir,
       chatMetaStore,
+      stateStore: spokeMode ? null : stateStore,
+      localLabel: opts.localLabel || os.hostname(),
     });
-  const registry = opts.providerRegistry || createDefaultProviderRegistry(() => currentConfig, opts);
+  const registry =
+    opts.providerRegistry ||
+    createDefaultProviderRegistry(() => currentConfig, {
+      ...opts,
+      configDir: getConfigDir(configOpts),
+    });
   const acp = registry.getPrimary();
   const nodeRegistry = spokeMode
     ? null
@@ -277,6 +307,9 @@ export function createAppServer(opts = {}) {
         configDir: configOpts.configDir,
         hmacSecret: auth.state.hmacSecret,
         appVersion: APP_VERSION,
+        stateStore,
+        onBeforeRevokeArchive: (nodeId, nodeLabel, cache) =>
+          stateStore.promoteSpokeUsageToHub(nodeId, nodeLabel, cache),
         getSharedSettings: () => extractSharedSettings(currentConfig),
         isLocalSessionFn: (sid) => isLocalSessionId(sid),
       });
@@ -287,6 +320,7 @@ export function createAppServer(opts = {}) {
           localStore: rawUsageStore,
           nodeRegistry,
           chatMetaStore,
+          stateStore,
         });
   const liveQuotaStore =
     opts.liveQuotaStore ||
@@ -378,6 +412,28 @@ export function createAppServer(opts = {}) {
     out.projectKey = String(rawKey).startsWith(`node:${nodeId}:`)
       ? String(rawKey)
       : formatNodeScopedId(nodeId, rawKey);
+    if (meta?.projectOverrideId && stateStore) {
+      const resolvedPid =
+        stateStore.resolveCanonicalProjectId(meta.projectOverrideId, { nodeId }) || meta.projectOverrideId;
+      const proj = stateStore.getProject(resolvedPid);
+      if (proj && !proj.hidden && !proj.mergedIntoId) {
+        const spokePrefix = `node:${nodeId}:`;
+        const displayId =
+          proj.nodeId === nodeId && proj.externalId && proj.id === `${spokePrefix}${proj.externalId}`
+            ? proj.externalId
+            : proj.id;
+        out.projectId = displayId;
+        out.projectName = proj.name;
+        out.projectCwd = proj.primaryCwd || proj.workspacePaths?.[0] || out.projectCwd || "";
+        out.projectWorkspacePaths = proj.workspacePaths?.length
+          ? [...proj.workspacePaths]
+          : out.projectWorkspacePaths || [];
+        const rawProjKey = displayId.startsWith(spokePrefix)
+          ? displayId.slice(spokePrefix.length)
+          : displayId;
+        out.projectKey = formatNodeScopedId(nodeId, rawProjKey);
+      }
+    }
     if (meta?.customTitle) {
       out.title = meta.customTitle;
       out.hasCustomTitle = true;
@@ -436,11 +492,49 @@ export function createAppServer(opts = {}) {
       }
     }
   }
+  function resolveUserPath(rawPath) {
+    const trimmed = String(rawPath || "").trim();
+    if (!trimmed) return "";
+    if (opts.homeDir && (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\"))) {
+      return path.resolve(expandHome(opts.homeDir), trimmed.slice(2));
+    }
+    return expandHome(trimmed);
+  }
+
   const createdWorkspaces = new Set();
   const workspaceListOpts = () => ({
     homeDir: opts.homeDir,
     extraPaths: [...createdWorkspaces],
+    registeredPaths: stateStore
+      ? stateStore.listProjects({ nodeId: "local" }).flatMap((p) => p.workspacePaths || [])
+      : [],
+    hiddenPaths: stateStore ? stateStore.getHiddenWorkspacePaths("local") : new Set(),
   });
+  const defaultParentDirLabel = () =>
+    currentConfig.defaultProjectsDir
+      ? contractHome(currentConfig.defaultProjectsDir, { homeDir: opts.homeDir })
+      : "~/Projects";
+  function broadcastProjectsUpdated() {
+    for (const client of acpClients) {
+      if (!client.ws.closed) {
+        client.ws.sendJson({ type: "projects_updated" });
+      }
+    }
+  }
+  function collectBusyAndLoadedIds() {
+    const busySessionIds = new Set();
+    const loadedSessionIds = new Set();
+    for (const bridge of registry.providers?.values?.() || []) {
+      for (const sid of bridge?.loadedSessions?.keys?.() || []) {
+        const clean = sid ? String(sid).trim() : "";
+        if (!clean) continue;
+        loadedSessionIds.add(clean);
+        const loaded = bridge?.getLoadedSession?.(clean) || bridge?.loadedSessions?.get?.(clean);
+        if (loaded?.busy) busySessionIds.add(clean);
+      }
+    }
+    return { busySessionIds, loadedSessionIds };
+  }
   const serverInfo = {
     version: APP_VERSION,
     startedAt: new Date().toISOString(),
@@ -466,6 +560,9 @@ export function createAppServer(opts = {}) {
 
   function resolveSessionProject(session, _visited = null) {
     const sid = session?.sessionId ? String(session.sessionId) : "";
+    if (sid && stateStore?.getChatOverride?.(sid)?.projectOverrideId) {
+      return projectStore.resolveForSession(session);
+    }
     const forkRec = sid ? threadStore.getFork(sid) : null;
     if (forkRec && (!_visited || !_visited.has(sid))) {
       const visited = _visited || new Set();
@@ -636,6 +733,10 @@ export function createAppServer(opts = {}) {
       archived: Boolean(meta.archived),
       archivedAt: meta.archivedAt || null,
     };
+  }
+
+  function compareSessionsByUpdatedAtDesc(a, b) {
+    return (Date.parse(b?.updatedAt || 0) || 0) - (Date.parse(a?.updatedAt || 0) || 0);
   }
 
   async function listCollapsedSessions() {
@@ -1376,9 +1477,17 @@ export function createAppServer(opts = {}) {
   });
 
   registry.on("status", ({ primary, providers }) => {
+    const providerCatalogs =
+      typeof registry.getCachedCatalogsMap === "function" ? registry.getCachedCatalogsMap() : {};
     for (const client of acpClients) {
       if (!client.ws.closed) {
-        client.ws.sendJson({ type: "acp_status", status: primary, providers, server: serverInfo });
+        client.ws.sendJson({
+          type: "acp_status",
+          status: primary,
+          providers,
+          providerCatalogs,
+          server: serverInfo,
+        });
       }
     }
   });
@@ -1795,7 +1904,7 @@ export function createAppServer(opts = {}) {
         let extraBootstrap = {};
         if (includeNodes && nodeRegistry) {
           const remote = nodeRegistry.listRemoteInventory({ chatMetaStore });
-          sessions = [...sessions, ...remote.sessions];
+          sessions = [...sessions, ...remote.sessions].sort(compareSessionsByUpdatedAtDesc);
           workspaces = [...workspaces, ...remote.workspaces];
           projects = [...projects, ...remote.projects];
           extraBootstrap = {
@@ -1806,7 +1915,7 @@ export function createAppServer(opts = {}) {
                 label: nodeRegistry.getLocalLabel(),
                 online: true,
                 platform: process.platform,
-                defaultParentDir: "~/Projects",
+                defaultParentDir: defaultParentDirLabel(),
                 pathSep: path.sep,
               },
               ...remote.nodeDefaults,
@@ -1826,6 +1935,8 @@ export function createAppServer(opts = {}) {
             bindAddr: `${host}:${effectivePort}`,
             acp: registry.getPrimaryStatus(),
             providers: registry.getProvidersStatusMap(),
+            providerCatalogs:
+              typeof registry.getCachedCatalogsMap === "function" ? registry.getCachedCatalogsMap() : {},
             usingDefaultPassword: isUsingDefaultPassword(),
             currentSessionSid: authRes.sid,
             settings: toPublicConfig(currentConfig, configOpts),
@@ -1865,7 +1976,7 @@ export function createAppServer(opts = {}) {
         let projects = projectStore.listProjects(sessions);
         if (isMultiNodeRequest(req, urlObj)) {
           const remote = nodeRegistry.listRemoteInventory({ chatMetaStore });
-          sessions = [...sessions, ...remote.sessions];
+          sessions = [...sessions, ...remote.sessions].sort(compareSessionsByUpdatedAtDesc);
           projects = [...projects, ...remote.projects];
         }
         sendJson(res, 200, { sessions, projects }, {}, req);
@@ -1896,6 +2007,13 @@ export function createAppServer(opts = {}) {
           return;
         }
         const hintProvider = urlObj.searchParams.get("provider") || null;
+        if (!spokeMode) {
+          try {
+            rawUsageStore?.refresh?.({ force: true });
+          } catch {
+            // Non-fatal pre-delete ledger refresh
+          }
+        }
         const thread = threadStore.getThread(sessionId);
         let result;
         if (thread) {
@@ -1912,6 +2030,13 @@ export function createAppServer(opts = {}) {
           result = { ok: true, sessionId: thread.threadId, provider: "opencode" };
         } else {
           result = await registry.deleteSession(sessionId, hintProvider);
+        }
+        if (!spokeMode) {
+          try {
+            rawUsageStore?.refresh?.({ force: true });
+          } catch {
+            // Non-fatal post-delete ledger refresh
+          }
         }
         try {
           const cleanId = thread?.threadId || sessionId;
@@ -1930,7 +2055,37 @@ export function createAppServer(opts = {}) {
       if (sessMetaMatch && method === "PATCH") {
         const sessionId = decodeURIComponent(sessMetaMatch[1]);
         const body = await readJsonBody(req);
-        const meta = chatMetaStore.update(sessionId, body);
+        const patch = { ...(body && typeof body === "object" ? body : {}) };
+        if (Object.hasOwn(patch, "projectId")) {
+          const rawPid = patch.projectId;
+          if (rawPid === null || rawPid === "") {
+            patch.projectId = null;
+          } else {
+            const targetPid = String(rawPid).trim();
+            const reqNodeId =
+              resolveTargetNodeId(req, urlObj, {
+                sessionId,
+                explicitNodeId: typeof patch.nodeId === "string" ? patch.nodeId : null,
+              }) || "local";
+            const resolved = stateStore
+              ? stateStore.getProject(targetPid)?.id ||
+                stateStore.resolveCanonicalProjectId(targetPid, { nodeId: reqNodeId }) ||
+                stateStore.resolveProjectForLookup({
+                  nodeId: reqNodeId,
+                  projectId: targetPid,
+                  projectKey: targetPid,
+                })?.project?.id ||
+                ""
+              : targetPid;
+            const proj = stateStore && resolved ? stateStore.getProject(resolved) : null;
+            if (!stateStore || !proj || proj.hidden || proj.mergedIntoId) {
+              sendJson(res, 400, { error: `Unknown or inactive project: ${targetPid}` });
+              return;
+            }
+            patch.projectId = proj.id;
+          }
+        }
+        const meta = chatMetaStore.update(sessionId, patch);
         if (meta.customTitle) {
           registry.setSessionLocalTitle(sessionId, meta.customTitle);
         }
@@ -1938,6 +2093,9 @@ export function createAppServer(opts = {}) {
           if (!client.ws.closed) {
             client.ws.sendJson({ type: "session_meta_updated", sessionId, meta });
           }
+        }
+        if (Object.hasOwn(patch, "projectId")) {
+          broadcastProjectsUpdated();
         }
         sendJson(res, 200, { ok: true, sessionId, meta });
         return;
@@ -3280,6 +3438,64 @@ export function createAppServer(opts = {}) {
         return;
       }
 
+      if (method === "POST" && pathname === "/api/usage/snapshot") {
+        if (spokeMode || !stateStore) {
+          sendJson(res, 404, { error: "Not Found" });
+          return;
+        }
+        runUsageOp(() => usageStore.refresh({ force: true }));
+        sendJson(res, 200, { ok: true, ledger: stateStore.getLedgerStats() });
+        return;
+      }
+
+      if (method === "DELETE" && pathname === "/api/usage/ledger") {
+        if (spokeMode || !stateStore) {
+          sendJson(res, 404, { error: "Not Found" });
+          return;
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const confirmed = body?.confirm === true || urlObj.searchParams.get("confirm") === "1";
+        if (!confirmed) {
+          sendJson(res, 400, {
+            error: "Explicit confirmation (confirm: true) is required to purge deleted usage history",
+          });
+          return;
+        }
+        const cid =
+          (typeof body?.cid === "string" && body.cid.trim()) ||
+          urlObj.searchParams.get("cid") ||
+          null;
+        const projectId =
+          (typeof body?.projectId === "string" && body.projectId.trim()) ||
+          urlObj.searchParams.get("projectId") ||
+          null;
+        const targetNodeId =
+          (typeof body?.nodeId === "string" && body.nodeId.trim()) ||
+          urlObj.searchParams.get("nodeId") ||
+          null;
+
+        const hubPurge = stateStore.purgeDeletedUsage({ cid, projectId });
+        let nodePurged = 0;
+        if (nodeRegistry && targetNodeId !== "local") {
+          const targetNodes =
+            targetNodeId && targetNodeId !== "all"
+              ? [targetNodeId]
+              : nodeRegistry.listNodes().map((n) => n.id);
+          for (const nid of targetNodes) {
+            const nRes = nodeRegistry.purgeNodeDeletedUsage(nid, { cid, projectId });
+            nodePurged += Number(nRes?.purgedTranscripts || 0);
+          }
+        }
+        broadcastProjectsUpdated();
+        sendJson(res, 200, {
+          ok: true,
+          ...hubPurge,
+          nodePurged,
+          ledger: stateStore.getLedgerStats(),
+        });
+        return;
+      }
+
       if (pathname === "/api/usage/config") {
         if (method === "GET") {
           sendJson(res, 200, extractUsageQuotaConfig(currentConfig));
@@ -3310,7 +3526,7 @@ export function createAppServer(opts = {}) {
               label: nodeRegistry.getLocalLabel(),
               online: true,
               platform: process.platform,
-              defaultParentDir: "~/Projects",
+              defaultParentDir: defaultParentDirLabel(),
               pathSep: path.sep,
             },
             ...remote.nodeDefaults,
@@ -3321,7 +3537,7 @@ export function createAppServer(opts = {}) {
           200,
           {
             workspaces,
-            defaultParentDir: "~/Projects",
+            defaultParentDir: defaultParentDirLabel(),
             ...(extraNodeDefaults ? { nodeDefaults: extraNodeDefaults } : {}),
           },
           {},
@@ -3356,6 +3572,21 @@ export function createAppServer(opts = {}) {
                 nodeOnline: true,
               }
             : null;
+          if (stateStore && (createdWs?.path || createdWs?.cwd)) {
+            const fp = createdWs.path || createdWs.cwd;
+            stateStore.registerProject({
+              nodeId: targetNodeId,
+              nodeLabel: node?.label || targetNodeId,
+              name:
+                (typeof body.name === "string" && body.name.trim()) ||
+                createdWs.name ||
+                path.basename(fp),
+              workspacePaths: [fp],
+              source: "manual",
+              allowExisting: true,
+            });
+            broadcastProjectsUpdated();
+          }
           let localSessions = [];
           try {
             localSessions = await listCollapsedSessions();
@@ -3396,6 +3627,17 @@ export function createAppServer(opts = {}) {
           { homeDir: opts.homeDir },
         );
         createdWorkspaces.add(created.path);
+        if (stateStore) {
+          stateStore.registerProject({
+            nodeId: "local",
+            nodeLabel: nodeRegistry?.getLocalLabel?.() || opts.localLabel || os.hostname(),
+            name: (typeof body.name === "string" && body.name.trim()) || path.basename(created.path),
+            workspacePaths: [created.path],
+            source: "manual",
+            allowExisting: true,
+          });
+          broadcastProjectsUpdated();
+        }
         let sessions = [];
         try {
           sessions = await listCollapsedSessions();
@@ -3404,6 +3646,521 @@ export function createAppServer(opts = {}) {
         }
         const workspaces = listWorkspaces(currentConfig, sessions, workspaceListOpts());
         sendJson(res, 201, { ok: true, workspace: created, workspaces });
+        return;
+      }
+
+      // Hub-verified remote cleanup helper shared by /api/storage/cleanup and DELETE /api/projects/:id
+      async function runRemoteVerifiedCleanup(targetNodeId, cleanupBody = {}) {
+        const cleanBody = { ...(cleanupBody && typeof cleanupBody === "object" ? cleanupBody : {}) };
+        delete cleanBody.nodeId;
+        const previewRes = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+          method: "POST",
+          path: "/api/storage/cleanup",
+          body: { ...cleanBody, dryRun: true },
+        });
+        if (previewRes.status >= 400) {
+          return { status: previewRes.status, data: previewRes.data };
+        }
+        const previewData = previewRes.data || {};
+        const manifest = nodeRegistry.getUsageManifest(targetNodeId) || {};
+        const skippedUncommitted = [];
+        const hubVerifiedConversationIds = [];
+
+        for (const cand of previewData.agyCandidates || []) {
+          if (cand.hasDiskTranscript && !Object.hasOwn(manifest, cand.sessionId)) {
+            skippedUncommitted.push({ sessionId: cand.sessionId, reason: "uncommitted_transcript" });
+          } else {
+            hubVerifiedConversationIds.push(cand.sessionId);
+          }
+        }
+        for (const oc of previewData.opencodeCandidates || []) {
+          hubVerifiedConversationIds.push(oc.sessionId);
+        }
+
+        const hasScratchWork = (previewData.scratchCandidates || []).length > 0;
+        const hasConvWork = hubVerifiedConversationIds.length > 0;
+        if (!hasScratchWork && !hasConvWork) {
+          return {
+            status: 200,
+            data: {
+              dryRun: false,
+              removedScratch: [],
+              freedScratchBytes: 0,
+              deletedAgy: [],
+              deletedOpencode: [],
+              skippedBusy: previewData.skippedBusy || [],
+              skippedProtected: previewData.skippedProtected || [],
+              skippedUncommitted,
+              errors: [],
+              totalFreedBytes: 0,
+            },
+          };
+        }
+
+        const execRes = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+          method: "POST",
+          path: "/api/storage/cleanup",
+          body: {
+            ...cleanBody,
+            dryRun: false,
+            sessionIds: hasScratchWork
+              ? cleanBody.sessionIds
+              : hubVerifiedConversationIds,
+            includeConversations: hasConvWork,
+            hubLedgerVerified: true,
+            hubVerifiedConversationIds,
+          },
+        });
+        if (execRes.status < 400 && execRes.data && typeof execRes.data === "object") {
+          execRes.data.skippedUncommitted = [
+            ...(execRes.data.skippedUncommitted || []),
+            ...skippedUncommitted,
+          ];
+        }
+        return execRes;
+      }
+
+      // Explicit SQLite Project Registry & Browser routes
+      if (method === "GET" && pathname === "/api/projects") {
+        if (spokeMode || !stateStore) {
+          sendJson(res, 404, { error: "Not Found" });
+          return;
+        }
+        try {
+          projectStore.refresh();
+        } catch {
+          // Ignore transient scan error
+        }
+        const filterNodeId = urlObj.searchParams.get("nodeId") || null;
+        const includeHidden = urlObj.searchParams.get("includeHidden") === "1";
+        const includeMerged = urlObj.searchParams.get("includeMerged") === "1";
+        const projects = stateStore.listProjects({
+          nodeId: filterNodeId,
+          includeHidden,
+          includeMerged,
+        });
+        sendJson(res, 200, {
+          projects,
+          defaultParentDir: defaultParentDirLabel(),
+        }, {}, req);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/projects") {
+        if (spokeMode || !stateStore) {
+          sendJson(res, 404, { error: "Not Found" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const mode = body.mode === "create" ? "create" : "existing";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId }) || "local";
+        const nodeLabel =
+          targetNodeId === "local"
+            ? nodeRegistry?.getLocalLabel?.() || opts.localLabel || os.hostname()
+            : nodeRegistry?.getNode?.(targetNodeId)?.label || targetNodeId;
+
+        let folderPath = "";
+        if (mode === "create") {
+          if (targetNodeId !== "local") {
+            const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+              method: "POST",
+              path: "/api/workspaces",
+              body: {
+                parentDir: body.parentDir,
+                name: body.name,
+                initGit: Boolean(body.initGit),
+              },
+            });
+            if (forwarded.status >= 400) {
+              sendJson(res, forwarded.status, forwarded.data);
+              return;
+            }
+            folderPath = forwarded.data?.workspace?.path || forwarded.data?.workspace?.cwd || "";
+          } else {
+            const created = await createWorkspaceFolder(
+              {
+                parentDir: body.parentDir,
+                name: body.name,
+                initGit: Boolean(body.initGit),
+              },
+              { homeDir: opts.homeDir },
+            );
+            createdWorkspaces.add(created.path);
+            folderPath = created.path;
+          }
+        } else {
+          const rawPath = typeof body.path === "string" ? body.path.trim() : "";
+          if (!rawPath) {
+            sendJson(res, 400, { error: "Project folder path is required" });
+            return;
+          }
+          if (targetNodeId !== "local") {
+            const check = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+              method: "GET",
+              path: `/api/fs/browse?path=${encodeURIComponent(rawPath)}`,
+            });
+            if (check.status >= 400) {
+              sendJson(res, check.status, check.data);
+              return;
+            }
+            folderPath = check.data?.path || rawPath;
+          } else {
+            const expanded = resolveUserPath(rawPath);
+            let realTarget;
+            try {
+              realTarget = fs.realpathSync(expanded);
+            } catch (err) {
+              const e = new Error(
+                err?.code === "ENOENT"
+                  ? `Directory not found: ${rawPath}`
+                  : err?.message || "Invalid directory",
+              );
+              e.statusCode = err?.code === "ENOENT" ? 404 : 400;
+              throw e;
+            }
+            if (!fs.statSync(realTarget).isDirectory()) {
+              const e = new Error(`Path is not a directory: ${rawPath}`);
+              e.statusCode = 400;
+              throw e;
+            }
+            const homeBase = opts.homeDir ? resolveUserPath(opts.homeDir) : os.homedir();
+            const homeReal = fs.existsSync(homeBase) ? fs.realpathSync(homeBase) : path.resolve(homeBase);
+            const geminiBase = path.join(homeReal, ".gemini");
+            const geminiReal = fs.existsSync(geminiBase) ? fs.realpathSync(geminiBase) : geminiBase;
+            if (!isWithinDir(realTarget, homeReal) || isWithinDir(realTarget, geminiReal)) {
+              const e = new Error(
+                "Project folder must be inside your home directory and outside ~/.gemini",
+              );
+              e.statusCode = 403;
+              throw e;
+            }
+            folderPath = realTarget;
+          }
+        }
+
+        const reg = stateStore.registerProject({
+          nodeId: targetNodeId,
+          nodeLabel,
+          name: (typeof body.name === "string" && body.name.trim()) || path.basename(folderPath),
+          workspacePaths: [folderPath],
+          source: "manual",
+          allowExisting: true,
+        });
+        broadcastProjectsUpdated();
+        sendJson(res, reg.created ? 201 : 200, {
+          ok: true,
+          project: reg.project,
+          created: reg.created,
+          restored: reg.restored,
+          workspacePath: folderPath,
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/projects/merge") {
+        if (spokeMode || !stateStore) {
+          sendJson(res, 404, { error: "Not Found" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const rawSources = Array.isArray(body.sourceIds) ? body.sourceIds : [];
+        const rawTarget = typeof body.targetId === "string" ? body.targetId.trim() : "";
+
+        const resolveSqlProjectId = (rawId, hintNodeId = null) => {
+          const clean = String(rawId || "").trim();
+          if (!clean) return "";
+          const direct = stateStore.getProject(clean);
+          if (direct) return direct.id;
+          const byNode = hintNodeId ? stateStore.resolveCanonicalProjectId(clean, { nodeId: hintNodeId }) : "";
+          if (byNode && stateStore.getProject(byNode)) return byNode;
+          const localCanon = stateStore.resolveCanonicalProjectId(clean, { nodeId: "local" });
+          if (localCanon && stateStore.getProject(localCanon)) return localCanon;
+          const lookup = stateStore.resolveProjectForLookup({
+            nodeId: hintNodeId || "local",
+            projectId: clean,
+            projectKey: clean,
+          });
+          if (lookup?.project?.id) return lookup.project.id;
+          return clean;
+        };
+
+        const localSessions = await listCollapsedSessions().catch(() => []);
+        const remoteSessions = nodeRegistry
+          ? nodeRegistry.listRemoteInventory({ chatMetaStore }).sessions
+          : [];
+        const liveSessionCountsByProject = new Map();
+        for (const s of [...localSessions, ...remoteSessions]) {
+          const nid = s.nodeId || "local";
+          const ovId = stateStore.getChatOverride(s.sessionId)?.projectOverrideId;
+          let proj = ovId ? stateStore.getProject(ovId) : null;
+          if (!proj) {
+            proj =
+              stateStore.resolveProjectForLookup({
+                nodeId: nid,
+                projectId: s.projectId,
+                projectKey: s.projectKey,
+                cwd: s.cwd || s.projectCwd,
+              })?.project || null;
+          }
+          if (proj?.id) {
+            liveSessionCountsByProject.set(
+              proj.id,
+              (liveSessionCountsByProject.get(proj.id) || 0) + 1,
+            );
+          }
+        }
+
+        const sourceIds = rawSources.map((id) => resolveSqlProjectId(id, body.sourceNodeId));
+        const targetId = resolveSqlProjectId(rawTarget, body.targetNodeId || body.nodeId);
+        const merged = stateStore.mergeProjects({
+          sourceIds,
+          targetId,
+          targetName: typeof body.targetName === "string" ? body.targetName : null,
+          liveSessionCountsByProject,
+        });
+        broadcastProjectsUpdated();
+        sendJson(res, 200, { ok: true, project: merged });
+        return;
+      }
+
+      const projectItemMatch = /^\/api\/projects\/([^/]+)$/.exec(pathname);
+      if (projectItemMatch && (method === "PATCH" || method === "DELETE")) {
+        if (spokeMode || !stateStore) {
+          sendJson(res, 404, { error: "Not Found" });
+          return;
+        }
+        const rawPid = decodeURIComponent(projectItemMatch[1]);
+        const targetNodeHint = resolveTargetNodeId(req, urlObj) || "local";
+        const resolvedId =
+          stateStore.getProject(rawPid)?.id ||
+          stateStore.resolveCanonicalProjectId(rawPid, { nodeId: targetNodeHint }) ||
+          stateStore.resolveCanonicalProjectId(rawPid, { nodeId: "local" }) ||
+          rawPid;
+        const proj = stateStore.getProject(resolvedId);
+        if (!proj) {
+          sendJson(res, 404, { error: `Project not found: ${rawPid}` });
+          return;
+        }
+
+        if (method === "PATCH") {
+          const body = await readJsonBody(req);
+          const updated = stateStore.updateProject(proj.id, body || {});
+          broadcastProjectsUpdated();
+          sendJson(res, 200, { ok: true, project: updated });
+          return;
+        }
+
+        // DELETE /api/projects/:id -> hide project, optionally archive/clean chats, keep token history
+        const body = await readJsonBody(req).catch(() => ({}));
+        const archiveChats = body?.archiveChats !== false;
+        const cleanConversations = body?.cleanConversations === true;
+
+        const allSessions =
+          proj.nodeId === "local"
+            ? await listCollapsedSessions().catch(() => [])
+            : nodeRegistry
+              ? nodeRegistry.listRemoteInventory({ chatMetaStore }).sessions.filter((s) => s.nodeId === proj.nodeId)
+              : [];
+
+        const matchingIds = [];
+        for (const s of allSessions) {
+          if ((s.nodeId || "local") !== proj.nodeId) continue;
+          const ovId = stateStore.getChatOverride(s.sessionId)?.projectOverrideId;
+          let matchedId = ovId ? stateStore.getProject(ovId)?.id : null;
+          if (!matchedId) {
+            matchedId =
+              stateStore.resolveProjectForLookup({
+                nodeId: proj.nodeId,
+                projectId: s.projectId,
+                projectKey: s.projectKey,
+                cwd: s.cwd || s.projectCwd,
+              })?.project?.id || null;
+          }
+          if (
+            matchedId === proj.id ||
+            s.projectId === proj.id ||
+            (proj.externalId && s.projectId === proj.externalId)
+          ) {
+            matchingIds.push(s.sessionId);
+          }
+        }
+
+        const archiveIds = archiveChats ? matchingIds : [];
+        const removed = stateStore.removeProject(proj.id, {
+          archiveSessionIds: archiveIds,
+          markDeletedOnDisk: cleanConversations,
+        });
+
+        let cleanup = null;
+        if (cleanConversations && matchingIds.length > 0) {
+          if (proj.nodeId === "local") {
+            const { busySessionIds, loadedSessionIds } = collectBusyAndLoadedIds();
+            cleanup = await runStorageCleanup({
+              geminiRoot: opts.geminiRoot,
+              projectsDir: opts.projectsDir,
+              configDir: configOpts.configDir,
+              homeDir: opts.homeDir,
+              config: currentConfig,
+              stateStore,
+              usageStore: rawUsageStore,
+              registry,
+              sessions: allSessions,
+              chatMetaStore,
+              threadStore,
+              busySessionIds,
+              loadedSessionIds,
+              agyBin: currentConfig.agyBin,
+              execFileFn: opts.execFileFn,
+              options: {
+                dryRun: false,
+                includeScratch: false,
+                includeConversations: true,
+                protectUnarchived: false,
+                sessionIds: matchingIds,
+              },
+            });
+          } else if (nodeRegistry) {
+            const remoteCleanup = await runRemoteVerifiedCleanup(proj.nodeId, {
+              dryRun: false,
+              includeScratch: false,
+              includeConversations: true,
+              protectUnarchived: false,
+              sessionIds: matchingIds,
+            });
+            cleanup = remoteCleanup.data || null;
+          }
+        }
+
+        broadcastProjectsUpdated();
+        sendJson(res, 200, {
+          ok: true,
+          project: removed,
+          archivedSessionIds: archiveIds,
+          cleanup,
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/fs/browse") {
+        const targetNodeId = resolveTargetNodeId(req, urlObj);
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
+        const listing = listSubdirectories(urlObj.searchParams.get("path") || "", {
+          homeDir: opts.homeDir,
+        });
+        sendJson(res, 200, listing, {}, req);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/storage/stats") {
+        const targetNodeId = resolveTargetNodeId(req, urlObj);
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
+        const stats = inspectStorageUsage({
+          geminiRoot: opts.geminiRoot,
+          projectsDir: opts.projectsDir,
+          configDir: configOpts.configDir,
+          homeDir: opts.homeDir,
+          stateStore,
+        });
+        sendJson(res, 200, stats, {}, req);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/storage/cleanup") {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+        if (targetNodeId) {
+          if (body.dryRun !== false) {
+            const cleanBody = { ...body };
+            delete cleanBody.nodeId;
+            const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+              method: "POST",
+              path: "/api/storage/cleanup",
+              body: { ...cleanBody, dryRun: true },
+            });
+            sendJson(res, forwarded.status, forwarded.data);
+            return;
+          }
+          const remoteRes = await runRemoteVerifiedCleanup(targetNodeId, body);
+          sendJson(res, remoteRes.status, remoteRes.data);
+          return;
+        }
+
+        let effectiveStateStore = stateStore;
+        if (spokeMode) {
+          if (body.hubLedgerVerified === true && Array.isArray(body.hubVerifiedConversationIds)) {
+            const verifiedSet = new Set(body.hubVerifiedConversationIds.map((x) => String(x || "").trim()));
+            effectiveStateStore = {
+              hasCommittedTranscript: (cid) => verifiedSet.has(String(cid || "").trim()),
+            };
+          } else {
+            effectiveStateStore = null;
+          }
+        }
+        const sessions = await listCollapsedSessions().catch(() => []);
+        const { busySessionIds, loadedSessionIds } = collectBusyAndLoadedIds();
+        const result = await runStorageCleanup({
+          geminiRoot: opts.geminiRoot,
+          projectsDir: opts.projectsDir,
+          configDir: configOpts.configDir,
+          homeDir: opts.homeDir,
+          config: currentConfig,
+          stateStore: effectiveStateStore,
+          usageStore: rawUsageStore,
+          registry,
+          sessions,
+          chatMetaStore,
+          threadStore,
+          busySessionIds,
+          loadedSessionIds,
+          agyBin: currentConfig.agyBin,
+          execFileFn: opts.execFileFn,
+          options: body,
+        });
+        if (!spokeMode && result.dryRun === false && ((result.deletedAgy?.length || 0) > 0 || (result.deletedOpencode?.length || 0) > 0)) {
+          broadcastProjectsUpdated();
+        }
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/storage/compact") {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: "/api/storage/compact",
+            body: {
+              dryRun: body.dryRun !== false,
+              deleteBackups: Boolean(body.deleteBackups),
+            },
+          });
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
+        const result = await runConversationCompact({
+          agyBin: currentConfig.agyBin,
+          config: currentConfig,
+          homeDir: opts.homeDir,
+          dryRun: body.dryRun !== false,
+          deleteBackups: Boolean(body.deleteBackups),
+          execFileFn: opts.execFileFn,
+        });
+        sendJson(res, 200, result);
         return;
       }
 
@@ -3605,6 +4362,8 @@ export function createAppServer(opts = {}) {
           delete body.sandbox;
           delete body.opencodeEnabled;
           delete body.cliToolPermission;
+          delete body.useG1Credits;
+          delete body.disableTelemetry;
           delete body.dangerouslySkipPermissions;
         }
         const prevSyncCustom = Boolean(currentConfig.syncGlobalCustomizations);
@@ -3755,8 +4514,10 @@ export function createAppServer(opts = {}) {
           return;
         }
         if (method === "DELETE") {
-          nodeRegistry.revokeNode(targetNodeId);
-          sendJson(res, 200, { ok: true, revoked: targetNodeId });
+          const preserveUsage = urlObj.searchParams.get("preserveUsage") === "1";
+          nodeRegistry.revokeNode(targetNodeId, { preserveUsage });
+          broadcastProjectsUpdated();
+          sendJson(res, 200, { ok: true, revoked: targetNodeId, preserveUsage });
           return;
         }
       }
@@ -4056,6 +4817,8 @@ export function createAppServer(opts = {}) {
           type: "acp_status",
           status: registry.getPrimaryStatus(),
           providers: registry.getProvidersStatusMap(),
+          providerCatalogs:
+            typeof registry.getCachedCatalogsMap === "function" ? registry.getCachedCatalogsMap() : {},
           server: serverInfo,
         });
 
@@ -4292,8 +5055,7 @@ export function createAppServer(opts = {}) {
     }
     const projects = projectStore.listProjects(sessions);
     const workspaces = listWorkspaces(currentConfig, sessions, workspaceListOpts());
-    const homeReal = opts.homeDir ? path.resolve(expandHome(opts.homeDir)) : os.homedir();
-    const defaultParentDir = contractHome(path.join(homeReal, "Projects"), { homeDir: homeReal });
+    const defaultParentDir = defaultParentDirLabel();
 
     const loadedSet = new Set();
     for (const s of sessions) {
@@ -4371,7 +5133,10 @@ export function createAppServer(opts = {}) {
     for (const key of SHARED_SETTINGS_KEYS) {
       if (
         lockMachineConfig &&
-        (key === "cliToolPermission" || key === "dangerouslySkipPermissions")
+        (key === "cliToolPermission" ||
+          key === "useG1Credits" ||
+          key === "disableTelemetry" ||
+          key === "dangerouslySkipPermissions")
       ) {
         continue;
       }
@@ -4381,11 +5146,13 @@ export function createAppServer(opts = {}) {
     }
     if (Object.keys(patch).length > 0) {
       const prevSkip = Boolean(currentConfig.dangerouslySkipPermissions);
+      const prevDisableTelemetry = Boolean(currentConfig.disableTelemetry);
       currentConfig = saveConfig(patch, configOpts);
       const nextSkip = Boolean(currentConfig.dangerouslySkipPermissions);
+      const nextDisableTelemetry = Boolean(currentConfig.disableTelemetry);
       if (!lockMachineConfig) {
         const cliSync = syncCliSettingsFile(currentConfig, configOpts);
-        if (cliSync.changed || nextSkip !== prevSkip) {
+        if (cliSync.changed || nextSkip !== prevSkip || nextDisableTelemetry !== prevDisableTelemetry) {
           void registry
             .restartIfNeeded(currentConfig, {
               forceAgyRestart: Boolean(cliSync.changed),
@@ -4426,8 +5193,74 @@ export function createAppServer(opts = {}) {
     };
   }
 
+  let bootSnapshotTimer = null;
+  let retentionTimer = null;
+  if (!spokeMode && !opts.disableBootSnapshot) {
+    bootSnapshotTimer = setTimeout(() => {
+      try {
+        rawUsageStore.refresh();
+      } catch {
+        // Ignore best-effort startup ledger snapshot error
+      }
+    }, 1500);
+    bootSnapshotTimer.unref?.();
+  }
+  if (!spokeMode && !opts.disableRetentionTimer) {
+    retentionTimer = setInterval(async () => {
+      if (serverShuttingDown) return;
+      const hasAutoArchive = Number(currentConfig.autoArchiveDays || 0) > 0;
+      const hasScratch = Number(currentConfig.scratchRetentionDays || 0) > 0;
+      const hasClean = Number(currentConfig.chatCleanRetentionDays || 0) > 0;
+      if (!hasAutoArchive && !hasScratch && !hasClean) return;
+      try {
+        const sessions = await listCollapsedSessions();
+        const { busySessionIds, loadedSessionIds } = collectBusyAndLoadedIds();
+        if (hasAutoArchive) {
+          applyAutoArchive({
+            sessions,
+            chatMetaStore,
+            threadStore,
+            busySessionIds,
+            autoArchiveDays: currentConfig.autoArchiveDays,
+          });
+        }
+        if (hasScratch || hasClean) {
+          await runStorageCleanup({
+            geminiRoot: opts.geminiRoot,
+            projectsDir: opts.projectsDir,
+            configDir: configOpts.configDir,
+            homeDir: opts.homeDir,
+            config: currentConfig,
+            stateStore,
+            usageStore: rawUsageStore,
+            registry,
+            sessions: await listCollapsedSessions(),
+            chatMetaStore,
+            threadStore,
+            busySessionIds,
+            loadedSessionIds,
+            agyBin: currentConfig.agyBin,
+            execFileFn: opts.execFileFn,
+            options: { dryRun: false },
+          });
+        }
+      } catch {
+        // Ignore non-fatal periodic retention sweep failure
+      }
+    }, 6 * 3600 * 1000);
+    retentionTimer.unref?.();
+  }
+
   async function shutdown() {
     serverShuttingDown = true;
+    if (bootSnapshotTimer) {
+      clearTimeout(bootSnapshotTimer);
+      bootSnapshotTimer = null;
+    }
+    if (retentionTimer) {
+      clearInterval(retentionTimer);
+      retentionTimer = null;
+    }
     clearAllTitleWatches();
     transcriptWatcher.closeAll();
     swarmWatcher.closeAll();
@@ -4439,6 +5272,11 @@ export function createAppServer(opts = {}) {
     terminals.shutdownAll();
     await registry.shutdownAll();
     await new Promise((resolve) => server.close(() => resolve()));
+    try {
+      stateStore?.close?.();
+    } catch {
+      // Ignore SQLite close error during teardown
+    }
   }
 
   async function restartAcpProviders({ provider = "all", force = false } = {}) {
@@ -4461,6 +5299,7 @@ export function createAppServer(opts = {}) {
     acp,
     registry,
     auth,
+    stateStore,
     nodeRegistry,
     terminals,
     usageStore,
@@ -4550,6 +5389,7 @@ async function main() {
   }).catch((err) => {
     console.error(`ACP startup warning: ${err.message}`);
   });
+  registry.getProvider("agy")?.refreshCliModelsCatalog?.().catch(() => {});
 
   server.listen(port, host, () => {
     console.log(`AgyRemote listening at http://${host}:${port}`);

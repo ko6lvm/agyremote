@@ -660,13 +660,31 @@ test("Hub <-> Spoke pairing, /ws/node usage/quota sync, dedup, offline calibrati
     assert.ok(g5hOnline.burnedUsd > 0);
     assert.ok(Math.abs(g5hOnline.impliedCapUsd - g5hOnline.burnedUsd / 0.1) < 0.25);
 
-    // Verify deletion tombstone removes cid-spoke-2 on Hub
+    // Verify deletion tombstone preserves cid-spoke-2 on Hub with deleted_on_disk: true (no redundant re-sends)
+    const sentSyncPayloadsAfterDel = [];
+    const origSendJson = agent.ws.sendJson.bind(agent.ws);
+    agent.ws.sendJson = (msg) => {
+      if (msg?.type === "usage_sync") sentSyncPayloadsAfterDel.push(msg);
+      return origSendJson(msg);
+    };
     fs.rmSync(path.join(spokeGeminiRoot, "brain", "cid-spoke-2"), { recursive: true, force: true });
     await agent.syncNow();
+    assert.equal(sentSyncPayloadsAfterDel.length, 1);
+    assert.deepEqual(sentSyncPayloadsAfterDel[0].deletedCids, ["cid-spoke-2"]);
+    assert.ok(hubApp.nodeRegistry.getUsageManifest("macbook")["cid-spoke-2"]?.endsWith(":deleted"));
+
+    // Second syncNow must NOT re-emit already-tombstoned cid-spoke-2
+    await agent.syncNow();
+    assert.equal(sentSyncPayloadsAfterDel.length, 1);
+
     const afterDeleteUsage = await fetch(`${hubBaseUrl}/api/usage?since=24h`, {
       headers: { Cookie: cookie },
     }).then((r) => r.json());
-    assert.equal(afterDeleteUsage.summary.chats_total, 2);
+    assert.equal(afterDeleteUsage.summary.chats_total, 3);
+    const deletedSpokeRow = afterDeleteUsage.chats.find((c) => c.cid === "cid-spoke-2");
+    assert.ok(deletedSpokeRow);
+    assert.equal(deletedSpokeRow.deleted_on_disk, true);
+    assert.equal(deletedSpokeRow.node_id, "macbook");
 
     // 5. Disconnect Spoke -> Hub retains SQLite usage cache for calibration & sets calibrationPartial: true
     await agent.shutdown();
@@ -821,8 +839,26 @@ test("Hub <-> Spoke pairing, /ws/node usage/quota sync, dedup, offline calibrati
         wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
         appVersion: "0.3.21",
       });
+      await staleRestartAgent.syncNow();
       assert.equal(process.env.AGYREMOTE_PAIR_CODE, undefined);
       await waitFor(() => hubApp.nodeRegistry.listNodes().find((n) => n.id === winPairRes.nodeId)?.online);
+
+      // 9. Revoking spoke with ?preserveUsage=1 promotes spoke transcripts into Hub state.sqlite
+      const preserveDelRes = await fetch(`${hubBaseUrl}/api/nodes/${winPairRes.nodeId}?preserveUsage=1`, {
+        method: "DELETE",
+        headers: { Cookie: cookie },
+      });
+      assert.equal(preserveDelRes.status, 200);
+      const preserveDelJson = await preserveDelRes.json();
+      assert.equal(preserveDelJson.preserveUsage, true);
+      const promotedUsage = await fetch(`${hubBaseUrl}/api/usage?since=24h`, {
+        headers: { Cookie: cookie },
+      }).then((r) => r.json());
+      const preservedSpokeChat = promotedUsage.chats.find((c) => c.cid === "cid-spoke-1");
+      assert.ok(preservedSpokeChat);
+      assert.equal(preservedSpokeChat.node_id, winPairRes.nodeId);
+      assert.equal(preservedSpokeChat.node_label, "Win");
+      assert.equal(preservedSpokeChat.deleted_on_disk, true);
     } finally {
       if (prevStaleCode === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
       else process.env.AGYREMOTE_PAIR_CODE = prevStaleCode;
@@ -3059,6 +3095,291 @@ test("Hub global rules & skills sync pushes opt-in over /ws/node, updates spoke 
     await unlockedSpoke?.shutdown();
     await unlockedSpoke2?.shutdown();
     await lockedSpoke?.shutdown();
+    await hubApp.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Hub /api/bootstrap and /api/sessions sort merged Hub + Spoke sessions by updatedAt descending", async () => {
+  const root = makeTempDir("agy-merged-sort-");
+  const hubCfg = path.join(root, "hub-cfg");
+  const hubHome = path.join(root, "hub-home");
+  const hubGemini = path.join(hubHome, ".gemini", "antigravity-cli");
+  const hubProjects = path.join(hubHome, ".gemini", "config", "projects");
+  fs.mkdirSync(path.join(hubGemini, "brain"), { recursive: true });
+  fs.mkdirSync(hubProjects, { recursive: true });
+
+  const localList = [
+    {
+      sessionId: "local-mid",
+      provider: "agy",
+      cwd: path.join(hubHome, "Projects", "app"),
+      title: "Hub Mid",
+      updatedAt: "2026-12-01T11:00:00Z",
+    },
+    {
+      sessionId: "local-old",
+      provider: "agy",
+      cwd: path.join(hubHome, "Projects", "app"),
+      title: "Hub Old",
+      updatedAt: "2026-12-01T09:00:00Z",
+    },
+  ];
+
+  const hubBridge = new EventEmitter();
+  hubBridge.getStatus = () => ({ connected: true, version: "1.5.25", lastError: null });
+  hubBridge.listSessions = async () => [...localList];
+  hubBridge.getSessionPage = () => null;
+  hubBridge.getLoadedSession = () => null;
+  hubBridge.hasBusySessions = () => false;
+  hubBridge.loadedSessions = { values: () => [] };
+  hubBridge.getSessionPendingCounts = () => ({ pendingPermissionCount: 0, pendingQuestionCount: 0 });
+  hubBridge.restartIfNeeded = async () => {};
+  hubBridge.shutdown = async () => {};
+
+  const hubApp = createAppServer({
+    host: "127.0.0.1",
+    port: 0,
+    configDir: hubCfg,
+    homeDir: hubHome,
+    geminiRoot: hubGemini,
+    projectsDir: hubProjects,
+    statuslinePaths: [],
+    acpBridge: hubBridge,
+    enableOpenCodeInTest: false,
+    terminalManager: { shutdownAll() {} },
+  });
+
+  try {
+    await new Promise((resolve) => hubApp.server.listen(0, "127.0.0.1", resolve));
+    const hubUrl = `http://127.0.0.1:${hubApp.server.address().port}`;
+    const cookie = await loginHubCookie(hubUrl, "admin");
+
+    const pairRes = await fetch(`${hubUrl}/api/nodes/pair-code`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "PC" }),
+    });
+    assert.equal(pairRes.status, 201);
+    const pair = await pairRes.json();
+
+    const redeemRes = await fetch(`${hubUrl}/api/nodes/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: pair.code, label: "PC", platform: "win32", arch: "x64", hostname: "pc" }),
+    });
+    assert.equal(redeemRes.status, 200);
+
+    hubApp.nodeRegistry._setNodeInventory(pair.nodeId, {
+      sessions: [
+        {
+          sessionId: "spoke-newest",
+          provider: "agy",
+          cwd: "C:\\Users\\ryan\\Projects\\app",
+          title: "Spoke Newest",
+          updatedAt: "2026-12-01T12:00:00Z",
+        },
+        {
+          sessionId: "spoke-between",
+          provider: "agy",
+          cwd: "C:\\Users\\ryan\\Projects\\app",
+          title: "Spoke Between",
+          updatedAt: "2026-12-01T10:00:00Z",
+        },
+      ],
+    });
+
+    const bootQuery = await (
+      await fetch(`${hubUrl}/api/bootstrap?nodes=1`, { headers: { Cookie: cookie } })
+    ).json();
+    assert.deepEqual(
+      bootQuery.sessions.map((s) => s.sessionId),
+      ["spoke-newest", "local-mid", "spoke-between", "local-old"],
+    );
+
+    const bootHeader = await (
+      await fetch(`${hubUrl}/api/bootstrap`, { headers: { Cookie: cookie, "X-AgyRemote-MultiNode": "1" } })
+    ).json();
+    assert.deepEqual(
+      bootHeader.sessions.map((s) => s.sessionId),
+      ["spoke-newest", "local-mid", "spoke-between", "local-old"],
+    );
+
+    const sessRes = await (
+      await fetch(`${hubUrl}/api/sessions?nodes=1`, { headers: { Cookie: cookie } })
+    ).json();
+    assert.deepEqual(
+      sessRes.sessions.map((s) => s.sessionId),
+      ["spoke-newest", "local-mid", "spoke-between", "local-old"],
+    );
+
+    localList.push({
+      sessionId: "local-top",
+      provider: "agy",
+      cwd: path.join(hubHome, "Projects", "app"),
+      title: "Hub Top",
+      updatedAt: "2026-12-01T13:00:00Z",
+    });
+    const sessUpdated = await (
+      await fetch(`${hubUrl}/api/sessions?nodes=1`, { headers: { Cookie: cookie } })
+    ).json();
+    assert.deepEqual(
+      sessUpdated.sessions.map((s) => s.sessionId),
+      ["local-top", "spoke-newest", "local-mid", "spoke-between", "local-old"],
+    );
+  } finally {
+    await hubApp.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CompositeUsageStore preserves local monitor steps on shared CIDs and spoke oversized skips mark LiveQuotaStore partial", async () => {
+  const root = makeTempDir("agy-comp-skip-");
+  const hubCfg = path.join(root, "hub-cfg");
+  const hubGemini = path.join(root, "hub-gemini");
+  const hubProjects = path.join(root, "hub-proj");
+  const spokeCfg = path.join(root, "spoke-cfg");
+  const spokeGemini = path.join(root, "spoke-gemini");
+  const spokeProjects = path.join(root, "spoke-proj");
+  fs.mkdirSync(path.join(hubGemini, "brain"), { recursive: true });
+  fs.mkdirSync(path.join(hubGemini, "log"), { recursive: true });
+  fs.mkdirSync(path.join(spokeGemini, "brain"), { recursive: true });
+  fs.mkdirSync(path.join(spokeGemini, "log"), { recursive: true });
+  fs.mkdirSync(hubProjects, { recursive: true });
+  fs.mkdirSync(spokeProjects, { recursive: true });
+
+  const sharedCid = "eeeeeeee-1111-4222-8333-555555555555";
+  const bigCid = "ffffffff-1111-4222-8333-666666666666";
+  const nowMs = Date.now();
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const d0 = new Date(nowMs - 30_000);
+  const d1 = new Date(nowMs - 20_000);
+  const fmtGlog = (dt) =>
+    `${pad2(dt.getMonth() + 1)}${pad2(dt.getDate())} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:${pad2(dt.getSeconds())}.000000`;
+  const fnStamp = `${d0.getFullYear()}${pad2(d0.getMonth() + 1)}${pad2(d0.getDate())}_${pad2(d0.getHours())}${pad2(d0.getMinutes())}${pad2(d0.getSeconds())}`;
+
+  // Hub has 1 transcript step + 1 local monitor step on sharedCid
+  writeTranscriptJsonl(hubGemini, sharedCid, [
+    {
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      created_at: new Date(nowMs - 25_000).toISOString(),
+      model: "gemini-4-neon-high",
+      input_tokens: 10_000,
+      cache_read_tokens: 0,
+      output_tokens: 500,
+    },
+  ]);
+  fs.writeFileSync(
+    path.join(hubGemini, "log", `acp-server-${fnStamp}-99.log`),
+    [
+      `I${fmtGlog(d0)}     10 server.go:1273] Starting conversation update stream for ${sharedCid}`,
+      `I${fmtGlog(d1)}     20 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 4000`,
+      `I${fmtGlog(d1)}     20 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+      `I${fmtGlog(d1)}     20 llm_monitor.go:874] LLM Monitor sir_flash_lite: LLM response received, length: 40`,
+      `I${fmtGlog(d1)}     21 runner.go:979] Monitor sir_flash_lite FINISHED: triggered=false, reason="In Step 1, safe", duration=0.5s`,
+    ].join("\n") + "\n",
+  );
+
+  // Spoke has MORE transcript steps (3) on sharedCid (so remote copy wins), plus an oversized bigCid (> 12 MiB serialized)
+  writeTranscriptJsonl(spokeGemini, sharedCid, [
+    {
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      created_at: new Date(nowMs - 25_000).toISOString(),
+      model: "gemini-4-neon-high",
+      input_tokens: 10_000,
+      cache_read_tokens: 0,
+      output_tokens: 500,
+    },
+    {
+      step_index: 2,
+      type: "PLANNER_RESPONSE",
+      created_at: new Date(nowMs - 15_000).toISOString(),
+      model: "gemini-4-neon-high",
+      input_tokens: 10_000,
+      cache_read_tokens: 0,
+      output_tokens: 500,
+    },
+    {
+      step_index: 3,
+      type: "PLANNER_RESPONSE",
+      created_at: new Date(nowMs - 10_000).toISOString(),
+      model: "gemini-4-neon-high",
+      input_tokens: 10_000,
+      cache_read_tokens: 0,
+      output_tokens: 500,
+    },
+  ]);
+
+  const hugeSteps = Array.from({ length: 45_000 }, (_, i) => ({
+    step_index: i + 1,
+    type: "PLANNER_RESPONSE",
+    created_at: new Date(nowMs - 45_000 + i).toISOString(),
+    model: "gemini-4-hydrogen-high",
+    input_tokens: 100,
+    cache_read_tokens: 0,
+    output_tokens: 10,
+  }));
+  writeTranscriptJsonl(spokeGemini, bigCid, hugeSteps);
+
+  const hubApp = createAppServer({
+    host: "127.0.0.1",
+    port: 0,
+    configDir: hubCfg,
+    homeDir: root,
+    geminiRoot: hubGemini,
+    projectsDir: hubProjects,
+    statuslinePaths: [],
+    acpBridge: new EventEmitter(),
+    terminalManager: { shutdownAll() {} },
+  });
+  let agent = null;
+  const prevEnv = process.env.AGYREMOTE_PAIR_CODE;
+  try {
+    await new Promise((resolve) => hubApp.server.listen(0, "127.0.0.1", resolve));
+    const port = hubApp.server.address().port;
+    const hubUrl = `http://127.0.0.1:${port}`;
+    const cookie = await loginHubCookie(hubUrl, "admin");
+    const pair = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "BigSpoke" }),
+      })
+    ).json();
+
+    process.env.AGYREMOTE_PAIR_CODE = pair.code;
+    agent = await runSpokeCli(["--spoke", "--hub", hubUrl], {
+      configDir: spokeCfg,
+      geminiRoot: spokeGemini,
+      projectsDir: spokeProjects,
+      statuslinePaths: [],
+      skipInternalServer: true,
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      appVersion: "0.3.37",
+    });
+
+    await waitFor(() => {
+      const node = hubApp.nodeRegistry.listNodes().find((n) => n.id === pair.nodeId);
+      return Number(node?.usageScan?.skippedTranscriptCount || 0) === 1;
+    }, 10_000);
+
+    // Local monitor step on sharedCid was preserved even though spoke won sharedCid by step count (3 > 1)
+    const detail = getChatDetail(hubApp.usageStore, sharedCid, { since: "1h" });
+    assert.equal(detail.in_window.calls, 4);
+    assert.equal(detail.in_window.monitor_calls, 1);
+
+    // Online spoke with skipped oversized transcript triggers calibration_partial on LiveQuotaStore
+    const qSnap = hubApp.liveQuotaStore.getSnapshot(hubApp.usageStore, {}, { refreshIfStale: false });
+    assert.equal(qSnap.calibration_partial, true);
+    assert.equal(qSnap.stale_nodes.length, 1);
+    assert.equal(qSnap.stale_nodes[0].skipped_transcript_count, 1);
+  } finally {
+    if (prevEnv === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
+    else process.env.AGYREMOTE_PAIR_CODE = prevEnv;
+    await agent?.shutdown();
     await hubApp.shutdown();
     fs.rmSync(root, { recursive: true, force: true });
   }

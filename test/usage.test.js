@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { AuthStore, COOKIE_NAME } from "../lib/auth.js";
 import { ChatMetaStore } from "../lib/chat_meta.js";
 import { LiveQuotaStore } from "../lib/quota.js";
+import { StateStore } from "../lib/state_store.js";
 import {
   SAFETY_MONITOR_UNATTRIBUTED_CID,
   TranscriptUsageStore,
@@ -19,6 +20,7 @@ import {
   parseSince,
   queryOverview,
   queryUsage,
+  queryWindowSummary,
   safeCsvCell,
 } from "../lib/usage.js";
 import { createAppServer } from "../server.js";
@@ -680,6 +682,219 @@ test("TranscriptUsageStore parses CLI/ACP safety monitor logs, attributes them t
     assert.ok(g5.monitor_burned_usd > 0.17);
     assert.ok(g5.burned_usd >= g5.monitor_burned_usd);
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Safety monitor parser prunes zero-output failures, handles Nov->Jan rollover, matches FINISHED FIFO, and intra-file dedupe checks cache/model", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mon-edges-"));
+  const geminiRoot = path.join(tmp, "antigravity-cli");
+  const projectsDir = path.join(tmp, "projects");
+  const logDir = path.join(geminiRoot, "log");
+  fs.mkdirSync(logDir, { recursive: true });
+  fs.mkdirSync(projectsDir, { recursive: true });
+
+  try {
+    const cid = "dddddddd-1111-4222-8333-444444444444";
+    const jan2BaseIso = new Date(2027, 0, 2, 10, 0, 0, 0).toISOString();
+    // Intra-file dedupe preserves distinct cache_read_tokens or model at same step_index & timestamp
+    writeTranscript(geminiRoot, cid, [
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: jan2BaseIso,
+        model: "gemini-4-neon-high",
+        input_tokens: 1000,
+        cache_read_tokens: 0,
+        output_tokens: 100,
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: jan2BaseIso,
+        model: "gemini-4-neon-high",
+        input_tokens: 1000,
+        cache_read_tokens: 5000,
+        output_tokens: 100,
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: jan2BaseIso,
+        model: "gemini-4-hydrogen-high",
+        input_tokens: 1000,
+        cache_read_tokens: 0,
+        output_tokens: 100,
+      },
+    ]);
+
+    // Log file opened in Nov 2026 running into Jan 2 2027 with:
+    // - Two concurrent sir_flash_lite calls matched FIFO
+    // - One failed call with out_chars=0 (context deadline exceeded / timeout) -> pruned
+    // - One failed call with out_chars=300 (unmarshal error) -> billed
+    const multiMonthLog = [
+      `I1115 10:00:00.000000     10 server.go:1273] Starting conversation update stream for ${cid}`,
+      `I1231 23:59:50.000000     10 server.go:1887] Sending user message to conversation ${cid} (items=1)`,
+      // Call 1 (thread 101): succeeds
+      `I0102 10:00:01.000000    101 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 4000`,
+      `I0102 10:00:01.100000    101 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+      // Call 2 (thread 102): times out with 0 response bytes -> must be dropped
+      `I0102 10:00:01.200000    102 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 8000`,
+      `I0102 10:00:01.300000    102 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+      `I0102 10:00:02.000000    101 llm_monitor.go:874] LLM Monitor sir_flash_lite: LLM response received, length: 120`,
+      `I0102 10:00:02.100000    101 runner.go:979] Monitor sir_flash_lite FINISHED: triggered=false, reason="In Step 1, safe", duration=1.0s`,
+      `I0102 10:00:09.300000    102 llm_monitor.go:695] LLM_MONITOR_LLM_CALL_TIMEOUT`,
+      `I0102 10:00:09.300100    102 runner.go:979] Monitor sir_flash_lite FINISHED: triggered=false, reason="Failed: context deadline exceeded", duration=8.0s`,
+      // Call 3 (thread 103): unmarshal failure WITH 300 response chars -> must be kept/billed
+      `I0102 10:00:10.000000    103 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 4000`,
+      `I0102 10:00:10.100000    103 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+      `I0102 10:00:11.000000    103 llm_monitor.go:874] LLM Monitor sir_flash_lite: LLM response received, length: 300`,
+      'I0102 10:00:11.100000    103 runner.go:979] Monitor sir_flash_lite FINISHED: triggered=false, reason="Failed: failed to unmarshal LLM response: invalid escape \\"\\\\`\\"", duration=1.0s',
+    ].join("\n") + "\n";
+    fs.writeFileSync(path.join(logDir, "acp-server-20261115_100000-1.log"), multiMonthLog);
+
+    const store = new TranscriptUsageStore({ geminiRoot, projectsDir });
+    const jan2ExpectedMs = new Date(2027, 0, 2, 10, 0, 20, 0).getTime();
+    const usage = queryUsage(store, { since: "1h", nowMs: jan2ExpectedMs });
+    // 3 transcript rows + 2 billed monitor calls (Call 2 dropped) = 5 calls
+    assert.equal(usage.summary.calls, 5);
+    assert.equal(usage.summary.monitor_calls, 2);
+    assert.equal(usage.summary.monitor_chars, 8000);
+
+    const detail = getChatDetail(store, cid, { since: "1h", nowMs: jan2ExpectedMs });
+    assert.equal(detail.steps.filter((s) => s.is_monitor).length, 2);
+    assert.ok(
+      detail.steps.every((s) => {
+        const d = new Date(Date.parse(s.ts));
+        return d.getFullYear() === 2027 && d.getMonth() === 0 && d.getDate() === 2;
+      }),
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("TranscriptUsageStore with StateStore preserves deleted chats, projects, and monitor logs across reloads and supports move/merge", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-usage-ledger-"));
+  let stateStore = null;
+  let stateStore2 = null;
+  try {
+    const cfgDir = path.join(tmp, "cfg");
+    const geminiRoot = path.join(tmp, "gemini");
+    const projectsDir = path.join(tmp, "config", "projects");
+    const logDir = path.join(geminiRoot, "log");
+    fs.mkdirSync(projectsDir, { recursive: true });
+    fs.mkdirSync(logDir, { recursive: true });
+
+    writeProjectJson(projectsDir, "proj-a.json", {
+      id: "proj-a",
+      name: "Project Alpha",
+      projectResources: { resources: [{ folderUri: pathToFileURL(path.join(tmp, "alpha")).href }] },
+    });
+    writeProjectJson(projectsDir, "proj-b.json", {
+      id: "proj-b",
+      name: "Project Beta",
+      projectResources: { resources: [{ folderUri: pathToFileURL(path.join(tmp, "beta")).href }] },
+    });
+
+    const cid1 = "11111111-1111-4111-8111-111111111111";
+    const cidSub = "22222222-2222-4222-8222-222222222222";
+    const cid2 = "33333333-3333-4333-8333-333333333333";
+    const tsIso = new Date(2026, 10, 28, 19, 10, 0, 0).toISOString();
+    const nowMs = new Date(2026, 10, 28, 19, 30, 0, 0).getTime();
+
+    writeTranscript(geminiRoot, cid1, [
+      { step_index: 1, type: "PLANNER_RESPONSE", created_at: tsIso, model: "gemini-4-neon-xhigh", input_tokens: 2000, cache_read_tokens: 500, output_tokens: 200 },
+    ]);
+    writeTranscript(geminiRoot, cidSub, [
+      { step_index: 1, type: "PLANNER_RESPONSE", created_at: tsIso, model: "gemini-4-hydrogen-high", input_tokens: 1000, cache_read_tokens: 0, output_tokens: 100 },
+    ]);
+    writeTranscript(geminiRoot, cid2, [
+      { step_index: 1, type: "PLANNER_RESPONSE", created_at: tsIso, model: "claude-opus-5-5", input_tokens: 3000, cache_read_tokens: 0, output_tokens: 300 },
+    ]);
+
+    writeSummaryDb(geminiRoot, [
+      { cid: cid1, title: "Alpha Root", projectId: "proj-a" },
+      { cid: cidSub, title: "Alpha Sub", parentId: cid1, agentName: "worker" },
+      { cid: cid2, title: "Beta Chat", projectId: "proj-b" },
+    ]);
+
+    const monLog = [
+      `I1128 19:10:00.000000    10 server.go:1273] Starting conversation update stream for ${cid1}`,
+      `I1128 19:10:01.000000   101 llm_monitor.go:758] LLM Monitor sir_flash_lite: Trajectory formatted, length: 4000`,
+      `I1128 19:10:01.100000   101 llm_monitor.go:861] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)`,
+      `I1128 19:10:02.000000   101 llm_monitor.go:874] LLM Monitor sir_flash_lite: LLM response received, length: 120`,
+      `I1128 19:10:02.100000   101 runner.go:979] Monitor sir_flash_lite FINISHED: triggered=false, reason="In Step 1, safe", duration=1.0s`,
+    ].join("\n") + "\n";
+    fs.writeFileSync(path.join(logDir, "acp-server-20261128_191000-1.log"), monLog);
+
+    stateStore = new StateStore({ configDir: cfgDir });
+    const store = new TranscriptUsageStore({ geminiRoot, projectsDir, stateStore, localLabel: "Linux" });
+    const before = queryUsage(store, { since: "1h", nowMs });
+    assert.equal(before.summary.chats_total, 2);
+    assert.equal(before.summary.calls, 4); // 3 transcript steps + 1 monitor step
+    assert.equal(before.summary.monitor_calls, 1);
+    assert.equal(store.hasLocalTranscript(cid1), true);
+    assert.equal(stateStore.hasCommittedTranscript(cid1), true);
+
+    // Move cid2 into proj-a -> re-attributed cleanly in Usage
+    stateStore.moveChatsToProject([cid2], "proj-a");
+    const afterMove = queryUsage(store, { since: "1h", project: "proj-a", nowMs });
+    assert.equal(afterMove.summary.chats_total, 2);
+    assert.equal(afterMove.chats.find((c) => c.cid === cid2)?.project_id, "proj-a");
+
+    // Delete cid1, subagent, project JSON, and log file from disk
+    fs.rmSync(path.join(geminiRoot, "brain", cid1), { recursive: true, force: true });
+    fs.rmSync(path.join(geminiRoot, "brain", cidSub), { recursive: true, force: true });
+    fs.rmSync(path.join(projectsDir, "proj-a.json"), { force: true });
+    fs.rmSync(path.join(logDir, "acp-server-20261128_191000-1.log"), { force: true });
+
+    const afterDelete = queryUsage(store, { since: "1h", nowMs });
+    assert.equal(store.hasLocalTranscript(cid1), false);
+    assert.equal(store.hasLocalTranscript(cidSub), false);
+    assert.equal(store.hasLocalTranscript(cid2), true);
+    assert.equal(afterDelete.summary.calls, 4);
+    assert.equal(afterDelete.summary.monitor_calls, 1);
+    const delRow = afterDelete.chats.find((c) => c.cid === cid1);
+    assert.ok(delRow);
+    assert.equal(delRow.deleted_on_disk, true);
+    assert.equal(delRow.subagents[0].deleted_on_disk, true);
+    const liveRow = afterDelete.chats.find((c) => c.cid === cid2);
+    assert.equal(liveRow.deleted_on_disk, false);
+
+    // Reload completely fresh TranscriptUsageStore + StateStore after brain/log deletion
+    stateStore.close();
+    stateStore = null;
+    stateStore2 = new StateStore({ configDir: cfgDir });
+    const store2 = new TranscriptUsageStore({ geminiRoot, projectsDir, stateStore: stateStore2, localLabel: "Linux" });
+    const reloaded = queryUsage(store2, { since: "1h", nowMs });
+    assert.equal(reloaded.summary.calls, 4);
+    assert.equal(reloaded.summary.monitor_calls, 1);
+    assert.equal(reloaded.summary.total_tokens, before.summary.total_tokens);
+    assert.equal(reloaded.chats.find((c) => c.cid === cid1)?.deleted_on_disk, true);
+
+    // Purge deleted cid1 explicitly (live cid2 untouched and refused if targeted)
+    assert.throws(() => stateStore2.purgeDeletedUsage({ cid: cid2 }), (err) => err.statusCode === 400);
+    stateStore2.purgeDeletedUsage({ cid: cid1 });
+    const postPurge = queryUsage(store2, { since: "1h", nowMs });
+    assert.equal(postPurge.chats.some((c) => c.cid === cid1), false);
+    assert.equal(postPurge.chats.some((c) => c.cid === cid2), true);
+
+    // queryWindowSummary matches queryUsage().summary and optionally computes standard_summary
+    const winSum = queryWindowSummary(store2, {
+      since: "1h",
+      nowMs,
+      alsoComputeStandard: true,
+    });
+    assert.equal(winSum.summary.calls, postPurge.summary.calls);
+    assert.equal(winSum.summary.total_tokens, postPurge.summary.total_tokens);
+    assert.equal(winSum.summary.total_cost_usd, postPurge.summary.total_cost_usd);
+    assert.ok(winSum.standard_summary);
+    assert.equal(typeof winSum.standard_summary.gemini_cost_usd, "number");
+    assert.equal(typeof winSum.standard_summary.claude_cost_usd, "number");
+  } finally {
+    stateStore?.close();
+    stateStore2?.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

@@ -12,6 +12,7 @@ import {
   discoverSkillCommands,
   getEnvironmentInfo,
   getFileTree,
+  listSubdirectories,
   listWorkspaces,
   parseActiveContextBreakdown,
   parseSessionTranscriptUsage,
@@ -24,9 +25,12 @@ import {
 } from "../lib/workspace.js";
 import { AuthStore, COOKIE_NAME } from "../lib/auth.js";
 import {
+  SHARED_SETTINGS_KEYS,
   getDefaultConfig,
+  loadConfig,
   readCliSandboxDefault,
   readCliSettingsSnapshot,
+  saveConfig,
   syncCliSettingsFile,
 } from "../lib/config.js";
 import { createAppServer } from "../server.js";
@@ -1705,6 +1709,7 @@ test("readCliSettingsSnapshot and syncCliSettingsFile surgically merge sparse se
       allowNonWorkspaceAccess: false,
       artifactReviewPolicy: "asks-for-review",
       enableTerminalSandbox: false,
+      useG1Credits: false,
     });
 
     // 2. Opt-out / empty cliToolPermission is a strict no-op (never creates file)
@@ -1768,6 +1773,47 @@ test("readCliSettingsSnapshot and syncCliSettingsFile surgically merge sparse se
     assert.equal(Object.hasOwn(afterReset, "allowNonWorkspaceAccess"), false);
     assert.equal(afterReset.colorScheme, "colorblind-friendly dark");
 
+    // 4b. Sparse useG1Credits sync: null skips, true writes, false deletes while preserving unrelated keys
+    const g1True = syncCliSettingsFile(
+      { cliToolPermission: "always-proceed", nonWorkspaceFiles: "allow", useG1Credits: true },
+      { geminiRoot: root },
+    );
+    assert.equal(g1True.ok, true);
+    assert.equal(g1True.useG1Credits, true);
+    const afterG1True = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+    assert.equal(afterG1True.useG1Credits, true);
+    assert.equal(afterG1True.colorScheme, "colorblind-friendly dark");
+    assert.equal(readCliSettingsSnapshot({ geminiRoot: root }).useG1Credits, true);
+
+    const g1False = syncCliSettingsFile(
+      { cliToolPermission: "always-proceed", nonWorkspaceFiles: "allow", useG1Credits: false },
+      { geminiRoot: root },
+    );
+    assert.equal(g1False.ok, true);
+    assert.equal(g1False.useG1Credits, false);
+    const afterG1False = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+    assert.equal(Object.hasOwn(afterG1False, "useG1Credits"), false);
+    assert.equal(readCliSettingsSnapshot({ geminiRoot: root }).useG1Credits, false);
+
+    // 4c. disableTelemetry & useG1Credits config persistence + SHARED_SETTINGS_KEYS propagation
+    assert.equal(SHARED_SETTINGS_KEYS.includes("disableTelemetry"), true);
+    const prevCfgDir = process.env.AGYREMOTE_CONFIG_DIR;
+    process.env.AGYREMOTE_CONFIG_DIR = root;
+    try {
+      const initCfg = loadConfig();
+      assert.equal(initCfg.disableTelemetry, false);
+      assert.equal(initCfg.useG1Credits, null);
+      const savedCfg = saveConfig({ disableTelemetry: true, useG1Credits: true });
+      assert.equal(savedCfg.disableTelemetry, true);
+      assert.equal(savedCfg.useG1Credits, true);
+      const cfgReload = loadConfig();
+      assert.equal(cfgReload.disableTelemetry, true);
+      assert.equal(cfgReload.useG1Credits, true);
+    } finally {
+      if (prevCfgDir === undefined) delete process.env.AGYREMOTE_CONFIG_DIR;
+      else process.env.AGYREMOTE_CONFIG_DIR = prevCfgDir;
+    }
+
     // 5. Malformed JSON is never overwritten
     fs.writeFileSync(settingsPath, "{ broken json", "utf8");
     const snapBad = readCliSettingsSnapshot({ geminiRoot: root });
@@ -1783,5 +1829,53 @@ test("readCliSettingsSnapshot and syncCliSettingsFile surgically merge sparse se
     assert.equal(fs.readFileSync(settingsPath, "utf8"), "{ broken json");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("listWorkspaces stops auto-scanning ~/Projects and honors registeredPaths/hiddenPaths; listSubdirectories enforces boundaries", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-ws-list-"));
+  const homeDir = path.join(tmp, "home");
+  const outsideDir = path.join(tmp, "outside");
+  try {
+    const untrackedInProjects = path.join(homeDir, "Projects", "untracked-folder");
+    const registeredRepo = path.join(homeDir, "code", "my-repo");
+    const hiddenRepo = path.join(homeDir, "code", "hidden-repo");
+    const dotDir = path.join(homeDir, ".hidden-dir");
+    const geminiDir = path.join(homeDir, ".gemini", "antigravity-cli");
+    fs.mkdirSync(untrackedInProjects, { recursive: true });
+    fs.mkdirSync(path.join(registeredRepo, ".git"), { recursive: true });
+    fs.mkdirSync(hiddenRepo, { recursive: true });
+    fs.mkdirSync(dotDir, { recursive: true });
+    fs.mkdirSync(geminiDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+
+    // listWorkspaces does NOT auto-include ~/Projects/untracked-folder; excludes hiddenPaths from sessions
+    const listed = listWorkspaces(
+      {},
+      [{ cwd: hiddenRepo }],
+      { homeDir, registeredPaths: [registeredRepo], hiddenPaths: [hiddenRepo] },
+    );
+    assert.deepEqual(
+      listed.map((w) => w.label),
+      ["~/code/my-repo"],
+    );
+
+    // listSubdirectories returns non-hidden child dirs, flags hasGit, and blocks ~/.gemini or outside homeDir
+    const homeList = listSubdirectories("", { homeDir });
+    assert.equal(homeList.displayPath, "~");
+    assert.equal(homeList.parentPath, null);
+    assert.deepEqual(
+      homeList.dirs.map((d) => d.name),
+      ["code", "Projects"],
+    );
+    const codeList = listSubdirectories("~/code", { homeDir });
+    assert.equal(codeList.parentDisplayPath, "~");
+    assert.equal(codeList.dirs.find((d) => d.name === "my-repo")?.hasGit, true);
+    assert.equal(codeList.dirs.find((d) => d.name === "hidden-repo")?.hasGit, false);
+
+    assert.throws(() => listSubdirectories("~/.gemini", { homeDir }), (err) => err.statusCode === 403);
+    assert.throws(() => listSubdirectories(outsideDir, { homeDir }), (err) => err.statusCode === 403);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

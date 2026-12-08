@@ -2410,9 +2410,14 @@ test("AcpBridge passes --dangerously-skip-permissions only when enabled and defe
       processPerSession: false,
       sandbox: false,
       dangerouslySkipPermissions: true,
+      disableTelemetry: true,
     });
     assert.equal(specOn.args.includes("--dangerously-skip-permissions"), true);
     assert.equal(specOn.dangerouslySkipPermissions, true);
+    assert.equal(specOn.args.includes("--disable-telemetry"), true);
+    assert.equal(specOn.disableTelemetry, true);
+    assert.equal(specOff.args.includes("--disable-telemetry"), false);
+    assert.equal(specOff.disableTelemetry, false);
 
     // Simulate active connected bridge with a busy turn in flight
     bridge.launchSpec = specOff;
@@ -2761,6 +2766,281 @@ test("makeLiveMessageId generates unique msg-N IDs and AcpBridge backfills missi
     );
   } finally {
     await bridge.shutdown();
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge.sendPrompt persists arbitrary text/binary uploads under configDir/attachments, bounds large inline text, and avoids queued duplicates", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-att-cfg-"));
+  const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-att-gem-"));
+
+  const promptMsgs = [];
+  let pendingRpcId = null;
+  const child = new EventEmitter();
+  child.pid = 43434;
+  child.killed = false;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => {
+    child.killed = true;
+    child.emit("exit", 0, "SIGTERM");
+  };
+  const rl = readline.createInterface({ input: child.stdin });
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { protocolVersion: 1, agentInfo: { name: "Mock ACP", version: "1.5.25" } },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/new") {
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { sessionId: `att-sess-${msg.id}`, configOptions: [] },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/set_config_option") {
+      child.stdout.write(
+        JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [] } }) + "\n",
+      );
+    } else if (msg.method === "session/prompt") {
+      promptMsgs.push(msg);
+      const lastText = [...(msg.params?.prompt || [])].reverse().find((b) => b.type === "text")?.text || "";
+      if (lastText.startsWith("HoldTurn:")) {
+        pendingRpcId = msg.id;
+      } else {
+        child.stdout.write(
+          JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\n",
+        );
+      }
+    }
+  });
+
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: true,
+    sandbox: false,
+    defaultCwd: os.tmpdir(),
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    configDir: cfgDir,
+    geminiRoot,
+    useDiskTranscripts: false,
+    useAntigravityModelState: false,
+  });
+
+  try {
+    const created = await bridge.createSession({ cwd: os.tmpdir() });
+    const sid = created.sessionId;
+    const attDir = path.join(cfgDir, "attachments", sid);
+
+    // 1. Small text (.log) + binary (.pdf) attachment while idle
+    const binaryPayload = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x00, 0x01, 0x02]);
+    await bridge.sendPrompt(sid, {
+      text: "Check logs & pdf",
+      attachments: [
+        { kind: "file", name: "../evil/app.log", mimeType: "text/plain", text: "2026 ERR boom\n" },
+        { kind: "file", name: "report.pdf", mimeType: "application/pdf", data: binaryPayload.toString("base64") },
+      ],
+    });
+    await waitFor(() => promptMsgs.length === 1 && !bridge.loadedSessions.get(sid)?.busy);
+
+    const files1 = fs.readdirSync(attDir).sort();
+    assert.equal(files1.length, 2);
+    const savedLogName = files1.find((f) => f.endsWith("-app.log"));
+    const savedPdfName = files1.find((f) => f.endsWith("-report.pdf"));
+    assert.ok(savedLogName);
+    assert.ok(savedPdfName);
+    assert.equal(fs.readFileSync(path.join(attDir, savedLogName), "utf8"), "2026 ERR boom\n");
+    assert.deepEqual(fs.readFileSync(path.join(attDir, savedPdfName)), binaryPayload);
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(path.join(attDir, savedLogName)).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(path.join(attDir, savedPdfName)).mode & 0o777, 0o600);
+    }
+
+    const blocks1 = promptMsgs[0].params.prompt;
+    assert.equal(blocks1.length, 3);
+    assert.equal(blocks1[0].type, "resource");
+    assert.ok(blocks1[0].resource.uri.endsWith(savedLogName));
+    assert.equal(blocks1[0].resource.text, "2026 ERR boom\n");
+    assert.equal(blocks1[1].type, "resource");
+    assert.match(blocks1[1].resource.text, /application\/pdf/);
+    assert.ok(blocks1[1].resource.text.includes(path.join(attDir, savedPdfName)));
+    assert.equal(blocks1[2].type, "text");
+
+    // 2. Large text file (> 256 KiB) writes full content to disk but caps inline ACP text with excerpt + path
+    const largeText = "LOGLINE_".repeat(40000); // ~320 KB
+    await bridge.sendPrompt(sid, {
+      text: "HoldTurn: large log + queue check",
+      attachments: [{ kind: "file", name: "huge.log", mimeType: "text/plain", text: largeText }],
+    });
+    await waitFor(() => promptMsgs.length === 2 && Boolean(pendingRpcId));
+
+    const filesAfterLarge = fs.readdirSync(attDir);
+    assert.equal(filesAfterLarge.length, 3);
+    const savedHugeName = filesAfterLarge.find((f) => f.endsWith("-huge.log"));
+    assert.ok(savedHugeName);
+    assert.equal(fs.readFileSync(path.join(attDir, savedHugeName), "utf8").length, largeText.length);
+    const hugeBlock = promptMsgs[1].params.prompt[0];
+    assert.ok(hugeBlock.resource.text.length < 32 * 1024);
+    assert.match(hugeBlock.resource.text, /\[Truncated inline preview/);
+    assert.ok(hugeBlock.resource.text.includes(path.join(attDir, savedHugeName)));
+
+    // 3. Queuing a prompt with an uploaded file does NOT write to disk before drain
+    const queuedRes = await bridge.sendPrompt(sid, {
+      text: "Queued follow-up",
+      queueIfBusy: true,
+      attachments: [{ kind: "file", name: "queued.txt", mimeType: "text/plain", text: "from queue" }],
+    });
+    assert.equal(queuedRes.queued, true);
+    assert.deepEqual(queuedRes.queueItem.displayAttachments, ["queued.txt"]);
+    assert.equal(fs.readdirSync(attDir).length, 3);
+
+    // Release active turn so queue drains and writes queued.txt once
+    const rpcToFinish = pendingRpcId;
+    pendingRpcId = null;
+    child.stdout.write(
+      JSON.stringify({ jsonrpc: "2.0", id: rpcToFinish, result: { stopReason: "end_turn" } }) + "\n",
+    );
+    await waitFor(() => promptMsgs.length === 3 && !bridge.loadedSessions.get(sid)?.busy);
+    const filesFinal = fs.readdirSync(attDir);
+    assert.equal(filesFinal.length, 4);
+    assert.ok(filesFinal.some((f) => f.endsWith("-queued.txt")));
+
+    // 4. Reject attachments > 6 MiB with statusCode 400
+    await assert.rejects(
+      () =>
+        bridge.sendPrompt(sid, {
+          text: "",
+          attachments: [
+            { kind: "file", name: "too-big.log", mimeType: "text/plain", text: "a".repeat(6 * 1024 * 1024 + 5) },
+          ],
+        }),
+      (err) => err?.statusCode === 400 && /6 MB/i.test(err.message),
+    );
+  } finally {
+    await bridge.shutdown();
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge agy getCatalog uses agy models without spawning session/new, persists provider_catalogs.json (0600), and reloads on cold boot", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-cat-cfg-"));
+  const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-cat-gem-"));
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: false,
+    sandbox: false,
+    defaultCwd: os.tmpdir(),
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+
+  let spawnCount = 0;
+  let cliCalls = 0;
+  let cliPayload = [
+    "gemini-4-neon-high\tGemini 4 Neon (High)",
+    "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+    "gemini-4-neon-low\tGemini 4 Neon (Low)",
+    "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+    "claude-opus-5-5-low\tClaude Opus 5.5 (Low)",
+  ].join("\n");
+
+  const bridge1 = new AcpBridge(() => cfg, {
+    providerId: "agy",
+    configDir: cfgDir,
+    geminiRoot,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    spawnFn: () => {
+      spawnCount += 1;
+      throw new Error("should not spawn ACP worker for agy models catalog");
+    },
+    fetchCliModelsFn: async () => {
+      cliCalls += 1;
+      return cliPayload;
+    },
+  });
+
+  try {
+    assert.equal(bridge1.getCachedCatalog(), null);
+    const statusEvents = [];
+    bridge1.on("status", (st) => statusEvents.push(st));
+
+    const cat1 = await bridge1.getCatalog();
+    assert.equal(spawnCount, 0);
+    assert.equal(cliCalls, 1);
+    assert.equal(statusEvents.length, 1);
+    assert.deepEqual(
+      cat1.configOptions.find((o) => o.id === "model").options,
+      [
+        { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      ],
+    );
+    assert.deepEqual(cat1.modelEfforts["gemini-4-neon"], ["low", "high", "xhigh"]);
+
+    const cacheFile = path.join(cfgDir, "provider_catalogs.json");
+    assert.equal(fs.existsSync(cacheFile), true);
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(cacheFile).mode & 0o777, 0o600);
+    }
+
+    // Subsequent refresh with identical output should NOT emit redundant status event
+    await bridge1.refreshCliModelsCatalog();
+    assert.equal(cliCalls, 2);
+    assert.equal(statusEvents.length, 1);
+
+    // Changed CLI output updates disk cache and emits "status"
+    cliPayload += "\ngemini-5-beta-low\tGemini 5 Beta (Low)\ngemini-5-beta-high\tGemini 5 Beta (High)\n";
+    await bridge1.refreshCliModelsCatalog();
+    assert.equal(cliCalls, 3);
+    assert.equal(statusEvents.length, 2);
+
+    // Cold boot of a new AcpBridge loads provider_catalogs.json immediately without spawning CLI or ACP
+    let coldCliCalls = 0;
+    const bridge2 = new AcpBridge(() => cfg, {
+      providerId: "agy",
+      configDir: cfgDir,
+      geminiRoot,
+      chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+      spawnFn: () => {
+        throw new Error("should not spawn on cold cache hit");
+      },
+      fetchCliModelsFn: async () => {
+        coldCliCalls += 1;
+        return "";
+      },
+    });
+    const coldCached = bridge2.getCachedCatalog();
+    assert.ok(coldCached);
+    assert.ok(
+      coldCached.configOptions
+        .find((o) => o.id === "model")
+        .options.some((o) => o.value === "gemini-5-beta"),
+    );
+    const coldCat = await bridge2.getCatalog();
+    assert.equal(coldCliCalls, 0);
+    assert.deepEqual(coldCat.modelEfforts["gemini-5-beta"], ["low", "high"]);
+    await bridge2.shutdown();
+  } finally {
+    await bridge1.shutdown();
     fs.rmSync(cfgDir, { recursive: true, force: true });
     fs.rmSync(geminiRoot, { recursive: true, force: true });
   }

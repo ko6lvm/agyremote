@@ -14,15 +14,12 @@ const FALLBACK_CONFIG_OPTIONS = [
     options: [
       { value: "gemini-4-neon", name: "Gemini 4 Neon" },
       { value: "gemini-4-carbon", name: "Gemini 4 Carbon" },
-      { value: "gemini-4-argon", name: "Gemini 4 Argon" },
       { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
       { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
       { value: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
       { value: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
-      { value: "gemini-3.8-flash", name: "Gemini 3.8 Flash" },
       { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
       { value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
-      { value: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
     ],
   },
   {
@@ -61,6 +58,12 @@ const FALLBACK_MODEL_EFFORTS = {
   "gemini-pro-orchestrator": [],
   "gemini-pro-orchestrator-argon": [],
   "gpt-oss-120b-medium": [],
+};
+
+const LEGACY_MODEL_LABELS = {
+  "gemini-4-argon": "Gemini 4 Argon",
+  "gemini-3.8-flash": "Gemini 3.8 Flash",
+  "gpt-oss-120b-medium": "GPT-OSS 120B (Medium)",
 };
 
 const EFFORT_ORDER = ["low", "medium", "high", "xhigh"];
@@ -113,6 +116,94 @@ const ANSI_FG_CLASSES = {
 };
 
 const COLLAPSED_PROJECTS_KEY = "agyremote.collapsedProjects";
+const ACTIVE_CHAT_STORAGE_KEY = "agyremote.activeChatId";
+const COMPOSER_DRAFTS_STORAGE_KEY = "agyremote.composerDrafts";
+const COMPOSER_DRAFTS_MAX_ENTRIES = 20;
+const COMPOSER_DRAFTS_MAX_BYTES = 65536;
+const DRAFT_COMPOSER_KEY = "__draft__";
+
+function readPersistedChatId() {
+  try {
+    const qs = new URLSearchParams(window.location?.search || "");
+    const fromUrl = (qs.get("chat") || "").trim();
+    if (fromUrl) return fromUrl;
+  } catch {
+    // Ignore malformed query string
+  }
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const fromTab = (sessionStorage.getItem(ACTIVE_CHAT_STORAGE_KEY) || "").trim();
+      if (fromTab) return fromTab;
+    }
+  } catch {
+    // Ignore sessionStorage read errors
+  }
+  try {
+    if (typeof localStorage !== "undefined") {
+      const fromGlobal = (localStorage.getItem(ACTIVE_CHAT_STORAGE_KEY) || "").trim();
+      if (fromGlobal) return fromGlobal;
+    }
+  } catch {
+    // Ignore localStorage read errors
+  }
+  return "";
+}
+
+function persistActiveChatId(sessionId, { keepLastFallback = false } = {}) {
+  const id = typeof sessionId === "string" ? sessionId.trim() : "";
+  try {
+    if (window.history?.replaceState) {
+      const qs = new URLSearchParams(window.location?.search || "");
+      const prev = qs.get("chat") || "";
+      const needsUpdate = id ? prev !== id : qs.has("chat");
+      if (needsUpdate) {
+        if (id) qs.set("chat", id);
+        else qs.delete("chat");
+        const qStr = qs.toString();
+        const pathname = window.location?.pathname || "/";
+        const hash = window.location?.hash || "";
+        window.history.replaceState(null, "", `${pathname}${qStr ? `?${qStr}` : ""}${hash}`);
+      }
+    }
+  } catch {
+    // Ignore history replaceState errors
+  }
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      if (id) sessionStorage.setItem(ACTIVE_CHAT_STORAGE_KEY, id);
+      else sessionStorage.removeItem(ACTIVE_CHAT_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore sessionStorage write errors
+  }
+  try {
+    if (typeof localStorage !== "undefined") {
+      if (id) localStorage.setItem(ACTIVE_CHAT_STORAGE_KEY, id);
+      else if (!keepLastFallback) localStorage.removeItem(ACTIVE_CHAT_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore localStorage write errors
+  }
+}
+
+function clearStoredChatIdIfMatches(sessionId) {
+  const target = typeof sessionId === "string" ? sessionId.trim() : "";
+  if (!target) return;
+  try {
+    if (typeof sessionStorage !== "undefined" && (sessionStorage.getItem(ACTIVE_CHAT_STORAGE_KEY) || "").trim() === target) {
+      sessionStorage.removeItem(ACTIVE_CHAT_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore sessionStorage errors
+  }
+  try {
+    if (typeof localStorage !== "undefined" && (localStorage.getItem(ACTIVE_CHAT_STORAGE_KEY) || "").trim() === target) {
+      localStorage.removeItem(ACTIVE_CHAT_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore localStorage errors
+  }
+}
 
 function loadCollapsedProjects() {
   try {
@@ -158,11 +249,28 @@ const state = {
   skillCommands: [],
   knownAvailableModels: [],
   loadedCache: new Map(), // sessionId -> transcript state
+  scrollPositions: new Map(), // sessionId -> { scrollTop, atBottom }
+  prefetchInFlight: new Map(), // sessionId -> Promise
+  reconcileInFlight: new Map(), // sessionId -> Promise
+  envCache: new Map(), // envKey -> envData
   unreadChats: new Set(),
   collapsedProjects: new Set(loadCollapsedProjects()),
   archivedExpanded: false,
   archivedSearchExpanded: null,
   activeChatMenuSessionId: null,
+  activeProjectMenuTarget: null,
+  addProjectMode: "existing",
+  fsBrowsePath: "~",
+  fsBrowseParent: null,
+  storageStatsCache: null,
+  storageCleanupPreview: null,
+  storageTargetNodeId: "local",
+  revokePreserveUsage: true,
+  activeDeviceMenuNodeId: null,
+  openDeviceConfigIds: new Set(),
+  editingDeviceLabelId: null,
+  editingDeviceLabelDraft: "",
+  pendingRevokeDeviceId: null,
   activeChatId: null,
   activeSession: null,
   draftNewChat: false,
@@ -173,6 +281,7 @@ const state = {
   pendingBackendSwitch: null,
   creatingWorkspaceFolder: false,
   historyAbortController: null,
+  historyAbortSessionId: null,
   activeResumePromise: null,
   activeResumeSessionId: null,
   attachingSessionId: null,
@@ -180,6 +289,7 @@ const state = {
   workspaceFilter: "all",
   searchQuery: "",
   attachments: [],
+  composerDrafts: new Map(), // draftKey (sessionId or "__draft__") -> { text, attachments }
   pendingExtraDirs: [],
   activeInspectorTab: "environment",
   activeChangeId: null,
@@ -229,6 +339,7 @@ const state = {
   checklistExpanded: new Map(),
   expandedUserMessages: new Map(),
   expandedMetricsMessages: new Map(),
+  animatingArchiveIds: new Set(),
   authSessions: [],
   settings: {
     theme: "system",
@@ -264,6 +375,11 @@ const state = {
     opencodeRecentModels: [],
     quotaTtl: "600",
     pricingMode: "auto",
+    defaultProjectsDir: "",
+    scratchRetentionDays: 0,
+    chatCleanRetentionDays: 0,
+    protectUnarchivedOnClean: true,
+    autoArchiveDays: 0,
   },
 };
 
@@ -277,7 +393,7 @@ if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
 
 // Animation helpers & capabilities
 const INSPECTOR_TAB_ORDER = ["environment", "changes", "swarm", "terminal", "files"];
-const SETTINGS_PANEL_ORDER = ["general", "models", "permissions", "acp", "devices", "security"];
+const SETTINGS_PANEL_ORDER = ["general", "models", "permissions", "acp", "storage", "devices", "security"];
 
 function prefersReducedMotion() {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -301,6 +417,10 @@ function canTransitionDisplay() {
   cachedDisplayTransitionSupport = getComputedStyle(probe).display === "block";
   probe.remove();
   return cachedDisplayTransitionSupport;
+}
+
+function supportsTopLayerExit() {
+  return Boolean(window.CSS?.supports?.("overlay", "auto") && canTransitionDisplay());
 }
 
 const animListeners = new WeakMap();
@@ -376,6 +496,13 @@ function setAnimatedVisible(el, visible) {
 
 // DOM Elements
 const drawerBackdrop = document.getElementById("drawer-backdrop");
+const btnCommandPaletteEl = document.getElementById("btn-command-palette");
+const cmdPaletteKbdEl = document.getElementById("cmd-palette-kbd");
+const cmdPaletteDialogEl = document.getElementById("command-palette-dialog");
+const cmdPaletteInputEl = document.getElementById("cmd-palette-input");
+const btnCloseCmdPaletteEl = document.getElementById("btn-close-cmd-palette");
+const cmdPaletteListEl = document.getElementById("cmd-palette-list");
+const uiTooltipEl = document.getElementById("ui-tooltip");
 const btnNewChatEl = document.getElementById("btn-new-chat");
 const btnNewFolderEl = document.getElementById("btn-new-folder");
 const chatListEl = document.getElementById("chat-list");
@@ -395,11 +522,20 @@ const chatContextAnchorEl = document.getElementById("chat-context-anchor");
 const chatItemMenuEl = document.getElementById("chat-item-menu");
 const chatMenuRenameEl = document.getElementById("chat-menu-rename");
 const chatMenuForkEl = document.getElementById("chat-menu-fork");
+const chatMenuMoveProjectEl = document.getElementById("chat-menu-move-project");
 const chatMenuArchiveEl = document.getElementById("chat-menu-archive");
 const chatMenuArchiveIconEl = document.getElementById("chat-menu-archive-icon");
 const chatMenuRestoreIconEl = document.getElementById("chat-menu-restore-icon");
 const chatMenuArchiveLabelEl = document.getElementById("chat-menu-archive-label");
 const chatMenuDeleteEl = document.getElementById("chat-menu-delete");
+const projectItemMenuEl = document.getElementById("project-item-menu");
+const projectMenuRenameEl = document.getElementById("project-menu-rename");
+const projectMenuMergeEl = document.getElementById("project-menu-merge");
+const projectMenuRemoveEl = document.getElementById("project-menu-remove");
+const deviceItemMenuEl = document.getElementById("device-item-menu");
+const deviceMenuRenameEl = document.getElementById("device-menu-rename");
+const deviceMenuRotateEl = document.getElementById("device-menu-rotate");
+const deviceMenuRevokeEl = document.getElementById("device-menu-revoke");
 const tabChangesCountEl = document.getElementById("tab-changes-count");
 const tabSwarmDotEl = document.getElementById("tab-swarm-dot");
 const tabSwarmCountEl = document.getElementById("tab-swarm-count");
@@ -458,7 +594,9 @@ const handoffDepthBtns = Array.from(document.querySelectorAll("[data-handoff-dep
 
 const viewChatEl = document.getElementById("view-chat");
 const viewUsageEl = document.getElementById("view-usage");
-const viewSettingsEl = document.getElementById("view-settings");
+const settingsDialogEl = document.getElementById("settings-dialog");
+const btnOpenSettingsEl = document.getElementById("btn-open-settings");
+const btnCloseSettingsEl = document.getElementById("btn-close-settings");
 const btnOpenUsageEl = document.getElementById("btn-open-usage");
 let usageController = null;
 const inspectorContentEl = document.getElementById("inspector-content");
@@ -466,6 +604,10 @@ const toastRegionEl = document.getElementById("toast-region");
 
 if (drawerBackdrop) drawerBackdrop.dataset.animTarget = "closed";
 if (btnScrollBottomEl) btnScrollBottomEl.dataset.animTarget = "closed";
+
+function isMissingRoute404(err) {
+  return err?.status === 404 && /^(?:Unknown API route\b|Not Found$)/i.test(String(err?.message || "").trim());
+}
 
 // API helper
 async function apiFetch(url, { method = "GET", body, headers = {}, signal, redirectOn401 = true } = {}) {
@@ -541,6 +683,9 @@ function mergeSessionMeta(target, meta) {
   if (Array.isArray(meta.configOptions)) {
     if (meta.configOptions.length > 0) {
       target.configOptions = meta.configOptions;
+      if ((target.provider || "agy") === "agy") {
+        cacheAgyConfigOptions(meta.configOptions, getSessionNodeId(target));
+      }
     } else if (target.provider !== prevProvider) {
       target.configOptions = [];
     }
@@ -625,13 +770,31 @@ function getSessionPendingApprovalCount(s) {
 }
 
 function showToast(message) {
+  if (!toastRegionEl) return;
   const el = document.createElement("div");
   el.className = "toast";
   el.dataset.animTarget = "open";
   el.textContent = message;
   toastRegionEl.appendChild(el);
-  window.setTimeout(() => {
-    hideAnimatedEl(el, { remove: true });
+  try {
+    if (toastRegionEl.matches?.(":popover-open")) {
+      toastRegionEl.hidePopover?.();
+    }
+    toastRegionEl.showPopover?.();
+  } catch {
+    // Ignore unsupported Popover API errors
+  }
+  window.setTimeout(async () => {
+    await hideAnimatedEl(el, { remove: true });
+    if (toastRegionEl && toastRegionEl.childElementCount === 0) {
+      try {
+        if (toastRegionEl.matches?.(":popover-open")) {
+          toastRegionEl.hidePopover?.();
+        }
+      } catch {
+        // Ignore unsupported Popover API errors
+      }
+    }
   }, 3000);
 }
 
@@ -998,11 +1161,30 @@ function isOpenCodeAvailable() {
 
 function syncProviderFilterUI() {
   const avail = isOpenCodeAvailable();
-  if (!avail && state.providerFilter === "opencode") {
+  const activeDev = state.deviceFilter && state.deviceFilter !== "all" ? state.deviceFilter : null;
+  const deviceHasOpenCode = !activeDev
+    ? avail
+    : getOpenCodeAvailabilityForNode(activeDev).available ||
+      state.sessions.some((s) => (s.provider || "agy") === "opencode" && getSessionNodeId(s) === activeDev);
+  if ((!avail || !deviceHasOpenCode) && state.providerFilter === "opencode") {
     state.providerFilter = "all";
   }
   if (sidebarProviderFilterEl) {
     sidebarProviderFilterEl.hidden = !avail;
+  }
+  if (filterProviderOpencodeEl) {
+    filterProviderOpencodeEl.disabled = !deviceHasOpenCode;
+    filterProviderOpencodeEl.classList?.toggle("is-unavailable", !deviceHasOpenCode);
+    if (!deviceHasOpenCode) {
+      filterProviderOpencodeEl.setAttribute("aria-disabled", "true");
+      filterProviderOpencodeEl.title = activeDev
+        ? getOpenCodeAvailabilityForNode(activeDev).reason ||
+          `OpenCode is not available on ${getNodeLabel(activeDev)}`
+        : "OpenCode is not available";
+    } else {
+      filterProviderOpencodeEl.removeAttribute?.("aria-disabled");
+      filterProviderOpencodeEl.title = "";
+    }
   }
   const map = [
     [filterProviderAllEl, "all"],
@@ -1020,19 +1202,51 @@ function getProviderCatalogKey(providerId = "opencode", nodeId = null) {
   return nid === "local" ? providerId : `${nid}:${providerId}`;
 }
 
+function getAgyCatalogForNode(nodeId = null) {
+  const key = getProviderCatalogKey("agy", nodeId);
+  const exact = state.providerCatalogs?.[key];
+  if (exact && Array.isArray(exact.configOptions) && exact.configOptions.length) {
+    return exact;
+  }
+  const localCat = state.providerCatalogs?.agy;
+  if (localCat && Array.isArray(localCat.configOptions) && localCat.configOptions.length) {
+    return localCat;
+  }
+  return null;
+}
+
+function cacheAgyConfigOptions(configOptions, nodeId = null, modelEfforts = null) {
+  if (!Array.isArray(configOptions) || !configOptions.length) return;
+  const key = getProviderCatalogKey("agy", nodeId || "local");
+  const prev = state.providerCatalogs?.[key] || {};
+  state.providerCatalogs[key] = {
+    ...prev,
+    provider: "agy",
+    enabled: true,
+    configOptions,
+    ...(modelEfforts && typeof modelEfforts === "object"
+      ? { modelEfforts }
+      : prev.modelEfforts
+        ? { modelEfforts: prev.modelEfforts }
+        : {}),
+  };
+}
+
 const providerCatalogInFlight = new Map();
 async function ensureProviderCatalog(providerId = "opencode", { force = false } = {}) {
-  if (providerId !== "opencode") return null;
+  if (providerId !== "opencode" && providerId !== "agy") return null;
   const rawNode = getProviderTargetNodeId();
   const nodeId = rawNode === "all" ? "local" : rawNode;
   if (nodeId !== "local" && !isNodeOnline(nodeId)) return null;
   const cacheKey = getProviderCatalogKey(providerId, nodeId);
-  const ocAvail = getOpenCodeAvailabilityForNode(nodeId);
-  if (!ocAvail.available) {
-    state.providerCatalogErrors[cacheKey] =
-      ocAvail.reason || "OpenCode ACP is not available on this host";
-    syncComposerControls();
-    return null;
+  if (providerId === "opencode") {
+    const ocAvail = getOpenCodeAvailabilityForNode(nodeId);
+    if (!ocAvail.available) {
+      state.providerCatalogErrors[cacheKey] =
+        ocAvail.reason || "OpenCode ACP is not available on this host";
+      syncComposerControls();
+      return null;
+    }
   }
   const cached = state.providerCatalogs[cacheKey];
   if (!force && cached?.configOptions?.length) return cached;
@@ -1050,24 +1264,29 @@ async function ensureProviderCatalog(providerId = "opencode", { force = false } 
       if (cat && Array.isArray(cat.configOptions) && cat.configOptions.length) {
         state.providerCatalogs[cacheKey] = cat;
         delete state.providerCatalogErrors[cacheKey];
-        const mOpt = getOpenCodeOptionByKind(cat.configOptions, "model");
-        if (!state.openCodeDraftModel) {
-          state.openCodeDraftModel =
-            state.settings.opencodeDefaultModel ||
-            state.settings.opencodeLastModel ||
-            mOpt?.currentValue ||
-            "";
-        }
-        const eOpt = getOpenCodeOptionByKind(cat.configOptions, "effort");
-        if (!state.openCodeDraftEffort && eOpt?.currentValue) {
-          state.openCodeDraftEffort = eOpt.currentValue;
-        }
-        const mdOpt = getOpenCodeOptionByKind(cat.configOptions, "mode");
-        if (!state.openCodeDraftMode && mdOpt?.currentValue) {
-          state.openCodeDraftMode = mdOpt.currentValue;
+        if (providerId === "opencode") {
+          const mOpt = getOpenCodeOptionByKind(cat.configOptions, "model");
+          if (!state.openCodeDraftModel) {
+            state.openCodeDraftModel =
+              state.settings.opencodeDefaultModel ||
+              state.settings.opencodeLastModel ||
+              mOpt?.currentValue ||
+              "";
+          }
+          const eOpt = getOpenCodeOptionByKind(cat.configOptions, "effort");
+          if (!state.openCodeDraftEffort && eOpt?.currentValue) {
+            state.openCodeDraftEffort = eOpt.currentValue;
+          }
+          const mdOpt = getOpenCodeOptionByKind(cat.configOptions, "mode");
+          if (!state.openCodeDraftMode && mdOpt?.currentValue) {
+            state.openCodeDraftMode = mdOpt.currentValue;
+          }
         }
         syncComposerControls();
-      } else {
+        if (providerId === "agy") {
+          syncSettingsModelAndEffortOptions();
+        }
+      } else if (providerId === "opencode") {
         const errMsg =
           cat?.error ||
           (cat?.enabled === false ? "OpenCode is disabled in Settings" : "No OpenCode models available");
@@ -1078,9 +1297,11 @@ async function ensureProviderCatalog(providerId = "opencode", { force = false } 
     })
     .catch((err) => {
       providerCatalogInFlight.delete(cacheKey);
-      const errMsg = err?.message || "Failed to load OpenCode models";
-      state.providerCatalogErrors[cacheKey] = errMsg;
-      syncComposerControls();
+      if (providerId === "opencode") {
+        const errMsg = err?.message || "Failed to load OpenCode models";
+        state.providerCatalogErrors[cacheKey] = errMsg;
+        syncComposerControls();
+      }
       return null;
     })
     .finally(() => {
@@ -1243,9 +1464,7 @@ function renderSidebarNodesStatus() {
     if (n.usageScan?.brainRoot) tipParts.push(n.usageScan.brainRoot);
     btn.title = tipParts.join(" · ");
     btn.addEventListener("click", () => {
-      setView("settings");
-      activateSettingsPanel("devices");
-      loadDevicesPanelData();
+      openSettingsView("devices");
     });
     btn.append(dot, txt);
     frag.appendChild(btn);
@@ -1379,6 +1598,50 @@ function syncThemeControlUI() {
   });
 }
 
+const IS_MAC_PLATFORM =
+  typeof navigator !== "undefined" &&
+  /mac|iphone|ipad|ipod/i.test(String(navigator.platform || navigator.userAgent || ""));
+
+function formatShortcutLabel(spec) {
+  const parts = String(spec || "").split("+").filter(Boolean);
+  if (!parts.length) return "";
+  if (IS_MAC_PLATFORM) {
+    return parts
+      .map((p) => (p === "Mod" ? "⌘" : p === "Alt" ? "⌥" : p === "Shift" ? "⇧" : p))
+      .join("");
+  }
+  return parts
+    .map((p) => (p === "Mod" ? "Ctrl" : p))
+    .join("+");
+}
+
+function syncPlatformShortcutHints() {
+  if (cmdPaletteKbdEl) {
+    cmdPaletteKbdEl.textContent = IS_MAC_PLATFORM ? "⌘K" : "Ctrl K";
+  }
+  if (btnCommandPaletteEl) {
+    btnCommandPaletteEl.setAttribute("aria-label", `Open command palette (${formatShortcutLabel("Mod+K")})`);
+  }
+  if (btnOpenSettingsEl) {
+    btnOpenSettingsEl.setAttribute("aria-label", `Settings (${formatShortcutLabel("Mod+,")})`);
+  }
+  const sidebarToggleBtn = document.getElementById("btn-sidebar-toggle");
+  if (sidebarToggleBtn) {
+    sidebarToggleBtn.title = `Toggle conversations sidebar (${formatShortcutLabel("Mod+B")})`;
+  }
+  const inspectorToggleBtn = document.getElementById("btn-inspector-toggle");
+  if (inspectorToggleBtn) {
+    inspectorToggleBtn.title = `Toggle Workspace panel (${formatShortcutLabel("Mod+I")})`;
+  }
+  if (btnNewChatEl) {
+    btnNewChatEl.title = `New chat (${formatShortcutLabel("Alt+N")})`;
+  }
+}
+
+function syncWindowFocusState(focused) {
+  document.body?.classList?.toggle("window-unfocused", !focused);
+}
+
 function getStoredVerbosity() {
   try {
     const val = localStorage.getItem("agyremote-verbosity");
@@ -1407,11 +1670,8 @@ function syncVerbosityControlUI() {
   });
   const expandChk = document.getElementById("set-expand-thinking");
   if (expandChk) {
-    expandChk.disabled = v !== "normal";
-    expandChk.title =
-      v === "normal"
-        ? ""
-        : "Applies in Normal verbosity (Low collapses all thinking; Verbose expands all thinking).";
+    expandChk.disabled = false;
+    expandChk.title = "";
   }
 }
 
@@ -1434,7 +1694,7 @@ function updateBackdrop() {
   const veryNarrow = window.innerWidth <= 780;
   const sidebarOpen = !document.body.classList.contains("sidebar-collapsed");
   const inspectorOpen =
-    !document.body.classList.contains("inspector-collapsed") && !state.inSettings && !state.inUsage;
+    !document.body.classList.contains("inspector-collapsed") && !state.inUsage;
   if (!inspectorOpen && typeof stopSwarmPlayback === "function") {
     stopSwarmPlayback();
   }
@@ -1449,27 +1709,42 @@ if (window.innerWidth <= 780) {
   document.body.classList.add("sidebar-collapsed");
 }
 
-document.getElementById("btn-sidebar-toggle").addEventListener("click", () => {
-  document.body.classList.toggle("sidebar-collapsed");
+function toggleSidebar(forceOpen = null) {
+  const currentlyCollapsed = document.body.classList.contains("sidebar-collapsed");
+  const nextCollapsed = forceOpen === null ? !currentlyCollapsed : !forceOpen;
+  document.body.classList.toggle("sidebar-collapsed", nextCollapsed);
   updateBackdrop();
+  if (!nextCollapsed && window.innerWidth > 1060 && typeof applyInspectorWidth === "function") {
+    applyInspectorWidth(getCurrentInspectorWidthPx(), false);
+  }
+}
+
+function toggleInspector(forceOpen = null) {
+  const currentlyCollapsed = document.body.classList.contains("inspector-collapsed");
+  const nextCollapsed = forceOpen === null ? !currentlyCollapsed : !forceOpen;
+  if (!nextCollapsed && state.inUsage) {
+    setView("chat");
+  }
+  document.body.classList.toggle("inspector-collapsed", nextCollapsed);
+  const expanded = !nextCollapsed;
+  document.getElementById("btn-inspector-toggle")?.setAttribute("aria-expanded", String(expanded));
+  updateBackdrop();
+}
+
+document.getElementById("btn-sidebar-toggle").addEventListener("click", () => {
+  toggleSidebar();
 });
 
 document.getElementById("btn-sidebar-close").addEventListener("click", () => {
-  document.body.classList.add("sidebar-collapsed");
-  updateBackdrop();
+  toggleSidebar(false);
 });
 
 document.getElementById("btn-inspector-toggle").addEventListener("click", () => {
-  document.body.classList.toggle("inspector-collapsed");
-  const expanded = !document.body.classList.contains("inspector-collapsed");
-  document.getElementById("btn-inspector-toggle").setAttribute("aria-expanded", String(expanded));
-  updateBackdrop();
+  toggleInspector();
 });
 
 document.getElementById("btn-inspector-close").addEventListener("click", () => {
-  document.body.classList.add("inspector-collapsed");
-  document.getElementById("btn-inspector-toggle").setAttribute("aria-expanded", "false");
-  updateBackdrop();
+  toggleInspector(false);
 });
 
 drawerBackdrop.addEventListener("click", () => {
@@ -1478,19 +1753,1191 @@ drawerBackdrop.addEventListener("click", () => {
   updateBackdrop();
 });
 
-window.addEventListener("resize", updateBackdrop);
+window.addEventListener("resize", () => {
+  hideUiTooltip({ immediate: true });
+  updateBackdrop();
+});
 
-window.addEventListener("keydown", (e) => {
+function isEditableElement(el) {
+  if (!el) return false;
+  const tag = String(el.tagName || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (el.isContentEditable || el.getAttribute?.("contenteditable") === "true") return true;
+  if (el.closest?.("#prompt-input, [contenteditable='true']")) return true;
+  return false;
+}
+
+function hasOpenPopover() {
+  for (const p of Array.from(document.querySelectorAll?.(".menu-popover") || [])) {
+    try {
+      if (p?.matches?.(":popover-open")) return true;
+    } catch {
+      // Ignore unsupported pseudo-classes
+    }
+  }
+  return false;
+}
+
+function closeOpenPopovers() {
+  for (const p of Array.from(document.querySelectorAll?.(".menu-popover") || [])) {
+    try {
+      if (p?.matches?.(":popover-open")) p.hidePopover?.();
+    } catch {
+      // Ignore unsupported pseudo-classes
+    }
+  }
+}
+
+function focusPromptInputAtEnd() {
+  if (!promptInputEl) return;
+  promptInputEl.focus?.();
+  if (typeof setComposerCaretAtEnd === "function") {
+    setComposerCaretAtEnd(promptInputEl);
+  }
+}
+
+// Desktop Hover & Focus Tooltips (popover="hint")
+const uiTooltipState = {
+  anchorEl: null,
+  data: null,
+  open: false,
+  showTimer: null,
+  hideTimer: null,
+  boundDescribedBy: null,
+};
+
+function clearUiTooltipTimers() {
+  if (uiTooltipState.showTimer) {
+    window.clearTimeout(uiTooltipState.showTimer);
+    uiTooltipState.showTimer = null;
+  }
+  if (uiTooltipState.hideTimer) {
+    window.clearTimeout(uiTooltipState.hideTimer);
+    uiTooltipState.hideTimer = null;
+  }
+}
+
+function clearUiTooltipAria() {
+  const prev = uiTooltipState.boundDescribedBy;
+  if (prev && prev.getAttribute?.("aria-describedby") === "ui-tooltip") {
+    prev.removeAttribute("aria-describedby");
+  }
+  uiTooltipState.boundDescribedBy = null;
+}
+
+function formatTooltipTimestamp(isoOrMs) {
+  if (!isoOrMs) return "";
+  const ts = typeof isoOrMs === "number" ? isoOrMs : Date.parse(isoOrMs);
+  if (!Number.isFinite(ts)) return "";
+  const rel = formatRelativeTime(ts);
+  let exact = "";
+  try {
+    exact = new Date(ts).toLocaleString([], {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    exact = "";
+  }
+  if (exact && rel) return `Updated ${exact} · ${rel}`;
+  return exact ? `Updated ${exact}` : rel ? `Updated ${rel}` : "";
+}
+
+function buildUiTooltipContent(data) {
+  const frag = document.createDocumentFragment();
+  if (data?.title || data?.shortcut) {
+    const head = document.createElement("div");
+    head.className = "ui-tooltip-head";
+    if (data.title) {
+      const titleEl = document.createElement("div");
+      titleEl.className = "ui-tooltip-title";
+      titleEl.textContent = data.title;
+      head.appendChild(titleEl);
+    }
+    if (data.shortcut) {
+      const kbdEl = document.createElement("kbd");
+      kbdEl.className = "ui-tooltip-kbd";
+      kbdEl.textContent = data.shortcut;
+      head.appendChild(kbdEl);
+    }
+    frag.appendChild(head);
+  }
+  if (data?.body) {
+    const bodyEl = document.createElement("div");
+    bodyEl.className = "ui-tooltip-body";
+    bodyEl.textContent = data.body;
+    frag.appendChild(bodyEl);
+  }
+  if (data?.path) {
+    const pathEl = document.createElement("div");
+    pathEl.className = "ui-tooltip-path";
+    pathEl.textContent = data.path;
+    frag.appendChild(pathEl);
+  }
+  if (data?.meta) {
+    const metaEl = document.createElement("div");
+    metaEl.className = "ui-tooltip-meta";
+    metaEl.textContent = data.meta;
+    frag.appendChild(metaEl);
+  }
+  return frag;
+}
+
+function positionUiTooltip(anchorEl, { preferSide = "right", containerEl = null } = {}) {
+  if (!uiTooltipEl || !anchorEl) return;
+  const anchorRect = anchorEl.getBoundingClientRect?.();
+  if (!anchorRect) return;
+  const box = containerEl?.getBoundingClientRect?.() || anchorRect;
+  const tipRect = uiTooltipEl.getBoundingClientRect?.() || {};
+  const tipW = Math.max(tipRect.width || uiTooltipEl.offsetWidth || 220, 40);
+  const tipH = Math.max(tipRect.height || uiTooltipEl.offsetHeight || 48, 24);
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 800;
+  const margin = 10;
+  const gap = 10;
+  const clamp = (val, lo, hi) => Math.max(lo, Math.min(val, Math.max(lo, hi)));
+
+  let left = margin;
+  let top = margin;
+
+  if (preferSide === "right") {
+    if (box.right + gap + tipW <= vw - margin) {
+      left = box.right + gap;
+      top = clamp(anchorRect.top - 4, margin, vh - tipH - margin);
+    } else if (box.left - gap - tipW >= margin) {
+      left = box.left - gap - tipW;
+      top = clamp(anchorRect.top - 4, margin, vh - tipH - margin);
+    } else {
+      top =
+        anchorRect.bottom + 6 + tipH <= vh - margin
+          ? anchorRect.bottom + 6
+          : Math.max(margin, anchorRect.top - tipH - 6);
+      left = clamp(anchorRect.left, margin, vw - tipW - margin);
+    }
+  } else {
+    const bottomTop = anchorRect.bottom + 6;
+    const topAbove = anchorRect.top - tipH - 6;
+    if (preferSide === "top") {
+      top = topAbove >= margin ? topAbove : Math.min(bottomTop, vh - tipH - margin);
+    } else {
+      top = bottomTop + tipH <= vh - margin ? bottomTop : Math.max(margin, topAbove);
+    }
+    left = clamp(anchorRect.left, margin, vw - tipW - margin);
+  }
+
+  uiTooltipEl.style.left = `${Math.round(left)}px`;
+  uiTooltipEl.style.top = `${Math.round(top)}px`;
+}
+
+function hideUiTooltip({ immediate = false } = {}) {
+  if (uiTooltipState.showTimer) {
+    window.clearTimeout(uiTooltipState.showTimer);
+    uiTooltipState.showTimer = null;
+  }
+  if (!immediate) {
+    if (!uiTooltipState.open) return;
+    if (uiTooltipState.hideTimer) window.clearTimeout(uiTooltipState.hideTimer);
+    uiTooltipState.hideTimer = window.setTimeout(() => {
+      hideUiTooltip({ immediate: true });
+    }, 100);
+    return;
+  }
+  clearUiTooltipTimers();
+  clearUiTooltipAria();
+  uiTooltipState.open = false;
+  uiTooltipState.anchorEl = null;
+  uiTooltipState.data = null;
+  if (!uiTooltipEl) return;
+  uiTooltipEl.classList?.remove("is-open");
+  try {
+    if (uiTooltipEl.matches?.(":popover-open")) {
+      uiTooltipEl.hidePopover?.();
+    }
+  } catch {
+    // Ignore unsupported Popover API errors
+  }
+}
+
+function showUiTooltip(anchorEl, data, opts = {}) {
+  if (!uiTooltipEl || !anchorEl || !data) return;
+  if (!data.title && !data.body && !data.path && !data.meta) {
+    hideUiTooltip({ immediate: true });
+    return;
+  }
+  clearUiTooltipTimers();
+  clearUiTooltipAria();
+
+  uiTooltipState.anchorEl = anchorEl;
+  uiTooltipState.data = data;
+  uiTooltipState.open = true;
+  uiTooltipEl.replaceChildren(buildUiTooltipContent(data));
+  uiTooltipEl.classList?.add("is-open");
+  try {
+    if (!uiTooltipEl.matches?.(":popover-open")) {
+      uiTooltipEl.showPopover?.();
+    }
+  } catch {
+    // Fallback to .is-open CSS class when Popover API is unavailable
+  }
+  if (!anchorEl.hasAttribute?.("aria-describedby")) {
+    anchorEl.setAttribute?.("aria-describedby", "ui-tooltip");
+    uiTooltipState.boundDescribedBy = anchorEl;
+  }
+  positionUiTooltip(anchorEl, opts);
+}
+
+function scheduleUiTooltip(anchorEl, data, opts = {}) {
+  if (!uiTooltipEl || !anchorEl || !data) return;
+  if (!data.title && !data.body && !data.path && !data.meta) {
+    hideUiTooltip({ immediate: true });
+    return;
+  }
+  clearUiTooltipTimers();
+  const delayMs = opts.delayMs ?? 200;
+  if (uiTooltipState.open || delayMs <= 0) {
+    showUiTooltip(anchorEl, data, opts);
+    return;
+  }
+  uiTooltipState.showTimer = window.setTimeout(() => {
+    uiTooltipState.showTimer = null;
+    if (anchorEl.isConnected !== false) {
+      showUiTooltip(anchorEl, data, opts);
+    }
+  }, delayMs);
+}
+
+function bindUiTooltipTrigger(el, getData, opts = {}) {
+  if (!el) return;
+  const triggerShow = () => {
+    const data = typeof getData === "function" ? getData() : getData;
+    if (data) scheduleUiTooltip(el, data, opts);
+  };
+  el.addEventListener("pointerenter", (e) => {
+    if (e?.pointerType === "touch") return;
+    triggerShow();
+  });
+  el.addEventListener("focus", triggerShow);
+  el.addEventListener("pointerleave", () => hideUiTooltip());
+  el.addEventListener("blur", () => hideUiTooltip({ immediate: true }));
+  el.addEventListener("click", () => hideUiTooltip({ immediate: true }));
+}
+
+uiTooltipEl?.addEventListener("pointerenter", () => {
+  if (uiTooltipState.hideTimer) {
+    window.clearTimeout(uiTooltipState.hideTimer);
+    uiTooltipState.hideTimer = null;
+  }
+});
+uiTooltipEl?.addEventListener("pointerleave", () => {
+  hideUiTooltip();
+});
+
+bindUiTooltipTrigger(
+  btnCommandPaletteEl,
+  () => ({
+    title: "Command palette",
+    shortcut: formatShortcutLabel("Mod+K"),
+    body: "Jump to any conversation or run workspace actions.",
+  }),
+  { delayMs: 220, preferSide: "bottom" },
+);
+
+bindUiTooltipTrigger(
+  btnCloseCmdPaletteEl,
+  () => ({
+    title: "Close command palette",
+    shortcut: "Esc",
+  }),
+  { delayMs: 220, preferSide: "bottom" },
+);
+
+bindUiTooltipTrigger(
+  btnOpenSettingsEl,
+  () => ({
+    title: "Settings",
+    shortcut: formatShortcutLabel("Mod+,"),
+    body: "Models, permissions, paired devices, and security.",
+  }),
+  { delayMs: 220, preferSide: "top" },
+);
+
+bindUiTooltipTrigger(
+  btnCloseSettingsEl,
+  () => ({
+    title: "Close settings",
+    shortcut: "Esc",
+  }),
+  { delayMs: 220, preferSide: "bottom" },
+);
+
+// Command Palette (Cmd/Ctrl+K)
+const cmdPaletteState = {
+  items: [],
+  selectedIdx: 0,
+  returnFocusEl: null,
+  actionFocused: false,
+};
+
+function scoreFuzzyMatch(query, text) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return 0;
+  const target = String(text || "").toLowerCase();
+  if (!target) return -1;
+  if (target === q) return 1000;
+  if (target.startsWith(q)) return 800 - Math.min(200, target.length - q.length);
+  const subIdx = target.indexOf(q);
+  if (subIdx >= 0) {
+    const atBoundary = subIdx === 0 || /[\s/_.:-]/.test(target[subIdx - 1]);
+    return (atBoundary ? 600 : 450) - Math.min(120, subIdx);
+  }
+  let qi = 0;
+  let score = 120;
+  let consecutive = 0;
+  let firstMatchIdx = -1;
+  for (let ti = 0; ti < target.length && qi < q.length; ti++) {
+    if (target[ti] === q[qi]) {
+      if (firstMatchIdx < 0) firstMatchIdx = ti;
+      const atBoundary = ti === 0 || /[\s/_.:-]/.test(target[ti - 1]);
+      score += 12 + consecutive * 10 + (atBoundary ? 18 : 0);
+      consecutive++;
+      qi++;
+    } else {
+      consecutive = 0;
+    }
+  }
+  if (qi < q.length) return -1;
+  return Math.max(1, score - Math.min(80, Math.max(0, firstMatchIdx)) - Math.min(40, target.length - q.length));
+}
+
+function getCommandPaletteCommands() {
+  const activeSess = state.activeSession && !state.draftNewChat ? state.activeSession : null;
+  const activeTheme = state.settings.theme || "system";
+  const cmds = [
+    {
+      id: "cmd:new-chat",
+      kind: "command",
+      section: "Commands",
+      title: "New chat",
+      subtitle: "Start a new conversation",
+      tooltipBody: "Open the project picker to start a fresh Antigravity or OpenCode session.",
+      keywords: "create thread draft session",
+      shortcut: formatShortcutLabel("Alt+N"),
+      managesFocus: true,
+      run: () => openNewChatDraft(),
+    },
+    {
+      id: "cmd:new-folder",
+      kind: "command",
+      section: "Commands",
+      title: "New project folder",
+      subtitle: "Create a workspace directory",
+      tooltipBody: "Create a new local or remote workspace folder (with optional git init).",
+      keywords: "workspace directory mkdir git",
+      shortcut: "",
+      managesFocus: true,
+      run: () => openCreateFolderDialog(),
+    },
+    {
+      id: "cmd:toggle-sidebar",
+      kind: "command",
+      section: "Commands",
+      title: document.body.classList.contains("sidebar-collapsed") ? "Show sidebar" : "Hide sidebar",
+      subtitle: "Toggle conversations sidebar",
+      tooltipBody: "Show or collapse the left conversations and project folders sidebar.",
+      keywords: "left panel conversations drawer",
+      shortcut: formatShortcutLabel("Mod+B"),
+      managesFocus: false,
+      run: () => toggleSidebar(),
+    },
+    {
+      id: "cmd:toggle-inspector",
+      kind: "command",
+      section: "Commands",
+      title: document.body.classList.contains("inspector-collapsed") ? "Show Workspace panel" : "Hide Workspace panel",
+      subtitle: "Toggle right inspector panel",
+      tooltipBody: "Show or collapse the right Workspace inspector sidepanel.",
+      keywords: "right panel inspector workspace",
+      shortcut: formatShortcutLabel("Mod+I"),
+      managesFocus: false,
+      run: () => toggleInspector(),
+    },
+    {
+      id: "cmd:tab-environment",
+      kind: "command",
+      section: "Commands",
+      title: "Workspace: Environment",
+      subtitle: "Context usage, quota, rules & skills",
+      tooltipBody: "Inspect active model, context window breakdown, rules, skills, and live /quota.",
+      keywords: "inspector quota rules environment",
+      shortcut: formatShortcutLabel("Alt+1"),
+      managesFocus: false,
+      run: () => openInspectorToTab("environment"),
+    },
+    {
+      id: "cmd:tab-changes",
+      kind: "command",
+      section: "Commands",
+      title: "Workspace: Changes",
+      subtitle: "Inspect git diffs and modified files",
+      tooltipBody: "Review uncommitted workspace git changes and inline file diffs.",
+      keywords: "inspector git diff review",
+      shortcut: formatShortcutLabel("Alt+2"),
+      managesFocus: false,
+      run: () => openInspectorToTab("changes"),
+    },
+    {
+      id: "cmd:tab-swarm",
+      kind: "command",
+      section: "Commands",
+      title: "Workspace: Swarm",
+      subtitle: "Open multi-agent swarm board & graph",
+      tooltipBody: "Inspect live multi-agent swarm messages, mention graph, and chronological playback.",
+      keywords: "inspector agents graph board",
+      shortcut: formatShortcutLabel("Alt+3"),
+      managesFocus: false,
+      run: () => openInspectorToTab("swarm"),
+    },
+    {
+      id: "cmd:tab-terminal",
+      kind: "command",
+      section: "Commands",
+      title: "Workspace: Terminal",
+      subtitle: "Open interactive workspace terminal",
+      tooltipBody: "Open or reattach an interactive PTY shell in the active workspace.",
+      keywords: "inspector shell pty bash zsh",
+      shortcut: formatShortcutLabel("Alt+4"),
+      managesFocus: true,
+      run: () => openInspectorToTab("terminal"),
+    },
+    {
+      id: "cmd:tab-files",
+      kind: "command",
+      section: "Commands",
+      title: "Workspace: Files",
+      subtitle: "Browse workspace files & artifacts",
+      tooltipBody: "Browse workspace source files, Markdown previews, images, and session artifacts.",
+      keywords: "inspector tree explorer preview",
+      shortcut: formatShortcutLabel("Alt+5"),
+      managesFocus: false,
+      run: () => openInspectorToTab("files"),
+    },
+    {
+      id: "cmd:usage",
+      kind: "command",
+      section: "Commands",
+      title: "Usage & Quota",
+      subtitle: "Inspect token spend, histogram & pool burn",
+      tooltipBody: "Open token spend analytics, pool quota burn, burn histogram, and step timelines.",
+      keywords: "analytics billing tokens cost",
+      shortcut: "",
+      managesFocus: true,
+      run: () => setView("usage"),
+    },
+    {
+      id: "cmd:settings",
+      kind: "command",
+      section: "Commands",
+      title: "Settings",
+      subtitle: "Models, permissions, devices & security",
+      tooltipBody: "Configure models, execution modes, paired spoke devices, and authentication.",
+      keywords: "preferences config devices",
+      shortcut: formatShortcutLabel("Mod+,"),
+      managesFocus: true,
+      run: () => openSettingsView(),
+    },
+    {
+      id: "cmd:focus-composer",
+      kind: "command",
+      section: "Commands",
+      title: "Focus composer",
+      subtitle: "Jump cursor to prompt input",
+      tooltipBody: "Return to chat and place the caret at the end of the prompt input.",
+      keywords: "prompt message input write",
+      shortcut: "/",
+      managesFocus: true,
+      run: () => {
+        if (state.inSettings) closeSettingsModal();
+        if (state.inUsage) setView("chat");
+        focusPromptInputAtEnd();
+      },
+    },
+    {
+      id: "cmd:filter-chats",
+      kind: "command",
+      section: "Commands",
+      title: "Filter conversations",
+      subtitle: "Focus sidebar conversation search",
+      tooltipBody: "Ensure the sidebar is open and focus the conversation filter input.",
+      keywords: "search sidebar find chat",
+      shortcut: "",
+      managesFocus: true,
+      run: () => {
+        toggleSidebar(true);
+        chatSearchEl?.focus?.();
+        chatSearchEl?.select?.();
+      },
+    },
+    {
+      id: "cmd:cycle-theme",
+      kind: "command",
+      section: "Commands",
+      title: "Cycle theme",
+      subtitle: `Current: ${activeTheme}`,
+      tooltipBody: "Step through System, Light, and Dark appearance modes.",
+      tooltipMeta: `Active theme: ${activeTheme}`,
+      keywords: "dark light system appearance color",
+      shortcut: "",
+      managesFocus: false,
+      run: () => {
+        const order = ["system", "light", "dark"];
+        const idx = order.indexOf(state.settings.theme);
+        const next = order[(idx + 1) % order.length];
+        applyTheme(next);
+        showToast(`Theme: ${next}`);
+      },
+    },
+    {
+      id: "cmd:theme-system",
+      kind: "command",
+      section: "Commands",
+      title: "Theme: System",
+      subtitle: "Follow OS light/dark appearance",
+      tooltipBody: "Match the operating system light or dark color scheme automatically.",
+      tooltipMeta: activeTheme === "system" ? "Currently active" : "",
+      keywords: "appearance auto",
+      shortcut: "",
+      managesFocus: false,
+      run: () => applyTheme("system"),
+    },
+    {
+      id: "cmd:theme-light",
+      kind: "command",
+      section: "Commands",
+      title: "Theme: Light",
+      subtitle: "Warm parchment light mode",
+      tooltipBody: "Switch the workspace to the warm parchment light color scheme.",
+      tooltipMeta: activeTheme === "light" ? "Currently active" : "",
+      keywords: "appearance day",
+      shortcut: "",
+      managesFocus: false,
+      run: () => applyTheme("light"),
+    },
+    {
+      id: "cmd:theme-dark",
+      kind: "command",
+      section: "Commands",
+      title: "Theme: Dark",
+      subtitle: "Warm charcoal dark mode",
+      tooltipBody: "Switch the workspace to the warm charcoal dark color scheme.",
+      tooltipMeta: activeTheme === "dark" ? "Currently active" : "",
+      keywords: "appearance night",
+      shortcut: "",
+      managesFocus: false,
+      run: () => applyTheme("dark"),
+    },
+  ];
+  if (activeSess) {
+    const activeTitle = activeSess.title || "Conversation";
+    cmds.push(
+      {
+        id: "cmd:rename-chat",
+        kind: "command",
+        section: "Commands",
+        title: "Rename active conversation",
+        subtitle: activeTitle,
+        tooltipBody: "Set or reset the AgyRemote display title for the open conversation.",
+        tooltipMeta: `Conversation: ${activeTitle}`,
+        keywords: "title label edit",
+        shortcut: "",
+        managesFocus: true,
+        run: () => openRenameChatDialog(activeSess),
+      },
+      {
+        id: "cmd:archive-chat",
+        kind: "command",
+        section: "Commands",
+        title: activeSess.archived ? "Restore active conversation" : "Archive active conversation",
+        subtitle: activeTitle,
+        tooltipBody: activeSess.archived
+          ? "Move the active conversation out of the Archived section."
+          : "Move the active conversation to the collapsible Archived section.",
+        tooltipMeta: `Conversation: ${activeTitle}`,
+        keywords: "hide unarchive",
+        shortcut: "",
+        managesFocus: false,
+        run: () => toggleArchiveSession(activeSess),
+      },
+    );
+    if (activeSess.messages?.length && !activeSess.busy) {
+      cmds.push({
+        id: "cmd:fork-chat",
+        kind: "command",
+        section: "Commands",
+        title: "Fork active conversation",
+        subtitle: "Branch from current context (/fork)",
+        tooltipBody: "Branch a new conversation carrying forward the current thread snapshot and context.",
+        tooltipMeta: `Source: ${activeTitle}`,
+        keywords: "branch duplicate split",
+        shortcut: "/fork",
+        managesFocus: true,
+        run: () => forkConversation(activeSess),
+      });
+    }
+  }
+  return cmds.map((c) => ({
+    ...c,
+    tooltip: {
+      title: c.title,
+      shortcut: c.shortcut || "",
+      body: c.tooltipBody || c.subtitle || "",
+      meta: c.tooltipMeta || "",
+    },
+  }));
+}
+
+function buildCommandPaletteItems(query) {
+  const q = String(query || "").trim();
+  const allCmds = getCommandPaletteCommands();
+
+  const makeChatItem = (s) => {
+    const title = s.title || "Untitled conversation";
+    const proj = getSessionProjectInfo(s);
+    const nodeId = getSessionNodeId(s);
+    const nodeLabel = nodeId !== "local" ? s.nodeLabel || getNodeLabel(nodeId) : "";
+    const nodeOnline = nodeId === "local" ? true : (s.nodeOnline ?? isNodeOnline(nodeId));
+    const nodeSuffix = nodeId !== "local" ? ` · ${nodeLabel}` : "";
+    const archSuffix = s.archived ? " · Archived" : "";
+    const loaded = state.loadedCache.get(s.sessionId);
+    const pendingAppr = getSessionPendingApprovalCount(s);
+    const isBusy = Boolean(loaded ? loaded.busy : s.busy);
+    const isUnread = !isBusy && state.unreadChats.has(s.sessionId);
+    const statusKind =
+      pendingAppr.total > 0
+        ? "approval"
+        : isBusy
+          ? "busy"
+          : isUnread
+            ? "unread"
+            : "";
+    const provLabel = (s.provider || "agy") === "opencode" ? "OpenCode" : "Antigravity";
+    const hostLabel = nodeId !== "local" ? `${nodeLabel}${nodeOnline ? "" : " (offline)"}` : "";
+    const statusLabel =
+      pendingAppr.total > 0
+        ? "Waiting for approval"
+        : isBusy
+          ? "Generating response"
+          : isUnread
+            ? "Unread response"
+            : s.archived
+              ? "Archived"
+              : "";
+    const updatedLabel = formatTooltipTimestamp(s.updatedAt);
+    const pathText = s.cwd
+      ? String(s.cwd)
+          .replace(/^\/home\/[^/]+/, "~")
+          .replace(/^\/Users\/[^/]+/, "~")
+          .replace(/^[A-Za-z]:\\Users\\[^\\]+/i, "~")
+      : "Unassigned (no workspace folder)";
+    const isActive = s.sessionId === state.activeChatId;
+    return {
+      id: `chat:${s.sessionId}`,
+      kind: "chat",
+      section: "Conversations",
+      sessionId: s.sessionId,
+      title,
+      subtitle: `${proj.label || contractPath(s.cwd) || "Conversation"}${nodeSuffix}${archSuffix}`,
+      statusKind,
+      shortcut: isActive ? "Active" : formatRelativeTime(s.updatedAt),
+      tooltip: {
+        title,
+        shortcut: isActive ? "Active" : "",
+        path: pathText,
+        meta: [provLabel, hostLabel, statusLabel, updatedLabel].filter(Boolean).join(" · "),
+      },
+      managesFocus: true,
+      run: () => {
+        const changedChat = state.activeChatId !== s.sessionId;
+        if (state.inSettings) closeSettingsModal();
+        if (state.inUsage) setView("chat");
+        selectSession(s.sessionId, s.cwd, { animate: changedChat });
+        if (window.innerWidth <= 780) {
+          document.body.classList.add("sidebar-collapsed");
+          updateBackdrop();
+        }
+      },
+    };
+  };
+
+  if (!q) {
+    const recent = (state.sessions || []).filter((s) => !s.archived).slice(0, 8).map(makeChatItem);
+    const featuredIds = new Set([
+      "cmd:new-chat",
+      "cmd:toggle-sidebar",
+      "cmd:toggle-inspector",
+      "cmd:tab-terminal",
+      "cmd:tab-swarm",
+      "cmd:usage",
+      "cmd:settings",
+      "cmd:cycle-theme",
+    ]);
+    const featuredCmds = allCmds.filter((c) => featuredIds.has(c.id));
+    return [...recent, ...featuredCmds];
+  }
+
+  const scoredChats = [];
+  for (const s of state.sessions || []) {
+    const proj = getSessionProjectInfo(s);
+    const nodeId = getSessionNodeId(s);
+    const nodeText = nodeId !== "local" ? s.nodeLabel || getNodeLabel(nodeId) : "";
+    const titleScore = scoreFuzzyMatch(q, s.title || "Untitled conversation");
+    const metaScore = Math.max(
+      scoreFuzzyMatch(q, proj.label || ""),
+      scoreFuzzyMatch(q, s.cwd || ""),
+      scoreFuzzyMatch(q, nodeText),
+    );
+    const best = Math.max(titleScore, metaScore >= 0 ? Math.round(metaScore * 0.85) : -1);
+    if (best >= 0) {
+      scoredChats.push({
+        item: makeChatItem(s),
+        score: best + (s.archived ? -25 : 0),
+        ts: Date.parse(s.updatedAt || 0) || 0,
+      });
+    }
+  }
+  scoredChats.sort((a, b) => b.score - a.score || b.ts - a.ts);
+  const topChats = scoredChats.slice(0, 12);
+
+  const scoredCmds = [];
+  for (const c of allCmds) {
+    const titleScore = scoreFuzzyMatch(q, c.title);
+    const subScore = Math.max(scoreFuzzyMatch(q, c.subtitle), scoreFuzzyMatch(q, c.keywords));
+    const best = Math.max(titleScore, subScore >= 0 ? Math.round(subScore * 0.75) : -1);
+    if (best >= 0) scoredCmds.push({ item: c, score: best });
+  }
+  scoredCmds.sort((a, b) => b.score - a.score);
+  const topCmds = scoredCmds.slice(0, 10);
+
+  const bestChatScore = topChats[0]?.score ?? -1;
+  const bestCmdScore = topCmds[0]?.score ?? -1;
+  if (bestCmdScore > bestChatScore) {
+    return [...topCmds.map((x) => x.item), ...topChats.map((x) => x.item)];
+  }
+  return [...topChats.map((x) => x.item), ...topCmds.map((x) => x.item)];
+}
+
+function renderCommandPaletteList() {
+  if (!cmdPaletteListEl) return;
+  const items = cmdPaletteState.items;
+  if (!items.length) {
+    cmdPaletteInputEl?.removeAttribute("aria-activedescendant");
+    const empty = document.createElement("div");
+    empty.className = "cmd-palette-empty";
+    empty.textContent = "No matching conversations or commands";
+    cmdPaletteListEl.replaceChildren(empty);
+    return;
+  }
+
+  if (cmdPaletteState.selectedIdx < 0 || cmdPaletteState.selectedIdx >= items.length) {
+    cmdPaletteState.selectedIdx = 0;
+  }
+
+  const frag = document.createDocumentFragment();
+  let lastSection = null;
+  items.forEach((item, idx) => {
+    if (item.section !== lastSection) {
+      lastSection = item.section;
+      const hdr = document.createElement("div");
+      hdr.className = "cmd-palette-section";
+      hdr.textContent = item.section;
+      frag.appendChild(hdr);
+    }
+
+    const row = document.createElement("button");
+    row.type = "button";
+    const domId = `cmd-palette-opt-${idx}`;
+    row.id = domId;
+    row.className = `cmd-palette-item${idx === cmdPaletteState.selectedIdx ? " is-selected" : ""}`;
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", String(idx === cmdPaletteState.selectedIdx));
+    row.dataset.index = String(idx);
+
+    const main = document.createElement("span");
+    main.className = "cmd-palette-item-main";
+    if (item.statusKind) {
+      const dot = document.createElement("span");
+      dot.className =
+        item.statusKind === "approval"
+          ? "chat-approval-dot"
+          : item.statusKind === "busy"
+            ? "chat-busy-dot"
+            : "unread-dot";
+      dot.setAttribute("aria-hidden", "true");
+      main.appendChild(dot);
+    }
+
+    const txt = document.createElement("span");
+    txt.className = "cmd-palette-item-text";
+    const titleEl = document.createElement("span");
+    titleEl.className = "cmd-palette-item-title truncate";
+    titleEl.textContent = item.title;
+    txt.appendChild(titleEl);
+    if (item.subtitle) {
+      const subEl = document.createElement("span");
+      subEl.className = "cmd-palette-item-sub truncate";
+      subEl.textContent = item.subtitle;
+      txt.appendChild(subEl);
+    }
+    main.appendChild(txt);
+    row.appendChild(main);
+
+    if (item.shortcut) {
+      const kbd = document.createElement("kbd");
+      kbd.className = "cmd-palette-kbd";
+      kbd.textContent = item.shortcut;
+      row.appendChild(kbd);
+    }
+
+    row.addEventListener("pointerenter", (e) => {
+      if (cmdPaletteState.selectedIdx !== idx) {
+        cmdPaletteState.selectedIdx = idx;
+        syncCommandPaletteSelection();
+      }
+      if (e?.pointerType !== "touch" && item.tooltip) {
+        scheduleUiTooltip(row, item.tooltip, {
+          delayMs: 200,
+          preferSide: "right",
+          containerEl: cmdPaletteDialogEl,
+        });
+      }
+    });
+    row.addEventListener("pointerleave", () => {
+      hideUiTooltip();
+    });
+    row.addEventListener("click", () => {
+      executeCommandPaletteItem(item);
+    });
+    frag.appendChild(row);
+  });
+
+  cmdPaletteListEl.replaceChildren(frag);
+  syncCommandPaletteSelection({ scroll: false });
+}
+
+function syncCommandPaletteSelection({ scroll = true, fromKeyboard = false } = {}) {
+  if (!cmdPaletteListEl) return;
+  const rows = Array.from(cmdPaletteListEl.querySelectorAll?.(".cmd-palette-item") || []);
+  rows.forEach((row, idx) => {
+    const active = idx === cmdPaletteState.selectedIdx;
+    row.classList.toggle("is-selected", active);
+    row.setAttribute("aria-selected", String(active));
+    if (active) {
+      cmdPaletteInputEl?.setAttribute("aria-activedescendant", row.id || "");
+      if (scroll) row.scrollIntoView?.({ block: "nearest" });
+      if (fromKeyboard) {
+        const item = cmdPaletteState.items[idx];
+        if (item?.tooltip) {
+          scheduleUiTooltip(row, item.tooltip, {
+            delayMs: uiTooltipState.open ? 0 : 350,
+            preferSide: "right",
+            containerEl: cmdPaletteDialogEl,
+          });
+        }
+      }
+    }
+  });
+}
+
+async function closeCommandPalette({ restoreFocus = true } = {}) {
+  hideUiTooltip({ immediate: true });
+  cmdPaletteState.actionFocused = !restoreFocus;
+  if (!restoreFocus) {
+    cmdPaletteState.returnFocusEl = null;
+    cmdPaletteState.actionFocused = false;
+  }
+  if (!cmdPaletteDialogEl?.open) return;
+
+  if (
+    prefersReducedMotion() ||
+    supportsTopLayerExit() ||
+    typeof cmdPaletteDialogEl.getAnimations !== "function"
+  ) {
+    cmdPaletteDialogEl.removeAttribute?.("data-closing");
+    cmdPaletteDialogEl.close?.();
+    return;
+  }
+
+  cmdPaletteDialogEl.setAttribute("data-closing", "");
+  const animations = cmdPaletteDialogEl.getAnimations({ subtree: true });
+  if (animations.length > 0) {
+    await Promise.race([
+      Promise.allSettled(animations.map((a) => a.finished)),
+      new Promise((r) => window.setTimeout(r, 220)),
+    ]);
+  }
+  if (!cmdPaletteDialogEl.hasAttribute("data-closing")) return;
+  cmdPaletteDialogEl.removeAttribute("data-closing");
+  if (cmdPaletteDialogEl.open) {
+    cmdPaletteDialogEl.close?.();
+  }
+}
+
+function executeCommandPaletteItem(item) {
+  if (!item) return;
+  closeCommandPalette({ restoreFocus: !item.managesFocus });
+  item.run?.();
+}
+
+function openCommandPalette() {
+  if (!cmdPaletteDialogEl) return;
+  closeOpenPopovers();
+  hideUiTooltip({ immediate: true });
+  cmdPaletteDialogEl.removeAttribute?.("data-closing");
+  cmdPaletteState.returnFocusEl = document.activeElement || null;
+  cmdPaletteState.actionFocused = false;
+  if (cmdPaletteInputEl) cmdPaletteInputEl.value = "";
+  cmdPaletteState.selectedIdx = 0;
+  cmdPaletteState.items = buildCommandPaletteItems("");
+  renderCommandPaletteList();
+  if (!cmdPaletteDialogEl.open) cmdPaletteDialogEl.showModal?.();
+  cmdPaletteInputEl?.focus?.();
+  cmdPaletteInputEl?.select?.();
+}
+
+cmdPaletteDialogEl?.addEventListener("cancel", (e) => {
+  if (
+    !prefersReducedMotion() &&
+    !supportsTopLayerExit() &&
+    typeof cmdPaletteDialogEl.getAnimations === "function"
+  ) {
+    e.preventDefault();
+    void closeCommandPalette();
+  }
+});
+
+btnCommandPaletteEl?.addEventListener("click", () => {
+  openCommandPalette();
+});
+
+cmdPaletteListEl?.addEventListener(
+  "scroll",
+  () => {
+    hideUiTooltip({ immediate: true });
+  },
+  { passive: true },
+);
+
+cmdPaletteInputEl?.addEventListener("input", () => {
+  hideUiTooltip({ immediate: true });
+  cmdPaletteState.selectedIdx = 0;
+  cmdPaletteState.items = buildCommandPaletteItems(cmdPaletteInputEl.value);
+  renderCommandPaletteList();
+});
+
+cmdPaletteInputEl?.addEventListener("keydown", (e) => {
+  if (!e || e.isComposing || e.keyCode === 229) return;
+  const count = cmdPaletteState.items.length;
+  if (e.key === "ArrowDown" || (e.ctrlKey && !e.metaKey && !e.altKey && (e.code === "KeyN" || e.key === "n"))) {
+    if (!count) return;
+    e.preventDefault();
+    cmdPaletteState.selectedIdx = (cmdPaletteState.selectedIdx + 1) % count;
+    syncCommandPaletteSelection({ fromKeyboard: true });
+  } else if (e.key === "ArrowUp" || (e.ctrlKey && !e.metaKey && !e.altKey && (e.code === "KeyP" || e.key === "p"))) {
+    if (!count) return;
+    e.preventDefault();
+    cmdPaletteState.selectedIdx = (cmdPaletteState.selectedIdx - 1 + count) % count;
+    syncCommandPaletteSelection({ fromKeyboard: true });
+  } else if (e.key === "Home") {
+    if (!count) return;
+    e.preventDefault();
+    cmdPaletteState.selectedIdx = 0;
+    syncCommandPaletteSelection({ fromKeyboard: true });
+  } else if (e.key === "End") {
+    if (!count) return;
+    e.preventDefault();
+    cmdPaletteState.selectedIdx = count - 1;
+    syncCommandPaletteSelection({ fromKeyboard: true });
+  } else if (e.key === "Enter") {
+    const picked = cmdPaletteState.items[cmdPaletteState.selectedIdx];
+    if (!picked) return;
+    e.preventDefault();
+    executeCommandPaletteItem(picked);
+  }
+});
+
+cmdPaletteDialogEl?.addEventListener("close", () => {
+  hideUiTooltip({ immediate: true });
+  cmdPaletteDialogEl?.removeAttribute?.("data-closing");
+  const shouldRestore = !cmdPaletteState.actionFocused;
+  const target = cmdPaletteState.returnFocusEl;
+  cmdPaletteState.returnFocusEl = null;
+  cmdPaletteState.actionFocused = false;
+  if (shouldRestore && target && target.isConnected !== false) {
+    target.focus?.({ preventScroll: true });
+  }
+});
+
+const INSPECTOR_TAB_SHORTCUTS = {
+  Digit1: "environment",
+  1: "environment",
+  Digit2: "changes",
+  2: "changes",
+  Digit3: "swarm",
+  3: "swarm",
+  Digit4: "terminal",
+  4: "terminal",
+  Digit5: "files",
+  5: "files",
+};
+
+function handleGlobalKeydown(e) {
   if (!e || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-  const isS = e.key === "s" || e.key === "S" || e.code === "KeyS";
-  if (!isS) return;
   const active = document.activeElement;
   if (active?.closest?.(".term-stage, .term-input")) return;
-  if (Array.from(document.querySelectorAll?.("dialog") || []).some((d) => Boolean(d?.open))) return;
-  e.preventDefault();
-  openSwarmBoard({ toggle: true });
-});
+
+  const keyLower = typeof e.key === "string" ? e.key.toLowerCase() : "";
+  const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
+  const altOnly = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+
+  const openDialogs = new Set(
+    Array.from(document.querySelectorAll?.("dialog") || []).filter((d) => Boolean(d?.open)),
+  );
+  if (cmdPaletteDialogEl?.open) openDialogs.add(cmdPaletteDialogEl);
+  if (settingsDialogEl?.open) openDialogs.add(settingsDialogEl);
+  const paletteOpen = Boolean(
+    cmdPaletteDialogEl?.open && !cmdPaletteDialogEl.hasAttribute?.("data-closing"),
+  );
+
+  // Cmd/Ctrl+K toggles the Command Palette (unless a different modal dialog is open)
+  if (mod && !e.shiftKey && (e.code === "KeyK" || keyLower === "k")) {
+    const otherModalOpen = [...openDialogs].some((d) => d !== cmdPaletteDialogEl);
+    if (otherModalOpen) return;
+    e.preventDefault();
+    if (paletteOpen) closeCommandPalette();
+    else openCommandPalette();
+    return;
+  }
+
+  // Mod+,: toggle Settings modal (unless another modal dialog is stacked on top)
+  if (mod && !e.shiftKey && (e.code === "Comma" || e.key === ",")) {
+    const otherModalOpen = [...openDialogs].some((d) => d !== settingsDialogEl);
+    if (otherModalOpen) return;
+    e.preventDefault();
+    if (settingsDialogEl?.open || state.inSettings) closeSettingsModal();
+    else openSettingsView();
+    return;
+  }
+
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key === "Escape" && uiTooltipState.open) {
+    hideUiTooltip({ immediate: true });
+  }
+
+  if (openDialogs.size > 0) return;
+
+  // Mod+B: toggle left conversations sidebar
+  if (mod && !e.shiftKey && (e.code === "KeyB" || keyLower === "b")) {
+    if (active?.closest?.("#prompt-input")) {
+      const sel = window.getSelection?.();
+      if (sel && sel.rangeCount > 0 && !sel.getRangeAt(0)?.collapsed) return;
+    }
+    e.preventDefault();
+    toggleSidebar();
+    return;
+  }
+
+  // Mod+I or Mod+\: toggle right Workspace inspector
+  if (
+    mod &&
+    !e.shiftKey &&
+    (e.code === "KeyI" || keyLower === "i" || e.code === "Backslash" || e.key === "\\")
+  ) {
+    if ((e.code === "KeyI" || keyLower === "i") && active?.closest?.("#prompt-input")) {
+      const sel = window.getSelection?.();
+      if (sel && sel.rangeCount > 0 && !sel.getRangeAt(0)?.collapsed) return;
+    }
+    e.preventDefault();
+    toggleInspector();
+    return;
+  }
+
+  // Alt+S: toggle Swarm board in inspector
+  if (altOnly && (e.code === "KeyS" || keyLower === "s")) {
+    e.preventDefault();
+    openSwarmBoard({ toggle: true });
+    return;
+  }
+
+  // Alt+N: New chat draft
+  if (altOnly && (e.code === "KeyN" || keyLower === "n")) {
+    e.preventDefault();
+    openNewChatDraft();
+    return;
+  }
+
+  // Alt+1..5: switch Workspace inspector tab
+  if (altOnly) {
+    const targetTab = INSPECTOR_TAB_SHORTCUTS[e.code] || INSPECTOR_TAB_SHORTCUTS[e.key];
+    if (targetTab) {
+      e.preventDefault();
+      openInspectorToTab(targetTab);
+      return;
+    }
+  }
+
+  // Alt+ArrowUp / Alt+ArrowDown: step through visible sidebar chats
+  if (altOnly && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    e.preventDefault();
+    stepSidebarSession(e.key === "ArrowUp" ? -1 : 1);
+    return;
+  }
+
+  // '/' outside editable inputs focuses the composer
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key === "/") {
+    if (!isEditableElement(active) && !state.inSettings && !state.inUsage && !hasOpenPopover()) {
+      e.preventDefault();
+      focusPromptInputAtEnd();
+      return;
+    }
+  }
+
+  // Escape peels back search, secondary views, or narrow drawers
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key === "Escape") {
+    if (hasOpenPopover()) return;
+    if (slashMenuEl && !slashMenuEl.hidden) return;
+    if (active === chatSearchEl) {
+      e.preventDefault();
+      if (chatSearchEl.value) {
+        chatSearchEl.value = "";
+        state.searchQuery = "";
+        state.archivedSearchExpanded = null;
+        renderChatList();
+      } else {
+        chatSearchEl.blur?.();
+        focusPromptInputAtEnd();
+      }
+      return;
+    }
+    if (state.inUsage) {
+      if (!isEditableElement(active) || !String(active?.value || "").trim()) {
+        e.preventDefault();
+        setView("chat");
+      }
+      return;
+    }
+    if (window.innerWidth <= 780 && !document.body.classList.contains("sidebar-collapsed")) {
+      e.preventDefault();
+      toggleSidebar(false);
+      return;
+    }
+    if (window.innerWidth <= 1060 && !document.body.classList.contains("inspector-collapsed")) {
+      e.preventDefault();
+      toggleInspector(false);
+    }
+  }
+}
+
+window.addEventListener("keydown", handleGlobalKeydown);
 
 // Native Popover Dropdown Controller
 function positionPopoverFallback(popover, trigger) {
@@ -1639,6 +3086,376 @@ function isNativePresetModel(id) {
   return NATIVE_PRESET_IDS.has(clean) || /^gemini-pro-orchestrator(?:$|-)/.test(clean);
 }
 
+function getModelBrand(rawModel, { provider = "agy" } = {}) {
+  if (provider === "opencode") return null;
+  const s = String(rawModel || "").trim();
+  if (!s) return null;
+  if (isNativePresetModel(s)) return "gemini";
+  if (/^orchestrator(?:\s*\(custom\))?$/i.test(s) || /\borchestrator\s*\(custom\)/i.test(s)) return "agyremote";
+  if (/\bgemini\b|gemini-/i.test(s)) return "gemini";
+  if (/\bclaude\b|claude-|\b(?:sonnet|opus|haiku)\b/i.test(s)) return "claude";
+  return null;
+}
+
+function createModelBrandIconEl(brand) {
+  const svg = createSvgEl("svg", {
+    class: `model-brand-icon is-${brand}`,
+    viewBox: "0 0 24 24",
+    "aria-hidden": "true",
+  });
+  svg.appendChild(createSvgEl("use", { href: `#brand-${brand}` }));
+  return svg;
+}
+
+function renderModelNameWithBrand(container, labelText, rawModel, { provider = "agy" } = {}) {
+  if (!container) return;
+  const text = String(labelText || "");
+  const brand = getModelBrand(rawModel, { provider }) || getModelBrand(text, { provider });
+  if (!brand) {
+    container.textContent = text;
+    return;
+  }
+  const wrap = document.createElement("span");
+  wrap.className = "model-label-wrap";
+  const textSpan = document.createElement("span");
+  textSpan.className = "model-label-text";
+  textSpan.textContent = text;
+  wrap.append(createModelBrandIconEl(brand), textSpan);
+  container.replaceChildren(wrap);
+}
+
+function beginBottomScrollAnchor(targetEl) {
+  const noop = { track: () => () => {}, snap: () => {} };
+  if (!messageScrollEl || !targetEl || !safeNodeContains(messageScrollEl, targetEl)) {
+    return noop;
+  }
+  const distBefore = messageScrollEl.scrollHeight - messageScrollEl.scrollTop - messageScrollEl.clientHeight;
+  if (!Number.isFinite(distBefore) || distBefore > 48) {
+    return noop;
+  }
+  const anchorGap = Math.max(0, Math.min(distBefore, 12));
+  const startScrollTop = messageScrollEl.scrollTop || 0;
+  let targetTopInScroll = null;
+  if (
+    typeof targetEl.getBoundingClientRect === "function" &&
+    typeof messageScrollEl.getBoundingClientRect === "function"
+  ) {
+    const targetRect = targetEl.getBoundingClientRect();
+    const scrollRect = messageScrollEl.getBoundingClientRect();
+    if (Number.isFinite(targetRect?.top) && Number.isFinite(scrollRect?.top)) {
+      targetTopInScroll = startScrollTop + (targetRect.top - scrollRect.top);
+    }
+  }
+
+  const applyFrame = (direction) => {
+    if (!messageScrollEl) return;
+    const maxScroll = Math.max(0, messageScrollEl.scrollHeight - messageScrollEl.clientHeight);
+    if (direction === "open") {
+      const targetMax = Math.max(0, maxScroll - anchorGap);
+      if (targetTopInScroll !== null) {
+        messageScrollEl.scrollTop = Math.min(targetMax, Math.max(startScrollTop, targetTopInScroll - 16));
+      } else {
+        messageScrollEl.scrollTop = targetMax;
+      }
+    } else {
+      messageScrollEl.scrollTop = Math.max(0, maxScroll - distBefore);
+    }
+  };
+
+  return {
+    track(_anim, direction) {
+      let stopped = false;
+      let rafId = 0;
+      messageScrollEl.classList?.add?.("is-animating-disclosure");
+
+      const stop = (snapFinal = false) => {
+        if (stopped) return;
+        stopped = true;
+        if (rafId && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(rafId);
+        }
+        messageScrollEl.classList?.remove?.("is-animating-disclosure");
+        messageScrollEl.removeEventListener?.("wheel", onUserScroll);
+        messageScrollEl.removeEventListener?.("touchstart", onUserScroll);
+        messageScrollEl.removeEventListener?.("pointerdown", onUserScroll);
+        if (snapFinal) applyFrame(direction);
+        updateScrollBottomButton();
+      };
+
+      const onUserScroll = () => stop(false);
+      messageScrollEl.addEventListener?.("wheel", onUserScroll, { passive: true });
+      messageScrollEl.addEventListener?.("touchstart", onUserScroll, { passive: true });
+      messageScrollEl.addEventListener?.("pointerdown", onUserScroll, { passive: true });
+
+      const step = () => {
+        if (stopped) return;
+        applyFrame(direction);
+        if (typeof window.requestAnimationFrame === "function") {
+          rafId = window.requestAnimationFrame(step);
+        }
+      };
+      if (typeof window.requestAnimationFrame === "function") {
+        rafId = window.requestAnimationFrame(step);
+      } else {
+        applyFrame(direction);
+      }
+      return stop;
+    },
+    snap(direction) {
+      applyFrame(direction);
+      updateScrollBottomButton();
+    },
+  };
+}
+
+function animateCollapsiblePanel(hostEl, panelEl, expand, { anchorTarget = hostEl, onDone = null } = {}) {
+  if (!hostEl || !panelEl) return;
+  const anchor = beginBottomScrollAnchor(anchorTarget || hostEl);
+  if (panelEl._panelAnim) {
+    try {
+      panelEl._panelAnim.cancel();
+    } catch {
+      // ignore cancel failures on finished animations
+    }
+    panelEl._panelAnim = null;
+  }
+  panelEl.style.overflow = "";
+
+  const canAnimate = !prefersReducedMotion() && typeof panelEl.animate === "function";
+  if (!canAnimate) {
+    panelEl._collapsing = false;
+    if (expand) {
+      if (panelEl.parentNode !== hostEl) hostEl.appendChild(panelEl);
+    } else if (panelEl.parentNode) {
+      panelEl.remove();
+    }
+    anchor.snap(expand ? "open" : "close");
+    onDone?.(expand);
+    return;
+  }
+
+  if (expand) {
+    panelEl._collapsing = false;
+    const wasAttached = panelEl.parentNode === hostEl;
+    const startH = wasAttached ? panelEl.offsetHeight || 0 : 0;
+    const startOpacity = wasAttached ? 1 : 0;
+    if (!wasAttached) hostEl.appendChild(panelEl);
+    const endH = Math.max(panelEl.offsetHeight || 0, panelEl.scrollHeight || 0, startH);
+    if (endH <= startH + 1) {
+      anchor.snap("open");
+      onDone?.(true);
+      return;
+    }
+    const cs = typeof window.getComputedStyle === "function" ? window.getComputedStyle(panelEl) : null;
+    panelEl.style.overflow = "hidden";
+    const startFrame = wasAttached
+      ? { height: `${startH}px`, opacity: startOpacity }
+      : {
+          height: "0px",
+          paddingTop: "0px",
+          paddingBottom: "0px",
+          marginTop: "0px",
+          marginBottom: "0px",
+          borderTopWidth: "0px",
+          borderBottomWidth: "0px",
+          opacity: 0,
+        };
+    const endFrame = wasAttached
+      ? { height: `${endH}px`, opacity: 1 }
+      : {
+          height: `${endH}px`,
+          paddingTop: cs?.paddingTop || "0px",
+          paddingBottom: cs?.paddingBottom || "0px",
+          marginTop: cs?.marginTop || "0px",
+          marginBottom: cs?.marginBottom || "0px",
+          borderTopWidth: cs?.borderTopWidth || "0px",
+          borderBottomWidth: cs?.borderBottomWidth || "0px",
+          opacity: 1,
+        };
+    const anim = panelEl.animate([startFrame, endFrame], {
+      duration: 170,
+      easing: "cubic-bezier(0.2, 0, 0, 1)",
+    });
+    panelEl._panelAnim = anim;
+    const stopAnchor = anchor.track(anim, "open");
+    const finishOpen = () => {
+      if (panelEl._panelAnim === anim) panelEl._panelAnim = null;
+      panelEl.style.overflow = "";
+      stopAnchor(true);
+      onDone?.(true);
+    };
+    anim.onfinish = finishOpen;
+    anim.oncancel = () => {
+      if (panelEl._panelAnim === anim) panelEl._panelAnim = null;
+      panelEl.style.overflow = "";
+      stopAnchor(false);
+    };
+  } else {
+    if (!panelEl.parentNode) {
+      onDone?.(false);
+      return;
+    }
+    const startH = Math.max(panelEl.offsetHeight || 0, panelEl.scrollHeight || 0);
+    if (startH <= 1) {
+      panelEl._collapsing = false;
+      panelEl.remove();
+      anchor.snap("close");
+      onDone?.(false);
+      return;
+    }
+    const cs = typeof window.getComputedStyle === "function" ? window.getComputedStyle(panelEl) : null;
+    panelEl._collapsing = true;
+    panelEl.style.overflow = "hidden";
+    const anim = panelEl.animate(
+      [
+        {
+          height: `${startH}px`,
+          paddingTop: cs?.paddingTop || "0px",
+          paddingBottom: cs?.paddingBottom || "0px",
+          marginTop: cs?.marginTop || "0px",
+          marginBottom: cs?.marginBottom || "0px",
+          borderTopWidth: cs?.borderTopWidth || "0px",
+          borderBottomWidth: cs?.borderBottomWidth || "0px",
+          opacity: 1,
+        },
+        {
+          height: "0px",
+          paddingTop: "0px",
+          paddingBottom: "0px",
+          marginTop: "0px",
+          marginBottom: "0px",
+          borderTopWidth: "0px",
+          borderBottomWidth: "0px",
+          opacity: 0,
+        },
+      ],
+      { duration: 145, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+    );
+    panelEl._panelAnim = anim;
+    const stopAnchor = anchor.track(anim, "close");
+    anim.onfinish = () => {
+      if (panelEl._panelAnim === anim) panelEl._panelAnim = null;
+      panelEl.style.overflow = "";
+      if (panelEl._collapsing) {
+        panelEl._collapsing = false;
+        panelEl.remove();
+      }
+      stopAnchor(true);
+      onDone?.(false);
+    };
+    anim.oncancel = () => {
+      if (panelEl._panelAnim === anim) panelEl._panelAnim = null;
+      panelEl._collapsing = false;
+      panelEl.style.overflow = "";
+      stopAnchor(false);
+    };
+  }
+}
+
+function wireAnimatedDetails(det, { hydrate } = {}) {
+  if (!det) return det;
+  if (typeof hydrate === "function") {
+    det._hydrate = hydrate;
+    if (det.open) {
+      hydrate();
+    }
+    det.addEventListener("toggle", () => {
+      if (det.open) hydrate();
+    });
+  }
+  let summary = null;
+  if (typeof det.querySelector === "function") {
+    summary = det.querySelector("summary");
+  }
+  if (!summary && Array.isArray(det.children)) {
+    summary = det.children.find((c) => String(c.tagName || "").toUpperCase() === "SUMMARY") || null;
+  }
+  if (!summary || typeof summary.addEventListener !== "function") return det;
+  summary.addEventListener("click", (ev) => {
+    if (ev.target && typeof ev.target.closest === "function") {
+      const hitCtrl = ev.target.closest("a, button, input, select, textarea");
+      if (hitCtrl) return;
+    }
+    const anchor = beginBottomScrollAnchor(det);
+    const reduceMotion = prefersReducedMotion();
+    if (reduceMotion || typeof det.animate !== "function") {
+      if (typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(() => anchor.snap(det.open ? "open" : "close"));
+      }
+      return;
+    }
+    ev.preventDefault();
+    if (det._anim) {
+      try {
+        det._anim.cancel();
+      } catch {
+        // ignore cancel failures on finished animations
+      }
+      det._anim = null;
+    }
+    det.style.overflow = "";
+    det.classList.remove("is-closing");
+    if (!det.open) {
+      const startH = det.offsetHeight || summary.offsetHeight || 0;
+      if (typeof hydrate === "function") hydrate();
+      det.open = true;
+      const endH = Math.max(det.offsetHeight || 0, det.scrollHeight || 0, startH);
+      if (endH <= startH + 1) {
+        anchor.snap("open");
+        return;
+      }
+      det.style.overflow = "hidden";
+      const anim = det.animate(
+        [{ height: `${startH}px` }, { height: `${endH}px` }],
+        { duration: 170, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+      det._anim = anim;
+      const stopAnchor = anchor.track(anim, "open");
+      const finishOpen = () => {
+        if (det._anim === anim) det._anim = null;
+        det.style.overflow = "";
+        stopAnchor(true);
+      };
+      anim.onfinish = finishOpen;
+      anim.oncancel = () => {
+        if (det._anim === anim) det._anim = null;
+        det.style.overflow = "";
+        stopAnchor(false);
+      };
+    } else {
+      const startH = Math.max(det.offsetHeight || 0, det.scrollHeight || 0);
+      const endH = summary.offsetHeight || 0;
+      if (startH <= endH + 1) {
+        det.open = false;
+        anchor.snap("close");
+        return;
+      }
+      det.classList.add("is-closing");
+      det.style.overflow = "hidden";
+      const anim = det.animate(
+        [{ height: `${startH}px` }, { height: `${endH}px` }],
+        { duration: 145, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+      det._anim = anim;
+      const stopAnchor = anchor.track(anim, "close");
+      anim.onfinish = () => {
+        if (det._anim === anim) det._anim = null;
+        det.open = false;
+        det.classList.remove("is-closing");
+        det.style.overflow = "";
+        stopAnchor(true);
+      };
+      anim.oncancel = () => {
+        if (det._anim === anim) det._anim = null;
+        det.classList.remove("is-closing");
+        det.style.overflow = "";
+        stopAnchor(false);
+      };
+    }
+  });
+  return det;
+}
+
 function clampEffortClient(modelId, effort) {
   const valid = getValidEffortsForModel(modelId);
   if (!valid.length) return null;
@@ -1721,8 +3538,11 @@ function formatModelShortName(modelId, modelOpt = null) {
   if (!modelId) return "Model";
   const hit = modelOpt?.options?.find((o) => o.value === modelId);
   if (hit?.name) return hit.name;
+  const catModelOpt = getAgyCatalogForNode()?.configOptions?.find((o) => o.id === "model");
+  const catHit = catModelOpt?.options?.find((o) => o.value === modelId);
+  if (catHit?.name) return catHit.name;
   const fall = FALLBACK_CONFIG_OPTIONS[0].options.find((o) => o.value === modelId);
-  return fall?.name || modelId;
+  return fall?.name || LEGACY_MODEL_LABELS[modelId] || modelId;
 }
 
 function formatRoleLabel(role, modelOpt = null) {
@@ -1815,7 +3635,12 @@ async function updateActiveModelState(patch, toastMsg = "") {
       mergeSessionMeta(sess, res.meta);
     } else {
       if (res.modelState) sess.modelState = res.modelState;
-      if (Array.isArray(res.configOptions)) sess.configOptions = res.configOptions;
+      if (Array.isArray(res.configOptions)) {
+        sess.configOptions = res.configOptions;
+        if ((sess.provider || "agy") === "agy") {
+          cacheAgyConfigOptions(res.configOptions, getSessionNodeId(sess));
+        }
+      }
       if (sess.modelState?.kind !== "orchestrator" || sess.modelState?.orchestrator?.phase !== "plan") {
         sess.awaitingProceed = false;
       }
@@ -2042,6 +3867,10 @@ function getValidEffortsForModel(modelId) {
     }
     if (exactNoSuffix) return [];
   }
+  const agyCatEfforts = getAgyCatalogForNode()?.modelEfforts;
+  if (agyCatEfforts && Object.hasOwn(agyCatEfforts, modelId)) {
+    return agyCatEfforts[modelId];
+  }
   if (Object.hasOwn(FALLBACK_MODEL_EFFORTS, modelId)) {
     return FALLBACK_MODEL_EFFORTS[modelId];
   }
@@ -2162,8 +3991,12 @@ function getEffectiveConfigOptions() {
         : ms.orchestrator.planner.effort
       : ms.effort;
   const validEffs = getValidEffortsForModel(effModel);
+  const catOpts = getAgyCatalogForNode()?.configOptions || [];
+  const baseModelOpt = catOpts.find((o) => o.id === "model") || FALLBACK_CONFIG_OPTIONS[0];
+  const baseModeOpt = catOpts.find((o) => o.id === "mode") || FALLBACK_CONFIG_OPTIONS[2];
+  const normalizedModeOpt = ensureTurboModeOption([structuredClone(baseModeOpt)])[0];
   const opts = [
-    structuredClone(FALLBACK_CONFIG_OPTIONS[0]),
+    structuredClone(baseModelOpt),
     ...(validEffs.length
       ? [
           {
@@ -2178,7 +4011,7 @@ function getEffectiveConfigOptions() {
           },
         ]
       : []),
-    structuredClone(FALLBACK_CONFIG_OPTIONS[2]),
+    normalizedModeOpt,
   ];
   opts[0].currentValue = effModel;
   opts[opts.length - 1].currentValue = ms.userMode || state.settings.defaultMode;
@@ -2309,7 +4142,7 @@ function renderOrchestratorComposerBars(sess, ms, modelOpt) {
     mBtn.type = "button";
     mBtn.className = "orch-pop-model-btn";
     mBtn.setAttribute("aria-pressed", String(o.value === activeRoleVal.model));
-    mBtn.textContent = o.name;
+    renderModelNameWithBrand(mBtn, o.name, o.value || o.name, { provider: "agy" });
     mBtn.addEventListener("click", () => {
       if (o.value === activeRoleVal.model) return;
       const nextEffort = clampEffortClient(o.value, activeRoleVal.effort || "high");
@@ -2659,6 +4492,10 @@ function stageBackendSwitch(targetProvider) {
   renderHandoffStageBar();
   renderMessages({ preserveScroll: true });
   syncSendButtonState();
+  if (state.activeInspectorTab === "environment") {
+    refreshEnvironment();
+    renderEnvironmentPane();
+  }
   refreshHandoffPreview();
 }
 
@@ -2674,6 +4511,10 @@ function cancelPendingBackendSwitch({ rerender = true } = {}) {
   syncSendButtonState();
   if (rerender && had) {
     renderMessages({ preserveScroll: true });
+  }
+  if (had && state.activeInspectorTab === "environment") {
+    refreshEnvironment();
+    renderEnvironmentPane();
   }
 }
 
@@ -3243,10 +5084,6 @@ function syncComposerControls() {
   const ms = getEffectiveModelState();
   const modeOpt = opts.find((o) => o.id === "mode") || FALLBACK_CONFIG_OPTIONS[2];
   const modelOpt = opts.find((o) => o.id === "model") || FALLBACK_CONFIG_OPTIONS[0];
-  const defOrch = state.settings.defaultOrchestrator || {
-    planner: { model: "gemini-4-neon", effort: "high" },
-    executor: { model: "gemini-4-hydrogen", effort: "high" },
-  };
 
   const activeUserMode = ms.userMode || state.settings.defaultMode || "default";
   const curMode = modeOpt.options?.find((x) => x.value === activeUserMode);
@@ -3257,9 +5094,13 @@ function syncComposerControls() {
   }
 
   if (ms.kind === "orchestrator") {
-    modelTriggerLabel.textContent = "Orchestrator (Custom)";
+    renderModelNameWithBrand(modelTriggerLabel, "Orchestrator (Custom)", "orchestrator", {
+      provider: "agy",
+    });
   } else {
-    modelTriggerLabel.textContent = formatModelShortName(ms.model, modelOpt);
+    renderModelNameWithBrand(modelTriggerLabel, formatModelShortName(ms.model, modelOpt), ms.model, {
+      provider: "agy",
+    });
   }
 
   // Build Mode menu (showing userMode, independent of temporary plan-phase forcing)
@@ -3310,24 +5151,15 @@ function syncComposerControls() {
     b.dataset.value = o.value;
     if (isNativePresetModel(o.value)) {
       b.setAttribute("aria-checked", String(ms.kind === "preset" && ms.model === o.value));
-      const col = document.createElement("span");
-      col.className = "menu-item-col";
-      const t = document.createElement("span");
-      t.className = "menu-item-title";
-      t.textContent = o.name;
-      const d = document.createElement("span");
-      d.className = "menu-item-desc";
-      d.textContent = "native";
-      col.append(t, d);
-      b.appendChild(col);
+      renderModelNameWithBrand(b, o.name, o.value, { provider: "agy" });
       orchGrp.appendChild(b);
     } else if (String(o.value).startsWith("gemini")) {
       b.setAttribute("aria-checked", String(ms.kind === "single" && ms.model === o.value));
-      b.textContent = o.name;
+      renderModelNameWithBrand(b, o.name, o.value, { provider: "agy" });
       gemGrp.appendChild(b);
     } else {
       b.setAttribute("aria-checked", String(ms.kind === "single" && ms.model === o.value));
-      b.textContent = o.name;
+      renderModelNameWithBrand(b, o.name, o.value, { provider: "agy" });
       thirdGrp.appendChild(b);
     }
   }
@@ -3337,17 +5169,7 @@ function syncComposerControls() {
   customBtn.setAttribute("role", "menuitemradio");
   customBtn.setAttribute("aria-checked", String(ms.kind === "orchestrator"));
   customBtn.dataset.value = "orchestrator";
-  const cCol = document.createElement("span");
-  cCol.className = "menu-item-col";
-  const cTitle = document.createElement("span");
-  cTitle.className = "menu-item-title";
-  cTitle.textContent = "Orchestrator (Custom)";
-  const cDesc = document.createElement("span");
-  cDesc.className = "menu-item-desc";
-  const showOrch = ms.orchestrator || defOrch;
-  cDesc.textContent = `${formatCompactRole(showOrch.planner, modelOpt)} > ${formatCompactRole(showOrch.executor, modelOpt)}`;
-  cCol.append(cTitle, cDesc);
-  customBtn.appendChild(cCol);
+  renderModelNameWithBrand(customBtn, "Orchestrator (Custom)", "orchestrator", { provider: "agy" });
   orchGrp.appendChild(customBtn);
 
   const makeGroupHdr = (label) => {
@@ -3670,7 +5492,7 @@ function syncNewChatButtonState() {
   if (!btnNewChatEl) return;
   btnNewChatEl.setAttribute(
     "aria-current",
-    String(Boolean(state.draftNewChat && !state.inSettings && !state.inUsage)),
+    String(Boolean(state.draftNewChat && !state.inUsage)),
   );
 }
 
@@ -3712,6 +5534,9 @@ function applyChatMetaEvent(sessionId, meta) {
     listItem.hasCustomTitle = Boolean(meta.customTitle);
     listItem.archived = Boolean(meta.archived);
     listItem.archivedAt = meta.archivedAt || null;
+    if (Object.hasOwn(meta, "projectOverrideId")) {
+      scheduleRemoteInventoryRefresh(60);
+    }
   }
   const cached = state.loadedCache.get(sessionId);
   if (cached) {
@@ -3732,7 +5557,9 @@ function applyChatMetaEvent(sessionId, meta) {
     activeChatTitleEl.textContent = state.activeSession.title || "Conversation";
     syncActiveChatHeaderControls();
   }
-  renderChatList();
+  if (!state.animatingArchiveIds.has(sessionId)) {
+    renderChatList();
+  }
 }
 
 function openRenameChatDialog(session) {
@@ -3777,7 +5604,7 @@ function openRenameChatDialog(session) {
   inp.select?.();
 }
 
-function positionFixedContextPopover(popover, anchorRect) {
+function positionFixedContextPopover(popover, anchorRect, { alignEnd = false } = {}) {
   if (!popover || !anchorRect) return;
   const pw = popover.offsetWidth || 180;
   const ph = popover.offsetHeight || 88;
@@ -3785,8 +5612,8 @@ function positionFixedContextPopover(popover, anchorRect) {
   if (top + ph > window.innerHeight - 8) {
     top = Math.max(8, anchorRect.top - ph - 4);
   }
-  let left = anchorRect.left;
-  if (left + pw > window.innerWidth - 8) {
+  let left = alignEnd ? (anchorRect.right ?? anchorRect.left) - pw : anchorRect.left;
+  if (!alignEnd && left + pw > window.innerWidth - 8) {
     left = Math.max(8, (anchorRect.right ?? anchorRect.left) - pw);
   }
   left = Math.max(8, Math.min(left, window.innerWidth - pw - 8));
@@ -3872,26 +5699,669 @@ chatMenuForkEl?.addEventListener("click", async () => {
   if (target) await forkConversation(target);
 });
 
+function normalizeCandidatePathKey(rawPath) {
+  const s = String(rawPath || "").trim().replace(/[\\/]+$/, "");
+  if (!s) return "";
+  return /^[A-Za-z]:/.test(s) ? s.toLowerCase() : s;
+}
+
+function isExcludedCandidateProject({
+  id = "",
+  externalId = "",
+  key = "",
+  name = "",
+  cwd = "",
+  isTemp = false,
+  hidden = false,
+  exists = true,
+} = {}) {
+  if (hidden || isTemp || exists === false) return true;
+  const tokens = [id, externalId, key, name].map((v) => String(v || "").trim().toLowerCase());
+  if (
+    tokens.some(
+      (t) =>
+        t === "outside-of-project" ||
+        t === "default-cli-project" ||
+        t === "__unassigned__",
+    )
+  ) {
+    return true;
+  }
+  const normPath = String(cwd || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (normPath.endsWith("/outside-of-project") || normPath.endsWith("/default-cli-project")) {
+    return true;
+  }
+  return false;
+}
+
+function buildProjectCandidatesForNode(targetNodeId = "local", excludeIds = new Set()) {
+  const out = [];
+  const seen = new Set();
+  const seenPaths = new Set();
+  for (const p of state.projects || []) {
+    if (!p || isExcludedCandidateProject(p)) continue;
+    const nid = getSessionNodeId(p);
+    if (nid !== targetNodeId) continue;
+    const val = p.id || p.key;
+    const cwd = p.cwd || p.workspacePaths?.[0] || "";
+    const pathKey = normalizeCandidatePathKey(cwd);
+    if (!val || excludeIds.has(val) || seen.has(val) || (pathKey && seenPaths.has(pathKey))) continue;
+    seen.add(val);
+    if (pathKey) seenPaths.add(pathKey);
+    out.push({
+      id: p.id || "",
+      key: p.key || "",
+      value: p.id || `key:${p.key}`,
+      name: p.name || p.key,
+      cwd,
+      nodeId: nid,
+    });
+  }
+  const { sortedFolders } = getFilteredSortedSidebarData();
+  for (const f of sortedFolders) {
+    if (!f) continue;
+    const cwd = f.cwd || f.workspacePaths?.[0] || "";
+    if (
+      isExcludedCandidateProject({
+        id: f.projectId || "",
+        key: f.key || "",
+        name: f.label || "",
+        cwd,
+      })
+    ) {
+      continue;
+    }
+    const nid = f.nodeId || "local";
+    if (nid !== targetNodeId) continue;
+    const matchingProj = (state.projects || []).find(
+      (p) =>
+        getSessionNodeId(p) === nid &&
+        ((f.projectId && p.id === f.projectId) || p.key === f.key),
+    );
+    const resolvedId = f.projectId || matchingProj?.id || "";
+    const val = resolvedId || `cwd:${cwd || f.key}`;
+    const pathKey = normalizeCandidatePathKey(cwd);
+    if (
+      (resolvedId && excludeIds.has(resolvedId)) ||
+      seen.has(val) ||
+      (resolvedId && seen.has(resolvedId)) ||
+      (pathKey && seenPaths.has(pathKey))
+    ) {
+      continue;
+    }
+    if (resolvedId && out.some((x) => x.id === resolvedId || x.key === f.key)) continue;
+    seen.add(val);
+    if (pathKey) seenPaths.add(pathKey);
+    out.push({
+      id: resolvedId,
+      key: f.key,
+      value: val,
+      name: f.label || f.key,
+      cwd,
+      nodeId: nid,
+    });
+  }
+  return out;
+}
+
+function createSearchableProjectPicker({
+  searchEl,
+  listEl,
+  items = [],
+  initialValue = "",
+  emptyText = "No matching projects.",
+  onSelect = null,
+  onCommit = null,
+}) {
+  let selectedValue = initialValue || items[0]?.value || "";
+  if (selectedValue && !items.some((x) => x.value === selectedValue)) {
+    selectedValue = items[0]?.value || "";
+  }
+
+  const getVisible = () => {
+    const q = String(searchEl?.value || "").trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (item) =>
+        String(item.name || "").toLowerCase().includes(q) ||
+        String(item.pathText || "").toLowerCase().includes(q) ||
+        String(item.rawCwd || "").toLowerCase().includes(q),
+    );
+  };
+
+  const renderList = () => {
+    if (!listEl) return;
+    const visible = getVisible();
+    if (!visible.some((x) => x.value === selectedValue)) {
+      selectedValue = visible[0]?.value || "";
+      onSelect?.(selectedValue);
+    }
+    const frag = document.createDocumentFragment();
+    if (!visible.length) {
+      const empty = document.createElement("div");
+      empty.className = "project-picker-empty";
+      empty.textContent = emptyText;
+      frag.appendChild(empty);
+      listEl.replaceChildren(frag);
+      return;
+    }
+    for (const item of visible) {
+      const isSelected = item.value === selectedValue;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `dialog-list-btn${isSelected ? " is-selected" : ""}`;
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", String(isSelected));
+      btn.dataset.value = item.value;
+
+      const main = document.createElement("div");
+      main.className = "project-picker-item-main";
+      const nameEl = document.createElement("span");
+      nameEl.className = "project-picker-item-name";
+      nameEl.textContent = item.name;
+      main.appendChild(nameEl);
+      if (item.pathText) {
+        const pathEl = document.createElement("span");
+        pathEl.className = "project-picker-item-path";
+        pathEl.textContent = item.pathText;
+        pathEl.title = item.rawCwd || item.pathText;
+        main.appendChild(pathEl);
+      }
+      btn.appendChild(main);
+      btn.addEventListener("click", () => {
+        selectedValue = item.value;
+        onSelect?.(selectedValue);
+        renderList();
+      });
+      btn.addEventListener("dblclick", () => {
+        selectedValue = item.value;
+        onSelect?.(selectedValue);
+        onCommit?.(selectedValue);
+      });
+      frag.appendChild(btn);
+    }
+    listEl.replaceChildren(frag);
+  };
+
+  if (searchEl) {
+    searchEl.value = "";
+    searchEl.oninput = () => renderList();
+    searchEl.onkeydown = (e) => {
+      const visible = getVisible();
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (!visible.length) return;
+        e.preventDefault();
+        const idx = visible.findIndex((x) => x.value === selectedValue);
+        const delta = e.key === "ArrowDown" ? 1 : -1;
+        const nextIdx =
+          idx < 0 ? 0 : (idx + delta + visible.length) % visible.length;
+        selectedValue = visible[nextIdx].value;
+        onSelect?.(selectedValue);
+        renderList();
+        const activeBtn = listEl?.querySelector?.('[aria-selected="true"]');
+        activeBtn?.scrollIntoView?.({ block: "nearest" });
+      } else if (e.key === "Enter" && selectedValue) {
+        e.preventDefault();
+        onCommit?.(selectedValue);
+      }
+    };
+  }
+
+  renderList();
+  return {
+    getValue: () => selectedValue,
+    refresh: renderList,
+  };
+}
+
+async function resolveOrRegisterProjectId(candidate, fallbackFolder = null) {
+  if (candidate?.id) return candidate.id;
+  const targetNodeId = candidate?.nodeId || fallbackFolder?.nodeId || "local";
+  const cwd = candidate?.cwd || fallbackFolder?.cwd || fallbackFolder?.workspacePaths?.[0] || "";
+  const name = candidate?.name || fallbackFolder?.label || "";
+  try {
+    const listed = await apiFetch(`/api/projects?nodeId=${encodeURIComponent(targetNodeId)}`);
+    const found = (listed?.projects || []).find(
+      (p) =>
+        (candidate?.key && (p.id === candidate.key || p.externalId === candidate.key)) ||
+        (cwd && (p.primaryCwd === cwd || (p.workspacePaths || []).includes(cwd))),
+    );
+    if (found?.id) return found.id;
+    if (cwd) {
+      const reg = await apiFetch("/api/projects", {
+        method: "POST",
+        body: {
+          mode: "existing",
+          path: cwd,
+          name,
+          nodeId: targetNodeId,
+        },
+      });
+      if (reg?.project?.id) return reg.project.id;
+    }
+  } catch (err) {
+    if (isMissingRoute404(err)) {
+      throw new Error("Restart agyremote.service to enable v0.4.1 project management.");
+    }
+    throw err;
+  }
+  throw new Error("This project has no folder path registered yet.");
+}
+
+async function openMoveChatProjectDialog(session) {
+  const dlg = document.getElementById("move-chat-project-dialog");
+  const form = document.getElementById("move-chat-project-form");
+  const searchEl = document.getElementById("move-chat-project-search");
+  const listEl = document.getElementById("move-chat-project-list");
+  const errEl = document.getElementById("move-chat-project-error");
+  if (!dlg || !form || !listEl || !session?.sessionId) return;
+
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
+  const targetNodeId = getSessionNodeId(session);
+  const candidates = buildProjectCandidatesForNode(targetNodeId);
+  const curMatch = candidates.find(
+    (c) => (session.projectId && c.id === session.projectId) || (session.projectKey && c.key === session.projectKey),
+  );
+  const pickerItems = [
+    {
+      value: "__auto__",
+      name: "Default (from folder path)",
+      pathText: "Use project detected from the chat's folder",
+      rawCwd: "",
+    },
+    ...candidates.map((c) => ({
+      value: c.value,
+      name: c.name,
+      pathText: c.cwd ? contractPath(c.cwd) : "",
+      rawCwd: c.cwd || "",
+    })),
+  ];
+
+  const submitMove = async (pickedValue) => {
+    if (!pickedValue) return;
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = "";
+    }
+    try {
+      let nextProjectId = null;
+      if (pickedValue !== "__auto__") {
+        const picked = candidates.find((c) => c.value === pickedValue);
+        nextProjectId = await resolveOrRegisterProjectId(picked);
+      }
+      await apiFetch(`/api/sessions/${encodeURIComponent(session.sessionId)}/meta`, {
+        method: "PATCH",
+        body: { projectId: nextProjectId, nodeId: targetNodeId },
+      });
+      dlg.close();
+      await refreshRemoteInventoryState();
+      showToast(nextProjectId ? "Moved chat to project" : "Restored default project grouping");
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err?.message || "Failed to move chat";
+        errEl.hidden = false;
+      } else {
+        showToast(err?.message || "Failed to move chat");
+      }
+    }
+  };
+
+  const picker = createSearchableProjectPicker({
+    searchEl,
+    listEl,
+    items: pickerItems,
+    initialValue: curMatch ? curMatch.value : "__auto__",
+    emptyText: "No matching projects on this device.",
+    onCommit: (val) => void submitMove(val),
+  });
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    await submitMove(picker.getValue());
+  };
+  dlg.showModal?.();
+  searchEl?.focus?.();
+}
+
+chatMenuMoveProjectEl?.addEventListener("click", () => {
+  const sid = state.activeChatMenuSessionId;
+  try {
+    chatItemMenuEl?.hidePopover();
+  } catch {}
+  const target = state.sessions.find((x) => x.sessionId === sid);
+  if (target) void openMoveChatProjectDialog(target);
+});
+
+function openProjectContextMenu(folder, triggerBtn = null, pointerEvent = null) {
+  if (!projectItemMenuEl || !folder?.key) return;
+  state.activeProjectMenuTarget = folder;
+  if (triggerBtn) triggerBtn.setAttribute("aria-expanded", "true");
+  const anchorEl = triggerBtn || chatContextAnchorEl;
+  const fallbackRect = triggerBtn ? triggerBtn.getBoundingClientRect() : null;
+  try {
+    if (projectItemMenuEl.matches(":popover-open")) {
+      projectItemMenuEl.hidePopover();
+    }
+    projectItemMenuEl.showPopover(anchorEl ? { source: anchorEl } : undefined);
+  } catch {
+    // Popover fallback in headless DOM
+  }
+  if (!supportsAnchor && fallbackRect) {
+    positionFixedContextPopover(projectItemMenuEl, fallbackRect);
+  }
+}
+
+if (projectItemMenuEl) {
+  projectItemMenuEl.addEventListener("toggle", (e) => {
+    if (e.newState !== "open") {
+      document.querySelectorAll('.project-folder-menu-btn[aria-expanded="true"]').forEach((b) => {
+        b.setAttribute("aria-expanded", "false");
+      });
+    }
+  });
+}
+
+projectMenuRenameEl?.addEventListener("click", async () => {
+  const folder = state.activeProjectMenuTarget;
+  try {
+    projectItemMenuEl?.hidePopover();
+  } catch {}
+  if (!folder) return;
+  const dlg = document.getElementById("rename-project-dialog");
+  const form = document.getElementById("rename-project-form");
+  const inp = document.getElementById("rename-project-input");
+  const errEl = document.getElementById("rename-project-error");
+  if (!dlg || !form || !inp) return;
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
+  inp.value = folder.label || "";
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const nextName = inp.value.trim();
+    if (!nextName) return;
+    try {
+      const id = await resolveOrRegisterProjectId({ id: folder.projectId, key: folder.key, cwd: folder.cwd, name: folder.label, nodeId: folder.nodeId }, folder);
+      await apiFetch(`/api/projects/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: { name: nextName },
+      });
+      dlg.close();
+      await refreshRemoteInventoryState();
+      showToast(`Renamed project to "${nextName}"`);
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err?.message || "Failed to rename project";
+        errEl.hidden = false;
+      }
+    }
+  };
+  dlg.showModal?.();
+  inp.focus?.();
+  inp.select?.();
+});
+
+projectMenuMergeEl?.addEventListener("click", async () => {
+  const folder = state.activeProjectMenuTarget;
+  try {
+    projectItemMenuEl?.hidePopover();
+  } catch {}
+  if (!folder) return;
+  const dlg = document.getElementById("merge-project-dialog");
+  const form = document.getElementById("merge-project-form");
+  const descEl = document.getElementById("merge-project-desc");
+  const searchEl = document.getElementById("merge-project-search");
+  const listEl = document.getElementById("merge-project-list");
+  const nameInp = document.getElementById("merge-project-name");
+  const errEl = document.getElementById("merge-project-error");
+  if (!dlg || !form || !listEl) return;
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
+  if (descEl) {
+    descEl.textContent = `Move all active chats and historical Usage rows from "${folder.label}" into another project on the same device.`;
+  }
+  if (nameInp) nameInp.value = "";
+  const srcNodeId = folder.nodeId || "local";
+  const excludeSet = new Set([folder.projectId, folder.key].filter(Boolean));
+  const targets = buildProjectCandidatesForNode(srcNodeId, excludeSet);
+  const pickerItems = targets.map((t) => ({
+    value: t.value,
+    name: t.name,
+    pathText: t.cwd ? contractPath(t.cwd) : "",
+    rawCwd: t.cwd || "",
+  }));
+
+  if (!targets.length && errEl) {
+    errEl.textContent = "No other active project on this device is available to merge into.";
+    errEl.hidden = false;
+  }
+
+  const submitMerge = async (targetValue) => {
+    if (!targetValue) return;
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = "";
+    }
+    try {
+      const sourceId = await resolveOrRegisterProjectId({ id: folder.projectId, key: folder.key, cwd: folder.cwd, name: folder.label, nodeId: srcNodeId }, folder);
+      const pickedTarget = targets.find((t) => t.value === targetValue);
+      const targetId = await resolveOrRegisterProjectId(pickedTarget);
+      const targetName = nameInp?.value?.trim() || null;
+      await apiFetch("/api/projects/merge", {
+        method: "POST",
+        body: { sourceIds: [sourceId], targetId, ...(targetName ? { targetName } : {}), nodeId: srcNodeId },
+      });
+      dlg.close();
+      await refreshRemoteInventoryState();
+      showToast(`Merged "${folder.label}" into "${targetName || pickedTarget?.name || targetId}"`);
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err?.message || "Failed to merge projects";
+        errEl.hidden = false;
+      }
+    }
+  };
+
+  const picker = createSearchableProjectPicker({
+    searchEl,
+    listEl,
+    items: pickerItems,
+    initialValue: pickerItems[0]?.value || "",
+    emptyText: targets.length ? "No matching projects on this device." : "No other active project on this device is available to merge into.",
+    onCommit: (val) => void submitMerge(val),
+  });
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    await submitMerge(picker.getValue());
+  };
+  dlg.showModal?.();
+  searchEl?.focus?.();
+});
+
+projectMenuRemoveEl?.addEventListener("click", () => {
+  const folder = state.activeProjectMenuTarget;
+  try {
+    projectItemMenuEl?.hidePopover();
+  } catch {}
+  if (!folder) return;
+  const dlg = document.getElementById("remove-project-dialog");
+  const form = document.getElementById("remove-project-form");
+  const descEl = document.getElementById("remove-project-desc");
+  const archEl = document.getElementById("remove-project-archive-chats");
+  const cleanEl = document.getElementById("remove-project-clean-convs");
+  const errEl = document.getElementById("remove-project-error");
+  if (!dlg || !form) return;
+  if (descEl) {
+    descEl.textContent = `Hide "${folder.label}" from your Sidebar and optionally archive or clean its conversations.`;
+  }
+  if (archEl) archEl.checked = true;
+  if (cleanEl) cleanEl.checked = false;
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const id = await resolveOrRegisterProjectId({ id: folder.projectId, key: folder.key, cwd: folder.cwd, name: folder.label, nodeId: folder.nodeId }, folder);
+      const archiveChats = archEl ? Boolean(archEl.checked) : true;
+      const cleanConversations = cleanEl ? Boolean(cleanEl.checked) : false;
+      const res = await apiFetch(`/api/projects/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        body: { archiveChats, cleanConversations },
+      });
+      if (state.workspaceFilter === folder.key) state.workspaceFilter = "all";
+      dlg.close();
+      await refreshRemoteInventoryState();
+      const cleanedCount = (res?.cleanup?.deletedAgy?.length || 0) + (res?.cleanup?.deletedOpencode?.length || 0);
+      showToast(
+        cleanedCount > 0
+          ? `Removed "${folder.label}" & cleaned ${cleanedCount} conversation(s); usage history kept`
+          : `Removed "${folder.label}"; token usage history kept`,
+      );
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err?.message || "Failed to remove project";
+        errEl.hidden = false;
+      }
+    }
+  };
+  dlg.showModal?.();
+});
+
+function animateArchiveChatRow(sessionId) {
+  const noop = { promise: Promise.resolve(false), cancel: () => {} };
+  if (!sessionId || prefersReducedMotion() || !chatListEl) return noop;
+  const rows = Array.from(chatListEl.querySelectorAll(".chat-item-wrap"));
+  const rowEl = rows.find((el) => el.dataset?.sessionId === sessionId);
+  if (!rowEl || typeof rowEl.animate !== "function") return noop;
+
+  const folderEl = typeof rowEl.closest === "function" ? rowEl.closest(".project-folder") : null;
+  const folderRows = folderEl ? folderEl.querySelectorAll(".chat-item-wrap") : null;
+  const targetEl = folderEl && folderRows?.length === 1 ? folderEl : rowEl;
+  const startH = targetEl.offsetHeight || targetEl.scrollHeight || 0;
+  if (startH <= 1 || typeof targetEl.animate !== "function") return noop;
+
+  const cs = typeof window.getComputedStyle === "function" ? window.getComputedStyle(targetEl) : null;
+  const origOverflow = targetEl.style.overflow;
+  const origPointer = targetEl.style.pointerEvents;
+  targetEl.style.overflow = "hidden";
+  targetEl.style.pointerEvents = "none";
+
+  const anim = targetEl.animate(
+    [
+      {
+        height: `${startH}px`,
+        marginTop: cs?.marginTop || "0px",
+        marginBottom: cs?.marginBottom || "0px",
+        paddingTop: cs?.paddingTop || "0px",
+        paddingBottom: cs?.paddingBottom || "0px",
+        opacity: 1,
+        transform: "translateY(0)",
+      },
+      {
+        height: "0px",
+        marginTop: "0px",
+        marginBottom: "0px",
+        paddingTop: "0px",
+        paddingBottom: "0px",
+        opacity: 0,
+        transform: "translateY(-4px)",
+      },
+    ],
+    { duration: 190, easing: "cubic-bezier(0.2, 0, 0, 1)", fill: "forwards" },
+  );
+
+  let settled = false;
+  const cleanupStyles = () => {
+    targetEl.style.overflow = origOverflow;
+    targetEl.style.pointerEvents = origPointer;
+  };
+  const promise = new Promise((resolve) => {
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    anim.onfinish = () => finish(true);
+    anim.oncancel = () => {
+      cleanupStyles();
+      finish(false);
+    };
+    if (anim.finished && typeof anim.finished.then === "function") {
+      anim.finished.then(
+        () => finish(true),
+        () => {
+          cleanupStyles();
+          finish(false);
+        },
+      );
+    } else {
+      window.setTimeout(() => finish(true), 210);
+    }
+  });
+
+  return {
+    promise,
+    cancel() {
+      try {
+        anim.cancel();
+      } catch {
+        // ignore cancel failures
+      }
+      cleanupStyles();
+    },
+  };
+}
+
 async function toggleArchiveSession(target, triggerBtn = null) {
   if (!target?.sessionId) return;
   const nextArchived = !Boolean(target.archived);
   if (triggerBtn) triggerBtn.disabled = true;
+  state.animatingArchiveIds.add(target.sessionId);
+  const animHandle = animateArchiveChatRow(target.sessionId);
   try {
-    await updateChatMeta(target.sessionId, { archived: nextArchived });
+    await Promise.all([
+      updateChatMeta(target.sessionId, { archived: nextArchived }),
+      animHandle.promise,
+    ]);
     showToast(nextArchived ? "Conversation archived" : "Conversation restored");
   } catch (err) {
+    animHandle.cancel();
     showToast(err.message);
   } finally {
+    state.animatingArchiveIds.delete(target.sessionId);
+    renderChatList();
     if (triggerBtn) triggerBtn.disabled = false;
   }
 }
 
 function removeDeletedSessionFromState(sessionId) {
   if (!sessionId) return;
+  clearStoredChatIdIfMatches(sessionId);
+  clearComposerDraftForKey(sessionId);
+  clearScrollPositionForSession(sessionId);
+  cancelScheduledSessionPrefetch(sessionId);
+  state.prefetchInFlight.delete(sessionId);
+  state.reconcileInFlight.delete(sessionId);
+  clearEnvCacheForSession(sessionId);
   state.sessions = state.sessions.filter((s) => s.sessionId !== sessionId);
   state.loadedCache.delete(sessionId);
   state.unreadChats.delete(sessionId);
   if (state.activeChatId === sessionId) {
+    state.activeChatId = null;
+    state.activeSession = null;
+    state.draftNewChat = false;
+    clearComposer();
+    state.attachments = [];
+    renderAttachmentChips();
     const next = state.sessions.find((s) => !s.archived) || state.sessions[0] || null;
     if (next) {
       selectSession(next.sessionId, next.cwd);
@@ -3946,6 +6416,7 @@ for (const [btn, provVal] of [
   [filterProviderOpencodeEl, "opencode"],
 ]) {
   btn?.addEventListener("click", () => {
+    if (btn.disabled) return;
     if (state.providerFilter === provVal) return;
     state.providerFilter = provVal;
     syncProviderFilterUI();
@@ -3965,23 +6436,33 @@ btnArchiveActiveChatEl?.addEventListener("click", async () => {
 
 btnUnarchiveActiveChatEl?.addEventListener("click", async () => {
   if (!state.activeChatId) return;
+  const sid = state.activeChatId;
   btnUnarchiveActiveChatEl.disabled = true;
+  state.animatingArchiveIds.add(sid);
+  const animHandle = animateArchiveChatRow(sid);
   try {
-    await updateChatMeta(state.activeChatId, { archived: false });
+    await Promise.all([
+      updateChatMeta(sid, { archived: false }),
+      animHandle.promise,
+    ]);
     showToast("Conversation restored");
   } catch (err) {
+    animHandle.cancel();
     showToast(err.message);
   } finally {
+    state.animatingArchiveIds.delete(sid);
+    renderChatList();
     btnUnarchiveActiveChatEl.disabled = false;
   }
 });
 
 function buildSidebarChatRow(s, { showProjectHint = false } = {}) {
-  const isSelectedChat = s.sessionId === state.activeChatId && !state.inSettings && !state.inUsage;
+  const isSelectedChat = s.sessionId === state.activeChatId && !state.inUsage;
   const sNodeId = getSessionNodeId(s);
   const sNodeOnline = sNodeId === "local" ? true : (s.nodeOnline ?? isNodeOnline(sNodeId));
   const wrap = document.createElement("div");
   wrap.className = "chat-item-wrap";
+  wrap.dataset.sessionId = s.sessionId;
   if (!sNodeOnline) wrap.classList.add("is-offline-node");
   wrap.setAttribute("aria-current", String(isSelectedChat));
 
@@ -4052,9 +6533,23 @@ function buildSidebarChatRow(s, { showProjectHint = false } = {}) {
     unreadDot.title = "Finished response";
     btn.appendChild(unreadDot);
   }
+  btn.addEventListener("pointerenter", (e) => {
+    if (e?.pointerType === "touch") return;
+    scheduleSessionPrefetch(s);
+  });
+  btn.addEventListener("pointerleave", () => {
+    cancelScheduledSessionPrefetch(s.sessionId);
+  });
+  btn.addEventListener("focus", () => {
+    scheduleSessionPrefetch(s);
+  });
+  btn.addEventListener("blur", () => {
+    cancelScheduledSessionPrefetch(s.sessionId);
+  });
   btn.addEventListener("click", () => {
     const changedChat = state.activeChatId !== s.sessionId;
-    if (state.inSettings || state.inUsage) setView("chat");
+    if (state.inSettings) closeSettingsModal();
+    if (state.inUsage) setView("chat");
     selectSession(s.sessionId, s.cwd, { animate: changedChat });
     if (window.innerWidth <= 780) {
       document.body.classList.add("sidebar-collapsed");
@@ -4150,14 +6645,13 @@ function renderDeviceFilterBar(containerEl, activeValue, onSelect) {
 function renderSidebarDeviceFilter() {
   state.deviceFilter = renderDeviceFilterBar(sidebarDeviceFilterEl, state.deviceFilter, (nextId) => {
     state.deviceFilter = nextId;
+    syncProviderFilterUI();
     renderChatList();
   });
+  syncProviderFilterUI();
 }
 
-function renderChatList() {
-  syncNewChatButtonState();
-  syncProviderFilterUI();
-  renderSidebarDeviceFilter();
+function getFilteredSortedSidebarData() {
   const q = state.searchQuery.trim().toLowerCase();
   const filtered = state.sessions.filter((s) => {
     const prov = s.provider || "agy";
@@ -4176,26 +6670,6 @@ function renderChatList() {
   const activeItems = filtered.filter((s) => !s.archived);
   const archivedItems = filtered.filter((s) => Boolean(s.archived));
 
-  if (!activeItems.length && !archivedItems.length) {
-    const emptyEl = document.createElement("div");
-    emptyEl.className = "chat-empty";
-    let emptyText = "No matching conversations";
-    if (state.deviceFilter && state.deviceFilter !== "all" && state.deviceFilter !== "local") {
-      const node = getNodeById(state.deviceFilter);
-      const nLabel = node?.label || state.deviceFilter;
-      if (node && !node.hasInventory && isSpokeBelowM2(node.appVersion)) {
-        emptyText = `${nLabel} is running v${node.appVersion} — pull latest & restart spoke for live chats`;
-      } else if (node && !node.online && !node.hasInventory) {
-        emptyText = `${nLabel} is offline — no cached chats yet`;
-      } else if (node && node.online && !node.hasInventory) {
-        emptyText = `Waiting for ${nLabel} session inventory…`;
-      }
-    }
-    emptyEl.textContent = emptyText;
-    chatListEl.replaceChildren(emptyEl);
-    return;
-  }
-
   const latestTsByProject = new Map();
   for (const s of state.sessions) {
     const pKey = getSessionProjectInfo(s).key;
@@ -4211,6 +6685,7 @@ function renderChatList() {
     if (!projectBuckets.has(proj.key)) {
       projectBuckets.set(proj.key, {
         key: proj.key,
+        projectId: proj.projectId || "",
         label: proj.label,
         explicitLabel: proj.explicitLabel,
         cwd: proj.cwd,
@@ -4223,6 +6698,7 @@ function renderChatList() {
       });
     }
     const bucket = projectBuckets.get(proj.key);
+    if (!bucket.projectId && proj.projectId) bucket.projectId = proj.projectId;
     if (!bucket.cwd && proj.cwd) bucket.cwd = proj.cwd;
     if (!bucket.workspacePaths.length && proj.workspacePaths.length) {
       bucket.workspacePaths = [...proj.workspacePaths];
@@ -4249,6 +6725,57 @@ function renderChatList() {
     const bLbl = b.label || folderLabels.get(b.key) || b.key;
     return aLbl.localeCompare(bLbl);
   });
+
+  return { q, activeItems, archivedItems, sortedFolders, folderLabels };
+}
+
+function getOrderedVisibleSidebarSessions() {
+  const { sortedFolders } = getFilteredSortedSidebarData();
+  const ordered = [];
+  for (const folder of sortedFolders) {
+    for (const s of folder.items) ordered.push(s);
+  }
+  return ordered;
+}
+
+function stepSidebarSession(delta) {
+  const list = getOrderedVisibleSidebarSessions();
+  if (!list.length) return null;
+  const idx = state.activeChatId ? list.findIndex((s) => s.sessionId === state.activeChatId) : -1;
+  const targetIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
+  const target = list[targetIdx];
+  if (!target) return null;
+  if (state.inSettings) closeSettingsModal();
+  if (state.inUsage) setView("chat");
+  selectSession(target.sessionId, target.cwd, { animate: target.sessionId !== state.activeChatId });
+  return target;
+}
+
+function renderChatList() {
+  syncNewChatButtonState();
+  syncProviderFilterUI();
+  renderSidebarDeviceFilter();
+  const { q, activeItems, archivedItems, sortedFolders, folderLabels } = getFilteredSortedSidebarData();
+
+  if (!activeItems.length && !archivedItems.length) {
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "chat-empty";
+    let emptyText = "No matching conversations";
+    if (state.deviceFilter && state.deviceFilter !== "all" && state.deviceFilter !== "local") {
+      const node = getNodeById(state.deviceFilter);
+      const nLabel = node?.label || state.deviceFilter;
+      if (node && !node.hasInventory && isSpokeBelowM2(node.appVersion)) {
+        emptyText = `${nLabel} is running v${node.appVersion} — pull latest & restart spoke for live chats`;
+      } else if (node && !node.online && !node.hasInventory) {
+        emptyText = `${nLabel} is offline — no cached chats yet`;
+      } else if (node && node.online && !node.hasInventory) {
+        emptyText = `Waiting for ${nLabel} session inventory…`;
+      }
+    }
+    emptyEl.textContent = emptyText;
+    chatListEl.replaceChildren(emptyEl);
+    return;
+  }
 
   const frag = document.createDocumentFragment();
   for (const folder of sortedFolders) {
@@ -4365,6 +6892,22 @@ function renderChatList() {
         });
       });
       head.appendChild(addBtn);
+    }
+
+    if (folder.key !== "__unassigned__") {
+      const moreProjBtn = document.createElement("button");
+      moreProjBtn.type = "button";
+      moreProjBtn.className = "project-folder-menu-btn";
+      moreProjBtn.setAttribute("aria-haspopup", "menu");
+      moreProjBtn.setAttribute("aria-expanded", "false");
+      moreProjBtn.setAttribute("aria-label", `Actions for ${label}`);
+      moreProjBtn.title = `Project actions for ${label}`;
+      moreProjBtn.appendChild(createUiIcon("ms-more-vert", { size: 13 }));
+      moreProjBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openProjectContextMenu({ ...folder, label }, moreProjBtn, e);
+      });
+      head.appendChild(moreProjBtn);
     }
 
     const listWrap = document.createElement("div");
@@ -4527,9 +7070,7 @@ function renderActivityBlockNode(blk, { verbosity = "low", detailKey = "" } = {}
     const defaultOpen =
       verbosity === "verbose"
         ? true
-        : verbosity === "low"
-          ? false
-          : Boolean(state.settings.expandThinking);
+        : Boolean(state.settings.expandThinking);
     if (defaultOpen) det.open = true;
     const sum = document.createElement("summary");
     sum.textContent = "Thought";
@@ -4543,14 +7084,7 @@ function renderActivityBlockNode(blk, { verbosity = "low", detailKey = "" } = {}
       body.textContent = String(blk.text || "").trim();
       det.appendChild(body);
     };
-    det._hydrate = hydrate;
-    if (det.open) hydrate();
-    else {
-      det.addEventListener("toggle", () => {
-        if (det.open) hydrate();
-      });
-    }
-    return det;
+    return wireAnimatedDetails(det, { hydrate });
   }
   if (blk.type === "reads") return renderReadsBlock(blk, { verbosity, detailKey });
   if (blk.type === "commands") return renderCommandsBlock(blk, { verbosity, detailKey });
@@ -4605,11 +7139,7 @@ function renderActivityGroup(items, { runKey = "", verbosity = "low" } = {}) {
     }
     det.appendChild(body);
   };
-  det._hydrate = hydrate;
-  det.addEventListener("toggle", () => {
-    if (det.open) hydrate();
-  });
-  return det;
+  return wireAnimatedDetails(det, { hydrate });
 }
 
 function getMessageChecklistContext(sess) {
@@ -4716,7 +7246,7 @@ function renderPlanModeBlock(blk, { detailKey = "" } = {}) {
   const title = document.createElement("span");
   title.className = "plan-mode-title";
   if (info.action === "exit") {
-    title.textContent = info.status === "pending" ? "Exiting plan mode..." : "Exited plan mode";
+    title.textContent = info.status === "pending" ? "Entering execution mode..." : "Entered execution mode";
   } else {
     title.textContent = info.status === "pending" ? "Entering plan mode..." : "Entered plan mode";
   }
@@ -4724,7 +7254,7 @@ function renderPlanModeBlock(blk, { detailKey = "" } = {}) {
   const sub = document.createElement("span");
   sub.className = "plan-mode-sub";
   if (info.action === "exit") {
-    sub.textContent = info.status === "pending" ? "Handing off to execution" : "Switched to execution";
+    sub.textContent = info.status === "pending" ? "Exiting plan mode" : "Exited plan mode";
   } else {
     sub.textContent = info.status === "pending" ? "Switching to planner" : "Switched to planner";
   }
@@ -4758,10 +7288,7 @@ function renderPlanModeBlock(blk, { detailKey = "" } = {}) {
       body.appendChild(renderMarkdownToFragment(info.body));
       el.appendChild(body);
     };
-    el._hydrate = hydrate;
-    el.addEventListener("toggle", () => {
-      if (el.open) hydrate();
-    });
+    return wireAnimatedDetails(el, { hydrate });
   }
 
   return el;
@@ -5083,11 +7610,54 @@ function buildTurnMetricsView(msg) {
   const costLabel = formatTurnCostCompact(tm?.estCostUsd);
   if (costLabel) detailParts.push(`~${costLabel}`);
 
+  const detailItems = [];
+  if (durationLabel) detailItems.push({ label: "Total", value: durationLabel });
+  if (ttftLabel) detailItems.push({ label: "TTFT", value: ttftLabel });
+  if (tm?.inputTokens > 0) detailItems.push({ label: "In", value: formatTurnTokensCompact(tm.inputTokens) });
+  if (tm?.cacheReadTokens > 0) {
+    const pct = typeof tm.cacheHitPct === "number" ? ` (${tm.cacheHitPct}%)` : "";
+    detailItems.push({ label: "Cache", value: `${formatTurnTokensCompact(tm.cacheReadTokens)}${pct}` });
+  }
+  if (outTokLabel) detailItems.push({ label: "Out", value: outTokLabel });
+  if (totalTokLabel) detailItems.push({ label: "Tokens", value: totalTokLabel });
+  if (tm?.contextTokens > 0 && tm.contextTokens !== tm.totalTokens) {
+    detailItems.push({ label: "Ctx", value: formatTurnTokensCompact(tm.contextTokens) });
+  }
+  if (tm?.steps > 1) detailItems.push({ label: "Steps", value: String(tm.steps) });
+  if (speedLabel) detailItems.push({ label: "Speed", value: speedLabel });
+  if (costLabel) detailItems.push({ label: "Cost", value: `~${costLabel}` });
+
   const hasDetailToggle = Boolean(tm && detailParts.length > (durationLabel ? 1 : 0));
   const detailText = detailParts.join(" · ");
   const tooltipText = detailText || (durationLabel ? `Total execution time: ${durationLabel}` : "");
   const sig = `${durationLabel}|${inlineExtras.join("|")}|${detailText}`;
-  return { durationLabel, inlineExtras, detailText, tooltipText, hasDetailToggle, sig };
+  return { durationLabel, inlineExtras, detailItems, detailText, tooltipText, hasDetailToggle, sig };
+}
+
+function buildMetricsDetailEl(mv) {
+  const detailEl = document.createElement("div");
+  detailEl.className = "msg-metrics-detail tabular";
+  const items = Array.isArray(mv?.detailItems) && mv.detailItems.length
+    ? mv.detailItems
+    : [{ label: "", value: mv?.detailText || "" }];
+  for (const item of items) {
+    if (!item.value) continue;
+    const cell = document.createElement("span");
+    cell.className = "msg-metric-cell";
+    if (item.label) {
+      const lbl = document.createElement("span");
+      lbl.className = "msg-metric-cell-label";
+      lbl.textContent = item.label;
+      const val = document.createElement("span");
+      val.className = "msg-metric-cell-val";
+      val.textContent = item.value;
+      cell.append(lbl, document.createTextNode(" "), val);
+    } else {
+      cell.textContent = item.value;
+    }
+    detailEl.appendChild(cell);
+  }
+  return detailEl;
 }
 
 function buildAssistantChildSpecs(msg, { sessionId = "", isLastAssistant = false, isStreaming = false, fallbackChecklist = null } = {}) {
@@ -5319,6 +7889,14 @@ function buildAssistantChildSpecs(msg, { sessionId = "", isLastAssistant = false
                 metricsWrap.appendChild(itemEl);
               });
 
+              if (mv.hasDetailToggle) {
+                const chev = document.createElement("span");
+                chev.className = "msg-metrics-chevron";
+                chev.setAttribute("aria-hidden", "true");
+                chev.textContent = "▸";
+                metricsWrap.appendChild(chev);
+              }
+
               footer.appendChild(metricsWrap);
 
               if (copyText) {
@@ -5334,24 +7912,18 @@ function buildAssistantChildSpecs(msg, { sessionId = "", isLastAssistant = false
               if (mv.hasDetailToggle) {
                 let detailEl = null;
                 if (metricsOpen) {
-                  detailEl = document.createElement("div");
-                  detailEl.className = "msg-metrics-detail tabular";
-                  detailEl.textContent = mv.detailText;
+                  detailEl = buildMetricsDetailEl(mv);
                   footer.appendChild(detailEl);
                 }
                 metricsWrap.addEventListener("click", () => {
                   const nextOpen = !Boolean(state.expandedMetricsMessages.get(metricsKey));
                   state.expandedMetricsMessages.set(metricsKey, nextOpen);
                   metricsWrap.setAttribute("aria-expanded", String(nextOpen));
-                  if (nextOpen) {
-                    if (!detailEl) {
-                      detailEl = document.createElement("div");
-                      detailEl.className = "msg-metrics-detail tabular";
-                      detailEl.textContent = mv.detailText;
-                    }
-                    if (!detailEl.parentNode) footer.appendChild(detailEl);
-                  } else if (detailEl?.parentNode) {
-                    detailEl.remove();
+                  if (nextOpen && !detailEl) {
+                    detailEl = buildMetricsDetailEl(mv);
+                  }
+                  if (detailEl) {
+                    animateCollapsiblePanel(footer, detailEl, nextOpen, { anchorTarget: footer });
                   }
                 });
               }
@@ -5466,7 +8038,7 @@ function buildProviderSwitchBannerEl(msg, { detailKey = "" } = {}) {
     const body = document.createElement("div");
     body.className = "provider-switch-body";
     el._hydrated = false;
-    el._hydrate = () => {
+    const hydrate = () => {
       if (el._hydrated) return;
       el._hydrated = true;
       const pre = document.createElement("pre");
@@ -5474,11 +8046,9 @@ function buildProviderSwitchBannerEl(msg, { detailKey = "" } = {}) {
       pre.textContent = brief;
       body.replaceChildren(pre);
     };
-    el.addEventListener("toggle", () => {
-      if (el.open) el._hydrate();
-    });
     head.append(left, right);
     el.append(head, body);
+    return wireAnimatedDetails(el, { hydrate });
   } else {
     head.append(left, right);
     el.appendChild(head);
@@ -5531,7 +8101,7 @@ function buildForkBannerEl(msg, { detailKey = "" } = {}) {
     const body = document.createElement("div");
     body.className = "provider-switch-body";
     el._hydrated = false;
-    el._hydrate = () => {
+    const hydrate = () => {
       if (el._hydrated) return;
       el._hydrated = true;
       const pre = document.createElement("pre");
@@ -5539,11 +8109,9 @@ function buildForkBannerEl(msg, { detailKey = "" } = {}) {
       pre.textContent = brief;
       body.replaceChildren(pre);
     };
-    el.addEventListener("toggle", () => {
-      if (el.open) el._hydrate();
-    });
     head.append(left, right);
     el.append(head, body);
+    return wireAnimatedDetails(el, { hydrate });
   } else {
     head.append(left, right);
     el.appendChild(head);
@@ -5673,6 +8241,7 @@ function buildMessageEl(msg, { sessionId = "", isLastAssistant = false, isStream
       toggleBtn.textContent = isExpanded ? "▴ Show less" : collapsedLabel;
       toggleBtn.setAttribute("aria-expanded", String(isExpanded));
       toggleBtn.addEventListener("click", () => {
+        const anchor = beginBottomScrollAnchor(div);
         isExpanded = !isExpanded;
         state.expandedUserMessages.set(collapseKey, isExpanded);
         div.classList.toggle("is-collapsed", !isExpanded);
@@ -5684,6 +8253,7 @@ function buildMessageEl(msg, { sessionId = "", isLastAssistant = false, isStream
             mdOpts,
           ),
         );
+        anchor.snap(isExpanded ? "open" : "close");
       });
       body.appendChild(toggleBtn);
     }
@@ -6254,7 +8824,62 @@ function scrollChatToBottom({ smooth = false, pinMs = 650 } = {}) {
   }, pinMs);
 }
 
-function renderMessages({ preserveScroll = true, smoothScroll = false } = {}) {
+const SCROLL_MEMORY_LIMIT = 80;
+
+function saveScrollPositionForSession(sessionId) {
+  if (!sessionId || !messageScrollEl) return;
+  if (state.activeSession?.sessionId !== sessionId) return;
+  const kids = Array.from(messageListEl?.childNodes || []);
+  if (
+    kids.length === 1 &&
+    (kids[0]?.classList?.contains?.("pane-empty") || kids[0]?.classList?.contains?.("pane-error"))
+  ) {
+    return;
+  }
+  const maxScroll = Math.max(0, messageScrollEl.scrollHeight - messageScrollEl.clientHeight);
+  const scrollTop = Math.max(0, Math.min(messageScrollEl.scrollTop, maxScroll));
+  const dist = maxScroll - scrollTop;
+  const atBottom = maxScroll <= 0 || dist < 90;
+  if (state.scrollPositions.has(sessionId)) {
+    state.scrollPositions.delete(sessionId);
+  }
+  state.scrollPositions.set(sessionId, { scrollTop, atBottom });
+  while (state.scrollPositions.size > SCROLL_MEMORY_LIMIT) {
+    const oldestKey = state.scrollPositions.keys().next().value;
+    if (!oldestKey) break;
+    state.scrollPositions.delete(oldestKey);
+  }
+}
+
+function clearScrollPositionForSession(sessionId) {
+  if (!sessionId) return;
+  state.scrollPositions.delete(sessionId);
+}
+
+function restoreScrollPositionForSession(sessionId) {
+  if (!sessionId || !messageScrollEl) return false;
+  const saved = state.scrollPositions.get(sessionId);
+  if (!saved || saved.atBottom) return false;
+  cancelScrollPin();
+  const apply = () => {
+    if (!messageScrollEl || state.activeChatId !== sessionId) return 0;
+    const maxScroll = Math.max(0, messageScrollEl.scrollHeight - messageScrollEl.clientHeight);
+    const nextTop = Math.max(0, Math.min(saved.scrollTop, maxScroll));
+    messageScrollEl.scrollTop = nextTop;
+    updateScrollBottomButton();
+    return nextTop;
+  };
+  const appliedTop = apply();
+  requestAnimationFrame(() => {
+    if (!messageScrollEl || state.activeChatId !== sessionId) return;
+    if (Math.abs(messageScrollEl.scrollTop - appliedTop) <= 1) {
+      apply();
+    }
+  });
+  return true;
+}
+
+function renderMessages({ preserveScroll = true, smoothScroll = false, restoreSessionScroll = false } = {}) {
   if (tailThrottleTimer) {
     window.clearTimeout(tailThrottleTimer);
     tailThrottleTimer = null;
@@ -6317,10 +8942,9 @@ function renderMessages({ preserveScroll = true, smoothScroll = false } = {}) {
     const h2 = document.createElement("h2");
     h2.textContent = "New conversation";
     const p = document.createElement("p");
-    const mono = document.createElement("span");
-    mono.className = "mono";
-    mono.textContent = sess.cwd ? contractPath(sess.cwd) : formatActiveChatSubtitle(sess);
-    p.append(document.createTextNode(sess.cwd ? "Workspace: " : "Project: "), mono);
+    const targetSpan = document.createElement("span");
+    targetSpan.textContent = sess.cwd ? contractPath(sess.cwd) : formatActiveChatSubtitle(sess);
+    p.append(document.createTextNode(sess.cwd ? "Workspace: " : "Project: "), targetSpan);
     empty.append(h2, p);
     frag.appendChild(empty);
   }
@@ -6365,6 +8989,9 @@ function renderMessages({ preserveScroll = true, smoothScroll = false } = {}) {
   if (messageListEl) copyDetailsOpenState(messageListEl, frag);
   messageListEl.replaceChildren(frag);
   syncTailStreamingElements(sess);
+  if (restoreSessionScroll && restoreScrollPositionForSession(sess.sessionId)) {
+    return;
+  }
   if (!preserveScroll) {
     scrollChatToBottom({ smooth: Boolean(smoothScroll), pinMs: 650 });
   } else if (wasNearBottom) {
@@ -6535,18 +9162,33 @@ async function startDraftChatInProject(project) {
 }
 
 function openNewChatDraft({ project = null } = {}) {
+  if (state.activeChatId && !state.inUsage) {
+    saveScrollPositionForSession(state.activeChatId);
+  }
+  const prevDraftKey = getCurrentComposerDraftKey();
+  if (prevDraftKey && prevDraftKey !== DRAFT_COMPOSER_KEY) {
+    saveComposerDraftForKey(prevDraftKey);
+  }
+  cancelScheduledSessionPrefetch();
+  cancelBgInspectorRefreshes();
   if (state.historyAbortController) {
     state.historyAbortController.abort();
     state.historyAbortController = null;
   }
+  state.historyAbortSessionId = null;
   state.pendingBackendSwitch = null;
   state.draftNewChat = true;
   state.draftProject = project || null;
+  state.draftProjectSearchQuery = "";
   state.creatingNewChat = null;
   state.activeChatId = null;
   state.activeSession = null;
   state.activeFilePath = null;
   state.activeChangeId = null;
+  persistActiveChatId(null, { keepLastFallback: true });
+  if (prevDraftKey !== DRAFT_COMPOSER_KEY) {
+    restoreComposerDraftForKey(DRAFT_COMPOSER_KEY);
+  }
   const targetDraftNode = project ? getSessionNodeId(project) : state.draftDeviceFilter || "all";
   if (
     state.draftProvider === "opencode" &&
@@ -6557,7 +9199,8 @@ function openNewChatDraft({ project = null } = {}) {
   renderHandoffStageBar();
   resetEnvStateForSessionSwitch();
   refreshSwarm({ force: true });
-  if (state.inSettings || state.inUsage) setView("chat");
+  if (state.inSettings) closeSettingsModal();
+  if (state.inUsage) setView("chat");
   subscribeWsToActive();
   if (window.innerWidth <= 780) {
     document.body.classList.add("sidebar-collapsed");
@@ -6598,7 +9241,7 @@ function renderNewChatDraftStage() {
     const dpSuffix = dpNodeId !== "local" ? ` · ${state.draftProject.nodeLabel || getNodeLabel(dpNodeId)}` : "";
     titleEl.textContent = `Project: ${state.draftProject.name || contractPath(state.draftProject.cwd)}${dpSuffix}`;
     const pathEl = document.createElement("span");
-    pathEl.className = "draft-project-bar-path mono truncate";
+    pathEl.className = "draft-project-bar-path truncate";
     pathEl.textContent = contractPath(state.draftProject.cwd);
     info.append(titleEl, pathEl);
 
@@ -6652,6 +9295,7 @@ function renderNewChatDraftStage() {
 
   const creatingKey = state.creatingNewChat?.key || null;
   const options = buildDraftProjectOptions();
+  const cardEntries = [];
   for (const proj of options) {
     const card = document.createElement("button");
     card.type = "button";
@@ -6705,7 +9349,7 @@ function renderNewChatDraftStage() {
     }
 
     const pathEl = document.createElement("span");
-    pathEl.className = "draft-project-path mono truncate";
+    pathEl.className = "draft-project-path truncate";
     const extraCount = Math.max(0, (proj.workspacePaths?.length || 1) - 1);
     pathEl.textContent =
       extraCount > 0 ? `${contractPath(proj.cwd)} +${extraCount} more` : contractPath(proj.cwd);
@@ -6713,14 +9357,59 @@ function renderNewChatDraftStage() {
     card.append(head, pathEl);
     if (badge) card.appendChild(badge);
     card.addEventListener("click", () => startDraftChatInProject(proj));
+    cardEntries.push({
+      card,
+      searchText: `${proj.name || ""} ${proj.cwd || ""} ${contractPath(proj.cwd || "")} ${proj.nodeLabel || ""}`.toLowerCase(),
+    });
     grid.appendChild(card);
+  }
+
+  let draftSearchInput = null;
+  if (cardEntries.length > 0) {
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "draft-project-empty";
+    emptyEl.textContent = "No matching projects found.";
+    emptyEl.hidden = true;
+    grid.appendChild(emptyEl);
+
+    draftSearchInput = document.createElement("input");
+    draftSearchInput.type = "search";
+    draftSearchInput.id = "draft-project-search";
+    draftSearchInput.className = "ui-input draft-project-search";
+    draftSearchInput.setAttribute("autocomplete", "off");
+    draftSearchInput.setAttribute("spellcheck", "false");
+    draftSearchInput.setAttribute("aria-label", "Search projects");
+    draftSearchInput.placeholder = "Search projects by name or path...";
+    draftSearchInput.value = state.draftProjectSearchQuery || "";
+
+    const applyDraftProjectFilter = () => {
+      const q = String(draftSearchInput.value || "").trim().toLowerCase();
+      state.draftProjectSearchQuery = draftSearchInput.value || "";
+      let visibleCount = 0;
+      for (const item of cardEntries) {
+        const show = !q || item.searchText.includes(q);
+        item.card.hidden = !show;
+        if (show) visibleCount += 1;
+      }
+      emptyEl.hidden = visibleCount > 0;
+    };
+    draftSearchInput.addEventListener("input", applyDraftProjectFilter);
+    draftSearchInput.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      const firstVisible = cardEntries.find((item) => !item.card.hidden && !item.card.disabled);
+      if (firstVisible) {
+        e.preventDefault();
+        firstVisible.card.click();
+      }
+    });
+    if (draftSearchInput.value) applyDraftProjectFilter();
   }
 
   const form = document.createElement("form");
   form.className = "draft-custom-form";
   const inp = document.createElement("input");
   inp.type = "text";
-  inp.className = "ui-input mono";
+  inp.className = "ui-input";
   inp.setAttribute("list", "workspace-datalist");
   inp.disabled = Boolean(state.creatingNewChat);
 
@@ -6813,10 +9502,11 @@ function renderNewChatDraftStage() {
     });
   });
 
+  const draftGridParts = draftSearchInput ? [draftSearchInput, grid, form] : [grid, form];
   if (draftFilterBar) {
-    wrap.append(h2, lead, draftFilterBar, grid, form);
+    wrap.append(h2, lead, draftFilterBar, ...draftGridParts);
   } else {
-    wrap.append(h2, lead, grid, form);
+    wrap.append(h2, lead, ...draftGridParts);
   }
   return wrap;
 }
@@ -6918,15 +9608,17 @@ function renderChecklistCard(checklist, { key = "", defaultExpanded = false } = 
 
   let itemsEl = expanded ? buildChecklistItemsEl(steps) : null;
   const setExpanded = (next) => {
-    expanded = Boolean(next);
+    const nextBool = Boolean(next);
+    if (nextBool === expanded && !itemsEl?._collapsing) return;
+    expanded = nextBool;
     if (key) state.checklistExpanded.set(key, expanded);
     toggleBtn.setAttribute("aria-expanded", String(expanded));
     toggleBtn.textContent = expanded ? "Collapse" : "Expand";
-    if (expanded) {
-      if (!itemsEl) itemsEl = buildChecklistItemsEl(steps);
-      if (!itemsEl.isConnected) card.appendChild(itemsEl);
-    } else if (itemsEl?.isConnected) {
-      itemsEl.remove();
+    if (expanded && !itemsEl) {
+      itemsEl = buildChecklistItemsEl(steps);
+    }
+    if (itemsEl) {
+      animateCollapsiblePanel(card, itemsEl, expanded, { anchorTarget: card });
     }
   };
 
@@ -7049,14 +9741,7 @@ function renderReadsBlock(blk, { verbosity = "low", detailKey = "" } = {}) {
     }
     det.appendChild(list);
   };
-  det._hydrate = hydrate;
-  if (det.open) hydrate();
-  else {
-    det.addEventListener("toggle", () => {
-      if (det.open) hydrate();
-    });
-  }
-  return det;
+  return wireAnimatedDetails(det, { hydrate });
 }
 
 function renderCommandsBlock(blk, { verbosity = "low", detailKey = "" } = {}) {
@@ -7132,27 +9817,21 @@ function renderCommandsBlock(blk, { verbosity = "low", detailKey = "" } = {}) {
       cmdSum.append(cLeft, cRight);
       cmdDet.appendChild(cmdSum);
       let outHydrated = false;
-      cmdDet.addEventListener("toggle", () => {
-        if (cmdDet.open && !outHydrated) {
+      wireAnimatedDetails(cmdDet, {
+        hydrate: () => {
+          if (outHydrated) return;
           outHydrated = true;
           const out = document.createElement("pre");
           out.className = "cmd-output";
           out.textContent = item.output || "(no output)";
           cmdDet.appendChild(out);
-        }
+        },
       });
       list.appendChild(cmdDet);
     }
     det.appendChild(list);
   };
-  det._hydrate = hydrate;
-  if (det.open) hydrate();
-  else {
-    det.addEventListener("toggle", () => {
-      if (det.open) hydrate();
-    });
-  }
-  return det;
+  return wireAnimatedDetails(det, { hydrate });
 }
 
 function renderGenericToolCard(tool, { verbosity = "low", detailKey = "" } = {}) {
@@ -7192,13 +9871,7 @@ function renderGenericToolCard(tool, { verbosity = "low", detailKey = "" } = {})
     det.appendChild(body);
   };
   det._hydrate = hydrate;
-  if (det.open) hydrate();
-  else {
-    det.addEventListener("toggle", () => {
-      if (det.open) hydrate();
-    });
-  }
-  return det;
+  return wireAnimatedDetails(det, { hydrate });
 }
 
 function buildDiffTable(lines) {
@@ -7300,14 +9973,7 @@ function renderInlineEdit(edit, { verbosity = "low", detailKey = "" } = {}) {
     tableWrap.appendChild(buildDiffTable(edit.lines));
     det.appendChild(tableWrap);
   };
-  det._hydrate = hydrate;
-  if (det.open) hydrate();
-  else {
-    det.addEventListener("toggle", () => {
-      if (det.open) hydrate();
-    });
-  }
-  return det;
+  return wireAnimatedDetails(det, { hydrate });
 }
 
 function renderSubagentGroup(batch, { verbosity = "low", detailKey = "" } = {}) {
@@ -7375,7 +10041,7 @@ function renderSubagentGroup(batch, { verbosity = "low", detailKey = "" } = {}) 
   }
 
   det.append(sum, list);
-  return det;
+  return wireAnimatedDetails(det);
 }
 
 function splitRecommendedLabel(rawLabel) {
@@ -8446,6 +11112,62 @@ function isKnownSlashCommand(token, allowedSet = null) {
   return set.has(token.toLowerCase());
 }
 
+function buildInlineMathNode(tex) {
+  const mathApi = globalThis.AgyMath;
+  if (!mathApi?.renderLatexToMathML) {
+    const code = document.createElement("code");
+    code.className = "md-math-fallback";
+    code.textContent = tex;
+    return code;
+  }
+  const span = document.createElement("span");
+  span.className = "md-math-inline";
+  span.dataset.tex = tex;
+  const rendered = mathApi.renderLatexToMathML(tex, { display: false, doc: document });
+  if (rendered) span.appendChild(rendered);
+  return span;
+}
+
+function buildDisplayMathNode(tex, { inlineHost = false } = {}) {
+  const mathApi = globalThis.AgyMath;
+  const rendered = mathApi?.renderLatexToMathML?.(tex, { display: true, doc: document });
+  if (inlineHost) {
+    const span = document.createElement("span");
+    span.className = "md-math-display";
+    span.dataset.tex = tex;
+    if (rendered) {
+      span.appendChild(rendered);
+    } else {
+      const fb = document.createElement("code");
+      fb.className = "md-math-fallback";
+      fb.textContent = tex;
+      span.appendChild(fb);
+    }
+    return span;
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "md-math-block";
+  wrap.dataset.tex = tex;
+  const scroll = document.createElement("div");
+  scroll.className = "md-math-scroll";
+  if (rendered) {
+    scroll.appendChild(rendered);
+  } else {
+    const fb = document.createElement("code");
+    fb.className = "md-math-fallback";
+    fb.textContent = tex;
+    scroll.appendChild(fb);
+  }
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "copy-btn md-math-copy-btn";
+  copyBtn.setAttribute("aria-label", "Copy LaTeX");
+  copyBtn.textContent = "Copy";
+  copyBtn.addEventListener("click", () => copyTextWithFeedback(copyBtn, tex));
+  wrap.append(scroll, copyBtn);
+  return wrap;
+}
+
 function appendInlineText(parent, text, depth = 0, opts = null) {
   const src = String(text || "");
   if (!src) return;
@@ -8514,6 +11236,32 @@ function appendInlineText(parent, text, depth = 0, opts = null) {
       }
       i += tickLen;
       continue;
+    }
+
+    // 1a. Escaped dollar sign (\$) & inline/display LaTeX math ($...$, $$...$$, \(...\), \[...\])
+    if (ch === "\\" && src[i + 1] === "$") {
+      flushPlain(i);
+      parent.appendChild(document.createTextNode("$"));
+      i += 2;
+      plainStart = i;
+      continue;
+    }
+    if (
+      globalThis.AgyMath?.tryReadInlineMath &&
+      (ch === "$" || (ch === "\\" && (src[i + 1] === "(" || src[i + 1] === "[")))
+    ) {
+      const parsedMath = globalThis.AgyMath.tryReadInlineMath(src, i);
+      if (parsedMath) {
+        flushPlain(i);
+        parent.appendChild(
+          parsedMath.display
+            ? buildDisplayMathNode(parsedMath.tex, { inlineHost: true })
+            : buildInlineMathNode(parsedMath.tex),
+        );
+        i = parsedMath.nextIdx;
+        plainStart = i;
+        continue;
+      }
     }
 
     // 1b. Markdown image ![alt](src)
@@ -8713,6 +11461,17 @@ function parseTableCells(line) {
       continue;
     }
     if (codeFenceLen === 0) {
+      if (
+        globalThis.AgyMath?.tryReadInlineMath &&
+        (ch === "$" || (ch === "\\" && (s[i + 1] === "(" || s[i + 1] === "[")))
+      ) {
+        const mathHit = globalThis.AgyMath.tryReadInlineMath(s, i);
+        if (mathHit) {
+          cur += s.slice(i, mathHit.nextIdx);
+          i = mathHit.nextIdx;
+          continue;
+        }
+      }
       if (ch === "\\" && i + 1 < s.length) {
         const nxt = s[i + 1];
         if (nxt === "|") {
@@ -8781,11 +11540,11 @@ function parseListLine(raw) {
   const expanded = String(raw || "").replace(/\t/g, "  ");
   const ulM = /^(\s*)[-*+]\s+(.+)$/.exec(expanded);
   if (ulM && !/^\[[ xX]\]\s+/.test(ulM[2])) {
-    return { tag: "ul", indent: ulM[1].length, text: ulM[2] };
+    return { tag: "ul", indent: ulM[1].length, start: 1, text: ulM[2] };
   }
-  const olM = /^(\s*)\d+\.\s+(.+)$/.exec(expanded);
+  const olM = /^(\s*)(\d+)\.\s+(.+)$/.exec(expanded);
   if (olM) {
-    return { tag: "ol", indent: olM[1].length, text: olM[2] };
+    return { tag: "ol", indent: olM[1].length, start: Number(olM[2]), text: olM[3] };
   }
   return null;
 }
@@ -8840,8 +11599,27 @@ function renderMarkdownToFragment(
         codeLines.push(lines[i]);
         i += 1;
       }
-      if (i < lines.length) i += 1;
-      frag.appendChild(buildMarkdownCodeBlock(codeLines.join("\n"), langLabel));
+      const hasClosingFence = i < lines.length;
+      if (hasClosingFence) i += 1;
+      const bodyStr = codeLines.join("\n");
+      if (
+        hasClosingFence &&
+        langLabel.toLowerCase() === "math" &&
+        bodyStr.trim() &&
+        globalThis.AgyMath?.renderLatexToMathML
+      ) {
+        frag.appendChild(buildDisplayMathNode(bodyStr.trim()));
+        continue;
+      }
+      frag.appendChild(buildMarkdownCodeBlock(bodyStr, langLabel));
+      continue;
+    }
+
+    // Block-level LaTeX display math ($$...$$, \[...\], standalone \begin{...})
+    const mathBlock = globalThis.AgyMath?.matchDisplayMathBlock?.(lines, i);
+    if (mathBlock) {
+      frag.appendChild(buildDisplayMathNode(mathBlock.tex));
+      i = mathBlock.nextIdx;
       continue;
     }
 
@@ -8946,19 +11724,40 @@ function renderMarkdownToFragment(
       continue;
     }
 
-    // Bullet / Ordered lists (supporting nested indentation)
+    // Bullet / Ordered lists (supporting nested indentation and loose blank-line items)
     const firstList = parseListLine(line);
     if (firstList) {
-      const rootList = document.createElement(firstList.tag);
+      const createListEl = (parsed) => {
+        const listEl = document.createElement(parsed.tag);
+        if (parsed.tag === "ol" && Number.isFinite(parsed.start) && parsed.start !== 1) {
+          listEl.start = parsed.start;
+        }
+        return listEl;
+      };
+      const rootList = createListEl(firstList);
       const stack = [{ indent: firstList.indent, tag: firstList.tag, el: rootList, lastLi: null }];
       while (i < lines.length) {
         const curRaw = lines[i];
-        if (!curRaw.trim() || isTaskListLine(curRaw)) break;
+        if (!curRaw.trim()) {
+          let k = i;
+          while (k < lines.length && !lines[k].trim()) k += 1;
+          if (k >= lines.length || isTaskListLine(lines[k])) break;
+          const nextList = parseListLine(lines[k]);
+          if (!nextList) break;
+          const top = stack[stack.length - 1];
+          const canContinue =
+            nextList.indent > top.indent ||
+            stack.some((f) => f.tag === nextList.tag && f.indent === nextList.indent);
+          if (!canContinue) break;
+          i = k;
+          continue;
+        }
+        if (isTaskListLine(curRaw)) break;
         const parsed = parseListLine(curRaw);
         if (!parsed) break;
 
         if (parsed.indent > stack[stack.length - 1].indent && stack[stack.length - 1].lastLi) {
-          const sub = document.createElement(parsed.tag);
+          const sub = createListEl(parsed);
           stack[stack.length - 1].lastLi.appendChild(sub);
           stack.push({ indent: parsed.indent, tag: parsed.tag, el: sub, lastLi: null });
         } else {
@@ -8973,7 +11772,7 @@ function renderMarkdownToFragment(
           if (parsed.tag !== stack[stack.length - 1].tag) {
             if (stack.length === 1) break;
             if (stack[stack.length - 1].lastLi) {
-              const sub = document.createElement(parsed.tag);
+              const sub = createListEl(parsed);
               stack[stack.length - 1].lastLi.appendChild(sub);
               stack.push({ indent: parsed.indent, tag: parsed.tag, el: sub, lastLi: null });
             }
@@ -9003,7 +11802,8 @@ function renderMarkdownToFragment(
           /^[-*+]\s+/.test(t) ||
           /^\d+\.\s+/.test(t) ||
           /^(-{3,}|\*{3,}|_{3,})$/.test(t) ||
-          isPipeTableStart(lines, i))
+          isPipeTableStart(lines, i) ||
+          Boolean(globalThis.AgyMath?.isDisplayMathStartLine?.(lines, i)))
       ) {
         break;
       }
@@ -9089,6 +11889,7 @@ async function copyTextWithFeedback(btn, text) {
 }
 
 // 1. Live Environment & Quota Pane
+const ENV_CACHE_SOFT_LIMIT = 40;
 let envRefreshTimer = null;
 function scheduleEnvironmentRefresh({ delayMs = 700 } = {}) {
   if (envRefreshTimer) return;
@@ -9103,15 +11904,43 @@ function getCurrentEnvKey(nodeId = getActiveNodeId(), sid = state.activeChatId |
   return !nodeId || nodeId === "local" ? base : `${nodeId}:${base}`;
 }
 
+function cacheEnvData(key, data) {
+  if (!key || !data || data.offline) return;
+  if (state.envCache.has(key)) {
+    state.envCache.delete(key);
+  }
+  state.envCache.set(key, data);
+  while (state.envCache.size > ENV_CACHE_SOFT_LIMIT) {
+    const oldestKey = state.envCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    state.envCache.delete(oldestKey);
+  }
+}
+
+function clearEnvCacheForSession(sessionId) {
+  if (!sessionId) return;
+  const localPrefix = `${sessionId}:`;
+  const nodeNeedle = `:${sessionId}:`;
+  for (const key of Array.from(state.envCache.keys())) {
+    if (key.startsWith(localPrefix) || key.includes(nodeNeedle)) {
+      state.envCache.delete(key);
+    }
+  }
+}
+
 function getMatchingEnvData() {
-  if (!state.envState.data) return null;
-  if (state.envState.dataRef && state.envState.dataRef !== state.envState.data) {
-    return state.envState.data;
+  if (state.envState.data) {
+    if (state.envState.dataRef && state.envState.dataRef !== state.envState.data) {
+      return state.envState.data;
+    }
+    if (!state.envState.dataKey || state.envState.dataKey === getCurrentEnvKey()) {
+      return state.envState.data;
+    }
   }
-  if (state.envState.dataKey && state.envState.dataKey !== getCurrentEnvKey()) {
-    return null;
+  if (!state.envState.error) {
+    return state.envCache.get(getCurrentEnvKey()) || null;
   }
-  return state.envState.data;
+  return null;
 }
 
 function resetEnvStateForSessionSwitch() {
@@ -9207,6 +12036,9 @@ async function refreshEnvironment({ force = false } = {}) {
         nodeId,
       ),
     );
+    if (envData && !envData.offline) {
+      cacheEnvData(key, envData);
+    }
     if (
       reqId !== state.envState.reqSeq ||
       getActiveNodeId() !== nodeId ||
@@ -9241,21 +12073,31 @@ async function refreshEnvironment({ force = false } = {}) {
       stale = true;
       return;
     }
+    state.envCache.delete(key);
     state.envState.data = null;
     state.envState.dataKey = null;
     state.envState.dataRef = null;
     state.envState.error = err.message;
   } finally {
-    if (
-      !stale &&
-      reqId === state.envState.reqSeq &&
-      getActiveNodeId() === nodeId &&
-      (state.activeChatId || "") === sid &&
-      getActiveCwd() === cwd &&
-      getActiveProvider() === provider
-    ) {
+    if (reqId === state.envState.reqSeq) {
       state.envState.loading = false;
-      if (state.activeInspectorTab === "environment") renderEnvironmentPane();
+      const matchesCurrent =
+        getActiveNodeId() === nodeId &&
+        (state.activeChatId || "") === sid &&
+        getActiveCwd() === cwd &&
+        getActiveProvider() === provider;
+      if (!stale && matchesCurrent) {
+        if (state.activeInspectorTab === "environment") renderEnvironmentPane();
+      } else {
+        state.envState.key = null;
+        if (
+          state.activeInspectorTab === "environment" &&
+          state.envState.dataKey !== getCurrentEnvKey() &&
+          !state.envState.error
+        ) {
+          void refreshEnvironment();
+        }
+      }
     }
   }
 
@@ -9280,6 +12122,11 @@ function renderEnvironmentPane() {
   pane.className = "context-pane";
 
   const envData = getMatchingEnvData();
+  const isEnvLoading =
+    !envData &&
+    !isActiveNodeOffline() &&
+    !state.envState.error &&
+    Boolean(state.envState.loading);
   const activeProv = getActiveProvider();
   let activeModelDisplay = "Not set";
   if (activeProv === "opencode") {
@@ -9323,6 +12170,11 @@ function renderEnvironmentPane() {
     ...(envData?.environment || fallbackEnvRows),
     ["Active model", activeModelDisplay],
   ];
+  let rawActiveModelId = "";
+  if (activeProv !== "opencode") {
+    const ms = getEffectiveModelState();
+    rawActiveModelId = ms.kind === "orchestrator" ? "orchestrator" : (ms.model || "");
+  }
   for (const [k, v] of rows) {
     const row = document.createElement("div");
     row.className = "context-row";
@@ -9331,7 +12183,11 @@ function renderEnvironmentPane() {
     lbl.textContent = k;
     const val = document.createElement("span");
     val.className = "context-row-val truncate";
-    val.textContent = v;
+    if (k === "Active model" && activeProv !== "opencode") {
+      renderModelNameWithBrand(val, v, rawActiveModelId || v, { provider: activeProv });
+    } else {
+      val.textContent = v;
+    }
     row.append(lbl, val);
     envRows.appendChild(row);
   }
@@ -9346,6 +12202,11 @@ function renderEnvironmentPane() {
     errEl.className = "card-sub muted";
     errEl.textContent = `Environment refresh failed: ${state.envState.error}`;
     envSec.appendChild(errEl);
+  } else if (isEnvLoading) {
+    const loadNoteEl = document.createElement("p");
+    loadNoteEl.className = "card-sub muted";
+    loadNoteEl.textContent = "Loading environment…";
+    envSec.appendChild(loadNoteEl);
   }
 
   // Context window & tokens
@@ -9368,7 +12229,9 @@ function renderEnvironmentPane() {
     topConsumers: [],
   };
   const ctxH = document.createElement("h3");
-  ctxH.textContent = `Context window · ${formatNum(ctx.used)} / ${formatNum(ctx.size)} (${ctx.usedPct}%)`;
+  ctxH.textContent = isEnvLoading
+    ? "Context window · Loading…"
+    : `Context window · ${formatNum(ctx.used)} / ${formatNum(ctx.size)} (${ctx.usedPct}%)`;
 
   const track = document.createElement("div");
   track.className = `progress-track${ctx.usedPct >= state.settings.compactThreshold ? " is-warn" : ""}`;
@@ -9522,11 +12385,11 @@ function renderEnvironmentPane() {
       if (uSum?.rewind_count > 0) metaParts.push(`${uSum.rewind_count} rw`);
       if (uSum?.monitor_calls > 0) metaParts.push(`${uSum.monitor_calls} mon`);
       const metaLbl = document.createElement("span");
-      metaLbl.className = "muted mono tabular";
+      metaLbl.className = "muted tabular";
       metaLbl.textContent = metaParts.join(" · ");
       const timelineBtn = document.createElement("button");
       timelineBtn.type = "button";
-      timelineBtn.className = "inline-link-btn";
+      timelineBtn.className = "sync-btn";
       timelineBtn.textContent = "Step timeline";
       timelineBtn.addEventListener("click", () => {
         usageController?.openChatDetail(state.activeChatId);
@@ -9548,7 +12411,7 @@ function renderEnvironmentPane() {
   quotaActions.className = "context-head-actions";
   const openUsageBtn = document.createElement("button");
   openUsageBtn.type = "button";
-  openUsageBtn.className = "inline-link-btn";
+  openUsageBtn.className = "sync-btn";
   openUsageBtn.textContent = "Usage";
   openUsageBtn.title = "Open Usage & Quota analytics";
   openUsageBtn.addEventListener("click", () => {
@@ -9563,7 +12426,7 @@ function renderEnvironmentPane() {
     <svg class="sync-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
     </svg>
-    <span>${state.quotaState.syncing ? "Syncing..." : "Sync /quota"}</span>`;
+    <span>${state.quotaState.syncing ? "Syncing..." : "Sync quota"}</span>`;
   syncBtn.addEventListener("click", syncQuotaNow);
   quotaActions.append(openUsageBtn, syncBtn);
   quotaHead.append(quotaH, quotaActions);
@@ -9573,28 +12436,48 @@ function renderEnvironmentPane() {
   if (!q) {
     const p = document.createElement("p");
     p.className = "card-sub muted";
-    p.textContent = "Loading quota via agy /quota...";
+    p.textContent = "Loading quota via agy usage...";
     quotaSec.appendChild(p);
   } else if (q.available && q.buckets?.length) {
+    const appendNumericTokens = (target, text) => {
+      const s = String(text ?? "");
+      const re = /~?\$\d[\d,]*(?:\.\d+)?|\d+(?:\.\d+)?%/g;
+      let last = 0;
+      for (const m of s.matchAll(re)) {
+        if (m.index > last) target.appendChild(document.createTextNode(s.slice(last, m.index)));
+        const numSpan = document.createElement("span");
+        numSpan.className = "usage-num tabular";
+        numSpan.textContent = m[0];
+        target.appendChild(numSpan);
+        last = m.index + m[0].length;
+      }
+      if (last < s.length) target.appendChild(document.createTextNode(s.slice(last)));
+    };
     const list = document.createElement("div");
     list.className = "quota-list";
     for (const b of q.buckets) {
       const row = document.createElement("div");
       row.className = "quota-row";
+      const remaining = Math.max(0, Math.min(100, Number(b.remainingPct ?? 100)));
+      const usedPct = Math.round((100 - remaining) * 10) / 10;
+      const tone = usedPct >= 90 ? "red" : usedPct >= 70 ? "amber" : "green";
       const top = document.createElement("div");
       top.className = "quota-row-top";
       const lbl = document.createElement("span");
       lbl.textContent = b.label;
       const pct = document.createElement("span");
-      pct.className = "tabular";
-      pct.textContent = `${b.remainingPct}% left`;
+      pct.title = `${remaining}% left`;
+      const pctNum = document.createElement("span");
+      pctNum.className = "usage-num tabular";
+      pctNum.textContent = `${usedPct}%`;
+      pct.append(pctNum, document.createTextNode(" used"));
       top.append(lbl, pct);
 
       const pTrack = document.createElement("div");
       pTrack.className = "progress-track";
       const pFill = document.createElement("div");
-      pFill.className = "progress-fill";
-      pFill.style.width = `${b.remainingPct}%`;
+      pFill.className = `progress-fill is-${tone}`;
+      pFill.style.width = `${usedPct}%`;
       pTrack.appendChild(pFill);
 
       const meta = document.createElement("div");
@@ -9602,11 +12485,11 @@ function renderEnvironmentPane() {
       const reset = document.createElement("span");
       reset.textContent = b.resetLabel;
       const burn = document.createElement("span");
-      burn.className = "tabular";
-      burn.textContent =
+      const burnText =
         b.windowActive && Number(b.monitorBurnedUsd || 0) > 0
           ? `${b.burnLabel} · ~$${Number(b.monitorBurnedUsd).toFixed(2)} mon`
           : b.burnLabel;
+      appendNumericTokens(burn, burnText);
       if (Number(b.monitorCalls || 0) > 0) {
         row.title = `Includes ~$${Number(b.monitorBurnedUsd || 0).toFixed(2)} across ${b.monitorCalls} safety monitor call(s) (${b.monitorS3Calls || 0} Stage 3)`;
       }
@@ -9618,7 +12501,7 @@ function renderEnvironmentPane() {
     quotaSec.appendChild(list);
     const qMeta = document.createElement("p");
     qMeta.className = "card-sub muted";
-    const src = q.source || "agy /quota";
+    const src = q.source || "agy usage";
     const stamp = q.fetchedAt ? formatRelativeTime(q.fetchedAt) : "cached";
     qMeta.textContent = `Source: ${src} · updated ${stamp}`;
     quotaSec.appendChild(qMeta);
@@ -9640,7 +12523,10 @@ function renderEnvironmentPane() {
   if (!loadedItems.length) {
     const empty = document.createElement("div");
     empty.className = "context-row";
-    empty.innerHTML = `<span class="context-row-label">No artifacts or rules detected</span>`;
+    const emptyLbl = document.createElement("span");
+    emptyLbl.className = isEnvLoading ? "context-row-label muted" : "context-row-label";
+    emptyLbl.textContent = isEnvLoading ? "Loading artifacts and rules…" : "No artifacts or rules detected";
+    empty.appendChild(emptyLbl);
     loadRows.appendChild(empty);
   } else {
     for (const item of loadedItems) {
@@ -9816,7 +12702,8 @@ function openInspectorToTab(tabName, { animate = true } = {}) {
 }
 
 function openSwarmBoard({ subView = null, toggle = false } = {}) {
-  if (state.inSettings || state.inUsage) {
+  if (state.inSettings) closeSettingsModal();
+  if (state.inUsage) {
     setView("chat");
   }
   const normalizedSub =
@@ -10116,7 +13003,7 @@ function renderChangesPane() {
       filterWrap.className = "changes-filter-wrap";
       const filterInput = document.createElement("input");
       filterInput.type = "search";
-      filterInput.className = "ui-input mono changes-filter-input";
+      filterInput.className = "ui-input changes-filter-input";
       filterInput.placeholder = "Filter changed files...";
       filterInput.setAttribute("aria-label", "Filter changed files");
       filterInput.value = state.changesFilter;
@@ -10376,21 +13263,26 @@ async function refreshFileTree({ force = false } = {}) {
     const entry = { sessionId: sid, nodeId, offline: false, nodes: res.nodes || [], dirNodes: new Map() };
     state.treeCache.set(tKey, entry);
 
-    // Auto-select first artifact or first file if none selected
+    // Auto-select workspace file first (README or first root file); only fall back to artifacts when no workspace nodes exist
     if (!state.activeFilePath && entry.nodes.length) {
-      const artFolder = entry.nodes.find((n) => n.path === "artifacts" && n.children?.length);
-      if (artFolder) {
-        state.expandedFolders.add("artifacts");
-        const firstArt = artFolder.children.find((c) => c.type === "file");
-        if (firstArt) state.activeFilePath = firstArt.path;
-      }
-      if (!state.activeFilePath) {
-        const firstFile = entry.nodes.find((n) => n.type === "file");
-        if (firstFile) state.activeFilePath = firstFile.path;
+      const wsNodes = entry.nodes.filter((n) => n.path !== "artifacts");
+      const preferredWsFile =
+        wsNodes.find((n) => n.type === "file" && /^readme(?:\.md)?$/i.test(String(n.name || ""))) ||
+        wsNodes.find((n) => n.type === "file");
+      if (preferredWsFile) {
+        state.activeFilePath = preferredWsFile.path;
+      } else if (!wsNodes.length) {
+        const artFolder = entry.nodes.find((n) => n.path === "artifacts" && n.children?.length);
+        if (artFolder) {
+          state.expandedFolders.add("artifacts");
+          const firstArt = artFolder.children.find((c) => c.type === "file");
+          if (firstArt) state.activeFilePath = firstArt.path;
+        }
       }
     }
     if (state.activeFilePath && !state.fileContentCache.has(fileCacheKey(nodeId, sid, cwd, state.activeFilePath))) {
-      loadWorkspaceFile(state.activeFilePath, "workspace", nodeId).catch(() => {});
+      const initialSource = String(state.activeFilePath).startsWith("artifacts/") ? "artifacts" : "workspace";
+      loadWorkspaceFile(state.activeFilePath, initialSource, nodeId).catch(() => {});
     }
   } catch (err) {
     if (err?.data?.offline || err?.status === 503) {
@@ -10570,14 +13462,36 @@ function renderFilesPane() {
     }
   };
 
+  const orderedTreeNodes = [
+    ...treeEntry.nodes.filter((n) => n.path !== "artifacts"),
+    ...treeEntry.nodes.filter((n) => n.path === "artifacts"),
+  ];
+  const buildRailTreeContent = () => {
+    const frag = document.createDocumentFragment();
+    if (cwd) {
+      const cwdHdr = document.createElement("div");
+      cwdHdr.className = "pane-rail-cwd";
+      cwdHdr.textContent = contractPath(cwd);
+      cwdHdr.title = cwd;
+      frag.appendChild(cwdHdr);
+    }
+    frag.appendChild(buildTreeNodes(orderedTreeNodes, cwd, sid, onSelectFile, nodeId));
+    return frag;
+  };
+
   const rail = document.createElement("div");
   rail.className = "pane-rail";
-  rail.appendChild(buildTreeNodes(treeEntry.nodes, cwd, sid, onSelectFile, nodeId));
+  rail.appendChild(buildRailTreeContent());
 
   const main = document.createElement("div");
   main.className = "pane-main";
 
   const isExternalFile = Boolean(fileData?.external || fileData?.source === "external");
+  const isOutsideCwd = Boolean(
+    isExternalFile ||
+      fileData?.source === "artifacts" ||
+      String(state.activeFilePath || "").startsWith("artifacts/"),
+  );
 
   const narrowCollapse = document.createElement("details");
   narrowCollapse.className = "pane-tree-collapse";
@@ -10598,7 +13512,7 @@ function renderFilesPane() {
   narrowSum.append(nPathWrap, nTag);
   const narrowBody = document.createElement("div");
   narrowBody.className = "pane-tree-body";
-  narrowBody.appendChild(buildTreeNodes(treeEntry.nodes, cwd, sid, onSelectFile, nodeId));
+  narrowBody.appendChild(buildRailTreeContent());
   narrowCollapse.append(narrowSum, narrowBody);
 
   const subbar = document.createElement("div");
@@ -10616,6 +13530,26 @@ function renderFilesPane() {
 
   const right = document.createElement("div");
   right.className = "pane-subbar-right";
+  if (isOutsideCwd && cwd) {
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "inspector-action-btn";
+    backBtn.textContent = "Back to workspace";
+    backBtn.addEventListener("click", () => {
+      const wsNodes = orderedTreeNodes.filter((n) => n.path !== "artifacts");
+      const preferredWsFile =
+        wsNodes.find((n) => n.type === "file" && /^readme(?:\.md)?$/i.test(String(n.name || ""))) ||
+        wsNodes.find((n) => n.type === "file");
+      if (preferredWsFile) {
+        void onSelectFile(preferredWsFile.path, preferredWsFile.source || "workspace");
+      } else {
+        state.activeFilePath = "";
+        state.fileHighlightRange = null;
+        renderFilesPane();
+      }
+    });
+    right.appendChild(backBtn);
+  }
   const refreshBtn = document.createElement("button");
   refreshBtn.type = "button";
   refreshBtn.className = "inspector-action-btn";
@@ -11649,6 +14583,26 @@ function createSvgEl(tag, attrs = {}) {
   return el;
 }
 
+function createUiIcon(symbolId, { size = 16, className = "" } = {}) {
+  const cls = className ? `ui-icon ${className}` : "ui-icon";
+  const svg = createSvgEl("svg", {
+    class: cls,
+    width: size,
+    height: size,
+    "aria-hidden": "true",
+  });
+  svg.appendChild(createSvgEl("use", { href: `#${symbolId}` }));
+  return svg;
+}
+
+function getDevicePlatformIconId(platform) {
+  const plat = String(platform || "").toLowerCase();
+  if (plat === "win32" || plat === "windows") return "ms-desktop";
+  if (plat === "darwin" || plat === "macos") return "ms-laptop";
+  if (plat === "linux") return "ms-hub";
+  return "ms-devices";
+}
+
 function clipPointToNodeBox(node, targetX, targetY, pad = 4) {
   const dx = targetX - node.x;
   const dy = targetY - node.y;
@@ -12658,10 +15612,12 @@ function renderWorkspacePanel() {
     refreshFileTree();
   } else {
     state.activeInspectorTab = "environment";
-    renderEnvironmentPane();
     refreshEnvironment();
+    renderEnvironmentPane();
   }
 }
+
+let activeInspectorTransition = null;
 
 function switchInspectorTab(nextTab, { animate = true } = {}) {
   if (!nextTab) return;
@@ -12675,19 +15631,46 @@ function switchInspectorTab(nextTab, { animate = true } = {}) {
   state.activeInspectorTab = nextTab;
 
   const inspectorHidden =
-    document.body.classList.contains("inspector-collapsed") || state.inSettings || state.inUsage;
+    document.body.classList.contains("inspector-collapsed") || state.inUsage;
   if (!animate || prefersReducedMotion() || inspectorHidden) {
+    if (activeInspectorTransition) {
+      try {
+        activeInspectorTransition.skipTransition?.();
+      } catch {}
+      activeInspectorTransition = null;
+    }
     renderWorkspacePanel();
     return;
   }
 
   if (supportsTypedViewTransition) {
-    const vt = document.startViewTransition({
-      update: () => renderWorkspacePanel(),
-      types: [dir],
-    });
-    vt?.finished?.catch?.(() => {});
-    return;
+    if (activeInspectorTransition) {
+      try {
+        activeInspectorTransition.skipTransition?.();
+      } catch {}
+      activeInspectorTransition = null;
+      renderWorkspacePanel();
+      return;
+    }
+    try {
+      const vt = document.startViewTransition({
+        update: () => renderWorkspacePanel(),
+        types: [dir],
+      });
+      activeInspectorTransition = vt || null;
+      vt?.ready?.catch?.(() => {});
+      vt?.updateCallbackDone?.catch?.(() => {});
+      vt?.finished
+        ?.catch?.(() => {})
+        ?.finally?.(() => {
+          if (activeInspectorTransition === vt) activeInspectorTransition = null;
+        });
+      return;
+    } catch {
+      activeInspectorTransition = null;
+      renderWorkspacePanel();
+      return;
+    }
   }
 
   renderWorkspacePanel();
@@ -12704,20 +15687,80 @@ document.querySelectorAll(".inspector-tab[data-inspector-tab]").forEach((btn) =>
   });
 });
 
-// Draggable Right Sidebar Resizer
+// Draggable Left Sidebar & Right Workspace Panel Resizers
+const SIDEBAR_MIN = 210;
+const SIDEBAR_MAX = 420;
+const SIDEBAR_DEFAULT = 264;
+const SIDEBAR_STORAGE_KEY = "agyremote_sidebar_width";
+let currentSidebarWidthPx = SIDEBAR_DEFAULT;
+
 const INSPECTOR_MIN = 300;
 const INSPECTOR_DEFAULT = 460;
 const INSPECTOR_STORAGE_KEY = "agyremote_inspector_width";
+let currentInspectorWidthPx = INSPECTOR_DEFAULT;
+
+function readCssWidthPx(varName, fallback) {
+  let raw = "";
+  try {
+    raw =
+      document.documentElement?.style?.getPropertyValue?.(varName) ||
+      getComputedStyle?.(document.documentElement)?.getPropertyValue?.(varName) ||
+      "";
+  } catch {
+    raw = "";
+  }
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function getCurrentSidebarWidthPx() {
+  return readCssWidthPx("--sidebar-width", currentSidebarWidthPx || SIDEBAR_DEFAULT);
+}
+
+function getCurrentInspectorWidthPx() {
+  return readCssWidthPx("--inspector-width", currentInspectorWidthPx || INSPECTOR_DEFAULT);
+}
+
+function clampSidebarWidth(px) {
+  const inspectorOpen =
+    !document.body.classList.contains("inspector-collapsed") &&
+    !state.inUsage &&
+    window.innerWidth > 1060;
+  const inspectorW = inspectorOpen ? getCurrentInspectorWidthPx() : 0;
+  const maxByViewport = Math.max(SIDEBAR_MIN, window.innerWidth - inspectorW - 320);
+  const maxW = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, maxByViewport));
+  return Math.round(Math.max(SIDEBAR_MIN, Math.min(px, maxW)));
+}
 
 function clampInspectorWidth(px) {
   const sidebarOpen = !document.body.classList.contains("sidebar-collapsed") && window.innerWidth > 780;
-  const sidebarW = sidebarOpen ? 264 : 0;
+  const sidebarW = sidebarOpen ? getCurrentSidebarWidthPx() : 0;
   const maxW = Math.max(INSPECTOR_MIN, Math.min(880, window.innerWidth - sidebarW - 300));
   return Math.round(Math.max(INSPECTOR_MIN, Math.min(px, maxW)));
 }
 
+function applySidebarWidth(px, persist = false) {
+  const clamped = clampSidebarWidth(px);
+  currentSidebarWidthPx = clamped;
+  document.documentElement.style.setProperty("--sidebar-width", `${clamped}px`);
+  if (persist) {
+    try {
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, String(clamped));
+    } catch {}
+  }
+  if (!document.body.classList.contains("inspector-collapsed") && window.innerWidth > 1060) {
+    const inspClamped = clampInspectorWidth(getCurrentInspectorWidthPx());
+    if (inspClamped !== getCurrentInspectorWidthPx()) {
+      currentInspectorWidthPx = inspClamped;
+      document.documentElement.style.setProperty("--inspector-width", `${inspClamped}px`);
+    }
+  }
+  return clamped;
+}
+
 function applyInspectorWidth(px, persist = false) {
   const clamped = clampInspectorWidth(px);
+  currentInspectorWidthPx = clamped;
   document.documentElement.style.setProperty("--inspector-width", `${clamped}px`);
   if (persist) {
     try {
@@ -12727,16 +15770,27 @@ function applyInspectorWidth(px, persist = false) {
   return clamped;
 }
 
-function setupInspectorResize() {
-  const resizer = document.getElementById("inspector-resizer");
+function attachPaneResizer({
+  elementId,
+  bodyResizeClass,
+  storageKey,
+  minPx,
+  defaultPx,
+  getWidthFromPointer,
+  deltaSign,
+  applyWidth,
+  getCurrentWidth,
+  resetLabel,
+}) {
+  const resizer = document.getElementById(elementId);
   if (!resizer) return;
 
-  let savedWidth = INSPECTOR_DEFAULT;
+  let savedWidth = defaultPx;
   try {
-    const raw = Number(localStorage.getItem(INSPECTOR_STORAGE_KEY));
-    if (Number.isFinite(raw) && raw >= INSPECTOR_MIN) savedWidth = raw;
+    const raw = Number(localStorage.getItem(storageKey));
+    if (Number.isFinite(raw) && raw >= minPx) savedWidth = raw;
   } catch {}
-  applyInspectorWidth(savedWidth, false);
+  applyWidth(savedWidth, false);
 
   let activePointerId = null;
   let lastWidth = savedWidth;
@@ -12745,59 +15799,185 @@ function setupInspectorResize() {
     if (e.button !== 0) return;
     e.preventDefault();
     activePointerId = e.pointerId;
-    resizer.setPointerCapture(e.pointerId);
-    document.body.classList.add("is-resizing");
-    lastWidth = applyInspectorWidth(window.innerWidth - e.clientX, false);
+    resizer.setPointerCapture?.(e.pointerId);
+    document.body.classList.add("is-resizing", bodyResizeClass);
+    lastWidth = applyWidth(getWidthFromPointer(e), false);
   });
 
   resizer.addEventListener("pointermove", (e) => {
     if (activePointerId !== e.pointerId) return;
-    lastWidth = applyInspectorWidth(window.innerWidth - e.clientX, false);
+    lastWidth = applyWidth(getWidthFromPointer(e), false);
   });
 
   const finishResize = (e) => {
     if (activePointerId !== e.pointerId) return;
     activePointerId = null;
-    if (resizer.hasPointerCapture(e.pointerId)) {
-      resizer.releasePointerCapture(e.pointerId);
+    if (resizer.hasPointerCapture?.(e.pointerId)) {
+      resizer.releasePointerCapture?.(e.pointerId);
     }
-    document.body.classList.remove("is-resizing");
-    applyInspectorWidth(lastWidth, true);
+    document.body.classList.remove("is-resizing", bodyResizeClass);
+    applyWidth(lastWidth, true);
   };
 
   resizer.addEventListener("pointerup", finishResize);
   resizer.addEventListener("pointercancel", finishResize);
 
   resizer.addEventListener("dblclick", () => {
-    lastWidth = applyInspectorWidth(INSPECTOR_DEFAULT, true);
-    showToast(`Workspace panel reset to ${INSPECTOR_DEFAULT}px`);
+    lastWidth = applyWidth(defaultPx, true);
+    showToast(`${resetLabel} reset to ${defaultPx}px`);
   });
 
   resizer.addEventListener("keydown", (e) => {
-    const current =
-      Number.parseInt(getComputedStyle(document.documentElement).getPropertyValue("--inspector-width"), 10) ||
-      INSPECTOR_DEFAULT;
+    const current = getCurrentWidth();
     if (e.key === "ArrowLeft") {
       e.preventDefault();
-      lastWidth = applyInspectorWidth(current + 24, true);
+      lastWidth = applyWidth(current - 24 * deltaSign, true);
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
-      lastWidth = applyInspectorWidth(current - 24, true);
+      lastWidth = applyWidth(current + 24 * deltaSign, true);
     } else if (e.key === "Home") {
       e.preventDefault();
-      lastWidth = applyInspectorWidth(INSPECTOR_DEFAULT, true);
+      lastWidth = applyWidth(defaultPx, true);
     }
   });
 
   window.addEventListener("resize", () => {
-    const current =
-      Number.parseInt(getComputedStyle(document.documentElement).getPropertyValue("--inspector-width"), 10) ||
-      INSPECTOR_DEFAULT;
-    applyInspectorWidth(current, false);
+    applyWidth(getCurrentWidth(), false);
+  });
+}
+
+function setupSidebarResize() {
+  attachPaneResizer({
+    elementId: "sidebar-resizer",
+    bodyResizeClass: "is-resizing-sidebar",
+    storageKey: SIDEBAR_STORAGE_KEY,
+    minPx: SIDEBAR_MIN,
+    defaultPx: SIDEBAR_DEFAULT,
+    getWidthFromPointer: (e) => e.clientX,
+    deltaSign: 1,
+    applyWidth: applySidebarWidth,
+    getCurrentWidth: getCurrentSidebarWidthPx,
+    resetLabel: "Conversations sidebar",
+  });
+}
+
+function setupInspectorResize() {
+  attachPaneResizer({
+    elementId: "inspector-resizer",
+    bodyResizeClass: "is-resizing-inspector",
+    storageKey: INSPECTOR_STORAGE_KEY,
+    minPx: INSPECTOR_MIN,
+    defaultPx: INSPECTOR_DEFAULT,
+    getWidthFromPointer: (e) => window.innerWidth - e.clientX,
+    deltaSign: -1,
+    applyWidth: applyInspectorWidth,
+    getCurrentWidth: getCurrentInspectorWidthPx,
+    resetLabel: "Workspace panel",
   });
 }
 
 // Attachments & Dialogs
+const MAX_ATTACH_FILE_BYTES = 6 * 1024 * 1024;
+const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpeg|webp|gif)$/i;
+const RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
+const TEXT_FILE_EXT_RE =
+  /\.(?:log|txt|md|markdown|json|jsonl|ndjson|csv|tsv|xml|yaml|yml|toml|ini|conf|cfg|env|properties|sh|bash|zsh|fish|ps1|bat|cmd|py|rb|js|mjs|cjs|ts|tsx|jsx|java|kt|kts|go|rs|c|cc|cpp|h|hpp|cs|swift|php|html|htm|css|scss|less|sql|graphql|proto|diff|patch|svg|dockerfile|makefile|gitignore)$/i;
+
+function formatAttachmentSize(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n >= 100 * 1024 ? 0 : 1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function inferAttachmentMimeType(name, rawType) {
+  const cleanType = String(rawType || "").trim().toLowerCase();
+  if (cleanType && cleanType !== "application/octet-stream") return cleanType;
+  const lower = String(name || "").toLowerCase();
+  const extMatch = /\.([a-z0-9]+)$/.exec(lower);
+  const ext = extMatch ? extMatch[1] : "";
+  const map = {
+    log: "text/plain",
+    txt: "text/plain",
+    md: "text/markdown",
+    markdown: "text/markdown",
+    json: "application/json",
+    jsonl: "application/x-ndjson",
+    ndjson: "application/x-ndjson",
+    csv: "text/csv",
+    tsv: "text/tab-separated-values",
+    xml: "application/xml",
+    yaml: "text/yaml",
+    yml: "text/yaml",
+    html: "text/html",
+    htm: "text/html",
+    css: "text/css",
+    js: "application/javascript",
+    mjs: "application/javascript",
+    ts: "text/plain",
+    py: "text/x-python",
+    sh: "text/x-shellscript",
+    sql: "application/sql",
+    svg: "image/svg+xml",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    webp: "image/webp",
+    gif: "image/gif",
+    pdf: "application/pdf",
+    zip: "application/zip",
+    gz: "application/gzip",
+  };
+  if (map[ext]) return map[ext];
+  if (TEXT_FILE_EXT_RE.test(lower)) return "text/plain";
+  return cleanType || "application/octet-stream";
+}
+
+function bytesToBase64(bytes) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
+  if (!arr.length) return "";
+  const chunks = [];
+  const chunkSize = 0x8000;
+  for (let i = 0; i < arr.length; i += chunkSize) {
+    chunks.push(String.fromCharCode(...arr.subarray(i, i + chunkSize)));
+  }
+  return btoa(chunks.join(""));
+}
+
+function decodeTextAttachmentBytes(bytes, name, rawType) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
+  const scanLen = Math.min(arr.length, 65536);
+  for (let i = 0; i < scanLen; i++) {
+    if (arr[i] === 0) return null;
+  }
+  if (typeof TextDecoder !== "function") return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(arr);
+  } catch {
+    if (TEXT_FILE_EXT_RE.test(String(name || "")) || String(rawType || "").startsWith("text/")) {
+      return new TextDecoder("utf-8", { fatal: false }).decode(arr);
+    }
+    return null;
+  }
+}
+
+function readAttachmentArrayBuffer(file) {
+  if (typeof file?.arrayBuffer === "function") {
+    return file.arrayBuffer();
+  }
+  return new Promise((resolve, reject) => {
+    if (typeof FileReader !== "function") {
+      reject(new Error("FileReader unavailable"));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error("Failed to read file"));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
 function renderAttachmentChips() {
   const hasAny = state.attachments.length > 0 || state.pendingExtraDirs.length > 0;
   if (!hasAny) {
@@ -12812,16 +15992,40 @@ function renderAttachmentChips() {
   for (const att of state.attachments) {
     const chip = document.createElement("span");
     chip.className = "chip";
-    if (att.name) chip.title = att.name;
+    const sizeText = att.size > 0 ? formatAttachmentSize(att.size) : "";
+    if (att.name) chip.title = sizeText ? `${att.name} (${sizeText})` : att.name;
     if (att.kind === "image" && att.previewUrl) {
       const thumb = document.createElement("img");
       thumb.className = "chip-thumb";
       thumb.src = att.previewUrl;
       thumb.alt = "";
       chip.appendChild(thumb);
+    } else {
+      const fileIcon = createSvgEl("svg", {
+        class: "chip-icon",
+        viewBox: "0 0 24 24",
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": "2",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+        "aria-hidden": "true",
+      });
+      fileIcon.appendChild(
+        createSvgEl("path", { d: "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" }),
+      );
+      fileIcon.appendChild(createSvgEl("path", { d: "M14 2v4a2 2 0 0 0 2 2h4" }));
+      chip.appendChild(fileIcon);
     }
     const name = document.createElement("span");
     name.textContent = att.name;
+    chip.appendChild(name);
+    if (sizeText) {
+      const meta = document.createElement("span");
+      meta.className = "chip-meta";
+      meta.textContent = sizeText;
+      chip.appendChild(meta);
+    }
     const rm = document.createElement("button");
     rm.type = "button";
     rm.className = "chip-remove";
@@ -12830,8 +16034,9 @@ function renderAttachmentChips() {
     rm.addEventListener("click", () => {
       state.attachments = state.attachments.filter((x) => x !== att);
       renderAttachmentChips();
+      saveComposerDraftForKey(getCurrentComposerDraftKey());
     });
-    chip.append(name, rm);
+    chip.appendChild(rm);
     frag.appendChild(chip);
   }
 
@@ -12857,12 +16062,12 @@ function renderAttachmentChips() {
   syncSendButtonState();
 }
 
-function extractImageFilesFromDataTransfer(dt) {
+function extractFilesFromDataTransfer(dt) {
   const files = [];
   if (!dt) return files;
   if (dt.items?.length) {
     for (const item of dt.items) {
-      if (item.kind === "file" && item.type?.startsWith("image/")) {
+      if (item.kind === "file") {
         const f = item.getAsFile?.();
         if (f) files.push(f);
       }
@@ -12870,13 +16075,15 @@ function extractImageFilesFromDataTransfer(dt) {
   }
   if (!files.length && dt.files?.length) {
     for (const f of dt.files) {
-      if (f?.type?.startsWith("image/")) files.push(f);
+      if (f) files.push(f);
     }
   }
   return files;
 }
 
-function nextAttachedImageName(file) {
+const extractImageFilesFromDataTransfer = extractFilesFromDataTransfer;
+
+function nextAttachedFileName(file, isRasterImage = false) {
   const rawName = String(file?.name || "").trim();
   const extMap = {
     "image/png": "png",
@@ -12884,47 +16091,123 @@ function nextAttachedImageName(file) {
     "image/webp": "webp",
     "image/gif": "gif",
   };
-  const ext = extMap[file?.type] || "png";
-  const hasDup = rawName && state.attachments.some((a) => a.name === rawName);
-  if (!rawName || (rawName === "image.png" && hasDup)) {
+  const fallbackExt = extMap[file?.type] || (isRasterImage ? "png" : "");
+  const hasDup = (candidate) => state.attachments.some((a) => a.name === candidate);
+
+  if (!rawName || (isRasterImage && rawName === "image.png" && hasDup(rawName))) {
     let idx = 1;
-    while (state.attachments.some((a) => a.name === `pasted-image-${idx}.${ext}`)) {
-      idx += 1;
-    }
-    return `pasted-image-${idx}.${ext}`;
+    const prefix = isRasterImage ? "pasted-image-" : "pasted-file-";
+    const suffix = fallbackExt ? `.${fallbackExt}` : "";
+    while (hasDup(`${prefix}${idx}${suffix}`)) idx += 1;
+    return `${prefix}${idx}${suffix}`;
   }
+
+  if (hasDup(rawName)) {
+    const dot = rawName.lastIndexOf(".");
+    const stem = dot > 0 ? rawName.slice(0, dot) : rawName;
+    const ext = dot > 0 ? rawName.slice(dot) : "";
+    let idx = 2;
+    while (hasDup(`${stem} (${idx})${ext}`)) idx += 1;
+    return `${stem} (${idx})${ext}`;
+  }
+
   return rawName;
 }
 
-function attachImageFile(file) {
-  if (!file) return;
-  if (file.size > 6 * 1024 * 1024) {
-    showToast("Image must be under 6 MB");
-    return;
+async function attachLocalFile(file) {
+  if (!file) return null;
+  if (Number(file.size) > MAX_ATTACH_FILE_BYTES) {
+    showToast("File must be under 6 MB");
+    return null;
   }
-  const attName = nextAttachedImageName(file);
-  const reader = new FileReader();
-  reader.onload = () => {
-    const result = String(reader.result || "");
-    const comma = result.indexOf(",");
-    const base64 = comma >= 0 ? result.slice(comma + 1) : result;
-    state.attachments.push({
+  const isRasterImage =
+    RASTER_IMAGE_MIME_RE.test(String(file.type || "")) ||
+    RASTER_IMAGE_EXT_RE.test(String(file.name || ""));
+  const attName = nextAttachedFileName(file, isRasterImage);
+  const mime = inferAttachmentMimeType(attName, file.type);
+
+  if (isRasterImage) {
+    if (typeof FileReader === "function") {
+      return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result || "");
+          const comma = result.indexOf(",");
+          const base64 = comma >= 0 ? result.slice(comma + 1) : result;
+          const entry = {
+            kind: "image",
+            name: attName,
+            mimeType: mime || "image/png",
+            size: Number(file.size) || 0,
+            data: base64,
+            previewUrl: result,
+          };
+          state.attachments.push(entry);
+          renderAttachmentChips();
+          saveComposerDraftForKey(getCurrentComposerDraftKey());
+          resolve(entry);
+        };
+        reader.onerror = () => {
+          showToast(`Failed to read ${attName}`);
+          resolve(null);
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+    const ab = await readAttachmentArrayBuffer(file);
+    const base64 = bytesToBase64(new Uint8Array(ab));
+    const dataUrl = `data:${mime || "image/png"};base64,${base64}`;
+    const entry = {
       kind: "image",
       name: attName,
-      mimeType: file.type || "image/png",
+      mimeType: mime || "image/png",
+      size: Number(file.size) || ab.byteLength,
       data: base64,
-      previewUrl: result,
-    });
+      previewUrl: dataUrl,
+    };
+    state.attachments.push(entry);
     renderAttachmentChips();
-  };
-  reader.readAsDataURL(file);
+    saveComposerDraftForKey(getCurrentComposerDraftKey());
+    return entry;
+  }
+
+  try {
+    const ab = await readAttachmentArrayBuffer(file);
+    const bytes = new Uint8Array(ab);
+    const decodedText = decodeTextAttachmentBytes(bytes, attName, mime);
+    const entry =
+      decodedText !== null
+        ? {
+            kind: "file",
+            name: attName,
+            mimeType: mime === "application/octet-stream" ? "text/plain" : mime,
+            size: bytes.byteLength,
+            text: decodedText,
+          }
+        : {
+            kind: "file",
+            name: attName,
+            mimeType: mime,
+            size: bytes.byteLength,
+            data: bytesToBase64(bytes),
+          };
+    state.attachments.push(entry);
+    renderAttachmentChips();
+    saveComposerDraftForKey(getCurrentComposerDraftKey());
+    return entry;
+  } catch (err) {
+    showToast(err?.message || `Failed to read ${attName}`);
+    return null;
+  }
 }
+
+const attachImageFile = attachLocalFile;
 
 attachImageInputEl?.addEventListener("change", () => {
   const files = [...(attachImageInputEl.files || [])];
   attachImageInputEl.value = "";
   for (const file of files) {
-    attachImageFile(file);
+    void attachLocalFile(file);
   }
 });
 
@@ -12982,6 +16265,7 @@ async function openFilePickerDialog() {
             text: data.content || "",
           });
           renderAttachmentChips();
+          saveComposerDraftForKey(getCurrentComposerDraftKey());
           dlg.close();
         } catch (err) {
           showToast(err.message);
@@ -13051,7 +16335,7 @@ function getSelectedCreateFolderNodeId() {
   return sel.value;
 }
 
-function syncCreateFolderPreview() {
+function syncCreateFolderPreview({ preserveError = false } = {}) {
   const parentInp = document.getElementById("create-folder-parent");
   const nameInp = document.getElementById("create-folder-name");
   const startChatEl = document.getElementById("create-folder-start-chat");
@@ -13065,21 +16349,142 @@ function syncCreateFolderPreview() {
   if (previewEl) {
     previewEl.textContent = `Path: ${cleanParent}${sep}${cleanName || "<folder-name>"}`;
   }
-  if (errEl) {
+  if (errEl && !preserveError) {
     errEl.textContent = "";
     errEl.hidden = true;
   }
   if (submitBtn && !state.creatingWorkspaceFolder) {
-    submitBtn.textContent = startChatEl?.checked !== false ? "Create & start chat" : "Create folder";
+    const startChat = startChatEl?.checked !== false;
+    if (state.addProjectMode === "existing") {
+      submitBtn.textContent = startChat ? "Add & start chat" : "Add project";
+    } else {
+      submitBtn.textContent = startChat ? "Create & start chat" : "Create folder";
+    }
   }
 }
 
-function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "", nodeId = null } = {}) {
+let fsBrowseSeq = 0;
+
+async function loadFsBrowse(rawPath = "", nodeId = "local") {
+  const listEl = document.getElementById("fs-browse-list");
+  const curEl = document.getElementById("fs-browse-current");
+  const upBtn = document.getElementById("btn-fs-browse-up");
+  const existingPathEl = document.getElementById("add-project-existing-path");
+  if (!listEl) return;
+
+  const seq = ++fsBrowseSeq;
+  listEl.replaceChildren(
+    (() => {
+      const p = document.createElement("div");
+      p.className = "setting-desc fs-browse-empty";
+      p.textContent = "Loading folders...";
+      return p;
+    })(),
+  );
+
+  try {
+    const q = rawPath ? `?path=${encodeURIComponent(rawPath)}` : "";
+    const res = await apiFetch(appendNodeIdQuery(`/api/fs/browse${q}`, nodeId));
+    if (seq !== fsBrowseSeq) return;
+
+    const dirs = Array.isArray(res?.dirs) ? res.dirs : null;
+    if (!dirs) {
+      const msg = document.createElement("div");
+      msg.className = "setting-desc fs-browse-empty";
+      msg.textContent = "Folder browser unavailable — paste a folder path above.";
+      listEl.replaceChildren(msg);
+      if (upBtn) upBtn.disabled = true;
+      return;
+    }
+
+    state.fsBrowsePath = res.path || rawPath || "~";
+    state.fsBrowseParent = res.parentPath ?? null;
+    if (curEl) curEl.textContent = res.displayPath || res.path || "~";
+    if (upBtn) upBtn.disabled = !state.fsBrowseParent;
+    if (existingPathEl && rawPath) {
+      existingPathEl.value = res.displayPath || res.path || "";
+    }
+
+    if (!dirs.length) {
+      const empty = document.createElement("div");
+      empty.className = "setting-desc fs-browse-empty";
+      empty.textContent = "No subdirectories inside this folder.";
+      listEl.replaceChildren(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const d of dirs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fs-browse-row";
+      btn.setAttribute("role", "option");
+
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "fs-browse-name truncate";
+      nameSpan.textContent = d.name || "";
+      btn.appendChild(nameSpan);
+
+      if (d.hasGit) {
+        const gitTag = document.createElement("span");
+        gitTag.className = "fs-browse-git-tag";
+        gitTag.textContent = "git";
+        btn.appendChild(gitTag);
+      }
+
+      btn.addEventListener("click", () => {
+        if (existingPathEl) {
+          existingPathEl.value = d.displayPath || d.path || "";
+        }
+        void loadFsBrowse(d.path, getSelectedCreateFolderNodeId());
+      });
+      frag.appendChild(btn);
+    }
+    listEl.replaceChildren(frag);
+  } catch (err) {
+    if (seq !== fsBrowseSeq) return;
+    if (upBtn) upBtn.disabled = true;
+    const msg = document.createElement("div");
+    msg.className = "setting-desc fs-browse-empty";
+    msg.textContent =
+      isMissingRoute404(err)
+        ? "Restart agyremote.service to browse folders (or switch to Create new folder)."
+        : err?.message || "Could not list subdirectories";
+    listEl.replaceChildren(msg);
+  }
+}
+
+function setAddProjectMode(mode, { loadBrowser = true } = {}) {
+  const nextMode = mode === "create" ? "create" : "existing";
+  state.addProjectMode = nextMode;
+  const existingBtn = document.getElementById("add-project-mode-existing");
+  const createBtn = document.getElementById("add-project-mode-create");
+  const existingPanel = document.getElementById("add-project-existing-panel");
+  const createPanel = document.getElementById("add-project-create-panel");
+  const errEl = document.getElementById("create-folder-error");
+
+  if (existingBtn) existingBtn.setAttribute("aria-checked", String(nextMode === "existing"));
+  if (createBtn) createBtn.setAttribute("aria-checked", String(nextMode === "create"));
+  if (existingPanel) existingPanel.hidden = nextMode !== "existing";
+  if (createPanel) createPanel.hidden = nextMode !== "create";
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.hidden = true;
+  }
+  syncCreateFolderPreview();
+  if (nextMode === "existing" && loadBrowser) {
+    void loadFsBrowse("", getSelectedCreateFolderNodeId());
+  }
+}
+
+function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "", nodeId = null, mode = null } = {}) {
   const dlg = document.getElementById("create-folder-dialog");
   const deviceFieldEl = document.getElementById("create-folder-device-field");
   const deviceSel = document.getElementById("create-folder-device");
   const parentInp = document.getElementById("create-folder-parent");
   const nameInp = document.getElementById("create-folder-name");
+  const existingPathEl = document.getElementById("add-project-existing-path");
+  const existingNameEl = document.getElementById("add-project-existing-name");
   const initGitEl = document.getElementById("create-folder-init-git");
   const startChatEl = document.getElementById("create-folder-start-chat");
   const errEl = document.getElementById("create-folder-error");
@@ -13131,6 +16536,8 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "", n
   parentInp.value = parentDir || parsed.parentDir || defs.defaultParentDir || "~/Projects";
   parentInp.placeholder = defs.defaultParentDir || "~/Projects";
   nameInp.value = name || parsed.name || "";
+  if (existingPathEl) existingPathEl.value = initialPath || "";
+  if (existingNameEl) existingNameEl.value = "";
   if (initGitEl) initGitEl.checked = false;
   if (startChatEl) startChatEl.checked = true;
   if (errEl) {
@@ -13138,14 +16545,27 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "", n
     errEl.hidden = true;
   }
   if (submitBtn) submitBtn.disabled = false;
-  syncCreateFolderPreview();
+
+  const startMode = mode === "create" || (!mode && (parentDir || name)) ? "create" : "existing";
+  state.fsBrowsePath = "~";
+  state.fsBrowseParent = null;
+  setAddProjectMode(startMode, { loadBrowser: startMode === "existing" });
   dlg.showModal?.();
-  nameInp.focus?.();
+  if (startMode === "existing" && existingPathEl) {
+    existingPathEl.focus?.();
+  } else {
+    nameInp.focus?.();
+  }
 }
 
 (() => {
   const dlg = document.getElementById("create-folder-dialog");
   const form = document.getElementById("create-folder-form");
+  const modeExistingBtn = document.getElementById("add-project-mode-existing");
+  const modeCreateBtn = document.getElementById("add-project-mode-create");
+  const existingPathEl = document.getElementById("add-project-existing-path");
+  const existingNameEl = document.getElementById("add-project-existing-name");
+  const upBtn = document.getElementById("btn-fs-browse-up");
   const deviceSel = document.getElementById("create-folder-device");
   const parentInp = document.getElementById("create-folder-parent");
   const nameInp = document.getElementById("create-folder-name");
@@ -13153,6 +16573,14 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "", n
   const startChatEl = document.getElementById("create-folder-start-chat");
   const errEl = document.getElementById("create-folder-error");
   const submitBtn = document.getElementById("create-folder-submit");
+
+  modeExistingBtn?.addEventListener("click", () => setAddProjectMode("existing"));
+  modeCreateBtn?.addEventListener("click", () => setAddProjectMode("create"));
+  upBtn?.addEventListener("click", () => {
+    if (state.fsBrowseParent) {
+      void loadFsBrowse(state.fsBrowseParent, getSelectedCreateFolderNodeId());
+    }
+  });
 
   deviceSel?.addEventListener("change", () => {
     const nextNodeId = getSelectedCreateFolderNodeId();
@@ -13166,6 +16594,10 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "", n
     deviceSel.dataset.prevDefaultParent = nextDefParent;
     updateParentDirDatalist(nextNodeId);
     syncCreateFolderPreview();
+    if (state.addProjectMode === "existing") {
+      if (existingPathEl) existingPathEl.value = "";
+      void loadFsBrowse("", nextNodeId);
+    }
   });
 
   parentInp?.addEventListener("input", syncCreateFolderPreview);
@@ -13178,15 +16610,117 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "", n
 
     const targetNodeId = getSelectedCreateFolderNodeId();
     const defs = getNodeDefaults(targetNodeId);
+    const startChat = startChatEl ? Boolean(startChatEl.checked) : true;
+    const isExistingMode = state.addProjectMode === "existing";
+
+    if (targetNodeId !== "local" && !isNodeOnline(targetNodeId)) {
+      if (errEl) {
+        errEl.textContent = `${getNodeLabel(targetNodeId)} is offline`;
+        errEl.hidden = false;
+      }
+      return;
+    }
+
+    if (isExistingMode) {
+      const folderPath = (existingPathEl?.value || "").trim() || state.fsBrowsePath || "";
+      const customName = (existingNameEl?.value || "").trim();
+      if (!folderPath) {
+        if (errEl) {
+          errEl.textContent = "Choose or enter a project folder path";
+          errEl.hidden = false;
+        }
+        existingPathEl?.focus?.();
+        return;
+      }
+      state.creatingWorkspaceFolder = true;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Adding...";
+      }
+      if (errEl) {
+        errEl.textContent = "";
+        errEl.hidden = true;
+      }
+      try {
+        const res = await apiFetch("/api/projects", {
+          method: "POST",
+          body: {
+            mode: "existing",
+            path: folderPath,
+            ...(customName ? { name: customName } : {}),
+            ...(targetNodeId !== "local" ? { nodeId: targetNodeId } : {}),
+          },
+        });
+        const regProj = res?.project;
+        const resolvedPath = res?.workspacePath || regProj?.primaryCwd || regProj?.workspacePaths?.[0] || folderPath;
+        await refreshRemoteInventoryState();
+        if (regProj && !(state.projects || []).some((p) => p?.id === regProj.id)) {
+          state.projects = [
+            ...(state.projects || []),
+            {
+              id: regProj.id,
+              key: targetNodeId === "local" ? regProj.id : `node:${targetNodeId}:${regProj.id}`,
+              name: regProj.name,
+              cwd: resolvedPath,
+              nodeId: targetNodeId,
+              nodeLabel: getNodeLabel(targetNodeId),
+              nodeOnline: true,
+              cwdExists: true,
+              isTemp: false,
+              workspacePaths: regProj.workspacePaths || [resolvedPath],
+              count: 0,
+            },
+          ];
+          renderWorkspaceFilterMenu();
+        }
+        dlg?.close?.();
+        showToast(`Added project "${regProj?.name || customName || uriBaseLabel(resolvedPath)}"`);
+        if (startChat && resolvedPath) {
+          if (window.innerWidth <= 780) {
+            document.body.classList.add("sidebar-collapsed");
+            updateBackdrop();
+          }
+          if (state.draftNewChat) {
+            await startDraftChatInProject({
+              key: regProj?.id || `ws:${resolvedPath}`,
+              projectId: regProj?.id || "",
+              name: regProj?.name || uriBaseLabel(resolvedPath),
+              cwd: resolvedPath,
+              nodeId: targetNodeId,
+              nodeLabel: getNodeLabel(targetNodeId),
+              nodeOnline: true,
+              workspacePaths: [resolvedPath],
+            });
+          } else {
+            await createAndOpenNewChat(resolvedPath, [], { nodeId: targetNodeId });
+          }
+        } else if (state.draftNewChat) {
+          renderMessages({ preserveScroll: false });
+        }
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent =
+            isMissingRoute404(err)
+              ? "Restart agyremote.service to enable adding existing folders (or use Create new folder)."
+              : err?.message || "Failed to add project";
+          errEl.hidden = false;
+        }
+      } finally {
+        state.creatingWorkspaceFolder = false;
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          syncCreateFolderPreview({ preserveError: true });
+        }
+      }
+      return;
+    }
+
     const parentDir = (parentInp?.value || "").trim() || defs.defaultParentDir || "~/Projects";
     const cleanName = (nameInp?.value || "").trim();
     const initGit = Boolean(initGitEl?.checked);
-    const startChat = startChatEl ? Boolean(startChatEl.checked) : true;
 
     let validationErr = "";
-    if (targetNodeId !== "local" && !isNodeOnline(targetNodeId)) {
-      validationErr = `${getNodeLabel(targetNodeId)} is offline`;
-    } else if (!cleanName) {
+    if (!cleanName) {
       validationErr = "Folder name is required";
     } else if (cleanName === "." || cleanName === "..") {
       validationErr = "Invalid folder name";
@@ -13213,34 +16747,56 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "", n
     }
 
     try {
-      const res = await apiFetch("/api/workspaces", {
-        method: "POST",
-        body: {
-          parentDir,
-          name: cleanName,
-          initGit,
-          ...(targetNodeId !== "local" ? { nodeId: targetNodeId } : {}),
-        },
-      });
-      const created = res?.workspace;
+      let res = null;
+      let usedLegacyWs = false;
+      try {
+        res = await apiFetch("/api/projects", {
+          method: "POST",
+          body: {
+            mode: "create",
+            parentDir,
+            name: cleanName,
+            initGit,
+            ...(targetNodeId !== "local" ? { nodeId: targetNodeId } : {}),
+          },
+        });
+      } catch (projErr) {
+        if (isMissingRoute404(projErr)) {
+          usedLegacyWs = true;
+        } else {
+          throw projErr;
+        }
+      }
+      if (usedLegacyWs || (!res?.project && !res?.workspacePath && !res?.workspace)) {
+        res = await apiFetch("/api/workspaces", {
+          method: "POST",
+          body: {
+            parentDir,
+            name: cleanName,
+            initGit,
+            ...(targetNodeId !== "local" ? { nodeId: targetNodeId } : {}),
+          },
+        });
+      }
+      const created = res?.workspace || (res?.workspacePath ? { path: res.workspacePath, name: cleanName, label: `${parentDir}/${cleanName}` } : null);
       if (Array.isArray(res?.workspaces)) {
         state.workspaces = res.workspaces;
       } else if (
-        created &&
+        created?.path &&
         !state.workspaces.some((w) => getSessionNodeId(w) === targetNodeId && w?.path === created.path)
       ) {
         state.workspaces = [
           ...state.workspaces,
           {
             path: created.path,
-            label: created.label,
+            label: created.label || created.path,
             nodeId: targetNodeId,
             nodeLabel: getNodeLabel(targetNodeId),
             nodeOnline: true,
           },
         ].sort((a, b) => String(a.label || "").localeCompare(String(b.label || "")));
       }
-      const wsKey = targetNodeId === "local" ? `ws:${created?.path || ""}` : `ws:${targetNodeId}:${created?.path || ""}`;
+      const wsKey = res?.project?.id || (targetNodeId === "local" ? `ws:${created?.path || ""}` : `ws:${targetNodeId}:${created?.path || ""}`);
       if (created?.path) {
         const exists = (state.projects || []).some(
           (p) => (p?.cwd === created.path && getSessionNodeId(p) === targetNodeId) || p?.key === wsKey,
@@ -13249,9 +16805,9 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "", n
           state.projects = [
             ...(state.projects || []),
             {
-              id: "",
+              id: res?.project?.id || "",
               key: wsKey,
-              name: created.name || uriBaseLabel(created.path),
+              name: res?.project?.name || created.name || uriBaseLabel(created.path),
               cwd: created.path,
               nodeId: targetNodeId,
               nodeLabel: getNodeLabel(targetNodeId),
@@ -13282,7 +16838,7 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "", n
         if (state.draftNewChat) {
           await startDraftChatInProject({
             key: wsKey,
-            name: created.name || uriBaseLabel(created.path),
+            name: res?.project?.name || created.name || uriBaseLabel(created.path),
             cwd: created.path,
             nodeId: targetNodeId,
             nodeLabel: getNodeLabel(targetNodeId),
@@ -13304,7 +16860,7 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "", n
       state.creatingWorkspaceFolder = false;
       if (submitBtn) {
         submitBtn.disabled = false;
-        submitBtn.textContent = startChatEl?.checked !== false ? "Create & start chat" : "Create folder";
+        syncCreateFolderPreview({ preserveError: true });
       }
     }
   });
@@ -13321,14 +16877,22 @@ if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElemen
       pressedOutside = isOutsideDialog(e, dialog);
     });
     dialog.addEventListener("pointerup", (e) => {
-      if (pressedOutside && isOutsideDialog(e, dialog)) dialog.close();
+      if (pressedOutside && isOutsideDialog(e, dialog)) {
+        if (dialog === cmdPaletteDialogEl) void closeCommandPalette();
+        else dialog.close();
+      }
     });
   }
 }
 
 document.querySelectorAll("[data-dialog-close]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    document.getElementById(btn.dataset.dialogClose)?.close();
+    const targetId = btn.dataset.dialogClose;
+    if (targetId === "command-palette-dialog") {
+      void closeCommandPalette();
+      return;
+    }
+    document.getElementById(targetId)?.close();
   });
 });
 
@@ -13798,8 +17362,8 @@ function getComposerSelectionRange() {
 }
 
 function setComposerCaret(node, offset) {
-  const sel = window.getSelection();
-  if (!sel) return;
+  const sel = window.getSelection?.();
+  if (!sel || typeof document.createRange !== "function") return;
   const r = document.createRange();
   r.setStart(node, offset);
   r.collapse(true);
@@ -13819,16 +17383,26 @@ function setComposerCaretAtStart(el) {
 
 function setComposerCaretAtEnd(el) {
   if (!el) return;
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   let lastText = null;
-  let cur;
-  while ((cur = walker.nextNode())) {
-    lastText = cur;
+  if (typeof document.createTreeWalker === "function" && typeof NodeFilter !== "undefined") {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let cur;
+    while ((cur = walker.nextNode())) {
+      lastText = cur;
+    }
+  } else {
+    const walk = (node) => {
+      for (const ch of node?.childNodes || []) {
+        if (ch.nodeType === 3) lastText = ch;
+        else if (ch.childNodes?.length) walk(ch);
+      }
+    };
+    walk(el);
   }
   if (lastText) {
-    setComposerCaret(lastText, lastText.data.length);
+    setComposerCaret(lastText, (lastText.data ?? lastText.nodeValue ?? "").length);
   } else {
-    setComposerCaret(el, el.childNodes.length);
+    setComposerCaret(el, (el.childNodes || []).length);
   }
 }
 
@@ -13857,10 +17431,159 @@ function setComposerPlainText(text) {
   updateSlashMenu();
 }
 
+function setComposerMarkdown(md, { focus = false } = {}) {
+  const normalized = String(md || "");
+  if (!normalized.trim()) {
+    clearComposer();
+    if (focus) {
+      promptInputEl.focus?.();
+      setComposerCaret(promptInputEl, 0);
+    }
+    return;
+  }
+  const frag = parseMarkdownToComposerFragment(normalized);
+  promptInputEl.replaceChildren(...Array.from(frag.childNodes || []));
+  syncComposerSlashHighlights();
+  syncComposerEmptyState();
+  slashMenuEl.hidden = true;
+  if (focus) {
+    promptInputEl.focus?.();
+    setComposerCaretAtEnd(promptInputEl);
+  }
+}
+
 function clearComposer() {
   promptInputEl.replaceChildren();
   syncComposerEmptyState();
   slashMenuEl.hidden = true;
+}
+
+let composerDraftSaveTimer = null;
+
+function cancelScheduledComposerDraftSave() {
+  if (composerDraftSaveTimer) {
+    clearTimeout(composerDraftSaveTimer);
+    composerDraftSaveTimer = null;
+  }
+}
+
+function getCurrentComposerDraftKey() {
+  return state.activeChatId || (state.draftNewChat ? DRAFT_COMPOSER_KEY : "");
+}
+
+function persistComposerDraftsToSessionStorage() {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    const textEntries = [];
+    for (const [k, d] of state.composerDrafts.entries()) {
+      const txt = typeof d?.text === "string" ? d.text : "";
+      if (k && txt.trim()) {
+        textEntries.push([k, txt]);
+      }
+    }
+    const recent = textEntries.slice(-COMPOSER_DRAFTS_MAX_ENTRIES);
+    while (recent.length > 0) {
+      const obj = {};
+      for (const [k, txt] of recent) obj[k] = txt;
+      const serialized = JSON.stringify(obj);
+      const byteLen =
+        typeof TextEncoder === "function"
+          ? new TextEncoder().encode(serialized).length
+          : serialized.length;
+      if (byteLen <= COMPOSER_DRAFTS_MAX_BYTES) {
+        sessionStorage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, serialized);
+        return;
+      }
+      recent.shift();
+    }
+    sessionStorage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+function loadPersistedComposerDrafts() {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    const raw = sessionStorage.getItem(COMPOSER_DRAFTS_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    for (const [k, val] of Object.entries(parsed)) {
+      if (
+        typeof k === "string" &&
+        k &&
+        typeof val === "string" &&
+        val.trim() &&
+        !state.composerDrafts.has(k)
+      ) {
+        state.composerDrafts.set(k, { text: val, attachments: [] });
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+}
+
+function saveComposerDraftForKey(key) {
+  cancelScheduledComposerDraftSave();
+  if (!key) return;
+  const text = getComposerMarkdown();
+  const attachments = [...state.attachments];
+  state.composerDrafts.delete(key);
+  if (text.trim() || attachments.length > 0) {
+    state.composerDrafts.set(key, { text, attachments });
+  }
+  persistComposerDraftsToSessionStorage();
+}
+
+function restoreComposerDraftForKey(key) {
+  cancelScheduledComposerDraftSave();
+  const draft = key ? state.composerDrafts.get(key) : null;
+  setComposerMarkdown(draft?.text || "", { focus: false });
+  state.attachments = Array.isArray(draft?.attachments) ? [...draft.attachments] : [];
+  renderAttachmentChips();
+  syncSendButtonState();
+}
+
+function clearComposerDraftForKey(key) {
+  cancelScheduledComposerDraftSave();
+  if (!key) return;
+  if (state.composerDrafts.delete(key)) {
+    persistComposerDraftsToSessionStorage();
+  }
+}
+
+function scheduleActiveComposerDraftSave() {
+  const key = getCurrentComposerDraftKey();
+  if (!key) return;
+  cancelScheduledComposerDraftSave();
+  composerDraftSaveTimer = window.setTimeout(() => {
+    composerDraftSaveTimer = null;
+    if (getCurrentComposerDraftKey() === key) {
+      saveComposerDraftForKey(key);
+    }
+  }, 250);
+}
+
+function restoreFailedSendDraft(draftKey, text, attachments = []) {
+  if (!draftKey) return;
+  const cleanAtts = Array.isArray(attachments) ? [...attachments] : [];
+  const rawText = String(text || "");
+  if (!rawText.trim() && !cleanAtts.length) return;
+  if (getCurrentComposerDraftKey() === draftKey) {
+    if (!hasComposerDraft()) {
+      setComposerMarkdown(rawText, { focus: true });
+      state.attachments = cleanAtts;
+      renderAttachmentChips();
+      saveComposerDraftForKey(draftKey);
+    }
+    return;
+  }
+  if (!state.composerDrafts.has(draftKey)) {
+    state.composerDrafts.set(draftKey, { text: rawText, attachments: cleanAtts });
+    persistComposerDraftsToSessionStorage();
+  }
 }
 
 let activeSlashToken = null;
@@ -13981,6 +17704,7 @@ function applySlashCommand(cmd) {
   activeSlashToken = null;
   slashMenuEl.hidden = true;
   syncComposerEmptyState();
+  scheduleActiveComposerDraftSave();
 }
 
 function updateSlashMenu() {
@@ -14049,7 +17773,7 @@ function renderQueuedMessagesBar() {
   if (!queuedMessagesBarEl) return;
   const sess = state.activeSession;
   const queue = Array.isArray(sess?.queuedMessages) ? sess.queuedMessages : [];
-  if (!sess || state.draftNewChat || state.inSettings || state.inUsage || !queue.length) {
+  if (!sess || state.draftNewChat || state.inUsage || !queue.length) {
     queuedMessagesBarEl.hidden = true;
     queuedMessagesBarEl.replaceChildren();
     return;
@@ -14151,6 +17875,7 @@ function renderQueuedMessagesBar() {
             state.attachments = [...state.attachments, ...removed.attachments];
             renderAttachmentChips();
           }
+          saveComposerDraftForKey(getCurrentComposerDraftKey());
         }
         renderQueuedMessagesBar();
         syncSendButtonState();
@@ -14273,6 +17998,7 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
   if (swarmBoardMatch) {
     if (textOverride === null) {
       clearComposer();
+      saveComposerDraftForKey(getCurrentComposerDraftKey());
     }
     openSwarmBoard({ subView: swarmBoardMatch[1].toLowerCase(), toggle: false });
     return;
@@ -14305,9 +18031,11 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
       return copy;
     });
     if (textOverride === null) {
+      const preForkDraftKey = getCurrentComposerDraftKey();
       clearComposer();
       state.attachments = [];
       renderAttachmentChips();
+      clearComposerDraftForKey(preForkDraftKey);
     }
     await forkConversation(state.activeSession, {
       followUpPrompt,
@@ -14363,6 +18091,7 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
         clearComposer();
         state.attachments = [];
         renderAttachmentChips();
+        clearComposerDraftForKey(DRAFT_COMPOSER_KEY);
       }
       renderOptimisticDraftPending(preSeededOptimistic, state.creatingNewChat.name);
       renderAcpStatus();
@@ -14381,10 +18110,8 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
         state.sendingDraftPrompt = false;
       }
       if (!createdSess) {
-        if (textOverride === null && !hasComposerDraft()) {
-          setComposerPlainText(text);
-          state.attachments = [...attachments];
-          renderAttachmentChips();
+        if (textOverride === null) {
+          restoreFailedSendDraft(DRAFT_COMPOSER_KEY, text, attachments);
         }
         return;
       }
@@ -14399,6 +18126,7 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
   }
   const sess = state.activeSession;
   if (!sess) return;
+  clearScrollPositionForSession(sess.sessionId);
 
   const isSwitchSend = isPendingSwitchActiveForSession(sess);
   if (!isSwitchSend) {
@@ -14414,10 +18142,8 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
           li.busy = false;
           li.busyStartedAt = null;
         }
-        if (textOverride === null && !hasComposerDraft()) {
-          setComposerPlainText(text);
-          state.attachments = [...attachments];
-          renderAttachmentChips();
+        if (textOverride === null) {
+          restoreFailedSendDraft(sess.sessionId, text, attachments);
         }
         renderMessages({ preserveScroll: true });
         renderChatList();
@@ -14436,9 +18162,12 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
   const listItem = state.sessions.find((s) => s.sessionId === sess.sessionId);
 
   if (textOverride === null && !queueIfBusy && !preSeededOptimistic) {
-    clearComposer();
-    state.attachments = [];
-    renderAttachmentChips();
+    if (state.activeChatId === sess.sessionId && !state.draftNewChat) {
+      clearComposer();
+      state.attachments = [];
+      renderAttachmentChips();
+    }
+    clearComposerDraftForKey(sess.sessionId);
   }
 
   if (!queueIfBusy && !isSwitchSend && !preSeededOptimistic) {
@@ -14514,9 +18243,12 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
       res = await sendPromptReq();
     }
     if (textOverride === null && queueIfBusy) {
-      clearComposer();
-      state.attachments = [];
-      renderAttachmentChips();
+      if (state.activeChatId === sess.sessionId && !state.draftNewChat) {
+        clearComposer();
+        state.attachments = [];
+        renderAttachmentChips();
+      }
+      clearComposerDraftForKey(sess.sessionId);
     }
     if (res?.switched) {
       applyThreadSwitchedToSession(sess, res);
@@ -14608,10 +18340,8 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
       }
       renderChatList();
     }
-    if (textOverride === null && !queueIfBusy && !hasComposerDraft()) {
-      setComposerPlainText(text);
-      state.attachments = [...attachments];
-      renderAttachmentChips();
+    if (textOverride === null && !queueIfBusy) {
+      restoreFailedSendDraft(sess.sessionId, text, attachments);
     }
     showToast(err.message);
   } finally {
@@ -15832,6 +19562,7 @@ promptInputEl.addEventListener("input", (e) => {
   }
   syncComposerEmptyState();
   updateSlashMenu();
+  scheduleActiveComposerDraftSave();
 });
 
 promptInputEl.addEventListener("keyup", (e) => {
@@ -15847,6 +19578,7 @@ promptInputEl.addEventListener("compositionend", () => {
   tryApplyComposerInputRules({ inputType: "insertCompositionText", isComposing: false });
   syncComposerSlashHighlights();
   syncComposerEmptyState();
+  scheduleActiveComposerDraftSave();
 });
 
 promptInputEl.addEventListener("click", () => {
@@ -15860,11 +19592,11 @@ promptInputEl.addEventListener("blur", (e) => {
 });
 
 promptInputEl.addEventListener("paste", (e) => {
-  const imageFiles = extractImageFilesFromDataTransfer(e.clipboardData);
-  if (imageFiles.length > 0) {
+  const pastedFiles = extractFilesFromDataTransfer(e.clipboardData);
+  if (pastedFiles.length > 0) {
     e.preventDefault();
-    for (const file of imageFiles) {
-      attachImageFile(file);
+    for (const file of pastedFiles) {
+      void attachLocalFile(file);
     }
     return;
   }
@@ -15917,11 +19649,11 @@ composerCardDropEl?.addEventListener("dragover", (e) => {
   }
 });
 composerCardDropEl?.addEventListener("drop", (e) => {
-  const imageFiles = extractImageFilesFromDataTransfer(e.dataTransfer);
-  if (!imageFiles.length) return;
+  const droppedFiles = extractFilesFromDataTransfer(e.dataTransfer);
+  if (!droppedFiles.length) return;
   e.preventDefault();
-  for (const file of imageFiles) {
-    attachImageFile(file);
+  for (const file of droppedFiles) {
+    void attachLocalFile(file);
   }
 });
 
@@ -16265,6 +19997,21 @@ async function refreshRemoteInventoryState() {
     renderSidebarDeviceFilter();
     renderWorkspaceFilterMenu();
     renderChatList();
+    if (state.activeChatId && state.activeSession) {
+      const updatedActive = state.sessions.find((s) => s.sessionId === state.activeChatId);
+      if (updatedActive) {
+        state.activeSession.projectId = updatedActive.projectId || "";
+        state.activeSession.projectName = updatedActive.projectName || "";
+        state.activeSession.projectKey = updatedActive.projectKey || "__unassigned__";
+        state.activeSession.projectCwd = updatedActive.projectCwd || "";
+        state.activeSession.projectWorkspacePaths = Array.isArray(updatedActive.projectWorkspacePaths)
+          ? [...updatedActive.projectWorkspacePaths]
+          : [];
+        if (updatedActive.cwd !== undefined) state.activeSession.cwd = updatedActive.cwd;
+        syncActiveChatHeaderControls();
+        renderWorkspacePanel();
+      }
+    }
     syncSendButtonState();
     if (state.draftNewChat) renderMessages({ preserveScroll: false });
     if (state.inSettings && state.activeSettingsPanel === "devices") renderDevicesPanel();
@@ -16308,14 +20055,13 @@ function isViewingSession(sessionId) {
   return Boolean(
     sessionId &&
       sessionId === state.activeChatId &&
-      !state.inSettings &&
       !state.inUsage &&
       !document.hidden,
   );
 }
 
 function clearUnreadForActiveSession() {
-  if (state.activeChatId && !state.inSettings && !state.inUsage && !document.hidden) {
+  if (state.activeChatId && !state.inUsage && !document.hidden) {
     if (state.unreadChats.delete(state.activeChatId)) {
       renderChatList();
     }
@@ -16328,7 +20074,12 @@ function applyThreadSwitchedToSession(sess, payload) {
   if (typeof payload.activeSessionId === "string" && payload.activeSessionId) {
     sess.activeSessionId = payload.activeSessionId;
   }
-  if (Array.isArray(payload.configOptions)) sess.configOptions = payload.configOptions;
+  if (Array.isArray(payload.configOptions)) {
+    sess.configOptions = payload.configOptions;
+    if ((sess.provider || "agy") === "agy") {
+      cacheAgyConfigOptions(payload.configOptions, getSessionNodeId(sess));
+    }
+  }
   if (Array.isArray(payload.availableCommands)) sess.availableCommands = payload.availableCommands;
   if (payload.modelState !== undefined) sess.modelState = payload.modelState;
   if (payload.thread && typeof payload.thread === "object") {
@@ -16617,6 +20368,15 @@ function connectAcpWebSocket() {
       if (evt.providers && typeof evt.providers === "object") {
         state.providers = evt.providers;
       }
+      let catalogsUpdated = false;
+      if (evt.providerCatalogs && typeof evt.providerCatalogs === "object") {
+        for (const [provKey, cat] of Object.entries(evt.providerCatalogs)) {
+          if (cat && Array.isArray(cat.configOptions) && cat.configOptions.length) {
+            state.providerCatalogs[provKey] = cat;
+            catalogsUpdated = true;
+          }
+        }
+      }
       const prevConnected = Boolean(state.acpStatus?.connected);
       state.acpStatus = evt.status;
       if (evt.server && typeof evt.server === "object") {
@@ -16664,6 +20424,10 @@ function connectAcpWebSocket() {
         }
       }
       renderAcpStatus();
+      if (catalogsUpdated) {
+        syncComposerControls();
+        syncSettingsModelAndEffortOptions();
+      }
       renderQueuedMessagesBar();
       syncSendButtonState();
       if (clearedBusy) renderChatList();
@@ -16683,6 +20447,11 @@ function connectAcpWebSocket() {
 
     if (evt.type === "inventory_updated") {
       scheduleRemoteInventoryRefresh(200);
+      return;
+    }
+
+    if (evt.type === "projects_updated") {
+      scheduleRemoteInventoryRefresh(100);
       return;
     }
 
@@ -17061,7 +20830,12 @@ function connectAcpWebSocket() {
           cachedSess.acpTitle = nextTitle;
         }
       }
-      if (Array.isArray(evt.configOptions)) cachedSess.configOptions = evt.configOptions;
+      if (Array.isArray(evt.configOptions)) {
+        cachedSess.configOptions = evt.configOptions;
+        if ((cachedSess.provider || "agy") === "agy") {
+          cacheAgyConfigOptions(evt.configOptions, getSessionNodeId(cachedSess));
+        }
+      }
       if (evt.modelState && typeof evt.modelState === "object") cachedSess.modelState = evt.modelState;
       if (typeof evt.awaitingProceed === "boolean") cachedSess.awaitingProceed = evt.awaitingProceed;
       if (Array.isArray(evt.queuedMessages)) cachedSess.queuedMessages = evt.queuedMessages;
@@ -17532,218 +21306,186 @@ async function reconcileCachedSession(sessionId, cwd, { signal } = {}) {
   if (!cached) return;
   const cachedNodeId = getSessionNodeId(cached);
   if (cachedNodeId !== "local" && !isNodeOnline(cachedNodeId)) return;
+  if (state.reconcileInFlight.has(sessionId)) {
+    return state.reconcileInFlight.get(sessionId);
+  }
   const targetCwd = typeof cwd === "string" ? cwd : cached.cwd || "";
   const prov = cached.provider || (typeof sessionId === "string" && sessionId.startsWith("ses_") ? "opencode" : "agy");
-  try {
-    const hist = await apiFetch(
-      appendNodeIdQuery(
-        `/api/sessions/${encodeURIComponent(sessionId)}/history?cwd=${encodeURIComponent(targetCwd)}&provider=${encodeURIComponent(prov)}&limit=${PAGE_LIMIT}`,
-        cachedNodeId,
-      ),
-      signal ? { signal } : {},
-    );
-    if (!hist || state.loadedCache.get(sessionId) !== cached) return;
+  const p = (async () => {
+    try {
+      const hist = await apiFetch(
+        appendNodeIdQuery(
+          `/api/sessions/${encodeURIComponent(sessionId)}/history?cwd=${encodeURIComponent(targetCwd)}&provider=${encodeURIComponent(prov)}&limit=${PAGE_LIMIT}`,
+          cachedNodeId,
+        ),
+        signal ? { signal } : {},
+      );
+      if (!hist || state.loadedCache.get(sessionId) !== cached) return;
 
-    const wasBusy = Boolean(cached.busy);
-    const wasAttached = Boolean(cached.acpAttached);
-    const prevCwd = cached.cwd || "";
-    const prevProjectKey = cached.projectKey || "";
-    const prevProjectName = cached.projectName || "";
-    const prevLast = cached.messages?.[cached.messages.length - 1] || null;
-    const prevLastBlk = prevLast?.blocks?.[prevLast.blocks.length - 1] || null;
-    const prevSig = `${cached.messages?.length || 0}:${prevLast?.id || ""}:${prevLast?.blocks?.length || 0}:${prevLastBlk?.markdown?.length || prevLastBlk?.text?.length || 0}:${prevLast?.text?.length || 0}:${cached.pendingPermissions?.length || 0}:${cached.pendingQuestions?.length || 0}:${cached.queuedMessages?.length || 0}`;
+      const wasBusy = Boolean(cached.busy);
+      const wasAttached = Boolean(cached.acpAttached);
+      const prevCwd = cached.cwd || "";
+      const prevProjectKey = cached.projectKey || "";
+      const prevProjectName = cached.projectName || "";
+      const prevLast = cached.messages?.[cached.messages.length - 1] || null;
+      const prevLastBlk = prevLast?.blocks?.[prevLast.blocks.length - 1] || null;
+      const prevSig = `${cached.messages?.length || 0}:${prevLast?.id || ""}:${prevLast?.blocks?.length || 0}:${prevLastBlk?.markdown?.length || prevLastBlk?.text?.length || 0}:${prevLast?.text?.length || 0}:${cached.pendingPermissions?.length || 0}:${cached.pendingQuestions?.length || 0}:${cached.queuedMessages?.length || 0}`;
 
-    let changed = false;
-    if (hist.source === "memory") {
-      mergeSessionMeta(cached, hist);
-      syncBusyStartedAt(cached, Boolean(hist.busy), hist.busyStartedAt);
-      cached.busy = Boolean(hist.busy);
-      cached.compacting = Boolean(hist.compacting);
-      cached.acpAttached = Boolean(hist.acpAttached);
-      cached.awaitingProceed = Boolean(hist.awaitingProceed);
-      if (Array.isArray(hist.pendingPermissions)) {
-        cached.pendingPermissions = hist.pendingPermissions;
-      }
-      if (Array.isArray(hist.pendingQuestions)) {
-        cached.pendingQuestions = hist.pendingQuestions;
-      }
-      if (Array.isArray(hist.queuedMessages)) {
-        cached.queuedMessages = hist.queuedMessages;
-      }
-      if (Array.isArray(hist.messages)) {
-        if (!Array.isArray(cached.messages)) cached.messages = [];
-        if (cached.messages.length <= hist.messages.length || (!cached.hasMore && !hist.hasMore)) {
-          cached.messages = hist.messages;
-          cached.totalMessages = hist.totalMessages ?? hist.messages.length;
-          cached.hasMore = Boolean(hist.hasMore);
-          cached.nextBefore = hist.nextBefore ?? 0;
-          cached.remainingTurns = hist.remainingTurns ?? 0;
-        } else if (hist.messages.length) {
-          const byId = new Map();
-          cached.messages.forEach((m, idx) => byId.set(m.id, idx));
-          for (const m of hist.messages) {
-            const hitIdx = byId.get(m.id);
-            if (hitIdx !== undefined) cached.messages[hitIdx] = m;
-            else {
-              byId.set(m.id, cached.messages.length);
-              cached.messages.push(m);
+      let changed = false;
+      if (hist.source === "memory") {
+        mergeSessionMeta(cached, hist);
+        syncBusyStartedAt(cached, Boolean(hist.busy), hist.busyStartedAt);
+        cached.busy = Boolean(hist.busy);
+        cached.compacting = Boolean(hist.compacting);
+        cached.acpAttached = Boolean(hist.acpAttached);
+        cached.awaitingProceed = Boolean(hist.awaitingProceed);
+        cached._loadedAt = Date.now();
+        if (Array.isArray(hist.pendingPermissions)) {
+          cached.pendingPermissions = hist.pendingPermissions;
+        }
+        if (Array.isArray(hist.pendingQuestions)) {
+          cached.pendingQuestions = hist.pendingQuestions;
+        }
+        if (Array.isArray(hist.queuedMessages)) {
+          cached.queuedMessages = hist.queuedMessages;
+        }
+        if (Array.isArray(hist.messages)) {
+          if (!Array.isArray(cached.messages)) cached.messages = [];
+          if (cached.messages.length <= hist.messages.length || (!cached.hasMore && !hist.hasMore)) {
+            cached.messages = hist.messages;
+            cached.totalMessages = hist.totalMessages ?? hist.messages.length;
+            cached.hasMore = Boolean(hist.hasMore);
+            cached.nextBefore = hist.nextBefore ?? 0;
+            cached.remainingTurns = hist.remainingTurns ?? 0;
+          } else if (hist.messages.length) {
+            const byId = new Map();
+            cached.messages.forEach((m, idx) => byId.set(m.id, idx));
+            for (const m of hist.messages) {
+              const hitIdx = byId.get(m.id);
+              if (hitIdx !== undefined) cached.messages[hitIdx] = m;
+              else {
+                byId.set(m.id, cached.messages.length);
+                cached.messages.push(m);
+              }
             }
+            cached.totalMessages = Math.max(cached.totalMessages || 0, cached.messages.length);
           }
-          cached.totalMessages = Math.max(cached.totalMessages || 0, cached.messages.length);
+        }
+        const nextLast = cached.messages?.[cached.messages.length - 1] || null;
+        const nextLastBlk = nextLast?.blocks?.[nextLast.blocks.length - 1] || null;
+        const nextSig = `${cached.messages?.length || 0}:${nextLast?.id || ""}:${nextLast?.blocks?.length || 0}:${nextLastBlk?.markdown?.length || nextLastBlk?.text?.length || 0}:${nextLast?.text?.length || 0}:${cached.pendingPermissions?.length || 0}:${cached.pendingQuestions?.length || 0}:${cached.queuedMessages?.length || 0}`;
+        if (prevSig !== nextSig || wasBusy !== Boolean(cached.busy) || wasAttached !== Boolean(cached.acpAttached)) {
+          changed = true;
+        }
+      } else if (hist.hasDiskHistory) {
+        cached.busy = false;
+        cached.compacting = false;
+        cached.acpAttached = Boolean(hist.acpAttached);
+        cached.awaitingProceed = Boolean(hist.awaitingProceed);
+        cached.pendingPermissions = [];
+        cached.pendingQuestions = [];
+        cached.queuedMessages = Array.isArray(hist.queuedMessages) ? hist.queuedMessages : [];
+        cached._loadedAt = Date.now();
+        mergeSessionMeta(cached, hist);
+        let mergeRes = mergeDiskPageIntoSession(cached, hist);
+        const hasTurnInHist =
+          Array.isArray(hist.messages) && hist.messages.some((m) => /^turn-\d+-m-\d+$/.test(m?.id || ""));
+        const hasEphemeralMsg =
+          Array.isArray(cached.messages) &&
+          cached.messages.some((m) => EPHEMERAL_LIVE_MSG_ID_RE.test(m?.id || ""));
+        if (hasTurnInHist && hasEphemeralMsg) {
+          if (!cached.hasMore) {
+            cached.messages = [...hist.messages];
+            cached.totalMessages = hist.totalMessages ?? hist.messages.length;
+            cached.hasMore = Boolean(hist.hasMore);
+            cached.nextBefore = hist.nextBefore ?? 0;
+            cached.remainingTurns = hist.remainingTurns ?? 0;
+          } else {
+            cached.messages = cached.messages.filter((m) => !EPHEMERAL_LIVE_MSG_ID_RE.test(m?.id || ""));
+            mergeRes = mergeDiskPageIntoSession(cached, hist);
+          }
+          changed = true;
+        }
+        if (mergeRes.changed || wasBusy !== Boolean(cached.busy) || wasAttached !== Boolean(cached.acpAttached)) {
+          changed = true;
         }
       }
-      const nextLast = cached.messages?.[cached.messages.length - 1] || null;
-      const nextLastBlk = nextLast?.blocks?.[nextLast.blocks.length - 1] || null;
-      const nextSig = `${cached.messages?.length || 0}:${nextLast?.id || ""}:${nextLast?.blocks?.length || 0}:${nextLastBlk?.markdown?.length || nextLastBlk?.text?.length || 0}:${nextLast?.text?.length || 0}:${cached.pendingPermissions?.length || 0}:${cached.pendingQuestions?.length || 0}:${cached.queuedMessages?.length || 0}`;
-      if (prevSig !== nextSig || wasBusy !== Boolean(cached.busy) || wasAttached !== Boolean(cached.acpAttached)) {
-        changed = true;
-      }
-    } else if (hist.hasDiskHistory) {
-      cached.busy = false;
-      cached.compacting = false;
-      cached.acpAttached = Boolean(hist.acpAttached);
-      cached.awaitingProceed = Boolean(hist.awaitingProceed);
-      cached.pendingPermissions = [];
-      cached.pendingQuestions = [];
-      cached.queuedMessages = Array.isArray(hist.queuedMessages) ? hist.queuedMessages : [];
-      mergeSessionMeta(cached, hist);
-      let mergeRes = mergeDiskPageIntoSession(cached, hist);
-      const hasTurnInHist =
-        Array.isArray(hist.messages) && hist.messages.some((m) => /^turn-\d+-m-\d+$/.test(m?.id || ""));
-      const hasEphemeralMsg =
-        Array.isArray(cached.messages) &&
-        cached.messages.some((m) => EPHEMERAL_LIVE_MSG_ID_RE.test(m?.id || ""));
-      if (hasTurnInHist && hasEphemeralMsg) {
-        if (!cached.hasMore) {
-          cached.messages = [...hist.messages];
-          cached.totalMessages = hist.totalMessages ?? hist.messages.length;
-          cached.hasMore = Boolean(hist.hasMore);
-          cached.nextBefore = hist.nextBefore ?? 0;
-          cached.remainingTurns = hist.remainingTurns ?? 0;
-        } else {
-          cached.messages = cached.messages.filter((m) => !EPHEMERAL_LIVE_MSG_ID_RE.test(m?.id || ""));
-          mergeRes = mergeDiskPageIntoSession(cached, hist);
+
+      const listItem = state.sessions.find((s) => s.sessionId === sessionId);
+      let titleChanged = false;
+      if (listItem) {
+        listItem.busy = Boolean(cached.busy);
+        listItem.busyStartedAt = cached.busy ? cached.busyStartedAt || null : null;
+        if (
+          cached.title &&
+          !listItem.hasCustomTitle &&
+          (!isGenericSessionTitle(cached.title) || isGenericSessionTitle(listItem.title)) &&
+          listItem.title !== cached.title
+        ) {
+          listItem.title = cached.title;
+          titleChanged = true;
         }
-        changed = true;
       }
-      if (mergeRes.changed || wasBusy !== Boolean(cached.busy) || wasAttached !== Boolean(cached.acpAttached)) {
-        changed = true;
+
+      const metaChanged =
+        (cached.cwd || "") !== prevCwd ||
+        (cached.projectKey || "") !== prevProjectKey ||
+        (cached.projectName || "") !== prevProjectName ||
+        titleChanged;
+      if (metaChanged) changed = true;
+
+      if (state.activeChatId === sessionId && state.activeSession === cached) {
+        syncSendButtonState();
+        renderAcpStatus();
+        if (metaChanged) {
+          if (activeChatTitleEl && cached.title) {
+            activeChatTitleEl.textContent = cached.title;
+          }
+          if (activeChatCwdEl) {
+            activeChatCwdEl.textContent = formatActiveChatSubtitle(cached);
+            activeChatCwdEl.title = formatActiveChatSubtitleTitle(cached);
+          }
+          resetEnvStateForSessionSwitch();
+        }
+        if (changed) {
+          renderAllChatViews({ preserveScroll: true });
+          if ((wasBusy && !cached.busy) || (metaChanged && state.activeInspectorTab !== "environment")) {
+            refreshEnvironment({ force: true });
+          }
+          if (wasBusy && !cached.busy) {
+            scheduleChangesRefresh();
+          }
+        }
+      } else if (wasBusy !== Boolean(cached.busy) || titleChanged) {
+        renderChatList();
+      }
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+    } finally {
+      if (state.reconcileInFlight.get(sessionId) === p) {
+        state.reconcileInFlight.delete(sessionId);
       }
     }
-
-    const listItem = state.sessions.find((s) => s.sessionId === sessionId);
-    let titleChanged = false;
-    if (listItem) {
-      listItem.busy = Boolean(cached.busy);
-      listItem.busyStartedAt = cached.busy ? cached.busyStartedAt || null : null;
-      if (
-        cached.title &&
-        !listItem.hasCustomTitle &&
-        (!isGenericSessionTitle(cached.title) || isGenericSessionTitle(listItem.title)) &&
-        listItem.title !== cached.title
-      ) {
-        listItem.title = cached.title;
-        titleChanged = true;
-      }
-    }
-
-    const metaChanged =
-      (cached.cwd || "") !== prevCwd ||
-      (cached.projectKey || "") !== prevProjectKey ||
-      (cached.projectName || "") !== prevProjectName ||
-      titleChanged;
-    if (metaChanged) changed = true;
-
-    if (state.activeChatId === sessionId && state.activeSession === cached) {
-      syncSendButtonState();
-      renderAcpStatus();
-      if (metaChanged) {
-        if (activeChatTitleEl && cached.title) {
-          activeChatTitleEl.textContent = cached.title;
-        }
-        if (activeChatCwdEl) {
-          activeChatCwdEl.textContent = formatActiveChatSubtitle(cached);
-          activeChatCwdEl.title = formatActiveChatSubtitleTitle(cached);
-        }
-        resetEnvStateForSessionSwitch();
-      }
-      if (changed) {
-        renderAllChatViews({ preserveScroll: true });
-        if ((wasBusy && !cached.busy) || (metaChanged && state.activeInspectorTab !== "environment")) {
-          refreshEnvironment({ force: true });
-        }
-        if (wasBusy && !cached.busy) {
-          scheduleChangesRefresh();
-        }
-      }
-    } else if (wasBusy !== Boolean(cached.busy) || titleChanged) {
-      renderChatList();
-    }
-  } catch (err) {
-    if (err?.name === "AbortError") return;
-  }
+  })();
+  state.reconcileInFlight.set(sessionId, p);
+  return p;
 }
 
-async function selectSession(sessionId, cwd, { animate = false } = {}) {
-  const prevId = state.activeChatId;
-  const prevCwd = state.activeSession?.cwd || "";
-  const nextCwd = typeof cwd === "string" ? cwd : "";
-  const listItem = state.sessions.find((x) => x.sessionId === sessionId);
-  state.draftNewChat = false;
-  state.draftProject = null;
-  state.creatingNewChat = null;
-  if (prevId !== sessionId) {
-    state.pendingBackendSwitch = null;
-    renderHandoffStageBar();
-  }
-  state.activeChatId = sessionId;
-  state.unreadChats.delete(sessionId);
-  if (prevId !== sessionId) {
-    resetEnvStateForSessionSwitch();
-  }
-  const projKey = getSessionProjectInfo(listItem || { cwd: nextCwd }).key;
-  if (state.collapsedProjects.delete(projKey)) {
-    saveCollapsedProjects();
-  }
+const PREFETCH_HOVER_DELAY_MS = 120;
+const PREFETCH_MAX_CONCURRENT = 2;
+const LOADED_CACHE_SOFT_LIMIT = 40;
+const RECONCILE_FRESH_MS = 5000;
+let activePrefetchTimer = null;
+let activePrefetchSessionId = null;
+let bgInspectorRefreshTimer = null;
 
-  if (state.historyAbortController) {
-    state.historyAbortController.abort();
-  }
-  const ac = new AbortController();
-  state.historyAbortController = ac;
-
-  const cached = state.loadedCache.get(sessionId);
-  const provider =
-    listItem?.provider ||
-    cached?.provider ||
-    (typeof sessionId === "string" && sessionId.startsWith("ses_") ? "opencode" : "agy");
-  if (cached) {
-    if (listItem) mergeSessionMeta(cached, listItem);
-    if (!cached.provider) cached.provider = provider;
-    state.activeSession = cached;
-    state.activeFilePath = null;
-    state.activeChangeId = null;
-    subscribeWsToActive();
-    renderAllChatViews({ preserveScroll: false });
-    const targetCwd = cached.cwd || "";
-    if (prevCwd !== targetCwd || !targetCwd || !state.changesState.cwd) {
-      refreshChanges({ force: true });
-    }
-    refreshFileTree({ force: prevCwd !== targetCwd || !targetCwd });
-    if (state.activeInspectorTab !== "environment" || prevId === sessionId) {
-      refreshEnvironment({ force: true });
-    }
-    refreshSwarm({ force: true });
-    reconcileCachedSession(sessionId, targetCwd, { signal: ac.signal });
-    return;
-  }
-
+function createPendingSessionStub(sessionId, listItem, provider, nextCwd = "") {
   const activeNodeId = getSessionNodeId(listItem);
   const activeNodeOnline = activeNodeId === "local" ? true : (listItem?.nodeOnline ?? isNodeOnline(activeNodeId));
-  state.activeSession = {
+  return {
     sessionId,
     provider,
-    cwd: nextCwd,
+    cwd: typeof nextCwd === "string" && nextCwd ? nextCwd : listItem?.cwd || "",
     nodeId: activeNodeId === "local" && listItem?.nodeId ? listItem.nodeId : (listItem?.nodeId || ""),
     nodeLabel: listItem?.nodeLabel || (activeNodeId !== "local" ? getNodeLabel(activeNodeId) : ""),
     nodeOnline: activeNodeOnline,
@@ -17771,6 +21513,260 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
     pendingQuestions: [],
     queuedMessages: [],
   };
+}
+
+function buildLoadedSessionFromHistory(listItem, hist, provider, activeNodeId, fallbackSession = null) {
+  const priorTitle = listItem?.title || fallbackSession?.title || "";
+  const histTitle = typeof hist.title === "string" ? hist.title.trim() : "";
+  const resolvedTitle =
+    hist.hasCustomTitle && histTitle
+      ? histTitle
+      : !isGenericSessionTitle(histTitle)
+        ? histTitle
+        : !isGenericSessionTitle(priorTitle)
+          ? priorTitle
+          : histTitle || priorTitle || "Conversation";
+  const sessOffline = Boolean(
+    hist.offline ||
+      hist.source === "offline_cache" ||
+      (activeNodeId !== "local" && !isNodeOnline(activeNodeId)),
+  );
+  const base = fallbackSession || createPendingSessionStub(listItem?.sessionId || hist.sessionId, listItem, provider);
+  const sessObj = {
+    ...base,
+    ...hist,
+    title: resolvedTitle,
+    provider: hist.provider || provider,
+    offline: sessOffline,
+    nodeOnline: !sessOffline,
+    acpAttached: sessOffline ? false : Boolean(hist.acpAttached),
+    busy: sessOffline ? false : Boolean(hist.busy),
+    awaitingProceed: Boolean(hist.awaitingProceed),
+    _loadedAt: Date.now(),
+  };
+  if (listItem && !listItem.hasCustomTitle && !isGenericSessionTitle(resolvedTitle)) {
+    listItem.title = resolvedTitle;
+  }
+  if (listItem && typeof sessObj.busy === "boolean") {
+    listItem.busy = sessObj.busy;
+    listItem.busyStartedAt = sessObj.busy ? sessObj.busyStartedAt || null : null;
+  }
+  return sessObj;
+}
+
+function evictOldestCachedSessionIfNeeded(keepSessionId = null) {
+  if (state.loadedCache.size < LOADED_CACHE_SOFT_LIMIT) return;
+  for (const [cid, entry] of state.loadedCache.entries()) {
+    if (cid === state.activeChatId || cid === keepSessionId || entry?.busy) continue;
+    state.loadedCache.delete(cid);
+    if (state.loadedCache.size < LOADED_CACHE_SOFT_LIMIT) break;
+  }
+}
+
+function startSessionHistoryFetch(
+  sessionId,
+  { listItem = null, cwd = "", provider = "agy", activeNodeId = "local", fallbackSession = null } = {},
+) {
+  if (state.prefetchInFlight.has(sessionId)) {
+    return state.prefetchInFlight.get(sessionId);
+  }
+  const url = appendNodeIdQuery(
+    `/api/sessions/${encodeURIComponent(sessionId)}/history?cwd=${encodeURIComponent(cwd)}&provider=${encodeURIComponent(provider)}&limit=${PAGE_LIMIT}`,
+    activeNodeId,
+  );
+  const p = (async () => {
+    try {
+      const hist = await apiFetch(url);
+      if (hist?.hasDiskHistory) {
+        let sessObj = state.loadedCache.get(sessionId) || null;
+        if (!sessObj) {
+          const item = state.sessions.find((x) => x.sessionId === sessionId) || listItem;
+          evictOldestCachedSessionIfNeeded(sessionId);
+          sessObj = buildLoadedSessionFromHistory(item, hist, provider, activeNodeId, fallbackSession);
+          state.loadedCache.set(sessionId, sessObj);
+        }
+        return { hist, sessObj };
+      }
+      return { hist, sessObj: null };
+    } finally {
+      if (state.prefetchInFlight.get(sessionId) === p) {
+        state.prefetchInFlight.delete(sessionId);
+      }
+    }
+  })();
+  // Prevent unhandled rejections if the caller switched away or prefetch ignores errors
+  p.catch(() => {});
+  state.prefetchInFlight.set(sessionId, p);
+  return p;
+}
+
+async function prefetchSessionHistory(session) {
+  const sessionId = session?.sessionId;
+  if (!sessionId) return null;
+  if (sessionId === state.activeChatId) return null;
+  if (state.loadedCache.has(sessionId)) return state.loadedCache.get(sessionId);
+  if (state.prefetchInFlight.has(sessionId)) {
+    return state.prefetchInFlight.get(sessionId).then((res) => res?.sessObj || state.loadedCache.get(sessionId) || null, () => null);
+  }
+  if (state.prefetchInFlight.size >= PREFETCH_MAX_CONCURRENT) return null;
+
+  const listItem = state.sessions.find((x) => x.sessionId === sessionId) || session;
+  const activeNodeId = getSessionNodeId(listItem);
+  if (activeNodeId !== "local" && !isNodeOnline(activeNodeId)) return null;
+  const provider =
+    listItem?.provider || (typeof sessionId === "string" && sessionId.startsWith("ses_") ? "opencode" : "agy");
+  const nextCwd = typeof listItem?.cwd === "string" ? listItem.cwd : "";
+
+  return startSessionHistoryFetch(sessionId, {
+    listItem,
+    cwd: nextCwd,
+    provider,
+    activeNodeId,
+  }).then((res) => res?.sessObj || null, () => null);
+}
+
+function cancelBgInspectorRefreshes() {
+  if (bgInspectorRefreshTimer) {
+    window.clearTimeout(bgInspectorRefreshTimer);
+    bgInspectorRefreshTimer = null;
+  }
+}
+
+function scheduleBackgroundInspectorRefreshes(
+  sessionId,
+  { prevCwd = "", targetCwd = "", prevId = null } = {},
+) {
+  cancelBgInspectorRefreshes();
+  const activeTab = state.activeInspectorTab;
+  if (prevId === sessionId) {
+    if (activeTab === "environment") refreshEnvironment({ force: true });
+    else if (activeTab === "changes") refreshChanges({ force: true });
+    else if (activeTab === "files") refreshFileTree({ force: true });
+    else if (activeTab === "swarm") refreshSwarm({ force: true });
+  }
+  if (activeTab !== "changes" && (prevCwd !== targetCwd || !targetCwd || !state.changesState.cwd)) {
+    refreshChanges({ force: true });
+  }
+  bgInspectorRefreshTimer = window.setTimeout(() => {
+    bgInspectorRefreshTimer = null;
+    if (state.activeChatId !== sessionId || state.draftNewChat) return;
+    if (state.activeInspectorTab !== "swarm") {
+      refreshSwarm({ force: true });
+    }
+    if (state.activeInspectorTab !== "environment") {
+      refreshEnvironment();
+    }
+  }, 150);
+}
+
+function cancelScheduledSessionPrefetch(sessionId = null) {
+  if (sessionId && activePrefetchSessionId && activePrefetchSessionId !== sessionId) return;
+  if (activePrefetchTimer) {
+    window.clearTimeout(activePrefetchTimer);
+    activePrefetchTimer = null;
+  }
+  activePrefetchSessionId = null;
+}
+
+function scheduleSessionPrefetch(session) {
+  const sessionId = session?.sessionId;
+  if (!sessionId) return;
+  if (sessionId === state.activeChatId || state.loadedCache.has(sessionId) || state.prefetchInFlight.has(sessionId)) {
+    return;
+  }
+  cancelScheduledSessionPrefetch();
+  activePrefetchSessionId = sessionId;
+  activePrefetchTimer = window.setTimeout(() => {
+    activePrefetchTimer = null;
+    activePrefetchSessionId = null;
+    prefetchSessionHistory(session);
+  }, PREFETCH_HOVER_DELAY_MS);
+}
+
+async function selectSession(sessionId, cwd, { animate = false } = {}) {
+  cancelScheduledSessionPrefetch();
+  cancelBgInspectorRefreshes();
+  const prevId = state.activeChatId;
+  if (prevId && prevId !== sessionId && !state.inUsage) {
+    saveScrollPositionForSession(prevId);
+  }
+  const prevDraftKey = getCurrentComposerDraftKey();
+  if (prevDraftKey && prevDraftKey !== sessionId) {
+    saveComposerDraftForKey(prevDraftKey);
+  }
+  const prevCwd = state.activeSession?.cwd || "";
+  const nextCwd = typeof cwd === "string" ? cwd : "";
+  const listItem = state.sessions.find((x) => x.sessionId === sessionId);
+  state.draftNewChat = false;
+  state.draftProject = null;
+  state.creatingNewChat = null;
+  if (prevId !== sessionId) {
+    state.pendingBackendSwitch = null;
+    renderHandoffStageBar();
+  }
+  state.activeChatId = sessionId;
+  persistActiveChatId(sessionId);
+  if (prevDraftKey !== sessionId) {
+    restoreComposerDraftForKey(sessionId);
+  }
+  state.unreadChats.delete(sessionId);
+  if (prevId !== sessionId) {
+    resetEnvStateForSessionSwitch();
+  }
+  const projKey = getSessionProjectInfo(listItem || { cwd: nextCwd }).key;
+  if (state.collapsedProjects.delete(projKey)) {
+    saveCollapsedProjects();
+  }
+
+  if (state.historyAbortController && state.historyAbortSessionId !== sessionId) {
+    state.historyAbortController.abort();
+    state.historyAbortController = null;
+    state.historyAbortSessionId = null;
+  }
+
+  const activateCachedSession = (cachedObj, { reconcile = true } = {}) => {
+    if (listItem) mergeSessionMeta(cachedObj, listItem);
+    if (!cachedObj.provider) {
+      cachedObj.provider =
+        listItem?.provider || (typeof sessionId === "string" && sessionId.startsWith("ses_") ? "opencode" : "agy");
+    }
+    state.activeSession = cachedObj;
+    state.activeFilePath = null;
+    state.activeChangeId = null;
+    subscribeWsToActive();
+    renderAllChatViews({ preserveScroll: false, restoreSessionScroll: true });
+    const targetCwd = cachedObj.cwd || "";
+    scheduleBackgroundInspectorRefreshes(sessionId, {
+      prevCwd,
+      targetCwd,
+      prevId,
+    });
+    if (reconcile) {
+      reconcileCachedSession(sessionId, targetCwd);
+    }
+  };
+
+  const cached = state.loadedCache.get(sessionId);
+  const provider =
+    listItem?.provider ||
+    cached?.provider ||
+    (typeof sessionId === "string" && sessionId.startsWith("ses_") ? "opencode" : "agy");
+  if (cached) {
+    const needsReconcile =
+      prevId === sessionId ||
+      Boolean(cached.busy) ||
+      Boolean(listItem?.busy) ||
+      Boolean(cached.offline) ||
+      cached.source === "offline_cache" ||
+      Boolean(listItem?.updatedAt && cached.updatedAt && listItem.updatedAt !== cached.updatedAt) ||
+      !cached._loadedAt ||
+      Date.now() - cached._loadedAt >= RECONCILE_FRESH_MS;
+    activateCachedSession(cached, { reconcile: needsReconcile });
+    return;
+  }
+
+  const activeNodeId = getSessionNodeId(listItem);
+  state.activeSession = createPendingSessionStub(sessionId, listItem, provider, nextCwd);
   subscribeWsToActive();
   renderChatList();
   renderQueuedMessagesBar();
@@ -17778,95 +21774,75 @@ async function selectSession(sessionId, cwd, { animate = false } = {}) {
   activeChatTitleEl.textContent = state.activeSession.title;
   activeChatCwdEl.textContent = formatActiveChatSubtitle(state.activeSession);
   activeChatCwdEl.title = formatActiveChatSubtitleTitle(state.activeSession);
-  if (state.activeInspectorTab === "environment") renderEnvironmentPane();
-  else if (state.activeInspectorTab === "terminal") renderTerminalPane();
+  if (state.activeInspectorTab === "environment") {
+    refreshEnvironment();
+    renderEnvironmentPane();
+  } else if (state.activeInspectorTab === "terminal") {
+    renderTerminalPane();
+  }
   messageListEl.innerHTML = `<div class="pane-empty">Loading session history...</div>`;
 
   try {
-    const hist = await apiFetch(
-      appendNodeIdQuery(
-        `/api/sessions/${encodeURIComponent(sessionId)}/history?cwd=${encodeURIComponent(nextCwd)}&provider=${encodeURIComponent(provider)}&limit=${PAGE_LIMIT}`,
-        activeNodeId,
-      ),
-      { signal: ac.signal },
-    );
+    const res = await startSessionHistoryFetch(sessionId, {
+      listItem,
+      cwd: nextCwd,
+      provider,
+      activeNodeId,
+      fallbackSession: state.activeSession,
+    });
     if (state.activeChatId !== sessionId) return;
 
-    if (hist.hasDiskHistory) {
-      const priorTitle = listItem?.title || state.activeSession?.title || "";
-      const histTitle = typeof hist.title === "string" ? hist.title.trim() : "";
-      const resolvedTitle =
-        hist.hasCustomTitle && histTitle
-          ? histTitle
-          : !isGenericSessionTitle(histTitle)
-            ? histTitle
-            : !isGenericSessionTitle(priorTitle)
-              ? priorTitle
-              : histTitle || priorTitle || "Conversation";
-      const sessOffline = Boolean(
-        hist.offline ||
-          hist.source === "offline_cache" ||
-          (activeNodeId !== "local" && !isNodeOnline(activeNodeId)),
-      );
-      const sessObj = {
-        ...state.activeSession,
-        ...hist,
-        title: resolvedTitle,
-        provider: hist.provider || provider,
-        offline: sessOffline,
-        nodeOnline: !sessOffline,
-        acpAttached: sessOffline ? false : Boolean(hist.acpAttached),
-        busy: sessOffline ? false : Boolean(hist.busy),
-        awaitingProceed: Boolean(hist.awaitingProceed),
-      };
-      if (listItem && !listItem.hasCustomTitle && !isGenericSessionTitle(resolvedTitle)) {
-        listItem.title = resolvedTitle;
-      }
-      if (listItem && typeof sessObj.busy === "boolean") {
-        listItem.busy = sessObj.busy;
-        listItem.busyStartedAt = sessObj.busy ? sessObj.busyStartedAt || null : null;
-      }
-      state.loadedCache.set(sessionId, sessObj);
+    if (res?.sessObj) {
+      const sessObj = res.sessObj;
+      const freshItem = state.sessions.find((x) => x.sessionId === sessionId) || listItem;
+      if (freshItem) mergeSessionMeta(sessObj, freshItem);
       state.activeSession = sessObj;
       state.activeFilePath = null;
       state.activeChangeId = null;
-      renderAllChatViews({ preserveScroll: false });
-
-      const resolvedCwd = sessObj.cwd || "";
-      if (prevCwd !== resolvedCwd || !resolvedCwd || !state.changesState.cwd) {
-        refreshChanges({ force: true });
-      }
-      refreshFileTree({ force: true });
-      if (state.activeInspectorTab !== "environment" || prevId === sessionId) {
-        refreshEnvironment({ force: true });
-      }
-      refreshSwarm({ force: true });
+      renderAllChatViews({ preserveScroll: false, restoreSessionScroll: true });
+      scheduleBackgroundInspectorRefreshes(sessionId, {
+        prevCwd,
+        targetCwd: sessObj.cwd || "",
+        prevId,
+      });
       return;
     }
 
     // Fallback: no transcript on disk, run paginated session/load
-    const loaded = await apiFetch(
-      appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sessionId)}/load`, activeNodeId),
-      {
-        method: "POST",
-        body: { cwd: nextCwd, limit: PAGE_LIMIT, provider },
-        signal: ac.signal,
-      },
-    );
+    const ac = new AbortController();
+    state.historyAbortController = ac;
+    state.historyAbortSessionId = sessionId;
+    let loaded;
+    try {
+      loaded = await apiFetch(
+        appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sessionId)}/load`, activeNodeId),
+        {
+          method: "POST",
+          body: { cwd: nextCwd, limit: PAGE_LIMIT, provider },
+          signal: ac.signal,
+        },
+      );
+    } finally {
+      if (state.historyAbortController === ac) {
+        state.historyAbortController = null;
+        state.historyAbortSessionId = null;
+      }
+    }
     if (state.activeChatId !== sessionId) return;
     if (!loaded.provider) loaded.provider = provider;
     mergeSessionMeta(loaded, loaded);
+    loaded._loadedAt = Date.now();
+    evictOldestCachedSessionIfNeeded(sessionId);
     state.loadedCache.set(sessionId, loaded);
     state.activeSession = loaded;
     state.activeFilePath = null;
     state.activeChangeId = null;
-    renderAllChatViews({ preserveScroll: false });
-    refreshChanges({ force: true });
-    if (state.activeInspectorTab !== "environment" || prevId === sessionId) {
-      refreshEnvironment({ force: true });
-    }
-    refreshSwarm({ force: true });
-    refreshFileTree({ force: true });
+    renderAllChatViews({ preserveScroll: false, restoreSessionScroll: true });
+    scheduleBackgroundInspectorRefreshes(sessionId, {
+      prevCwd,
+      targetCwd: loaded.cwd || "",
+      prevId,
+    });
   } catch (err) {
     if (err.name === "AbortError") return;
     if (state.activeChatId === sessionId) {
@@ -17952,6 +21928,7 @@ async function createAndOpenNewChat(
       method: "POST",
       body: createBody,
     });
+    const prevDraftKey = getCurrentComposerDraftKey();
     state.pendingExtraDirs = [];
     renderAttachmentChips();
     state.pendingNewChatModelState = null;
@@ -18005,13 +21982,31 @@ async function createAndOpenNewChat(
       busyStartedAt: created.busy ? created.busyStartedAt || null : null,
       updatedAt: new Date().toISOString(),
     });
+    created._loadedAt = Date.now();
     state.loadedCache.set(created.sessionId, created);
+    if (initialOptimisticUserMsg) {
+      clearComposerDraftForKey(DRAFT_COMPOSER_KEY);
+      if (prevDraftKey && prevDraftKey !== DRAFT_COMPOSER_KEY && prevDraftKey !== created.sessionId) {
+        saveComposerDraftForKey(prevDraftKey);
+      }
+    } else if (prevDraftKey && prevDraftKey !== created.sessionId) {
+      saveComposerDraftForKey(prevDraftKey);
+    }
     state.activeChatId = created.sessionId;
     state.activeSession = created;
+    persistActiveChatId(created.sessionId);
+    if (
+      !initialOptimisticUserMsg
+        ? prevDraftKey !== created.sessionId
+        : prevDraftKey && prevDraftKey !== DRAFT_COMPOSER_KEY && prevDraftKey !== created.sessionId
+    ) {
+      restoreComposerDraftForKey(created.sessionId);
+    }
     state.activeFilePath = null;
     state.activeChangeId = null;
     resetEnvStateForSessionSwitch();
-    if (state.inSettings || state.inUsage) setView("chat");
+    if (state.inSettings) closeSettingsModal();
+    if (state.inUsage) setView("chat");
     if (window.innerWidth <= 780) {
       document.body.classList.add("sidebar-collapsed");
       updateBackdrop();
@@ -18123,7 +22118,13 @@ async function forkConversation(targetSession, { followUpPrompt = "", attachment
       archivedAt: forked.archivedAt || null,
       updatedAt: new Date().toISOString(),
     });
+    forked._loadedAt = Date.now();
     state.loadedCache.set(forked.sessionId, forked);
+
+    const prevDraftKey = getCurrentComposerDraftKey();
+    if (prevDraftKey && prevDraftKey !== forked.sessionId) {
+      saveComposerDraftForKey(prevDraftKey);
+    }
 
     state.pendingBackendSwitch = null;
     state.draftNewChat = false;
@@ -18133,10 +22134,15 @@ async function forkConversation(targetSession, { followUpPrompt = "", attachment
 
     state.activeChatId = forked.sessionId;
     state.activeSession = forked;
+    persistActiveChatId(forked.sessionId);
+    if (prevDraftKey !== forked.sessionId) {
+      restoreComposerDraftForKey(forked.sessionId);
+    }
     state.activeFilePath = null;
     state.activeChangeId = null;
     resetEnvStateForSessionSwitch();
-    if (state.inSettings || state.inUsage) setView("chat");
+    if (state.inSettings) closeSettingsModal();
+    if (state.inUsage) setView("chat");
     if (window.innerWidth <= 780) {
       document.body.classList.add("sidebar-collapsed");
       updateBackdrop();
@@ -18177,46 +22183,62 @@ btnNewFolderEl?.addEventListener("click", () => {
 chatSearchEl.addEventListener("input", () => {
   state.searchQuery = chatSearchEl.value;
   state.archivedSearchExpanded = null;
-  renderChatList();
+  if (!state.animatingArchiveIds.has(sessionId)) {
+    renderChatList();
+  }
 });
 
-// Top-level Views (Chat / Usage & Quota / Settings)
+// Top-level Views (Chat / Usage & Quota) + Floating Settings Modal
+let settingsOpenEpoch = 0;
+let settingsUserEdited = false;
+
+function closeSettingsModal() {
+  hideUiTooltip({ immediate: true });
+  settingsOpenEpoch++;
+  if (settingsDialogEl?.open) {
+    settingsDialogEl.close?.();
+  }
+  state.inSettings = false;
+  btnOpenSettingsEl?.setAttribute?.("aria-expanded", "false");
+}
+
 function setView(view) {
-  const nextView = view === "settings" ? "settings" : view === "usage" ? "usage" : "chat";
+  if (view === "settings") {
+    openSettingsView();
+    return;
+  }
+  if (state.inSettings || settingsDialogEl?.open) {
+    closeSettingsModal();
+  }
+  const nextView = view === "usage" ? "usage" : "chat";
   const changed = nextView !== state.activeView;
+  if (state.activeView === "chat" && nextView !== "chat" && state.activeChatId) {
+    saveScrollPositionForSession(state.activeChatId);
+  }
   state.activeView = nextView;
-  state.inSettings = nextView === "settings";
   state.inUsage = nextView === "usage";
   if (nextView === "chat" && state.activeChatId) {
     state.unreadChats.delete(state.activeChatId);
   }
   if (viewChatEl) viewChatEl.hidden = nextView !== "chat";
   if (viewUsageEl) viewUsageEl.hidden = nextView !== "usage";
-  if (viewSettingsEl) viewSettingsEl.hidden = nextView !== "settings";
-  document.body.classList.toggle("in-settings", state.inSettings);
   document.body.classList.toggle("in-usage", state.inUsage);
   if (btnOpenUsageEl) btnOpenUsageEl.setAttribute("aria-current", state.inUsage ? "page" : "false");
-  if ((state.inSettings || state.inUsage) && window.innerWidth <= 780) {
+  if (state.inUsage && window.innerWidth <= 780) {
     document.body.classList.add("sidebar-collapsed");
   }
   syncNewChatButtonState();
   renderChatList();
   updateBackdrop();
   if (changed) {
-    const activeEl = state.inSettings ? viewSettingsEl : state.inUsage ? viewUsageEl : viewChatEl;
+    const activeEl = state.inUsage ? viewUsageEl : viewChatEl;
     replayAnimClass(activeEl, "view-enter", ["view-enter"]);
-    if (state.inSettings) {
-      usageController?.clearUsageUrl();
-      viewSettingsEl?.querySelector("h1")?.focus({ preventScroll: true });
-      loadSecurityPanelData();
-      if (state.activeSettingsPanel === "devices") {
-        loadDevicesPanelData();
-      }
-    } else if (state.inUsage) {
+    if (state.inUsage) {
       viewUsageEl?.querySelector("h1")?.focus({ preventScroll: true });
       usageController?.activate();
     } else {
       usageController?.clearUsageUrl();
+      if (state.activeChatId) restoreScrollPositionForSession(state.activeChatId);
     }
   } else if (state.inUsage) {
     usageController?.activate();
@@ -18228,7 +22250,11 @@ function activateSettingsPanel(nextPanel) {
   const nextIdx = SETTINGS_PANEL_ORDER.indexOf(nextPanel);
   state.activeSettingsPanel = nextPanel;
   document.querySelectorAll("#settings-nav [data-panel]").forEach((b) => {
-    b.setAttribute("aria-current", String(b.dataset.panel === state.activeSettingsPanel));
+    if (b.dataset.panel === state.activeSettingsPanel) {
+      b.setAttribute("aria-current", "page");
+    } else {
+      b.removeAttribute("aria-current");
+    }
   });
   let activePanelEl = null;
   document.querySelectorAll(".settings-panel").forEach((panel) => {
@@ -18254,23 +22280,85 @@ document.getElementById("btn-usage-back")?.addEventListener("click", () => {
 });
 
 document.getElementById("btn-usage-sidebar-toggle")?.addEventListener("click", () => {
-  document.body.classList.toggle("sidebar-collapsed");
-  updateBackdrop();
+  toggleSidebar();
 });
 
-document.getElementById("btn-open-settings").addEventListener("click", async () => {
-  try {
-    const fresh = await apiFetch("/api/settings");
-    applySettingsPayload(fresh);
-  } catch {
-    // Keep existing cached settings
+function openSettingsView(panel = null) {
+  if (!settingsDialogEl) return;
+  const epoch = ++settingsOpenEpoch;
+  settingsUserEdited = false;
+  closeOpenPopovers();
+  hideUiTooltip({ immediate: true });
+  if (panel && SETTINGS_PANEL_ORDER.includes(panel)) {
+    activateSettingsPanel(panel);
   }
   syncSettingsUIFromState();
-  setView("settings");
+  state.inSettings = true;
+  btnOpenSettingsEl?.setAttribute?.("aria-expanded", "true");
+  if (!settingsDialogEl.open) {
+    settingsDialogEl.showModal?.();
+    settingsDialogEl.querySelector?.("h1")?.focus?.({ preventScroll: true });
+  }
+  loadSecurityPanelData();
+  if (state.activeSettingsPanel === "storage") {
+    loadStoragePanelData();
+  } else if (state.activeSettingsPanel === "devices") {
+    loadDevicesPanelData();
+  }
+  apiFetch("/api/settings")
+    .then((fresh) => {
+      if (epoch !== settingsOpenEpoch) return;
+      if (!settingsDialogEl.open && !state.inSettings) return;
+      if (settingsUserEdited) return;
+      applySettingsPayload(fresh);
+      syncSettingsUIFromState();
+    })
+    .catch(() => {
+      // Keep existing cached settings
+    });
+}
+
+btnOpenSettingsEl?.addEventListener("click", () => {
+  openSettingsView();
 });
 
-document.getElementById("btn-settings-back").addEventListener("click", () => {
-  setView("chat");
+settingsDialogEl?.addEventListener("close", () => {
+  settingsOpenEpoch++;
+  state.inSettings = false;
+  state.activeDeviceMenuNodeId = null;
+  state.editingDeviceLabelId = null;
+  state.editingDeviceLabelDraft = "";
+  state.pendingRevokeDeviceId = null;
+  try {
+    if (deviceItemMenuEl?.matches?.(":popover-open")) deviceItemMenuEl.hidePopover();
+  } catch {
+    // Ignore unsupported pseudo-classes
+  }
+  btnOpenSettingsEl?.setAttribute?.("aria-expanded", "false");
+  hideUiTooltip({ immediate: true });
+});
+
+settingsDialogEl?.addEventListener("cancel", (e) => {
+  if (state.editingDeviceLabelId) {
+    e.preventDefault();
+    state.editingDeviceLabelId = null;
+    state.editingDeviceLabelDraft = "";
+    renderDevicesPanel();
+    return;
+  }
+  if (state.pendingRevokeDeviceId) {
+    e.preventDefault();
+    state.pendingRevokeDeviceId = null;
+    renderDevicesPanel();
+  }
+});
+
+settingsDialogEl?.addEventListener("input", () => {
+  settingsUserEdited = true;
+});
+
+settingsDialogEl?.addEventListener("change", () => {
+  settingsUserEdited = true;
 });
 
 document.getElementById("settings-nav").addEventListener("click", (e) => {
@@ -18280,17 +22368,20 @@ document.getElementById("settings-nav").addEventListener("click", (e) => {
   if (nextPanel === state.activeSettingsPanel) return;
   activateSettingsPanel(nextPanel);
   if (nextPanel === "security") loadSecurityPanelData();
+  if (nextPanel === "storage") loadStoragePanelData();
   if (nextPanel === "devices") loadDevicesPanelData();
 });
 
 document.querySelectorAll(".seg-btn[data-theme]").forEach((btn) => {
   btn.addEventListener("click", () => {
+    settingsUserEdited = true;
     applyTheme(btn.dataset.theme);
   });
 });
 
 document.querySelectorAll(".seg-btn[data-verbosity]").forEach((btn) => {
   btn.addEventListener("click", () => {
+    settingsUserEdited = true;
     applyVerbosity(btn.dataset.verbosity);
   });
 });
@@ -18629,9 +22720,153 @@ function formatCustomizationsSummaryText(summary) {
   return `Syncs ~/.gemini/config/GEMINI.md, rules/*.md, and skills/* to unlocked spokes (Hub: ${parts.join(" · ")}, ${fileCount} file${fileCount === 1 ? "" : "s"}${truncNote}).`;
 }
 
+function openDeviceActionMenu(node, triggerBtn) {
+  if (!deviceItemMenuEl || !node?.id) return;
+  state.activeDeviceMenuNodeId = node.id;
+  document.querySelectorAll('.device-more-btn[aria-expanded="true"]').forEach((b) => {
+    if (b !== triggerBtn) b.setAttribute("aria-expanded", "false");
+  });
+  if (triggerBtn) triggerBtn.setAttribute("aria-expanded", "true");
+  const fallbackRect = triggerBtn?.getBoundingClientRect?.();
+  try {
+    if (deviceItemMenuEl.matches?.(":popover-open")) {
+      deviceItemMenuEl.hidePopover();
+    }
+    deviceItemMenuEl.showPopover(triggerBtn ? { source: triggerBtn } : undefined);
+  } catch {
+    // Popover fallback in headless DOM / older browsers
+  }
+  if (!supportsAnchor && fallbackRect) {
+    positionFixedContextPopover(deviceItemMenuEl, fallbackRect, { alignEnd: true });
+  }
+}
+
+if (deviceItemMenuEl) {
+  deviceItemMenuEl.addEventListener("toggle", (e) => {
+    if (e.newState !== "open") {
+      document.querySelectorAll('.device-more-btn[aria-expanded="true"]').forEach((b) => {
+        b.setAttribute("aria-expanded", "false");
+      });
+    }
+  });
+}
+
+function focusDeviceRenameInput(nodeId) {
+  const listEl = document.getElementById("devices-list");
+  if (!listEl) return;
+  const card = Array.from(listEl.querySelectorAll?.(".device-card") || []).find(
+    (c) => c.dataset?.nodeId === nodeId,
+  );
+  const inp = card?.querySelectorAll?.(".device-label-input")?.[0];
+  inp?.focus?.();
+  inp?.select?.();
+}
+
+async function saveDeviceLabel(nodeId, nextLabel, fallbackLabel = nodeId) {
+  const trimmed = String(nextLabel || "").trim();
+  if (!trimmed) return false;
+  try {
+    const res = await apiFetch(`/api/nodes/${encodeURIComponent(nodeId)}`, {
+      method: "PATCH",
+      body: { label: trimmed },
+    });
+    if (res.node) {
+      const idx = state.nodes.findIndex((x) => x.id === nodeId);
+      if (idx >= 0) state.nodes[idx] = { ...state.nodes[idx], ...res.node };
+    }
+    state.editingDeviceLabelId = null;
+    state.editingDeviceLabelDraft = "";
+    renderDevicesPanel();
+    showToast(`Renamed ${trimmed || fallbackLabel}`);
+    return true;
+  } catch (err) {
+    showToast(err.message);
+    return false;
+  }
+}
+
+async function revokeDeviceNode(node) {
+  if (!node?.id) return false;
+  const preserveUsage = state.revokePreserveUsage !== false;
+  try {
+    await apiFetch(
+      `/api/nodes/${encodeURIComponent(node.id)}${preserveUsage ? "?preserveUsage=1" : ""}`,
+      { method: "DELETE" },
+    );
+    state.nodes = state.nodes.filter((x) => x.id !== node.id);
+    state.openDeviceConfigIds.delete(node.id);
+    if (state.pendingRevokeDeviceId === node.id) state.pendingRevokeDeviceId = null;
+    if (state.editingDeviceLabelId === node.id) {
+      state.editingDeviceLabelId = null;
+      state.editingDeviceLabelDraft = "";
+    }
+    purgeNodeTerminals(node.id);
+    renderDevicesPanel();
+    if (preserveUsage) scheduleRemoteInventoryRefresh(120);
+    showToast(
+      preserveUsage
+        ? `Revoked ${node.label || node.id} (token usage preserved on Hub)`
+        : `Revoked ${node.label || node.id}`,
+    );
+    return true;
+  } catch (err) {
+    showToast(err.message);
+    return false;
+  }
+}
+
+deviceMenuRenameEl?.addEventListener("click", () => {
+  const nodeId = state.activeDeviceMenuNodeId;
+  try {
+    deviceItemMenuEl?.hidePopover?.();
+  } catch {
+    // Ignore
+  }
+  const node = state.nodes.find((x) => x.id === nodeId);
+  if (!node) return;
+  state.pendingRevokeDeviceId = null;
+  state.editingDeviceLabelId = node.id;
+  state.editingDeviceLabelDraft = node.label || node.id;
+  renderDevicesPanel();
+  focusDeviceRenameInput(node.id);
+});
+
+deviceMenuRotateEl?.addEventListener("click", async () => {
+  const nodeId = state.activeDeviceMenuNodeId;
+  try {
+    deviceItemMenuEl?.hidePopover?.();
+  } catch {
+    // Ignore
+  }
+  const node = state.nodes.find((x) => x.id === nodeId);
+  if (!node) return;
+  try {
+    const res = await apiFetch(`/api/nodes/${encodeURIComponent(node.id)}/rotate`, { method: "POST" });
+    await loadDevicesPanelData();
+    openPairDeviceDialog({ ...res, label: node.label || node.id });
+    showToast(`Rotated token for ${node.label || node.id}`);
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+deviceMenuRevokeEl?.addEventListener("click", () => {
+  const nodeId = state.activeDeviceMenuNodeId;
+  try {
+    deviceItemMenuEl?.hidePopover?.();
+  } catch {
+    // Ignore
+  }
+  if (!nodeId) return;
+  state.editingDeviceLabelId = null;
+  state.editingDeviceLabelDraft = "";
+  state.pendingRevokeDeviceId = nodeId;
+  renderDevicesPanel();
+});
+
 function renderDevicesPanel() {
   const localInput = document.getElementById("set-local-node-label");
-  if (localInput) {
+  if (localInput && document.activeElement !== localInput) {
     localInput.value = state.localNodeLabel || "Linux";
   }
   const syncSwitch = document.getElementById("set-sync-global-customizations");
@@ -18643,6 +22878,17 @@ function renderDevicesPanel() {
     syncDesc.textContent = formatCustomizationsSummaryText(state.customizationsSummary);
   }
   const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+  const onlineCount = nodes.filter((n) => n.online).length;
+  const hubSummaryEl = document.getElementById("devices-hub-summary");
+  if (hubSummaryEl) {
+    hubSummaryEl.textContent = nodes.length
+      ? `${onlineCount} of ${nodes.length} online`
+      : "No spokes paired";
+  }
+  const spokesCountEl = document.getElementById("devices-spokes-count");
+  if (spokesCountEl) {
+    spokesCountEl.textContent = String(nodes.length);
+  }
   const syncNowBtn = document.getElementById("btn-sync-customizations-now");
   if (syncNowBtn) {
     const hasEligibleSpoke = nodes.some(
@@ -18654,76 +22900,125 @@ function renderDevicesPanel() {
   if (!el) return;
   if (!nodes.length) {
     const empty = document.createElement("div");
-    empty.className = "muted";
-    empty.textContent = "No spokes paired yet. Click Add device to link your Mac or Windows PC.";
+    empty.className = "devices-empty-state";
+    empty.append(
+      createUiIcon("ms-devices", { size: 20 }),
+      document.createTextNode("No spokes paired yet. Click Add device to link your Mac or Windows PC."),
+    );
     el.replaceChildren(empty);
+    renderSidebarNodesStatus();
     return;
   }
 
   const frag = document.createDocumentFragment();
   for (const n of nodes) {
-    const card = document.createElement("div");
+    const card = document.createElement("article");
     card.className = "device-card";
+    card.dataset.nodeId = n.id;
 
     const head = document.createElement("div");
     head.className = "device-card-head";
 
-    const titleWrap = document.createElement("div");
-    titleWrap.className = "device-card-title-wrap";
+    const identity = document.createElement("div");
+    identity.className = "device-card-identity";
+
+    const avatar = document.createElement("div");
+    avatar.className = `device-avatar${n.online ? " is-online" : ""}`;
+    avatar.setAttribute("aria-hidden", "true");
     const dot = document.createElement("span");
     dot.className = `device-status-dot ${n.online ? "is-online" : "is-offline"}`;
-    dot.setAttribute("aria-hidden", "true");
-    const labelInput = document.createElement("input");
-    labelInput.type = "text";
-    labelInput.maxLength = 32;
-    labelInput.className = "ui-input device-label-input";
-    labelInput.value = n.label || n.id;
-    labelInput.setAttribute("aria-label", `Device label for ${n.id}`);
-    const idSpan = document.createElement("span");
-    idSpan.className = "muted mono";
-    idSpan.textContent = n.id;
-    titleWrap.append(dot, labelInput, idSpan);
+    avatar.append(createUiIcon(getDevicePlatformIconId(n.platform), { size: 19 }), dot);
+
+    const titleCol = document.createElement("div");
+    titleCol.className = "device-card-title-col";
+
+    if (state.editingDeviceLabelId === n.id) {
+      const renameForm = document.createElement("div");
+      renameForm.className = "device-rename-form";
+      const labelInput = document.createElement("input");
+      labelInput.type = "text";
+      labelInput.maxLength = 32;
+      labelInput.className = "ui-input device-label-input";
+      labelInput.value = state.editingDeviceLabelDraft || n.label || n.id;
+      labelInput.setAttribute("aria-label", `Device label for ${n.id}`);
+      labelInput.addEventListener("input", () => {
+        state.editingDeviceLabelDraft = labelInput.value;
+      });
+      labelInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          saveDeviceLabel(n.id, labelInput.value, n.label || n.id);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          state.editingDeviceLabelId = null;
+          state.editingDeviceLabelDraft = "";
+          renderDevicesPanel();
+        }
+      });
+
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "primary-btn btn-xs btn-with-icon device-rename-save";
+      confirmBtn.setAttribute("aria-label", "Save device name");
+      const confirmLbl = document.createElement("span");
+      confirmLbl.textContent = "Save";
+      confirmBtn.append(createUiIcon("ms-check", { size: 13 }), confirmLbl);
+      confirmBtn.addEventListener("click", () => {
+        saveDeviceLabel(n.id, labelInput.value, n.label || n.id);
+      });
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "icon-btn device-rename-cancel";
+      cancelBtn.setAttribute("aria-label", "Cancel rename");
+      cancelBtn.appendChild(createUiIcon("ms-close", { size: 14 }));
+      cancelBtn.addEventListener("click", () => {
+        state.editingDeviceLabelId = null;
+        state.editingDeviceLabelDraft = "";
+        renderDevicesPanel();
+      });
+
+      renameForm.append(labelInput, confirmBtn, cancelBtn);
+      titleCol.appendChild(renameForm);
+    } else {
+      const nameRow = document.createElement("div");
+      nameRow.className = "device-name-row";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "device-name-text";
+      nameEl.textContent = n.label || n.id;
+
+      const idSpan = document.createElement("span");
+      idSpan.className = "device-id-tag";
+      idSpan.textContent = n.id;
+
+      const statusPill = document.createElement("span");
+      statusPill.className = `device-status-pill ${n.online ? "is-online" : "is-offline"}`;
+      statusPill.textContent = n.online ? "Online" : "Offline";
+
+      const renameTrigger = document.createElement("button");
+      renameTrigger.type = "button";
+      renameTrigger.className = "icon-btn device-rename-trigger";
+      renameTrigger.setAttribute("aria-label", `Rename ${n.label || n.id}`);
+      renameTrigger.appendChild(createUiIcon("ms-edit", { size: 13 }));
+      renameTrigger.addEventListener("click", () => {
+        state.pendingRevokeDeviceId = null;
+        state.editingDeviceLabelId = n.id;
+        state.editingDeviceLabelDraft = n.label || n.id;
+        renderDevicesPanel();
+        focusDeviceRenameInput(n.id);
+      });
+      bindUiTooltipTrigger(renameTrigger, () => ({ title: "Rename device" }));
+
+      nameRow.append(nameEl, idSpan, statusPill, renameTrigger);
+      titleCol.appendChild(nameRow);
+    }
+
+    identity.append(avatar, titleCol);
 
     const actions = document.createElement("div");
     actions.className = "device-card-actions";
-
-    const saveBtn = document.createElement("button");
-    saveBtn.type = "button";
-    saveBtn.className = "secondary-btn btn-xs";
-    saveBtn.textContent = "Save";
-    saveBtn.addEventListener("click", async () => {
-      const nextLabel = labelInput.value.trim();
-      if (!nextLabel) return;
-      try {
-        const res = await apiFetch(`/api/nodes/${encodeURIComponent(n.id)}`, {
-          method: "PATCH",
-          body: { label: nextLabel },
-        });
-        if (res.node) {
-          const idx = state.nodes.findIndex((x) => x.id === n.id);
-          if (idx >= 0) state.nodes[idx] = { ...state.nodes[idx], ...res.node };
-        }
-        renderDevicesPanel();
-        showToast(`Renamed ${nextLabel}`);
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
-
-    const rotateBtn = document.createElement("button");
-    rotateBtn.type = "button";
-    rotateBtn.className = "secondary-btn btn-xs";
-    rotateBtn.textContent = "Rotate";
-    rotateBtn.addEventListener("click", async () => {
-      try {
-        const res = await apiFetch(`/api/nodes/${encodeURIComponent(n.id)}/rotate`, { method: "POST" });
-        await loadDevicesPanelData();
-        openPairDeviceDialog({ ...res, label: n.label || n.id });
-        showToast(`Rotated token for ${n.label || n.id}`);
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
 
     const mc = n.machineConfig || {};
     const locked = Boolean(n.capabilities?.lockMachineConfig);
@@ -18734,8 +23029,10 @@ function renderDevicesPanel() {
 
     const restartAcpBtn = document.createElement("button");
     restartAcpBtn.type = "button";
-    restartAcpBtn.className = "secondary-btn btn-xs";
-    restartAcpBtn.textContent = "Restart ACP";
+    restartAcpBtn.className = "secondary-btn btn-xs btn-with-icon";
+    const restartAcpLbl = document.createElement("span");
+    restartAcpLbl.textContent = "Restart ACP";
+    restartAcpBtn.append(createUiIcon("ms-restart", { size: 13 }), restartAcpLbl);
     restartAcpBtn.disabled = !n.online;
     restartAcpBtn.addEventListener("click", async () => {
       restartAcpBtn.disabled = true;
@@ -18751,12 +23048,18 @@ function renderDevicesPanel() {
         renderDevicesPanel();
       }
     });
+    bindUiTooltipTrigger(restartAcpBtn, () => ({
+      title: "Restart ACP",
+      body: "Reload agy and opencode bridges cleanly when idle.",
+    }));
 
     const updateBtn = document.createElement("button");
     updateBtn.type = "button";
-    updateBtn.className = "secondary-btn btn-xs";
-    updateBtn.textContent =
+    updateBtn.className = "secondary-btn btn-xs btn-with-icon";
+    const updateLbl = document.createElement("span");
+    updateLbl.textContent =
       updStatus === "checking" ? "Checking…" : updStatus === "restarting" ? "Restarting…" : "Update";
+    updateBtn.append(createUiIcon("ms-download-update", { size: 13 }), updateLbl);
     updateBtn.disabled = !n.online || updBusy;
     updateBtn.addEventListener("click", async () => {
       updateBtn.disabled = true;
@@ -18784,31 +23087,31 @@ function renderDevicesPanel() {
         renderDevicesPanel();
       }
     });
+    bindUiTooltipTrigger(updateBtn, () => ({
+      title: "Check for updates",
+      body: "Pull latest fast-forward commits on this spoke when idle.",
+    }));
 
-    const revokeBtn = document.createElement("button");
-    revokeBtn.type = "button";
-    revokeBtn.className = "secondary-btn btn-xs";
-    revokeBtn.textContent = "Revoke";
-    revokeBtn.addEventListener("click", async () => {
-      try {
-        await apiFetch(`/api/nodes/${encodeURIComponent(n.id)}`, { method: "DELETE" });
-        state.nodes = state.nodes.filter((x) => x.id !== n.id);
-        purgeNodeTerminals(n.id);
-        renderDevicesPanel();
-        showToast(`Revoked ${n.label || n.id}`);
-      } catch (err) {
-        showToast(err.message);
-      }
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "icon-btn device-more-btn";
+    moreBtn.setAttribute("aria-haspopup", "menu");
+    moreBtn.setAttribute("aria-expanded", "false");
+    moreBtn.setAttribute("aria-label", `More actions for ${n.label || n.id}`);
+    moreBtn.appendChild(createUiIcon("ms-more-vert", { size: 16 }));
+    moreBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openDeviceActionMenu(n, moreBtn);
     });
+    bindUiTooltipTrigger(moreBtn, () => ({ title: "Rename, rotate token, or revoke" }));
 
-    actions.append(saveBtn, restartAcpBtn);
+    actions.append(restartAcpBtn);
     if (canUpdate) actions.append(updateBtn);
-    actions.append(rotateBtn, revokeBtn);
-    head.append(titleWrap, actions);
+    actions.append(moreBtn);
+    head.append(identity, actions);
 
     const meta = document.createElement("div");
-    meta.className = "device-card-meta muted tabular mono";
-    const statusText = n.online ? "Online" : "Offline";
+    meta.className = "device-card-meta tabular";
     const plat = [n.platform, n.arch].filter(Boolean).join("/") || "pending pair";
     const agy = n.providers?.agy;
     const agySummary = agy?.connected
@@ -18834,77 +23137,136 @@ function renderDevicesPanel() {
     const synced = n.lastUsageSyncAt
       ? `Usage ${formatRelativeTime(n.lastUsageSyncAt)} (${n.transcriptCount ?? 0} chats)`
       : "No usage synced yet";
-    meta.textContent = [
-      statusText,
-      plat,
-      agySummary,
-      ocSummary,
-      verSummary,
-      seen,
-      synced,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+
+    const metaItems = [
+      { text: plat, icon: getDevicePlatformIconId(n.platform) },
+      agySummary ? { text: agySummary, icon: "ms-sparkles", isError: Boolean(agy?.lastError && !agy?.connected) } : null,
+      ocSummary ? { text: ocSummary, icon: "ms-terminal", isError: Boolean(oc?.lastError && !oc?.connected) } : null,
+      verSummary ? { text: verSummary, icon: "ms-tag" } : null,
+      seen ? { text: seen, icon: "ms-clock" } : null,
+      { text: synced, icon: "ms-activity" },
+    ].filter(Boolean);
+
+    metaItems.forEach((item, idx) => {
+      if (idx > 0) {
+        const sep = document.createElement("span");
+        sep.className = "device-meta-sep";
+        sep.setAttribute("aria-hidden", "true");
+        sep.textContent = "·";
+        meta.appendChild(sep);
+      }
+      const span = document.createElement("span");
+      span.className = item.isError ? "device-meta-item is-error" : "device-meta-item";
+      const lbl = document.createElement("span");
+      lbl.textContent = item.text;
+      span.append(createUiIcon(item.icon, { size: 13 }), lbl);
+      meta.appendChild(span);
+    });
 
     const badges = document.createElement("div");
-    badges.className = "device-card-badges mono";
-    const appendBadge = (labelText, tone = "") => {
+    badges.className = "device-card-badges";
+    const appendBadge = (labelText, tone = "", iconId = "") => {
       const tag = document.createElement("span");
       tag.className = tone ? `device-cap-tag ${tone}` : "device-cap-tag";
-      tag.textContent = labelText;
+      if (iconId) tag.appendChild(createUiIcon(iconId, { size: 12 }));
+      const txt = document.createElement("span");
+      txt.textContent = labelText;
+      tag.appendChild(txt);
       badges.appendChild(tag);
     };
-    if (n.capabilities?.autoUpdate) appendBadge("auto-update");
-    if (n.capabilities?.noTerminal) appendBadge("no-terminal");
-    if (locked) appendBadge("locked");
+    if (n.capabilities?.autoUpdate) appendBadge("auto-update", "", "ms-cloud-sync");
+    if (n.capabilities?.noTerminal) appendBadge("no-terminal", "", "ms-terminal");
+    if (locked) appendBadge("locked", "", "ms-lock");
     const cust = n.customizationsStatus && typeof n.customizationsStatus === "object" ? n.customizationsStatus : null;
     const hubCustHash = state.customizationsSummary?.bundleHash || "";
     if (!locked && (state.settings.syncGlobalCustomizations || cust?.error)) {
       if (!n.capabilities?.customizationsSync) {
-        appendBadge("Skills sync needs v0.3.35+", "is-warn");
+        appendBadge("Skills sync needs v0.3.35+", "is-warn", "ms-warning");
       } else if (cust?.error) {
-        appendBadge(`Skills sync error: ${cust.error}`, "is-error");
+        appendBadge(`Skills sync error: ${cust.error}`, "is-error", "ms-error");
       } else if (hubCustHash && cust?.bundleHash === hubCustHash) {
-        appendBadge("Rules & skills synced", "is-good");
+        appendBadge("Rules & skills synced", "is-good", "ms-check-circle");
       } else if (n.online) {
-        appendBadge("Rules & skills out of sync", "is-warn");
+        appendBadge("Rules & skills out of sync", "is-warn", "ms-warning");
       }
     }
     if (updStatus) {
       const shortSha = (upd.currentSha || "").slice(0, 7);
-      if (updStatus === "checking") appendBadge("Checking for update…", "is-warn");
-      else if (updStatus === "restarting") appendBadge("Restarting for update…", "is-warn");
+      if (updStatus === "checking") appendBadge("Checking for update…", "is-warn", "ms-download-update");
+      else if (updStatus === "restarting") appendBadge("Restarting for update…", "is-warn", "ms-download-update");
       else if (updStatus === "updated_pending_restart") {
-        appendBadge(`Updated -> ${shortSha || "latest"} (restart pending)`, "is-warn");
+        appendBadge(`Updated -> ${shortSha || "latest"} (restart pending)`, "is-warn", "ms-download-update");
       } else if (updStatus === "up_to_date") {
-        appendBadge(`Up to date${shortSha ? ` (${shortSha})` : ""}`, "is-good");
+        appendBadge(`Up to date${shortSha ? ` (${shortSha})` : ""}`, "is-good", "ms-check-circle");
       } else if (updStatus === "rollback" || updStatus === "error") {
-        appendBadge(upd.error ? `Update ${updStatus}: ${upd.error}` : `Update ${updStatus}`, "is-error");
+        appendBadge(upd.error ? `Update ${updStatus}: ${upd.error}` : `Update ${updStatus}`, "is-error", "ms-error");
       } else {
-        appendBadge(upd.error ? `Update ${updStatus}: ${upd.error}` : `Update ${updStatus}`, "is-warn");
+        appendBadge(upd.error ? `Update ${updStatus}: ${upd.error}` : `Update ${updStatus}`, "is-warn", "ms-warning");
       }
     }
 
     const diag = document.createElement("div");
-    diag.className = "device-card-diag muted";
+    let diagText = "Usage, quota & live sessions synced";
+    let diagTone = "";
+    let diagIcon = "ms-check-circle";
     const scan = n.usageScan;
     if (scan?.readError) {
-      diag.textContent = `Scan error in ${scan.brainRoot || scan.geminiRoot}: ${scan.readError}`;
+      diagText = `Scan error in ${scan.brainRoot || scan.geminiRoot}: ${scan.readError}`;
+      diagTone = "is-error";
+      diagIcon = "ms-error";
     } else if (isSpokeBelowM2(n.appVersion)) {
-      diag.textContent = `Running v${n.appVersion} (usage only) — pull latest & restart spoke for live chats`;
+      diagText = `Running v${n.appVersion} (usage only) — pull latest & restart spoke for live chats`;
+      diagTone = "is-warn";
+      diagIcon = "ms-warning";
     } else if ((n.transcriptCount ?? 0) === 0 && scan && scan.brainExists === false) {
-      diag.textContent = `0 chats — folder not found: ${scan.brainRoot} (set --gemini-root or AGYREMOTE_GEMINI_ROOT)`;
+      diagText = `0 chats — folder not found: ${scan.brainRoot} (set --gemini-root or AGYREMOTE_GEMINI_ROOT)`;
+      diagTone = "is-warn";
+      diagIcon = "ms-warning";
     } else if ((n.transcriptCount ?? 0) === 0 && scan) {
-      diag.textContent = `0 chats found in ${scan.brainRoot} (${scan.brainEntries ?? 0} folders scanned)`;
-    } else {
-      diag.textContent = "Usage, quota & live sessions synced";
+      diagText = `0 chats found in ${scan.brainRoot} (${scan.brainEntries ?? 0} folders scanned)`;
+      diagTone = "is-warn";
+      diagIcon = "ms-warning";
     }
+    diag.className = diagTone ? `device-card-diag ${diagTone}` : "device-card-diag";
+    const diagSpan = document.createElement("span");
+    diagSpan.textContent = diagText;
+    diag.append(createUiIcon(diagIcon, { size: 14 }), diagSpan);
 
     const mcDetails = document.createElement("details");
     mcDetails.className = "device-machine-config";
+    mcDetails.open = state.openDeviceConfigIds.has(n.id);
+    mcDetails.addEventListener("toggle", () => {
+      if (mcDetails.open) state.openDeviceConfigIds.add(n.id);
+      else state.openDeviceConfigIds.delete(n.id);
+    });
+
     const mcSummary = document.createElement("summary");
     mcSummary.className = "device-mc-toggle";
-    mcSummary.textContent = "Machine config";
+    const mcLeft = document.createElement("span");
+    mcLeft.className = "device-mc-toggle-left";
+    const mcLabel = document.createElement("span");
+    mcLabel.textContent = "Machine config";
+    mcLeft.append(createUiIcon("ms-tune", { size: 14 }), mcLabel);
+    if (locked) {
+      const p = document.createElement("span");
+      p.className = "device-mc-summary-pill";
+      p.textContent = "Read-only";
+      mcLeft.appendChild(p);
+    } else {
+      if (mc.opencodeEnabled) {
+        const p = document.createElement("span");
+        p.className = "device-mc-summary-pill";
+        p.textContent = "OpenCode";
+        mcLeft.appendChild(p);
+      }
+      if (mc.sandbox) {
+        const p = document.createElement("span");
+        p.className = "device-mc-summary-pill";
+        p.textContent = "Sandbox";
+        mcLeft.appendChild(p);
+      }
+    }
+    mcSummary.append(mcLeft, createUiIcon("ms-chevron-right", { size: 14, className: "device-mc-chevron" }));
     mcDetails.appendChild(mcSummary);
 
     const mcGrid = document.createElement("div");
@@ -18917,7 +23279,7 @@ function renderDevicesPanel() {
       lbl.textContent = lblText;
       const inp = document.createElement("input");
       inp.type = "text";
-      inp.className = "ui-input mono";
+      inp.className = "ui-input";
       inp.value = value || "";
       inp.placeholder = placeholder;
       inp.disabled = locked;
@@ -18934,18 +23296,26 @@ function renderDevicesPanel() {
     mcChecks.className = "device-mc-checks";
 
     const ocCheckLbl = document.createElement("label");
+    ocCheckLbl.className = "device-mc-switch-row";
     const ocCheck = document.createElement("input");
     ocCheck.type = "checkbox";
+    ocCheck.className = "ui-switch";
     ocCheck.checked = Boolean(mc.opencodeEnabled);
     ocCheck.disabled = locked;
-    ocCheckLbl.append(ocCheck, document.createTextNode("Enable OpenCode"));
+    const ocTxt = document.createElement("span");
+    ocTxt.textContent = "Enable OpenCode";
+    ocCheckLbl.append(ocCheck, ocTxt);
 
     const sbCheckLbl = document.createElement("label");
+    sbCheckLbl.className = "device-mc-switch-row";
     const sbCheck = document.createElement("input");
     sbCheck.type = "checkbox";
+    sbCheck.className = "ui-switch";
     sbCheck.checked = Boolean(mc.sandbox);
     sbCheck.disabled = locked;
-    sbCheckLbl.append(sbCheck, document.createTextNode("Sandbox mode"));
+    const sbTxt = document.createElement("span");
+    sbTxt.textContent = "Sandbox mode";
+    sbCheckLbl.append(sbCheck, sbTxt);
 
     mcChecks.append(ocCheckLbl, sbCheckLbl);
 
@@ -18954,16 +23324,20 @@ function renderDevicesPanel() {
 
     const lockHint = document.createElement("span");
     lockHint.className = "device-mc-lock";
-    lockHint.textContent = locked
+    const lockTxt = document.createElement("span");
+    lockTxt.textContent = locked
       ? "Locked by --lock-machine-config on spoke"
       : n.online
         ? "Saves to spoke config when no turn is running"
         : "Spoke offline — save disabled until online";
+    lockHint.append(createUiIcon(locked ? "ms-lock" : "ms-cloud-sync", { size: 13 }), lockTxt);
 
     const mcSaveBtn = document.createElement("button");
     mcSaveBtn.type = "button";
-    mcSaveBtn.className = "secondary-btn btn-xs";
-    mcSaveBtn.textContent = "Save config";
+    mcSaveBtn.className = "secondary-btn btn-xs btn-with-icon";
+    const mcSaveLbl = document.createElement("span");
+    mcSaveLbl.textContent = "Save config";
+    mcSaveBtn.append(createUiIcon("ms-check", { size: 13 }), mcSaveLbl);
     mcSaveBtn.disabled = locked || !n.online;
     mcSaveBtn.addEventListener("click", async () => {
       try {
@@ -18993,18 +23367,65 @@ function renderDevicesPanel() {
     mcActions.append(lockHint, mcSaveBtn);
     mcDetails.append(mcGrid, mcChecks, mcActions);
 
-    if (badges.childNodes.length) {
-      card.append(head, meta, badges, diag, mcDetails);
-    } else {
-      card.append(head, meta, diag, mcDetails);
+    let revokeBar = null;
+    if (state.pendingRevokeDeviceId === n.id) {
+      revokeBar = document.createElement("div");
+      revokeBar.className = "device-revoke-confirm";
+      const msg = document.createElement("div");
+      msg.className = "device-revoke-confirm-msg";
+      const msgTxt = document.createElement("span");
+      msgTxt.textContent = `Revoke ${n.label || n.id}? This disconnects the spoke and invalidates its token.`;
+      msg.append(createUiIcon("ms-warning", { size: 14 }), msgTxt);
+
+      const keepRow = document.createElement("label");
+      keepRow.className = "device-revoke-preserve-row";
+      const keepCb = document.createElement("input");
+      keepCb.type = "checkbox";
+      keepCb.className = "ui-switch";
+      keepCb.checked = state.revokePreserveUsage !== false;
+      keepCb.addEventListener("change", () => {
+        state.revokePreserveUsage = keepCb.checked;
+      });
+      const keepTxt = document.createElement("span");
+      keepTxt.textContent = "Preserve token usage history on Hub";
+      keepRow.append(keepCb, keepTxt);
+
+      const barActions = document.createElement("div");
+      barActions.className = "device-revoke-confirm-actions";
+      const cancelRevokeBtn = document.createElement("button");
+      cancelRevokeBtn.type = "button";
+      cancelRevokeBtn.className = "secondary-btn btn-xs device-revoke-cancel";
+      cancelRevokeBtn.textContent = "Cancel";
+      cancelRevokeBtn.addEventListener("click", () => {
+        state.pendingRevokeDeviceId = null;
+        renderDevicesPanel();
+      });
+
+      const confirmRevokeBtn = document.createElement("button");
+      confirmRevokeBtn.type = "button";
+      confirmRevokeBtn.className = "danger-btn btn-xs device-revoke-confirm-btn";
+      confirmRevokeBtn.textContent = "Revoke device";
+      confirmRevokeBtn.addEventListener("click", () => {
+        revokeDeviceNode(n);
+      });
+
+      barActions.append(cancelRevokeBtn, confirmRevokeBtn);
+      revokeBar.append(msg, keepRow, barActions);
     }
+
+    const cardChildren = [head];
+    if (revokeBar) cardChildren.push(revokeBar);
+    cardChildren.push(meta);
+    if (badges.childNodes.length) cardChildren.push(badges);
+    cardChildren.push(diag, mcDetails);
+    card.append(...cardChildren);
     frag.appendChild(card);
   }
   el.replaceChildren(frag);
   renderSidebarNodesStatus();
 }
 
-document.getElementById("btn-save-local-node-label")?.addEventListener("click", async () => {
+async function saveLocalNodeLabel() {
   const inp = document.getElementById("set-local-node-label");
   const nextLabel = inp?.value?.trim() || "";
   if (!nextLabel) return;
@@ -19018,6 +23439,14 @@ document.getElementById("btn-save-local-node-label")?.addEventListener("click", 
     showToast(`Hub label updated to ${state.localNodeLabel}`);
   } catch (err) {
     showToast(err.message);
+  }
+}
+
+document.getElementById("btn-save-local-node-label")?.addEventListener("click", saveLocalNodeLabel);
+document.getElementById("set-local-node-label")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    saveLocalNodeLabel();
   }
 });
 
@@ -19166,8 +23595,18 @@ function syncSettingsUIFromState() {
     const detected = s.cliSettings.parseError
       ? s.cliSettings.parseError
       : `${s.cliSettings.toolPermission || "request-review"}${s.cliSettings.allowNonWorkspaceAccess ? ", non-workspace allowed" : ""}`;
-    cliToolPermDescEl.textContent = `Syncs toolPermission & allowNonWorkspaceAccess into ~/.gemini/antigravity-cli/settings.json on Hub & unlocked Spokes while keeping plan review at asks-for-review (Hub detected: ${detected}).`;
+    cliToolPermDescEl.textContent = `Syncs tool permissions across devices (CLI: ${detected}).`;
   }
+  const g1CreditsEl = document.getElementById("set-use-g1-credits");
+  if (g1CreditsEl) {
+    const effectiveG1 =
+      typeof s.useG1Credits === "boolean"
+        ? s.useG1Credits
+        : Boolean(s.cliSettings?.useG1Credits);
+    g1CreditsEl.checked = effectiveG1;
+  }
+  const disableTelemetryEl = document.getElementById("set-disable-telemetry");
+  if (disableTelemetryEl) disableTelemetryEl.checked = Boolean(s.disableTelemetry);
   const skipPermEl = document.getElementById("set-skip-permissions");
   if (skipPermEl) skipPermEl.checked = Boolean(s.dangerouslySkipPermissions);
   const syncCustEl = document.getElementById("set-sync-global-customizations");
@@ -19186,6 +23625,16 @@ function syncSettingsUIFromState() {
   document.getElementById("set-quota-ttl").value = String(s.quotaTtl);
   const pricingModeEl = document.getElementById("set-pricing-mode");
   if (pricingModeEl) pricingModeEl.value = s.pricingMode || "auto";
+  const defProjDirEl = document.getElementById("set-default-projects-dir");
+  if (defProjDirEl) defProjDirEl.value = s.defaultProjectsDir ? contractPath(s.defaultProjectsDir) : "";
+  const autoArchEl = document.getElementById("set-auto-archive-days");
+  if (autoArchEl) autoArchEl.value = String(Number(s.autoArchiveDays || 0));
+  const scratchDaysEl = document.getElementById("set-scratch-retention-days");
+  if (scratchDaysEl) scratchDaysEl.value = String(Number(s.scratchRetentionDays || 0));
+  const cleanDaysEl = document.getElementById("set-chat-clean-retention-days");
+  if (cleanDaysEl) cleanDaysEl.value = String(Number(s.chatCleanRetentionDays || 0));
+  const protUnarchEl = document.getElementById("set-protect-unarchived-clean");
+  if (protUnarchEl) protUnarchEl.checked = s.protectUnarchivedOnClean !== false;
   document.getElementById("set-bind-addr").value = state.bindAddr;
 
   const defPwBanner = document.getElementById("default-pw-banner");
@@ -19261,6 +23710,12 @@ document.getElementById("set-agy-bin").addEventListener("input", (e) => {
 document.getElementById("set-per-session").addEventListener("change", (e) => {
   state.settings.processPerSession = e.target.checked;
 });
+document.getElementById("set-use-g1-credits")?.addEventListener("change", (e) => {
+  state.settings.useG1Credits = e.target.checked;
+});
+document.getElementById("set-disable-telemetry")?.addEventListener("change", (e) => {
+  state.settings.disableTelemetry = e.target.checked;
+});
 document.getElementById("set-opencode-enabled")?.addEventListener("change", (e) => {
   state.settings.opencodeEnabled = e.target.checked;
 });
@@ -19275,6 +23730,298 @@ document.getElementById("set-quota-ttl").addEventListener("change", (e) => {
 });
 document.getElementById("set-pricing-mode")?.addEventListener("change", (e) => {
   state.settings.pricingMode = e.target.value;
+});
+document.getElementById("set-default-projects-dir")?.addEventListener("input", (e) => {
+  state.settings.defaultProjectsDir = e.target.value;
+});
+document.getElementById("set-auto-archive-days")?.addEventListener("change", (e) => {
+  state.settings.autoArchiveDays = Number(e.target.value || 0);
+});
+document.getElementById("set-scratch-retention-days")?.addEventListener("change", (e) => {
+  state.settings.scratchRetentionDays = Number(e.target.value || 0);
+});
+document.getElementById("set-chat-clean-retention-days")?.addEventListener("change", (e) => {
+  state.settings.chatCleanRetentionDays = Number(e.target.value || 0);
+});
+document.getElementById("set-protect-unarchived-clean")?.addEventListener("change", (e) => {
+  state.settings.protectUnarchivedOnClean = e.target.checked;
+});
+
+function formatDiskBytes(rawBytes) {
+  const n = Number(rawBytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let idx = 0;
+  let val = n;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return idx === 0 ? `${Math.round(val)} B` : `${val.toFixed(val >= 100 ? 0 : val >= 10 ? 1 : 2)} ${units[idx]}`;
+}
+
+function getStorageTargetNodeId() {
+  const sel = document.getElementById("storage-device-select");
+  return sel?.value || state.storageTargetNodeId || "local";
+}
+
+function renderStorageStatsGrid(stats) {
+  const grid = document.getElementById("storage-stats-grid");
+  if (!grid) return;
+  if (!stats || typeof stats !== "object" || stats.totalBytes === undefined) {
+    grid.replaceChildren();
+    return;
+  }
+  const cards = [
+    {
+      label: "Total footprint",
+      value: formatDiskBytes(stats.totalBytes),
+      sub: `${stats.conversationCount || 0} DBs + brain`,
+    },
+    {
+      label: "Conversations",
+      value: formatDiskBytes(stats.conversationsBytes),
+      sub: `${stats.conversationCount || 0} SQLite files`,
+    },
+    {
+      label: "Brain scratch",
+      value: formatDiskBytes(stats.brainScratchBytes),
+      sub: "Safe to prune when idle",
+    },
+    {
+      label: "SQLite ledger",
+      value: stats.ledger
+        ? `${stats.ledger.liveTranscripts || 0} live`
+        : formatDiskBytes(stats.brainLogsBytes),
+      sub: stats.ledger
+        ? `${stats.ledger.deletedTranscripts || 0} deleted kept · ${formatDiskBytes(stats.stateDbBytes)}`
+        : "Brain transcript logs",
+    },
+  ];
+  const frag = document.createDocumentFragment();
+  for (const c of cards) {
+    const card = document.createElement("div");
+    card.className = "storage-stat-card";
+    const lbl = document.createElement("div");
+    lbl.className = "storage-stat-label";
+    lbl.textContent = c.label;
+    const val = document.createElement("div");
+    val.className = "storage-stat-value tabular";
+    val.textContent = c.value;
+    const sub = document.createElement("div");
+    sub.className = "storage-stat-sub";
+    sub.textContent = c.sub;
+    card.append(lbl, val, sub);
+    frag.appendChild(card);
+  }
+  grid.replaceChildren(frag);
+}
+
+async function loadStoragePanelData() {
+  const devField = document.getElementById("storage-device-field");
+  const devSel = document.getElementById("storage-device-select");
+  const noticeEl = document.getElementById("storage-notice");
+  const previewEl = document.getElementById("storage-cleanup-preview");
+  const runCleanBtn = document.getElementById("btn-storage-run-clean");
+
+  const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+  if (devField && devSel) {
+    if (nodes.length > 0) {
+      devField.hidden = false;
+      const frag = document.createDocumentFragment();
+      const loc = document.createElement("option");
+      loc.value = "local";
+      loc.textContent = getLocalNodeLabel();
+      frag.appendChild(loc);
+      for (const n of nodes) {
+        const opt = document.createElement("option");
+        opt.value = n.id;
+        opt.disabled = !n.online;
+        opt.textContent = n.online ? (n.label || n.id) : `${n.label || n.id} (offline)`;
+        frag.appendChild(opt);
+      }
+      devSel.replaceChildren(frag);
+      const validTarget =
+        state.storageTargetNodeId === "local" ||
+        nodes.some((n) => n.id === state.storageTargetNodeId && n.online);
+      devSel.value = validTarget ? state.storageTargetNodeId : "local";
+      state.storageTargetNodeId = devSel.value;
+    } else {
+      devField.hidden = true;
+      state.storageTargetNodeId = "local";
+    }
+  }
+
+  if (previewEl) {
+    previewEl.hidden = true;
+    previewEl.textContent = "";
+  }
+  if (runCleanBtn) runCleanBtn.disabled = true;
+
+  const targetNodeId = getStorageTargetNodeId();
+  try {
+    const stats = await apiFetch(appendNodeIdQuery("/api/storage/stats", targetNodeId));
+    state.storageStatsCache = stats;
+    if (noticeEl) {
+      noticeEl.hidden = true;
+      noticeEl.textContent = "";
+    }
+    renderStorageStatsGrid(stats);
+  } catch (err) {
+    renderStorageStatsGrid(null);
+    if (noticeEl) {
+      noticeEl.hidden = false;
+      noticeEl.textContent =
+        isMissingRoute404(err)
+          ? "Restart agyremote.service to enable Storage & Retention endpoints."
+          : err?.message || "Failed to load storage statistics";
+    }
+  }
+}
+
+document.getElementById("storage-device-select")?.addEventListener("change", (e) => {
+  state.storageTargetNodeId = e.target.value || "local";
+  void loadStoragePanelData();
+});
+
+document.getElementById("btn-storage-refresh")?.addEventListener("click", () => {
+  void loadStoragePanelData();
+});
+
+document.getElementById("btn-storage-snapshot")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-storage-snapshot");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiFetch("/api/usage/snapshot", { method: "POST" });
+    await loadStoragePanelData();
+    showToast(
+      `Snapshot complete: ${res?.ledger?.totalTranscripts || 0} chat(s) in SQLite ledger`,
+    );
+  } catch (err) {
+    showToast(isMissingRoute404(err) ? "Restart agyremote.service first" : err?.message || "Snapshot failed");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById("btn-storage-preview-clean")?.addEventListener("click", async () => {
+  const previewBtn = document.getElementById("btn-storage-preview-clean");
+  const runBtn = document.getElementById("btn-storage-run-clean");
+  const box = document.getElementById("storage-cleanup-preview");
+  const scratchDays = Number(document.getElementById("set-scratch-retention-days")?.value || 0);
+  const cleanDays = Number(document.getElementById("set-chat-clean-retention-days")?.value || 0);
+  const protectUnarchived = document.getElementById("set-protect-unarchived-clean")?.checked !== false;
+  const targetNodeId = getStorageTargetNodeId();
+  if (previewBtn) previewBtn.disabled = true;
+  try {
+    const res = await apiFetch("/api/storage/cleanup", {
+      method: "POST",
+      body: {
+        dryRun: true,
+        scratchRetentionDays: scratchDays,
+        chatCleanRetentionDays: cleanDays,
+        protectUnarchived,
+        ...(targetNodeId !== "local" ? { nodeId: targetNodeId } : {}),
+      },
+    });
+    state.storageCleanupPreview = res;
+    const scCount = res?.scratchCandidates?.length || 0;
+    const agyCount = res?.agyCandidates?.length || 0;
+    const ocCount = res?.opencodeCandidates?.length || 0;
+    const totalEligible = scCount + agyCount + ocCount;
+    if (box) {
+      box.hidden = false;
+      box.textContent =
+        totalEligible > 0
+          ? `Ready to clean: ${scCount} scratch dir(s), ${agyCount} Antigravity chat(s), ${ocCount} OpenCode chat(s) · ~${formatDiskBytes(res?.estimatedReclaimBytes || 0)} reclaimable (${res?.skippedProtected?.length || 0} unarchived protected, ${res?.skippedBusy?.length || 0} active skipped).`
+          : `Nothing eligible for cleanup right now (${res?.skippedProtected?.length || 0} unarchived protected, ${res?.skippedBusy?.length || 0} active skipped). Set non-zero retention windows above to preview.`;
+    }
+    if (runBtn) runBtn.disabled = totalEligible === 0;
+  } catch (err) {
+    if (box) {
+      box.hidden = false;
+      box.textContent = isMissingRoute404(err) ? "Restart agyremote.service first." : err?.message || "Preview failed";
+    }
+    if (runBtn) runBtn.disabled = true;
+  } finally {
+    if (previewBtn) previewBtn.disabled = false;
+  }
+});
+
+document.getElementById("btn-storage-run-clean")?.addEventListener("click", async () => {
+  const runBtn = document.getElementById("btn-storage-run-clean");
+  const box = document.getElementById("storage-cleanup-preview");
+  const scratchDays = Number(document.getElementById("set-scratch-retention-days")?.value || 0);
+  const cleanDays = Number(document.getElementById("set-chat-clean-retention-days")?.value || 0);
+  const protectUnarchived = document.getElementById("set-protect-unarchived-clean")?.checked !== false;
+  const targetNodeId = getStorageTargetNodeId();
+  if (runBtn) runBtn.disabled = true;
+  try {
+    const res = await apiFetch("/api/storage/cleanup", {
+      method: "POST",
+      body: {
+        dryRun: false,
+        scratchRetentionDays: scratchDays,
+        chatCleanRetentionDays: cleanDays,
+        protectUnarchived,
+        ...(targetNodeId !== "local" ? { nodeId: targetNodeId } : {}),
+      },
+    });
+    const freed = formatDiskBytes(res?.totalFreedBytes || 0);
+    const dels = (res?.deletedAgy?.length || 0) + (res?.deletedOpencode?.length || 0);
+    if (box) {
+      box.hidden = false;
+      box.textContent = `Cleaned ${res?.removedScratch?.length || 0} scratch dir(s) and ${dels} conversation(s) (${freed} freed; ${res?.skippedUncommitted?.length || 0} skipped pending ledger commit). Token usage preserved in SQLite.`;
+    }
+    showToast(`Cleanup complete (${freed} freed)`);
+    await loadStoragePanelData();
+    await refreshRemoteInventoryState();
+  } catch (err) {
+    showToast(err?.message || "Cleanup failed");
+  }
+});
+
+async function runStorageCompactUi(dryRun) {
+  const outEl = document.getElementById("storage-compact-output");
+  const prevBtn = document.getElementById("btn-storage-compact-preview");
+  const runBtn = document.getElementById("btn-storage-compact-run");
+  const deleteBackups = Boolean(document.getElementById("set-compact-delete-backups")?.checked);
+  const targetNodeId = getStorageTargetNodeId();
+  if (prevBtn) prevBtn.disabled = true;
+  if (runBtn) runBtn.disabled = true;
+  try {
+    const res = await apiFetch("/api/storage/compact", {
+      method: "POST",
+      body: {
+        dryRun,
+        deleteBackups,
+        ...(targetNodeId !== "local" ? { nodeId: targetNodeId } : {}),
+      },
+    });
+    if (outEl) {
+      outEl.hidden = false;
+      outEl.textContent = (res?.stdout || res?.stderr || "Compaction finished.").trim();
+    }
+    if (!dryRun) {
+      showToast("Database compaction finished");
+      await loadStoragePanelData();
+    }
+  } catch (err) {
+    if (outEl) {
+      outEl.hidden = false;
+      outEl.textContent = isMissingRoute404(err) ? "Restart agyremote.service first." : err?.message || "Compaction failed";
+    }
+  } finally {
+    if (prevBtn) prevBtn.disabled = false;
+    if (runBtn) runBtn.disabled = false;
+  }
+}
+
+document.getElementById("btn-storage-compact-preview")?.addEventListener("click", () => {
+  void runStorageCompactUi(true);
+});
+document.getElementById("btn-storage-compact-run")?.addEventListener("click", () => {
+  void runStorageCompactUi(false);
 });
 document.getElementById("btn-settings-open-usage-config")?.addEventListener("click", () => {
   usageController?.openCalibrationDialog();
@@ -19355,6 +24102,7 @@ document.getElementById("btn-restart-local-acp")?.addEventListener("click", asyn
     state.providerCatalogs = {};
     renderAcpStatus();
     syncComposerControls();
+    void ensureProviderCatalog("agy");
     showToast(
       res?.acp?.pendingRestart
         ? "ACP restart queued (will run after active turn)"
@@ -19368,6 +24116,7 @@ document.getElementById("btn-restart-local-acp")?.addEventListener("click", asyn
 });
 
 document.getElementById("btn-settings-reset").addEventListener("click", async () => {
+  settingsOpenEpoch++;
   try {
     const reset = await apiFetch("/api/settings/reset", { method: "POST" });
     applyTheme("system");
@@ -19383,6 +24132,7 @@ document.getElementById("btn-settings-reset").addEventListener("click", async ()
     renderAcpStatus();
     syncSettingsUIFromState();
     syncComposerControls();
+    void ensureProviderCatalog("agy");
     renderMessages();
     showToast("Settings reset to defaults");
   } catch (err) {
@@ -19391,6 +24141,7 @@ document.getElementById("btn-settings-reset").addEventListener("click", async ()
 });
 
 document.getElementById("btn-settings-save").addEventListener("click", async () => {
+  settingsOpenEpoch++;
   const s = state.settings;
   const payload = {
     defaultCwd: document.getElementById("set-default-cwd").value.trim() || s.defaultCwd,
@@ -19403,6 +24154,8 @@ document.getElementById("btn-settings-save").addEventListener("click", async () 
     defaultOrchestrator: s.defaultOrchestrator,
     compactThreshold: s.compactThreshold,
     cliToolPermission: s.cliToolPermission || "",
+    ...(typeof s.useG1Credits === "boolean" ? { useG1Credits: s.useG1Credits } : {}),
+    disableTelemetry: Boolean(s.disableTelemetry),
     dangerouslySkipPermissions: Boolean(s.dangerouslySkipPermissions),
     syncGlobalCustomizations: Boolean(s.syncGlobalCustomizations),
     sandbox: s.sandbox,
@@ -19417,6 +24170,11 @@ document.getElementById("btn-settings-save").addEventListener("click", async () 
     opencodePinnedModels: Array.isArray(s.opencodePinnedModels) ? s.opencodePinnedModels : [],
     quotaTtl: s.quotaTtl,
     pricingMode: s.pricingMode || "auto",
+    defaultProjectsDir: String(s.defaultProjectsDir || "").trim(),
+    scratchRetentionDays: Number(s.scratchRetentionDays || 0),
+    chatCleanRetentionDays: Number(s.chatCleanRetentionDays || 0),
+    protectUnarchivedOnClean: s.protectUnarchivedOnClean !== false,
+    autoArchiveDays: Number(s.autoArchiveDays || 0),
   };
 
   try {
@@ -19436,6 +24194,7 @@ document.getElementById("btn-settings-save").addEventListener("click", async () 
     state.quotaState.data = null;
     syncSettingsUIFromState();
     syncComposerControls();
+    void ensureProviderCatalog("agy");
     if (saved.cliSettingsSync?.ok === false && saved.cliSettingsSync?.error) {
       showToast(saved.cliSettingsSync.error);
     } else if (saved.acp?.pendingRestart) {
@@ -19444,6 +24203,7 @@ document.getElementById("btn-settings-save").addEventListener("click", async () 
       showToast("Settings saved");
     }
     if (state.activeInspectorTab === "environment") refreshEnvironment({ force: true });
+    closeSettingsModal();
   } catch (err) {
     showToast(err.message);
   }
@@ -19454,11 +24214,11 @@ document.getElementById("btn-logout").addEventListener("click", async () => {
   window.location.replace("/login");
 });
 
-function renderAllChatViews({ preserveScroll = true } = {}) {
+function renderAllChatViews({ preserveScroll = true, restoreSessionScroll = false } = {}) {
   renderChatList();
   syncComposerControls();
   renderDockedChecklist();
-  renderMessages({ preserveScroll });
+  renderMessages({ preserveScroll, restoreSessionScroll });
   renderWorkspacePanel();
 }
 
@@ -19505,7 +24265,7 @@ usageController =
 // Background passive quota poll respecting Settings TTL
 window.setInterval(() => {
   const ttlSec = Number(state.settings.quotaTtl || 0);
-  if (!ttlSec || state.inSettings || state.inUsage) return;
+  if (!ttlSec || state.inUsage) return;
   if (state.activeInspectorTab === "environment") {
     apiFetch("/api/quota")
       .then((q) => {
@@ -19521,7 +24281,11 @@ window.setInterval(() => {
 async function initApp() {
   state.settings.theme = getStoredTheme();
   state.settings.verbosity = getStoredVerbosity();
+  loadPersistedComposerDrafts();
+  syncPlatformShortcutHints();
+  syncWindowFocusState(typeof document.hasFocus === "function" ? document.hasFocus() : true);
   setupMenuPopovers();
+  setupSidebarResize();
   setupInspectorResize();
   syncThemeControlUI();
   syncVerbosityControlUI();
@@ -19531,6 +24295,13 @@ async function initApp() {
     const boot = await apiFetch("/api/bootstrap");
     state.acpStatus = boot.acp || state.acpStatus;
     state.providers = boot.providers && typeof boot.providers === "object" ? boot.providers : {};
+    if (boot.providerCatalogs && typeof boot.providerCatalogs === "object") {
+      for (const [provKey, cat] of Object.entries(boot.providerCatalogs)) {
+        if (cat && Array.isArray(cat.configOptions) && cat.configOptions.length) {
+          state.providerCatalogs[provKey] = cat;
+        }
+      }
+    }
     state.serverInfo =
       boot.server && typeof boot.server === "object"
         ? boot.server
@@ -19559,11 +24330,18 @@ async function initApp() {
     syncSettingsUIFromState();
     renderAcpStatus();
     connectAcpWebSocket();
+    if (!state.providerCatalogs.agy?.configOptions?.length) {
+      void ensureProviderCatalog("agy");
+    }
 
+    const savedChatId = readPersistedChatId();
+    const savedMatch = savedChatId ? state.sessions.find((s) => s.sessionId === savedChatId) : null;
     const firstActive = state.sessions.find((s) => !s.archived) || state.sessions[0];
-    if (firstActive) {
-      await selectSession(firstActive.sessionId, firstActive.cwd);
+    const initialSession = savedMatch || firstActive;
+    if (initialSession) {
+      await selectSession(initialSession.sessionId, initialSession.cwd);
     } else {
+      persistActiveChatId(null);
       renderAllChatViews({ preserveScroll: false });
       refreshChanges({ force: true });
       refreshEnvironment({ force: true });
@@ -19589,7 +24367,22 @@ async function initApp() {
   }
 }
 
-document.addEventListener("visibilitychange", clearUnreadForActiveSession);
-window.addEventListener("focus", clearUnreadForActiveSession);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) syncWindowFocusState(false);
+  else if (typeof document.hasFocus === "function") syncWindowFocusState(document.hasFocus());
+  clearUnreadForActiveSession();
+});
+window.addEventListener("blur", () => {
+  hideUiTooltip({ immediate: true });
+  syncWindowFocusState(false);
+});
+window.addEventListener("focus", () => {
+  syncWindowFocusState(true);
+  clearUnreadForActiveSession();
+});
+window.addEventListener("pagehide", () => {
+  const key = getCurrentComposerDraftKey();
+  if (key) saveComposerDraftForKey(key);
+});
 
 initApp();

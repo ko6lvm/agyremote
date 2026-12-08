@@ -8,6 +8,7 @@ import {
   computeEffectiveAcpTarget,
   inferModelStateFromDisk,
   normalizeModelState,
+  parseAgyModelsOutput,
   parseModelSpec,
   readCliOrchestratorDefaults,
   readPlanExecuteAnnotation,
@@ -352,4 +353,48 @@ test("inferModelStateFromDisk handles annotations, multi-model turns, conflict r
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(cfgDir, { recursive: true, force: true });
   }
+});
+
+test("parseAgyModelsOutput parses agy models stdout into base configOptions and modelEfforts", () => {
+  const raw = [
+    "\r⠋ Fetching available models...\rFetching available models...",
+    "gemini-4-neon-high\tGemini 4 Neon (High)",
+    "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+    "gemini-4-neon-medium\tGemini 4 Neon (Medium)",
+    "gemini-4-neon-low\tGemini 4 Neon (Low)",
+    "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)",
+    "gemini-4-carbon-high\tGemini 4 Carbon (High)",
+    "gemini-4-carbon-low\tGemini 4 Carbon (Low)",
+    "gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+    "claude-opus-5-5-low\tClaude Opus 5.5 (Low)",
+    "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+    "gpt-oss-120b-medium\tGPT-OSS 120B (Medium)",
+  ].join("\n");
+
+  const parsed = parseAgyModelsOutput(raw);
+  assert.ok(parsed);
+  const modelOpt = parsed.configOptions.find((o) => o.id === "model");
+  assert.ok(modelOpt);
+  assert.deepEqual(modelOpt.options, [
+    { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+    { value: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+    { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+    { value: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
+  ]);
+  assert.deepEqual(parsed.modelEfforts, {
+    "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+    "gemini-4-carbon": ["low", "medium", "high"],
+    "gemini-pro-orchestrator-neon": [],
+    "claude-opus-5-5": ["low", "high"],
+    "gpt-oss-120b-medium": [],
+  });
+  const thoughtOpt = parsed.configOptions.find((o) => o.id === "thought_level");
+  assert.deepEqual(
+    thoughtOpt.options.map((o) => o.value),
+    ["low", "medium", "high", "xhigh"],
+  );
+
+  assert.equal(parseAgyModelsOutput("Error: not authenticated\n"), null);
+  assert.equal(parseAgyModelsOutput(""), null);
 });

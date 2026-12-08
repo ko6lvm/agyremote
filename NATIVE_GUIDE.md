@@ -43,7 +43,7 @@ Read [AGENTS.md](AGENTS.md) alongside this guide for repository-wide constraints
 | [Platform.kt](native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/Platform.kt) | Cross-platform `expect` contracts: `createPlatformHttpClient()`, `platformUserAgent()`, `defaultDeviceName()`, `currentEpochMillis()`, `HostStateStorage`, `copyToClipboard()`, `openExternalUrl()`, `pickAttachmentFile()`, `PlatformNotifier` (`NativeNotificationEvent`), `BiometricAuthHelper`, `BackgroundKeepAliveController`, `SharedIncomingBridge`, `BackSwipeEdge`, `BrowserBackController`, `PlatformPredictiveBackHandler`, `PlatformBrowserView` |
 | [model/AuthModels.kt](native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/model/AuthModels.kt) | Host URL normalization (`UrlNormalizer`), `PersistedHostState`, `PersistedHostProfile`, `PersistedAppPreferences`, login/refresh payloads |
 | [model/SessionModels.kt](native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/model/SessionModels.kt) | Sessions, projects, workspaces, `buildNewChatChoices()` (merges projects + uncovered workspaces, filters missing/`/tmp` paths, deduplicates multi-folder projects), `isGenericSessionTitle()`, `NormalizedBlock`, `TurnMetrics`, `TurnMessage`, `QueuedMessage` (`createdAt: JsonPrimitive?`), `PromptSendResult`, `SessionHistoryResponse`, `PendingPermission`, `PendingQuestion`, `WsEnvelope`, non-null list serializers |
-| [model/ModelCatalog.kt](native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/model/ModelCatalog.kt) | Antigravity model/effort/mode/orchestrator preset metadata and display labels |
+| [model/ModelCatalog.kt](native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/model/ModelCatalog.kt) | Antigravity model/effort/mode/orchestrator preset catalog (`agyModels` active models + `legacyAgyModels` preserving display labels for historical transcripts) |
 | [model/InspectorModels.kt](native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/model/InspectorModels.kt) | Environment, Changes, Files, Swarm, Terminal WS events, Browser listener models |
 | [model/UsageAndSettingsModels.kt](native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/model/UsageAndSettingsModels.kt) | Usage overview/buckets/models/chats/detail/calibration, quota, slash commands, server config models |
 | [net/AgyApiClient.kt](native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/net/AgyApiClient.kt) | Ktor REST client (`AgyJson` lenient serializer with `coerceInputValues`, Bearer auth + custom extra headers, typed `ApiException`) covering auth, bootstrap, sessions, prompt/resume/load/cancel/queue/proceed, handoff, permissions/questions, inspector, usage, quota, and settings |
@@ -123,7 +123,36 @@ Read [AGENTS.md](AGENTS.md) alongside this guide for repository-wide constraints
 
 ---
 
-## 5. Android & CI Pitfalls (Don't Re-Introduce These)
+## 5. Web → Native Parity Backlog (Pending in Native)
+
+Native Android & Desktop parity was last synced around commit `bb9c7c3` (Native `v0.4.8` / Server `v0.3.19`). The following **verified** Web (`public/*`) capabilities have since shipped (through backend `v0.3.36` plus the desktop-ergonomics & floating-Settings passes) and are **not yet implemented** in `native/`:
+
+- **Multi-Device Hub/Spoke Federation (v0.3.19–v0.3.36)**:
+  - `X-AgyRemote-MultiNode: 1` HTTP header and `/ws/acp?nodes=1` / `/ws/terminal?nodes=1` opt-in (`AgyApiClient`, `AcpSocketClient`, `TerminalSocketClient`).
+  - `node_status`, `inventory_updated`, and `customizations_sync_status` WebSocket event handling plus offline spoke state clearing.
+  - Sidebar `#nodes-status-list` live spoke ACP status pills, sidebar/usage/draft device filters, inline `.project-node-tag` labels, remote `nodeId` query/body routing (`chat`, scoped `permissions`/`questions` `node:<nodeId>:<requestId>` + `?nodeId=`, inspector, remote `/ws/terminal`), offline cached transcript reads + read-only composer lock banner, New Chat / Create Folder device selectors, **Settings → Devices** management tab (pairing command generator `#pair-device-dialog`, per-spoke `machineConfig`, **Restart ACP**, spoke **Update**, Hub → Spoke global rules & skills sync), and cross-device `updatedAt` merged session sorting.
+- **Execution Modes, CLI Sync & Live ACP Controls (v0.3.28–v0.3.34)**:
+  - Synced **Turbo** (`"turbo"`) execution mode option and dynamic `Default` mode description resolution reflecting `cliSettings` / `dangerouslySkipPermissions` across Hub & Spokes.
+  - Native CLI `cliToolPermission` sync (`~/.gemini/antigravity-cli/settings.json` with `artifactReviewPolicy: "asks-for-review"` enforcement) and `--dangerously-skip-permissions` (`dangerouslySkipPermissions`) Settings controls.
+  - Local **Restart ACP** button (`POST /api/acp/restart`), per-host OpenCode availability gating (disabling unavailable host selections), and sidebar pending-approval dots (`pendingPermissionCount` / `pendingQuestionCount` + `permission_resolved` cleanup).
+- **Usage & Quota Analytics Enhancements (v0.3.19–v0.3.36)**:
+  - Multi-device `device` filter (`all | local | <nodeId>`), spend/freshness sync strip, partial-calibration warning banner, and spoke device badges on Per-Chat Usage rows.
+  - **Safety Monitors Burn** category card (`Stage 2 · Pre-check` / `Stage 3 · Full review`), `Pool: Safety Monitors` filter, histogram Safety Monitors slice, per-chat `Monitor`/`Mon` badges & monitor cost sublines, and step-timeline monitor rows.
+  - Context-aware filter toolbar (`#usage-active-window-chip`, custom-since popover, tab-scoped visibility of Search/Group/Filters) and `% used` quota card layout.
+- **Conversation Actions & Media**:
+  - `/fork` action (`POST /api/sessions/:id/fork`, chat context menu + `/fork` slash trigger) — Native currently renders existing `fork_banner` dividers in [BlockRenderers.kt](native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/ui/BlockRenderers.kt) when viewing sessions forked elsewhere, but lacks the client trigger/API method.
+  - Inline Markdown image rendering and Inspector `Files` image previews via `GET /api/workspace/raw`.
+  - Zero-dependency LaTeX MathML rendering ([public/math_renderer.js](public/math_renderer.js): inline `$...$` / `\(...\)` and display `$$...$$` / `\[...\]` / closed ```` ```math ```` / environments with currency/shell false-positive guards and hover/focus Copy LaTeX button).
+- **Inspector & Layout Divergence**:
+  - Removal of the legacy **Browser** inspector tab (Web removed Browser preview in `v0.3.33`, leaving 5 tabs: Environment, Changes, Swarm, Terminal, Files; Native [InspectorPanel.kt](native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/ui/InspectorPanel.kt) still includes `BrowserTabView`).
+  - Compact single-column New Chat project rows and isolated per-chat unsent composer drafts (`state.composerDrafts`).
+- **Desktop Web Ergonomics & Floating Settings Modal**:
+  - `Cmd/Ctrl+K` fuzzy Command Palette (`#command-palette-dialog`), floating desktop hover/keyboard tooltips (`#ui-tooltip`, `popover="hint"`), global desktop shortcut suite (`Cmd/Ctrl+K`, `Cmd/Ctrl+B`, `Cmd/Ctrl+I`/`\`, `Cmd/Ctrl+,`, `Alt+N`/`S`/`1..5`/`ArrowUp`/`ArrowDown`, `/`, `Escape`), native arrow cursors & unfocused-window dimming, draggable pane resizers, bounded per-chat scroll memory, and `120 ms` read-only hover-prefetching (`GET /history`).
+  - Centered floating Settings modal popup (`#settings-dialog` + top-layer `#toast-region` `popover="manual"`) with Material SVG navigation icons and redesigned **Devices** tab (Hub summary card, OS device avatars, inline rename, `⋮` `#device-item-menu` overflow menu, two-step revoke confirmation, persistent Machine Config `.ui-switch` disclosure, and universal Google Sans chrome typography) preserving the active Chat/Usage screen behind the backdrop (Native still uses a full-screen [SettingsScreen.kt](native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/ui/SettingsScreen.kt)).
+
+---
+
+## 6. Android & CI Pitfalls (Don't Re-Introduce These)
 
 - **AGP 8 `nonTransitiveRClass`**: `:androidApp` cannot resolve `:shared` resources through its own `R` class. Always import or fully qualify `:shared` drawables as `org.ko6lvm.agyremote.shared.R.drawable.ic_stat_agyremote` (see [AcpForegroundService.kt](native/androidApp/src/androidMain/kotlin/org/ko6lvm/agyremote/android/AcpForegroundService.kt#L43)).
 - **Explicit KMP Android `res.srcDirs`**: Both [native/androidApp/build.gradle.kts](native/androidApp/build.gradle.kts#L36) and [native/shared/build.gradle.kts](native/shared/build.gradle.kts#L85) must explicitly declare `sourceSets.getByName("main").res.srcDirs("src/androidMain/res")` or Android resources in `src/androidMain/res` won't be packaged.
@@ -136,7 +165,7 @@ Read [AGENTS.md](AGENTS.md) alongside this guide for repository-wide constraints
 
 ---
 
-## 6. KMP Test Suites & Verification Commands
+## 7. KMP Test Suites & Verification Commands
 
 `native/shared/src/commonTest/kotlin/org/ko6lvm/agyremote/shared/` contains **8** suites (**47** `@Test` cases):
 

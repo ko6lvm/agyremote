@@ -27,6 +27,7 @@ test("all backend and frontend JS files pass individual node --check syntax vali
 test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM IDs and update ACP status", async () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
   const usageJs = fs.readFileSync(path.join(ROOT_DIR, "public/usage_ui.js"), "utf8");
+  const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
   const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
   const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
 
@@ -71,10 +72,10 @@ test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM I
       },
       scrollIntoView() {},
       getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
-      matches() { return false; },
+      matches(sel) { return sel === ":popover-open" ? popoverOpen : false; },
       getAnimations() { return []; },
-      showPopover() {},
-      hidePopover() {},
+      showPopover() { popoverOpen = true; },
+      hidePopover() { popoverOpen = false; },
       showModal() { el.open = true; },
       close() { el.open = false; },
     };
@@ -215,6 +216,7 @@ test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM I
 
   try {
     vm.runInNewContext(usageJs, win, { filename: "public/usage_ui.js" });
+    vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
     vm.runInNewContext(js, win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(typeof win.AgyUsage?.createUsageController, "function");
@@ -227,6 +229,7 @@ test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM I
 
 test("public/app.js reconciles /compact messages without duplicates, renders compaction markers, groups sidebar projects with finished-only unread dots, and converts bullet lists after text", async () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
   const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
   const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
 
@@ -303,6 +306,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     const attrs = new Map();
     const classes = new Set();
     const listeners = new Map();
+    let popoverOpen = false;
     const el = Object.assign(base, {
       nodeType: 1,
       id,
@@ -400,10 +404,10 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       },
       scrollIntoView() {},
       getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
-      matches() { return false; },
+      matches(sel) { return sel === ":popover-open" ? popoverOpen : false; },
       getAnimations() { return []; },
-      showPopover() {},
-      hidePopover() {},
+      showPopover() { popoverOpen = true; },
+      hidePopover() { popoverOpen = false; },
       showModal() { el.open = true; },
       close() { el.open = false; },
     });
@@ -591,6 +595,11 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       querySelector: () => makeEl(),
       querySelectorAll: () => [],
       createElement: (tag) => makeEl(String(tag || "div").toUpperCase()),
+      createElementNS: (ns, tag) => {
+        const node = makeEl(String(tag || "div").toUpperCase());
+        node.namespaceURI = ns;
+        return node;
+      },
       createTextNode: (t) => makeText(t),
       createDocumentFragment: () => Object.assign(makeEl("#FRAG"), { nodeType: 11 }),
       createRange: () => new MockRange(),
@@ -676,14 +685,21 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
           bindAddr: "127.0.0.1:5003",
         };
       } else if (metaMatch && method === "PATCH") {
-        payload = {
-          ok: true,
-          sessionId: decodeURIComponent(metaMatch[1]),
-          meta: {
-            archived: Boolean(reqBody?.archived),
-            archivedAt: reqBody?.archived ? "2026-11-28T23:30:00Z" : null,
-          },
-        };
+        const sidMeta = decodeURIComponent(metaMatch[1]);
+        if (sidMeta === "arch-fail") {
+          ok = false;
+          status = 500;
+          payload = { error: "Archive failed" };
+        } else {
+          payload = {
+            ok: true,
+            sessionId: sidMeta,
+            meta: {
+              archived: Boolean(reqBody?.archived),
+              archivedAt: reqBody?.archived ? "2026-11-28T23:30:00Z" : null,
+            },
+          };
+        }
       } else if (url === "/api/workspaces" && method === "POST") {
         const cleanName = String(reqBody?.name || "").trim();
         const rawParent = String(reqBody?.parentDir || "~/Projects").trim() || "~/Projects";
@@ -716,6 +732,65 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
             workspaces: [{ path: createdPath, label: createdLabel }],
           };
         }
+      } else if (url.startsWith("/api/fs/browse") && method === "GET") {
+        payload = {
+          path: "/home/u/code",
+          displayPath: "~/code",
+          parentPath: "/home/u",
+          dirs: [{ name: "existing-repo", path: "/home/u/code/existing-repo", displayPath: "~/code/existing-repo", hasGit: true }],
+        };
+      } else if (url === "/api/projects" && method === "POST") {
+        if (reqBody?.mode === "create") {
+          ok = false;
+          status = 404;
+          payload = { error: "Not Found" };
+        } else {
+          status = 201;
+          payload = {
+            ok: true,
+            created: true,
+            workspacePath: "/home/u/code/existing-repo",
+            project: {
+              id: "proj-existing-repo",
+              nodeId: "local",
+              name: reqBody?.name || "existing-repo",
+              primaryCwd: "/home/u/code/existing-repo",
+              workspacePaths: ["/home/u/code/existing-repo"],
+            },
+          };
+        }
+      } else if (url.startsWith("/api/storage/stats") && method === "GET") {
+        payload = {
+          totalBytes: 4096,
+          conversationsBytes: 2048,
+          conversationCount: 3,
+          brainScratchBytes: 512,
+          brainLogsBytes: 512,
+          projectsBytes: 256,
+          stateDbBytes: 768,
+          ledger: { totalTranscripts: 5, liveTranscripts: 3, deletedTranscripts: 2 },
+        };
+      } else if (url === "/api/usage/snapshot" && method === "POST") {
+        payload = { ok: true, ledger: { totalTranscripts: 5, liveTranscripts: 3, deletedTranscripts: 2 } };
+      } else if (url === "/api/storage/cleanup" && method === "POST") {
+        payload = reqBody?.dryRun !== false
+          ? {
+              dryRun: true,
+              scratchCandidates: [{ sessionId: "cid-old", bytes: 512 }],
+              agyCandidates: [{ sessionId: "cid-old", bytes: 1024 }],
+              opencodeCandidates: [],
+              skippedBusy: [],
+              skippedProtected: [],
+              estimatedReclaimBytes: 1536,
+            }
+          : {
+              dryRun: false,
+              removedScratch: [{ sessionId: "cid-old", bytes: 512 }],
+              deletedAgy: ["cid-old"],
+              deletedOpencode: [],
+              skippedUncommitted: [],
+              totalFreedBytes: 1536,
+            };
       } else if (url === "/api/sessions" && method === "POST") {
         const cwd = reqBody?.cwd || "/home/u/Projects/agyremote";
         const extra = Array.isArray(reqBody?.additionalDirectories) ? reqBody.additionalDirectories : [];
@@ -1003,6 +1078,13 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
             ],
           };
         }
+      } else if (url.startsWith("/api/providers/agy/catalog")) {
+        payload = win.__agyCatalogPayload || {
+          provider: "agy",
+          enabled: true,
+          connected: false,
+          configOptions: [],
+        };
       } else if (/^\/api\/sessions\/([^/]+)\/resume$/.test(url.split("?")[0]) && method === "POST") {
         const resSid = decodeURIComponent(/^\/api\/sessions\/([^/]+)\/resume$/.exec(url.split("?")[0])[1]);
         payload = { sessionId: resSid, provider: reqBody?.provider || "agy", acpAttached: true };
@@ -1083,6 +1165,11 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         };
       } else if (/^\/api\/nodes\/([^/]+)\/(?:update|acp\/restart)$/.test(url.split("?")[0]) && method === "POST") {
         payload = { ok: true, nodeId: decodeURIComponent(url.split("/")[3]) };
+      } else if (/^\/api\/nodes\/([^/]+)$/.test(url.split("?")[0]) && method === "PATCH") {
+        const nid = decodeURIComponent(/^\/api\/nodes\/([^/]+)$/.exec(url.split("?")[0])[1]);
+        payload = { ok: true, node: { id: nid, ...(reqBody || {}) } };
+      } else if (/^\/api\/nodes\/([^/]+)$/.test(url.split("?")[0]) && method === "DELETE") {
+        payload = { ok: true, removed: true };
       } else if (url.split("?")[0] === "/api/acp/restart" && method === "POST") {
         payload = {
           ok: true,
@@ -1109,9 +1196,12 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.URL = URL;
   win.URLSearchParams = URLSearchParams;
   win.structuredClone = structuredClone;
+  win.TextDecoder = TextDecoder;
+  win.btoa = btoa;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey };", win, { filename: "public/app.js" });
+    vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, loadStoragePanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey, getModelBrand, isMissingRoute404, wireAnimatedDetails, buildProjectCandidatesForNode, activateSettingsPanel, animateCollapsiblePanel, renderPlanModeBlock, renderChecklistCard, toggleArchiveSession, animateArchiveChatRow, attachLocalFile, renderAttachmentChips, extractFilesFromDataTransfer, beginBottomScrollAnchor, openCommandPalette, closeCommandPalette, formatModelShortName, getEffectiveConfigOptions, getValidEffortsForModel, getAgyCatalogForNode, cacheAgyConfigOptions };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
 
@@ -2210,6 +2300,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(pmKids[0].classList.contains("activity-group"), true);
     assert.equal(pmKids[1].classList.contains("plan-mode-banner"), true);
     assert.equal(pmKids[1].classList.contains("is-exit"), true);
+    assert.equal(pmKids[1].querySelectorAll(".plan-mode-title")[0].textContent, "Entered execution mode");
+    assert.equal(pmKids[1].querySelectorAll(".plan-mode-sub")[0].textContent, "Exited plan mode");
     assert.equal(pmKids[2].classList.contains("activity-group"), true);
     assert.equal(pmKids[3].classList.contains("plan-mode-banner"), true);
     assert.equal(pmKids[3].classList.contains("is-enter"), true);
@@ -2219,6 +2311,29 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     pmKids[1].dispatchEvent({ type: "toggle" });
     assert.equal(pmKids[1].querySelectorAll(".plan-mode-body").length, 1);
     assert.equal(pmKids[1].querySelectorAll(".plan-mode-body")[0].querySelectorAll("li").length, 1);
+
+    // Plan mode <details> summary click animates collapse & re-open via wireAnimatedDetails WAAPI
+    const pmAnimCalls = [];
+    pmKids[1].offsetHeight = 140;
+    pmKids[1].scrollHeight = 140;
+    pmKids[1].animate = (frames, opts) => {
+      const a = { frames, opts, onfinish: null, oncancel: null, cancel() {} };
+      pmAnimCalls.push(a);
+      return a;
+    };
+    const pmSummary = pmKids[1].querySelectorAll("summary")[0];
+    pmSummary.offsetHeight = 36;
+    pmSummary.dispatchEvent({ type: "click", target: pmSummary, preventDefault() {} });
+    assert.equal(pmKids[1].classList.contains("is-closing"), true);
+    assert.equal(pmAnimCalls.length, 1);
+    pmAnimCalls[0].onfinish?.();
+    assert.equal(pmKids[1].open, false);
+    assert.equal(pmKids[1].classList.contains("is-closing"), false);
+    pmKids[1].offsetHeight = 36;
+    pmSummary.dispatchEvent({ type: "click", target: pmSummary, preventDefault() {} });
+    assert.equal(pmKids[1].open, true);
+    assert.equal(pmAnimCalls.length, 2);
+    pmAnimCalls[1].onfinish?.();
 
     // Inline edit row reads as "Edited <file>" with dot instead of outer bordered card
     const editRows = pmEl.querySelectorAll(".inline-edit-card");
@@ -2273,13 +2388,16 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     }
     const mobileBlock = stylesCss.slice(mobileIdx, mobileEnd);
     assert.ok(mobileBlock.includes("body.sidebar-collapsed.inspector-collapsed .app-shell"));
-    assert.ok(mobileBlock.includes("body.in-settings.sidebar-collapsed .app-shell"));
+    assert.ok(mobileBlock.includes("body.in-usage.sidebar-collapsed .app-shell"));
+    assert.equal(stylesCss.includes("body.in-settings"), false);
     assert.match(mobileBlock, /\.main-area\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
 
     // 17. Model menu & Settings group labels ("Orchestrator", "Gemini", "Third Party"),
-    // Orchestrator sub-labels ("native", "<Planner> > <Executor>"), and no topbar Swarm button.
+    // Gemini logo on native orchestrator presets + AgyRemote logo on Orchestrator (Custom) with no sub-labels, and no topbar Swarm button.
     assert.equal(indexHtml.includes("btn-topbar-swarm"), false);
     assert.equal(stylesCss.includes(".topbar-swarm-btn"), false);
+    assert.ok(indexHtml.includes('<symbol id="brand-agyremote"'));
+    assert.ok(stylesCss.includes(".model-brand-icon.is-agyremote"));
 
     ex.state.settings.defaultOrchestrator = {
       planner: { model: "gemini-4-neon", effort: "xhigh" },
@@ -2295,11 +2413,15 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     for (const presetId of ["gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon"]) {
       const btn = modelBtns.find((b) => b.dataset.value === presetId);
       assert.ok(btn);
-      assert.equal(btn.querySelectorAll(".menu-item-desc")[0]?.textContent, "native");
+      assert.equal(btn.querySelectorAll(".menu-item-desc").length, 0);
+      const icon = btn.querySelectorAll(".model-brand-icon")[0];
+      assert.ok(icon && icon.classList.contains("is-gemini"));
     }
     const customOrchBtn = modelBtns.find((b) => b.dataset.value === "orchestrator");
     assert.ok(customOrchBtn);
-    assert.equal(customOrchBtn.querySelectorAll(".menu-item-desc")[0]?.textContent, "Neon XH > Hydrogen XH");
+    assert.equal(customOrchBtn.querySelectorAll(".menu-item-desc").length, 0);
+    const customOrchIcon = customOrchBtn.querySelectorAll(".model-brand-icon")[0];
+    assert.ok(customOrchIcon && customOrchIcon.classList.contains("is-agyremote"));
 
     ex.syncSettingsModelAndEffortOptions();
     const defaultModelSel = getEl("set-default-model");
@@ -2324,6 +2446,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       },
     };
     ex.syncComposerControls();
+    const triggerCustomIcon = getEl("model-trigger-label").querySelectorAll(".model-brand-icon")[0];
+    assert.ok(triggerCustomIcon && triggerCustomIcon.classList.contains("is-agyremote"));
     const orchPhaseEl = getEl("orch-config-label").querySelectorAll(".orch-pill-phase")[0];
     assert.ok(orchPhaseEl);
     assert.equal(orchPhaseEl.textContent, "Plan");
@@ -2470,8 +2594,11 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(getEl("tab-changes-count").textContent, "0");
     ex.renderChangesPane();
     assert.equal(getEl("inspector-content").textContent.includes("No workspace folder assigned to this chat."), true);
-    ex.renderFilesPane();
+    const prevTab20 = ex.state.activeInspectorTab;
+    ex.switchInspectorTab("files", { animate: false });
+    await new Promise((r) => setTimeout(r, 10));
     assert.equal(getEl("inspector-content").innerHTML.includes("No workspace folder assigned to this chat."), true);
+    ex.state.activeInspectorTab = prevTab20;
 
     await ex.selectSession("s-20-gen", "");
     await new Promise((r) => setTimeout(r, 10));
@@ -2553,14 +2680,31 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     const createStartChat = getEl("create-folder-start-chat");
     const createErrEl = getEl("create-folder-error");
 
-    // 22a. Clicking #btn-new-folder opens #create-folder-dialog with default parent ~/Projects
+    // 22a. Clicking #btn-new-folder opens #create-folder-dialog in Existing folder mode & loads /api/fs/browse
     getEl("btn-new-folder").dispatchEvent({ type: "click", stopPropagation() {} });
     assert.equal(createDlg.open, true);
+    assert.equal(getEl("add-project-mode-existing").getAttribute("aria-checked"), "true");
+    assert.equal(getEl("add-project-existing-panel").hidden, false);
+    assert.equal(getEl("add-project-create-panel").hidden, true);
     assert.equal(createParentInp.value, "~/Projects");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(win.__fetchLog.some((r) => r.method === "GET" && r.url.startsWith("/api/fs/browse")));
+    getEl("add-project-existing-path").value = "~/code/existing-repo";
+    createStartChat.checked = false;
+    win.__fetchLog.length = 0;
+    createForm.dispatchEvent({ type: "submit", preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 25));
+    const addExistingReqs = win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/projects");
+    assert.equal(addExistingReqs.length, 1);
+    assert.equal(addExistingReqs[0].body.mode, "existing");
+    assert.equal(createDlg.open, false);
 
-    // 22b. Creating a folder with startChat=false updates workspaces & projects without spawning a session
+    // 22b. Switching to Create new folder with startChat=false updates workspaces & projects (with 404 fallback to /api/workspaces)
     win.__fetchLog.length = 0;
     ex.openNewChatDraft();
+    getEl("btn-new-folder").dispatchEvent({ type: "click", stopPropagation() {} });
+    getEl("add-project-mode-create").dispatchEvent({ type: "click" });
+    assert.equal(getEl("add-project-mode-create").getAttribute("aria-checked"), "true");
     createNameInp.value = "fresh-app";
     createStartChat.checked = false;
     createInitGit.checked = false;
@@ -2588,6 +2732,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
 
     // 22c. Duplicate folder (409) shows inline error and keeps dialog open
     getEl("btn-new-folder").dispatchEvent({ type: "click", stopPropagation() {} });
+    getEl("add-project-mode-create").dispatchEvent({ type: "click" });
     assert.equal(createDlg.open, true);
     createNameInp.value = "existing-app";
     createForm.dispatchEvent({ type: "submit", preventDefault() {} });
@@ -2615,6 +2760,20 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     const sessCreateAfterFolder = win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/sessions");
     assert.equal(sessCreateAfterFolder.length, 1);
     assert.equal(sessCreateAfterFolder[0].body.cwd, "/home/u/Projects/fresh-git-app");
+
+    // 22e. Storage & Retention panel loads stats, snapshots ledger, and enables Run Cleanup only after preview
+    win.__fetchLog.length = 0;
+    await ex.loadStoragePanelData();
+    assert.ok(win.__fetchLog.some((r) => r.method === "GET" && r.url.startsWith("/api/storage/stats")));
+    assert.equal(getEl("btn-storage-run-clean").disabled, true);
+    assert.ok(getEl("storage-stats-grid").querySelectorAll(".storage-stat-card").length >= 4);
+    getEl("btn-storage-preview-clean").dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(getEl("btn-storage-run-clean").disabled, false);
+    assert.match(getEl("storage-cleanup-preview").textContent, /Ready to clean/i);
+    getEl("btn-storage-run-clean").dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/storage/cleanup" && r.body?.dryRun === false));
 
     // 23. Live elicitation/create multi-question UI (no autosend), clean resolved cards, and message queueing
     const qSess = {
@@ -3176,6 +3335,31 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       assert.equal(ex.state.activeSession.cwd, "/home/u/Projects/hc-fallen-review");
       assert.equal(ex.state.envState.dataKey, "s-env-cached:/home/u/Projects/hc-fallen-review:agy");
       assert.match(getEl("inspector-content").textContent, /hc-fallen-review/);
+
+      // 25e. Environment quota bars render % used with matching green/amber/red fill classes
+      ex.state.quotaState.data = {
+        available: true,
+        source: "agy /quota",
+        buckets: [
+          { label: "Gemini 5h", remainingPct: 20, resetLabel: "Resets in 2h", burnLabel: "$16.00" },
+          { label: "Claude Weekly", remainingPct: 5, resetLabel: "Resets in 3d", burnLabel: "$45.00" },
+        ],
+      };
+      ex.renderEnvironmentPane();
+      const envInsp = getEl("inspector-content");
+      const envText = envInsp.textContent;
+      assert.match(envText, /80% used/);
+      assert.match(envText, /95% used/);
+      const quotaFills = envInsp.querySelectorAll(".progress-fill");
+      assert.equal(quotaFills.length >= 2, true);
+      const qSlice = quotaFills.slice(-2);
+      assert.equal(qSlice[0].classList.contains("is-amber"), true);
+      assert.equal(qSlice[0].style.width, "80%");
+      assert.equal(qSlice[1].classList.contains("is-red"), true);
+      assert.equal(qSlice[1].style.width, "95%");
+      const envUsageNums = envInsp.querySelectorAll(".usage-num");
+      assert.equal(envUsageNums.length >= 4, true);
+      assert.equal(envUsageNums.every((n) => !n.classList.contains("mono") && n.classList.contains("tabular")), true);
     } finally {
       win.fetch = origFetch;
     }
@@ -4088,6 +4272,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     const mFooter = metricsAsstEl.querySelectorAll(".msg-actions-assistant")[0];
     const mBtn = mFooter.querySelectorAll(".msg-metrics-inline")[0];
     assert.ok(mBtn);
+    assert.equal(mBtn.querySelectorAll(".msg-metrics-chevron").length, 1);
     assert.ok(mBtn.textContent.includes("4.2s"));
     assert.ok(mBtn.textContent.includes("TTFT 850ms"));
     assert.ok(mBtn.textContent.includes("20.3K tok"));
@@ -4095,10 +4280,31 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.ok(mBtn.textContent.includes("84 tok/s"));
     assert.equal(mFooter.querySelectorAll(".msg-metrics-detail").length, 0);
     mBtn.dispatchEvent({ type: "click" });
+    assert.equal(mBtn.getAttribute("aria-expanded"), "true");
     const detailRow = mFooter.querySelectorAll(".msg-metrics-detail")[0];
     assert.ok(detailRow);
+    assert.ok(detailRow.querySelectorAll(".msg-metric-cell").length >= 2);
     assert.ok(detailRow.textContent.includes("Cache 16K (80%)"));
     assert.ok(detailRow.textContent.includes("~$0.019"));
+    // WAAPI animation toggles .msg-metrics-detail cleanly and waits before detaching
+    const detailAnims = [];
+    detailRow.offsetHeight = 42;
+    detailRow.scrollHeight = 42;
+    detailRow.animate = (frames, opts) => {
+      const a = { frames, opts, onfinish: null, oncancel: null, cancel() {} };
+      detailAnims.push(a);
+      return a;
+    };
+    mBtn.dispatchEvent({ type: "click" });
+    assert.equal(mBtn.getAttribute("aria-expanded"), "false");
+    assert.equal(detailAnims.length, 1);
+    assert.equal(mFooter.querySelectorAll(".msg-metrics-detail").length, 1);
+    detailAnims[0].onfinish?.();
+    assert.equal(mFooter.querySelectorAll(".msg-metrics-detail").length, 0);
+    mBtn.dispatchEvent({ type: "click" });
+    assert.equal(detailAnims.length, 2);
+    assert.equal(mFooter.querySelectorAll(".msg-metrics-detail").length, 1);
+    detailAnims[1].onfinish?.();
 
     // 25f. External files open cleanly with a tiny "External" badge in Files pane and read rows (no escape error)
     ex.state.activeChatId = "s-ext-1";
@@ -4363,9 +4569,18 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.ok(offlineMacCard);
     assert.equal(offlineMacCard.disabled, true);
 
+    const draftSearchInp = getEl("message-list").querySelectorAll(".draft-project-search")[0];
+    assert.ok(draftSearchInp);
+    draftSearchInp.value = "nomatch-xyz";
+    draftSearchInp.dispatchEvent({ type: "input" });
+    assert.equal(m2DraftCards.every((c) => c.hidden), true);
+    draftSearchInp.value = "";
+    draftSearchInp.dispatchEvent({ type: "input" });
+    assert.equal(m2DraftCards.some((c) => !c.hidden), true);
+
     const customDevSel = getEl("message-list").querySelectorAll(".draft-custom-device")[0];
     assert.ok(customDevSel);
-    const customInp = getEl("message-list").querySelectorAll(".ui-input")[0];
+    const customInp = getEl("message-list").querySelectorAll(".draft-custom-form")[0].querySelectorAll(".ui-input")[0];
     customDevSel.value = "pc";
     customDevSel.dispatchEvent({ type: "change" });
     assert.ok(customInp.placeholder.includes("C:\\"));
@@ -5106,6 +5321,2224 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     ex.state.nodes[0].customizationsStatus = { bundleHash: "older-hash", fileCount: 2 };
     ex.renderDevicesPanel();
     assert.ok(getEl("devices-list").textContent.includes("Rules & skills out of sync"));
+
+    // 31. Universal Google Sans typography, Material SVG sprite & Settings nav, and redesigned Devices interactions
+    assert.match(stylesCss, /\bkbd\s*\{\s*font-family:\s*var\(--font-sans\);/);
+    for (const sansSel of [
+      ".kbd-trigger-btn",
+      ".chat-provider-tag",
+      ".msg-metric-item",
+      ".msg-metrics-detail",
+      ".tool-detail-label",
+      ".provider-switch-meta",
+      ".file-external-badge",
+      ".slash-cmd",
+      ".chip.is-command",
+      ".model-row-sub",
+      ".changes-branch-pill",
+      ".changes-file-dir",
+      ".changes-status-badge",
+      ".changes-all-path",
+      ".term-dims",
+      ".term-touch-key",
+      ".swarm-playback-banner-label",
+      ".swarm-agent-pill",
+      ".swarm-seq",
+      ".swarm-brief-tag",
+      ".swarm-mention",
+      ".swarm-graph-edge-pill-text",
+      ".swarm-graph-node-label",
+      ".swarm-graph-node-count",
+      ".swarm-playback-status",
+      ".kbd-hint-btn",
+      ".cmd-palette-kbd",
+      ".cmd-palette-footer kbd",
+      ".ui-tooltip-kbd",
+      ".ui-tooltip-path",
+      ".device-card-meta",
+      ".device-card-badges",
+    ]) {
+      const escaped = sansSel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const block = new RegExp(`${escaped}\\s*\\{[\\s\\S]*?\\}`).exec(stylesCss)?.[0] || "";
+      assert.ok(block.includes("font-family: var(--font-sans);"), `${sansSel} should use Google Sans`);
+      assert.equal(block.includes("var(--font-mono)"), false, `${sansSel} must not use var(--font-mono)`);
+    }
+    const usageNumCssRule = /\.usage-num\s*\{[\s\S]*?\}/.exec(stylesCss)?.[0] || "";
+    assert.ok(usageNumCssRule.includes("font-family: var(--font-sans);"));
+
+    for (const symId of ["ms-tune", "ms-devices", "ms-hub", "ms-laptop", "ms-desktop", "ms-cloud-sync", "ms-more-vert"]) {
+      assert.ok(html.includes(`id="${symId}"`), `expected inline Material SVG symbol #${symId}`);
+    }
+    assert.ok(html.includes('id="device-item-menu" class="menu-popover device-action-menu" popover="auto"'));
+    assert.ok(html.includes('href="#ms-devices"'));
+
+    ex.state.localNodeLabel = "Workstation";
+    ex.state.nodes = [
+      {
+        id: "pc",
+        label: "Windows",
+        online: true,
+        platform: "win32",
+        arch: "x64",
+        appVersion: "0.3.36",
+        gitSha: "abc1234",
+        capabilities: { autoUpdate: true, customizationsSync: true, lockMachineConfig: false },
+        machineConfig: { agyBin: "agy", opencodeEnabled: true, sandbox: false },
+      },
+      {
+        id: "mac",
+        label: "MacBook",
+        online: false,
+        platform: "darwin",
+        arch: "arm64",
+        lastSeenAt: new Date(Date.now() - 3600_000).toISOString(),
+        capabilities: { lockMachineConfig: true },
+        machineConfig: { agyBin: "agy" },
+      },
+    ];
+    ex.state.openDeviceConfigIds.clear();
+    ex.state.editingDeviceLabelId = null;
+    ex.state.pendingRevokeDeviceId = null;
+    ex.renderDevicesPanel();
+
+    assert.equal(getEl("devices-hub-summary").textContent, "1 of 2 online");
+    assert.equal(getEl("devices-spokes-count").textContent, "2");
+    assert.equal(getEl("devices-list").querySelectorAll(".device-label-input").length, 0);
+    assert.equal(getEl("devices-list").querySelectorAll(".device-name-text")[0].textContent, "Windows");
+    assert.equal(getEl("devices-list").querySelectorAll(".device-avatar").length, 2);
+
+    // Inline rename: open -> Escape cancels cleanly -> reopen & save dispatches PATCH /api/nodes/pc
+    const winCard = () =>
+      getEl("devices-list").querySelectorAll(".device-card").find((c) => c.dataset.nodeId === "pc");
+    winCard().querySelectorAll(".device-rename-trigger")[0].dispatchEvent({ type: "click" });
+    let renameInp = winCard().querySelectorAll(".device-label-input")[0];
+    assert.ok(renameInp);
+    renameInp.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {}, stopPropagation() {} });
+    assert.equal(winCard().querySelectorAll(".device-label-input").length, 0);
+
+    win.__fetchLog.length = 0;
+    winCard().querySelectorAll(".device-rename-trigger")[0].dispatchEvent({ type: "click" });
+    renameInp = winCard().querySelectorAll(".device-label-input")[0];
+    renameInp.value = "Gaming PC";
+    renameInp.dispatchEvent({ type: "input" });
+    winCard().querySelectorAll(".device-rename-save")[0].dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(win.__fetchLog.some((f) => f.url === "/api/nodes/pc" && f.method === "PATCH"));
+    assert.equal(winCard().querySelectorAll(".device-name-text")[0].textContent, "Gaming PC");
+
+    // Machine config details expansion & .ui-switch controls survive live re-renders
+    const mcEl = winCard().querySelectorAll(".device-machine-config")[0];
+    assert.equal(mcEl.open, false);
+    assert.equal(mcEl.querySelectorAll(".ui-switch").length, 2);
+    mcEl.open = true;
+    mcEl.dispatchEvent({ type: "toggle" });
+    ex.renderDevicesPanel();
+    assert.equal(winCard().querySelectorAll(".device-machine-config")[0].open, true);
+
+    // Overflow menu -> Revoke opens inline two-step confirmation without deleting until confirmed
+    win.__fetchLog.length = 0;
+    const moreBtn = winCard().querySelectorAll(".device-more-btn")[0];
+    moreBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(moreBtn.getAttribute("aria-expanded"), "true");
+    assert.equal(getEl("device-item-menu").matches(":popover-open"), true);
+    getEl("device-menu-revoke").dispatchEvent({ type: "click" });
+    assert.equal(winCard().querySelectorAll(".device-revoke-confirm").length, 1);
+    assert.equal(winCard().querySelectorAll(".device-revoke-preserve-row").length, 1);
+    assert.equal(win.__fetchLog.some((f) => f.method === "DELETE"), false);
+    winCard().querySelectorAll(".device-revoke-confirm-btn")[0].dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(win.__fetchLog.some((f) => f.url === "/api/nodes/pc?preserveUsage=1" && f.method === "DELETE"));
+    assert.equal(ex.state.nodes.some((n) => n.id === "pc"), false);
+    assert.equal(getEl("devices-spokes-count").textContent, "1");
+
+    // 30. Chat Markdown LaTeX MathML rendering, false-positive currency/shell guards, table pipes, and copy button
+    const mathHost = win.document.createElement("div");
+    const richMathMd = [
+      "Let $a^2 + b^2 = c^2$ and \\(E = mc^2\\) hold.",
+      "",
+      "Price is $12.50 out of $100.00 (save \\$5) using $HOME and $PATH, while `$x + y$` stays code.",
+      "",
+      "Intro before block:",
+      "$$",
+      "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}",
+      "$$",
+      "",
+      "\\[",
+      "\\sum_{i=1}^n i = \\frac{n(n+1)}{2}",
+      "\\]",
+      "",
+      "```math",
+      "\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}",
+      "```",
+      "",
+      "```latex",
+      "\\frac{1}{2}",
+      "```",
+      "",
+      "\\begin{equation}",
+      "f(x) = \\int_0^x t\\,dt",
+      "\\end{equation}",
+      "",
+      "| Expr | Meaning |",
+      "| --- | --- |",
+      "| $|x|$ | abs |",
+    ].join("\n");
+    mathHost.appendChild(ex.renderMarkdownToFragment(richMathMd));
+
+    const inlineMaths = mathHost.querySelectorAll(".md-math-inline");
+    assert.equal(inlineMaths.length, 3); // a^2+b^2=c^2, E=mc^2, |x|
+    assert.equal(inlineMaths[0].querySelectorAll("math")[0].namespaceURI, "http://www.w3.org/1998/Math/MathML");
+    assert.equal(inlineMaths[0].querySelectorAll("math")[0].getAttribute("display"), "inline");
+
+    const blockMaths = mathHost.querySelectorAll(".md-math-block");
+    assert.equal(blockMaths.length, 4); // $$, \[, ```math, \begin{equation}
+    assert.equal(blockMaths[0].querySelectorAll("math")[0].getAttribute("display"), "block");
+
+    // Copy button on block math copies raw LaTeX
+    const prevCopiedCount = copiedTexts.length;
+    blockMaths[0].querySelectorAll(".md-math-copy-btn")[0].dispatchEvent({ type: "click" });
+    assert.equal(copiedTexts[prevCopiedCount], "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}");
+
+    // Currency, escaped \$, shell vars, and backtick code / ```latex block remain uncorrupted
+    const codeBlocks = mathHost.querySelectorAll(".code-block");
+    assert.equal(codeBlocks.length, 1);
+    assert.ok(codeBlocks[0].textContent.includes("\\frac{1}{2}"));
+    assert.ok(mathHost.textContent.includes("$12.50 out of $100.00 (save $5) using $HOME and $PATH"));
+    assert.equal(mathHost.querySelectorAll("code").some((c) => c.textContent === "$x + y$"), true);
+
+    // Table cell with $|x|$ stays two columns instead of splitting on inner pipe
+    const tdCells = mathHost.querySelectorAll("td");
+    assert.equal(tdCells.length, 2);
+    assert.equal(tdCells[1].textContent, "abs");
+
+    // Mid-stream unclosed $$ does not emit a broken math block
+    const streamHost = win.document.createElement("div");
+    streamHost.appendChild(ex.renderMarkdownToFragment("Streaming:\n$$\n\\frac{a}{b"));
+    assert.equal(streamHost.querySelectorAll(".md-math-block").length, 0);
+
+    // 29. v0.4.1 CSS invariants & ordered list / brand icon / animated details / provider filter / project candidate regressions
+    // Only .term-underline may carry text-decoration: underline in styles.css
+    const underlineMatches = [...stylesCss.matchAll(/([^{}]+)\{[^{}]*text-decoration\s*:\s*underline/g)].map((m) =>
+      m[1].trim(),
+    );
+    assert.deepEqual(underlineMatches, [".term-underline"]);
+
+    // Cross-browser Safari .ui-select styling sits outside @supports (appearance: base-select)
+    const beforeBaseSelect = stylesCss.split("@supports (appearance: base-select)")[0] || "";
+    assert.match(beforeBaseSelect, /\.ui-select\s*\{[^}]*-webkit-appearance:\s*none;/);
+    assert.match(beforeBaseSelect, /\.ui-select\s*\{[^}]*cursor:\s*default;/);
+
+    // Loose ordered lists stay in one <ol> and explicit start !== 1 sets ol.start
+    const looseListHost = win.document.createElement("div");
+    looseListHost.appendChild(ex.renderMarkdownToFragment("1. Alpha\n\n2. Beta\n\n3. Gamma"));
+    const looseOls = looseListHost.querySelectorAll("ol");
+    assert.equal(looseOls.length, 1);
+    assert.equal(looseOls[0].querySelectorAll("li").length, 3);
+
+    const resumedListHost = win.document.createElement("div");
+    resumedListHost.appendChild(ex.renderMarkdownToFragment("Intro paragraph\n\n4. Fourth\n5. Fifth"));
+    const resumedOls = resumedListHost.querySelectorAll("ol");
+    assert.equal(resumedOls.length, 1);
+    assert.equal(resumedOls[0].start, 4);
+
+    // getModelBrand returns gemini for Gemini & native orchestrator presets, agyremote for Orchestrator (Custom), claude for Claude, and null for OpenCode
+    assert.equal(ex.getModelBrand("gemini-3.1-pro"), "gemini");
+    assert.equal(ex.getModelBrand("Gemini 4 Neon"), "gemini");
+    assert.equal(ex.getModelBrand("claude-sonnet-4-6-high"), "claude");
+    assert.equal(ex.getModelBrand("gemini-pro-orchestrator"), "gemini");
+    assert.equal(ex.getModelBrand("gemini-pro-orchestrator-neon"), "gemini");
+    assert.equal(ex.getModelBrand("Orchestrator (Custom)"), "agyremote");
+    assert.equal(ex.getModelBrand("orchestrator"), "agyremote");
+    assert.equal(ex.getModelBrand("claude-3-5-sonnet", { provider: "opencode" }), null);
+
+    // isMissingRoute404 distinguishes missing routes from entity-level 404 errors
+    assert.equal(ex.isMissingRoute404({ status: 404, message: "Unknown API route: POST /api/x" }), true);
+    assert.equal(ex.isMissingRoute404({ status: 404, message: "Not Found" }), true);
+    assert.equal(ex.isMissingRoute404({ status: 404, message: "Directory not found: ~/x" }), false);
+    assert.equal(ex.isMissingRoute404({ status: 404, message: "Project not found: p1" }), false);
+
+    // wireAnimatedDetails animates open/close via WAAPI and ignores interactive buttons in <summary>
+    const det = win.document.createElement("details");
+    det.open = false;
+    det.offsetHeight = 28;
+    det.scrollHeight = 140;
+    const sum = win.document.createElement("summary");
+    sum.offsetHeight = 28;
+    const innerBtn = win.document.createElement("button");
+    sum.appendChild(innerBtn);
+    det.appendChild(sum);
+    let hydCalls = 0;
+    const animCalls = [];
+    det.animate = (frames, opts) => {
+      const a = {
+        frames,
+        opts,
+        cancelled: false,
+        cancel() { this.cancelled = true; },
+        onfinish: null,
+        oncancel: null,
+      };
+      animCalls.push(a);
+      return a;
+    };
+    ex.wireAnimatedDetails(det, {
+      hydrate: () => {
+        hydCalls += 1;
+        const body = win.document.createElement("div");
+        det.appendChild(body);
+      },
+    });
+    // Clicking nested button in summary does NOT toggle or animate details
+    let defPreventedBtn = false;
+    sum.dispatchEvent({ type: "click", target: innerBtn, preventDefault() { defPreventedBtn = true; } });
+    assert.equal(defPreventedBtn, false);
+    assert.equal(det.open, false);
+
+    // Clicking summary animates open and hydrates body
+    sum.dispatchEvent({ type: "click", target: sum, preventDefault() {} });
+    assert.equal(hydCalls, 1);
+    assert.equal(det.open, true);
+    assert.equal(animCalls.length, 1);
+    animCalls[0].onfinish?.();
+    assert.equal(det.style.overflow, "");
+
+    // Clicking summary again animates close and clears .is-closing on finish
+    det.offsetHeight = 140;
+    sum.dispatchEvent({ type: "click", target: sum, preventDefault() {} });
+    assert.equal(det.classList.contains("is-closing"), true);
+    assert.equal(det.open, true);
+    animCalls[1].onfinish?.();
+    assert.equal(det.open, false);
+    assert.equal(det.classList.contains("is-closing"), false);
+
+    // Expand Thinking switch stays enabled under low and normal verbosity
+    const expThinkEl = getEl("set-expand-thinking");
+    ex.state.settings.traceVerbosity = "low";
+    ex.syncSettingsUIFromState();
+    assert.equal(expThinkEl.disabled, false);
+    ex.state.settings.traceVerbosity = "normal";
+    ex.syncSettingsUIFromState();
+    assert.equal(expThinkEl.disabled, false);
+
+    // Per-device OpenCode filter grays out & disables #filter-provider-opencode when selected device lacks OpenCode
+    const prevNodesPf = ex.state.nodes;
+    const prevDevPf = ex.state.deviceFilter;
+    const prevProvPf = ex.state.providerFilter;
+    const prevSessPf = ex.state.sessions;
+    ex.state.nodes = [
+      { id: "win-pc", label: "WinPC", online: true, capabilities: {}, machineConfig: { opencodeEnabled: false, opencodeDetected: false } },
+    ];
+    ex.state.sessions = [
+      { sessionId: "s-oc-hub", nodeId: "local", provider: "opencode", cwd: "/home/u/proj", updatedAt: "2026-12-01T10:00:00Z", archived: false },
+      { sessionId: "s-agy-win", nodeId: "win-pc", provider: "agy", cwd: "C:\\Users\\u\\proj", updatedAt: "2026-12-01T10:00:00Z", archived: false },
+    ];
+    ex.state.deviceFilter = "win-pc";
+    ex.state.providerFilter = "opencode";
+    ex.syncProviderFilterUI();
+    assert.equal(ex.state.providerFilter, "all");
+    assert.equal(getEl("filter-provider-opencode").disabled, true);
+    assert.equal(getEl("filter-provider-opencode").classList.contains("is-unavailable"), true);
+    ex.state.deviceFilter = "all";
+    ex.syncProviderFilterUI();
+    assert.equal(getEl("filter-provider-opencode").disabled, false);
+    assert.equal(getEl("filter-provider-opencode").classList.contains("is-unavailable"), false);
+    ex.state.nodes = prevNodesPf;
+    ex.state.deviceFilter = prevDevPf;
+    ex.state.providerFilter = prevProvPf;
+    ex.state.sessions = prevSessPf;
+
+    // buildProjectCandidatesForNode filters sentinel/temp projects and deduplicates normalized paths
+    const prevProjsCand = ex.state.projects;
+    ex.state.projects = [
+      { id: "outside-of-project", key: "outside-of-project", name: "outside-of-project", nodeId: "local", cwd: "/home/u/Projects/outside-of-project" },
+      { id: "default-cli-project", key: "default-cli-project", name: "default-cli-project", nodeId: "local", cwd: "/tmp/default-cli-project" },
+      { id: "p-temp", key: "p-temp", name: "Temp", nodeId: "local", cwd: "/tmp/x", isTemp: true },
+      { id: "p-real-1", key: "p-real-1", name: "RealApp", nodeId: "local", cwd: "/home/u/code/app" },
+      { id: "p-real-dup", key: "p-real-dup", name: "RealAppDup", nodeId: "local", cwd: "/home/u/code/app/" },
+    ];
+    const filteredCands = ex.buildProjectCandidatesForNode("local");
+    assert.equal(filteredCands.some((c) => c.id === "outside-of-project" || c.id === "default-cli-project" || c.id === "p-temp"), false);
+    assert.equal(filteredCands.filter((c) => c.cwd.startsWith("/home/u/code/app")).length, 1);
+    ex.state.projects = prevProjsCand;
+
+    // renderChecklistCard expands/collapses Turn Plan items with WAAPI animation via animateCollapsiblePanel
+    const origDocCreate = win.document.createElement;
+    const checklistAnims = [];
+    win.document.createElement = (tag) => {
+      const node = origDocCreate(tag);
+      node.offsetHeight = 68;
+      node.scrollHeight = 68;
+      node.animate = (frames, opts) => {
+        const a = { frames, opts, onfinish: null, oncancel: null, cancel() {} };
+        checklistAnims.push(a);
+        return a;
+      };
+      return node;
+    };
+    try {
+      const planCard = ex.renderChecklistCard(
+        {
+          title: "Turn Plan",
+          steps: [
+            { title: "Step 1", status: "done" },
+            { title: "Step 2", status: "in_progress" },
+          ],
+        },
+        { key: "k-plan-anim", defaultExpanded: false },
+      );
+      assert.equal(planCard.querySelectorAll(".checklist-items").length, 0);
+      const planBtn = planCard.querySelectorAll(".checklist-mini-btn")[0];
+      planBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+      assert.equal(checklistAnims.length, 1);
+      assert.equal(planCard.querySelectorAll(".checklist-items").length, 1);
+      checklistAnims[0].onfinish?.();
+      planBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+      assert.equal(checklistAnims.length, 2);
+      assert.equal(planCard.querySelectorAll(".checklist-items").length, 1);
+      checklistAnims[1].onfinish?.();
+      assert.equal(planCard.querySelectorAll(".checklist-items").length, 0);
+    } finally {
+      win.document.createElement = origDocCreate;
+    }
+
+    // beginBottomScrollAnchor pulls #message-scroll down on open near bottom, clamps tall cards, and pushes up on close
+    const scrollBox = getEl("message-scroll");
+    const prevScrollH = scrollBox.scrollHeight;
+    const prevClientH = scrollBox.clientHeight;
+    const prevScrollTop = scrollBox.scrollTop;
+    const anchorTarget = win.document.createElement("div");
+    anchorTarget.getBoundingClientRect = () => ({ top: 320, left: 0, right: 100, bottom: 356, width: 100, height: 36 });
+    scrollBox.appendChild(anchorTarget);
+    scrollBox.scrollHeight = 1000;
+    scrollBox.clientHeight = 400;
+    scrollBox.scrollTop = 595; // distBefore = 5 <= 48
+    const anchor = ex.beginBottomScrollAnchor(anchorTarget);
+    scrollBox.scrollHeight = 1120;
+    const stopAnchorOpen = anchor.track(null, "open");
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(scrollBox.scrollTop, 715); // 1120 - 400 - 5
+    stopAnchorOpen(true);
+    scrollBox.scrollHeight = 1000;
+    anchor.snap("close");
+    assert.equal(scrollBox.scrollTop, 595);
+
+    // Tall section whose top is near viewport top clamps instead of scrolling header out of view
+    anchorTarget.getBoundingClientRect = () => ({ top: 40, left: 0, right: 100, bottom: 380, width: 100, height: 340 });
+    const tallAnchor = ex.beginBottomScrollAnchor(anchorTarget);
+    scrollBox.scrollHeight = 1400;
+    tallAnchor.snap("open");
+    assert.equal(scrollBox.scrollTop, 619); // 595 + 40 - 16
+    anchorTarget.remove();
+    scrollBox.scrollHeight = prevScrollH;
+    scrollBox.clientHeight = prevClientH;
+    scrollBox.scrollTop = prevScrollTop;
+
+    // toggleArchiveSession runs upward-compression WAAPI, defers renderChatList while animating, and cancels on error
+    const prevSessionsArch = ex.state.sessions;
+    ex.state.sessions = [
+      { sessionId: "arch-ok", cwd: "/home/u/proj-arch", title: "Arch OK", updatedAt: "2026-12-01T10:00:00Z", archived: false },
+      { sessionId: "arch-fail", cwd: "/home/u/proj-arch", title: "Arch Fail", updatedAt: "2026-12-01T09:00:00Z", archived: false },
+    ];
+    ex.renderChatList();
+    const archWraps = getEl("chat-list").querySelectorAll(".chat-item-wrap");
+    assert.equal(archWraps.length, 2);
+    const archAnims = [];
+    for (const w of archWraps) {
+      w.offsetHeight = 36;
+      w.scrollHeight = 36;
+      w.animate = (frames, opts) => {
+        let resolveFin;
+        const finished = new Promise((r) => { resolveFin = r; });
+        const a = {
+          sid: w.dataset.sessionId,
+          frames,
+          opts,
+          finished,
+          cancelled: false,
+          onfinish: null,
+          oncancel: null,
+          finish() { resolveFin(); this.onfinish?.(); },
+          cancel() { this.cancelled = true; resolveFin(); this.oncancel?.(); },
+        };
+        archAnims.push(a);
+        return a;
+      };
+    }
+    const okArchP = ex.toggleArchiveSession(ex.state.sessions[0]);
+    assert.equal(ex.state.animatingArchiveIds.has("arch-ok"), true);
+    assert.equal(archAnims.length, 1);
+    assert.equal(archAnims[0].frames[1].transform, "translateY(-4px)");
+    archAnims[0].finish();
+    await okArchP;
+    assert.equal(ex.state.animatingArchiveIds.has("arch-ok"), false);
+
+    // HTTP failure cancels archive animation cleanly and unlocks session
+    ex.renderChatList();
+    const failWrap = getEl("chat-list").querySelectorAll(".chat-item-wrap").find((w) => w.dataset.sessionId === "arch-fail");
+    assert.ok(failWrap);
+    failWrap.offsetHeight = 36;
+    failWrap.scrollHeight = 36;
+    failWrap.animate = (frames, opts) => {
+      let resolveFin;
+      const finished = new Promise((r) => { resolveFin = r; });
+      const a = {
+        sid: "arch-fail",
+        frames,
+        opts,
+        finished,
+        cancelled: false,
+        onfinish: null,
+        oncancel: null,
+        cancel() { this.cancelled = true; resolveFin(); this.oncancel?.(); },
+      };
+      archAnims.push(a);
+      return a;
+    };
+    await ex.toggleArchiveSession(ex.state.sessions.find((s) => s.sessionId === "arch-fail"));
+    assert.equal(archAnims[1].cancelled, true);
+    assert.equal(ex.state.animatingArchiveIds.has("arch-fail"), false);
+    ex.state.sessions = prevSessionsArch;
+    ex.renderChatList();
+
+    // Arbitrary file attachments: #attach-image-input allows multiple files of any type, attachLocalFile handles text/binary/image & > 6 MiB rejection
+    assert.match(html, /<input id="attach-image-input" type="file" multiple hidden>/);
+    assert.equal(/<input id="attach-image-input"[^>]*\baccept=/i.test(html), false);
+    ex.state.attachments = [];
+    const logAtt = await ex.attachLocalFile({
+      name: "app.log",
+      type: "text/plain",
+      size: 12,
+      arrayBuffer: async () => new TextEncoder().encode("line1\nline2\n").buffer,
+    });
+    assert.equal(logAtt?.kind, "file");
+    assert.equal(logAtt?.text, "line1\nline2\n");
+
+    const pdfAtt = await ex.attachLocalFile({
+      name: "report.pdf",
+      type: "application/pdf",
+      size: 6,
+      arrayBuffer: async () => new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x00, 0x01]).buffer,
+    });
+    assert.equal(pdfAtt?.kind, "file");
+    assert.equal(typeof pdfAtt?.data, "string");
+    assert.equal(pdfAtt?.text, undefined);
+
+    const pngAtt = await ex.attachLocalFile({
+      name: "shot.png",
+      type: "image/png",
+      size: 4,
+      arrayBuffer: async () => new Uint8Array([137, 80, 78, 71]).buffer,
+    });
+    assert.equal(pngAtt?.kind, "image");
+    assert.equal(ex.state.attachments.length, 3);
+    assert.equal(getEl("attachment-chips").querySelectorAll(".chip-icon").length, 2);
+    assert.equal(getEl("attachment-chips").querySelectorAll(".chip-thumb").length, 1);
+
+    const bigReject = await ex.attachLocalFile({
+      name: "huge.zip",
+      type: "application/zip",
+      size: 6 * 1024 * 1024 + 5,
+    });
+    assert.equal(bigReject, null);
+    assert.equal(ex.state.attachments.length, 3);
+
+    const dropped = ex.extractFilesFromDataTransfer({
+      items: [{ kind: "file", getAsFile: () => ({ name: "crash.log", type: "text/plain" }) }],
+    });
+    assert.equal(dropped.length, 1);
+    assert.equal(dropped[0].name, "crash.log");
+    ex.state.attachments = [];
+    ex.renderAttachmentChips();
+
+    // Cold boot without attached ACP session omits retired models while retaining legacy display formatting and hydrating live agy catalogs
+    const prevActSessCat = ex.state.activeSession;
+    const prevDraftCat = ex.state.draftNewChat;
+    const prevCatMap = { ...ex.state.providerCatalogs };
+    ex.state.activeSession = { sessionId: "s-unattached", provider: "agy", configOptions: [], cwd: "/home/u/proj" };
+    ex.state.draftNewChat = false;
+    delete ex.state.providerCatalogs.agy;
+    ex.syncComposerControls();
+    ex.syncSettingsModelAndEffortOptions();
+    const coldFallbackIds = ex.getEffectiveConfigOptions()
+      .find((o) => o.id === "model")
+      .options.map((o) => o.value);
+    assert.equal(coldFallbackIds.includes("gemini-4-argon"), false);
+    assert.equal(coldFallbackIds.includes("gemini-3.8-flash"), false);
+    assert.equal(coldFallbackIds.includes("gpt-oss-120b-medium"), false);
+    assert.equal(ex.formatModelShortName("gemini-3.8-flash"), "Gemini 3.8 Flash");
+    assert.equal(ex.formatModelShortName("gemini-4-argon"), "Gemini 4 Argon");
+    assert.equal(ex.formatModelShortName("gpt-oss-120b-medium"), "GPT-OSS 120B (Medium)");
+
+    // WS acp_status with providerCatalogs.agy dynamically updates composer & Settings dropdowns and per-model effort tiers
+    fakeWs.emitMessage({
+      type: "acp_status",
+      status: { connected: true, version: "1.5.25" },
+      providers: { agy: { connected: true, version: "1.5.25" } },
+      providerCatalogs: {
+        agy: {
+          provider: "agy",
+          enabled: true,
+          connected: true,
+          configOptions: [
+            {
+              id: "model",
+              currentValue: "gemini-4-neon",
+              options: [
+                { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { value: "gemini-5-alpha", name: "Gemini 5 Alpha" },
+              ],
+            },
+            {
+              id: "mode",
+              currentValue: "default",
+              options: [{ value: "default", name: "Default" }],
+            },
+          ],
+          modelEfforts: {
+            "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+            "gemini-5-alpha": ["low", "high", "xhigh"],
+          },
+        },
+      },
+    });
+    const hydratedIds = ex.getEffectiveConfigOptions()
+      .find((o) => o.id === "model")
+      .options.map((o) => o.value);
+    assert.deepEqual(hydratedIds, ["gemini-4-neon", "gemini-5-alpha"]);
+    assert.deepEqual([...ex.getValidEffortsForModel("gemini-5-alpha")], ["low", "high", "xhigh"]);
+    assert.ok(getEl("model-menu").textContent.includes("Gemini 5 Alpha"));
+    assert.ok(getEl("set-default-model").textContent.includes("Gemini 5 Alpha"));
+
+    // ensureProviderCatalog("agy", { force: true }) fetches /api/providers/agy/catalog dynamically
+    win.__agyCatalogPayload = {
+      provider: "agy",
+      enabled: true,
+      connected: true,
+      configOptions: [
+        {
+          id: "model",
+          currentValue: "gemini-4-neon",
+          options: [
+            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+            { value: "gemini-5-pro", name: "Gemini 5 Pro" },
+          ],
+        },
+      ],
+      modelEfforts: { "gemini-5-pro": ["medium", "xhigh"] },
+    };
+    await ex.ensureProviderCatalog("agy", { force: true });
+    assert.ok(
+      ex.getEffectiveConfigOptions()
+        .find((o) => o.id === "model")
+        .options.some((o) => o.value === "gemini-5-pro"),
+    );
+    delete win.__agyCatalogPayload;
+    ex.state.activeSession = prevActSessCat;
+    ex.state.draftNewChat = prevDraftCat;
+    ex.state.providerCatalogs = prevCatMap;
+    ex.syncComposerControls();
+    ex.syncSettingsModelAndEffortOptions();
+  } finally {
+    for (const id of timers) clearTimeout(id);
+  }
+});
+
+test("public/app.js persists active chat across reloads, coordinates with usage_ui URL state, and isolates unsent composer drafts per chat", async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const usageJs = fs.readFileSync(path.join(ROOT_DIR, "public/usage_ui.js"), "utf8");
+  const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
+  const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
+  const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+
+  function wireParent(parent, nodes, refNode = null) {
+    let idx = refNode ? parent.childNodes.indexOf(refNode) : parent.childNodes.length;
+    if (idx < 0) idx = parent.childNodes.length;
+    const flat = [];
+    for (const n of nodes) {
+      if (!n) continue;
+      if (n.nodeType === 11) {
+        flat.push(...(n.childNodes || []));
+        n.childNodes = [];
+      } else {
+        flat.push(n);
+      }
+    }
+    for (const n of flat) {
+      if (n.parentNode) n.remove();
+      n.parentNode = parent;
+    }
+    parent.childNodes.splice(idx, 0, ...flat);
+    parent.children = parent.childNodes.filter((c) => c.nodeType === 1);
+    parent.childElementCount = parent.childNodes.length;
+    return flat[0] || null;
+  }
+
+  function makeNodeBase() {
+    return {
+      parentNode: null,
+      childNodes: [],
+      get firstChild() { return this.childNodes[0] || null; },
+      get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; },
+      get previousSibling() {
+        const siblings = this.parentNode?.childNodes || [];
+        const i = siblings.indexOf(this);
+        return i > 0 ? siblings[i - 1] : null;
+      },
+      get nextSibling() {
+        const siblings = this.parentNode?.childNodes || [];
+        const i = siblings.indexOf(this);
+        return i >= 0 && i + 1 < siblings.length ? siblings[i + 1] : null;
+      },
+      get previousElementSibling() {
+        let p = this.previousSibling;
+        while (p && p.nodeType !== 1) p = p.previousSibling;
+        return p || null;
+      },
+      get nextElementSibling() {
+        let n = this.nextSibling;
+        while (n && n.nodeType !== 1) n = n.nextSibling;
+        return n || null;
+      },
+      get isConnected() {
+        let cur = this;
+        while (cur?.parentNode) cur = cur.parentNode;
+        return cur?.id === "body" || cur?.tagName === "BODY" || Boolean(cur?._isDocRoot);
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const arr = this.parentNode.childNodes;
+        const i = arr.indexOf(this);
+        if (i >= 0) arr.splice(i, 1);
+        this.parentNode = null;
+      },
+      replaceWith(...nodes) {
+        if (!this.parentNode) return;
+        wireParent(this.parentNode, nodes, this);
+        this.remove();
+      },
+    };
+  }
+
+  function bootTab({
+    initialSearch = "",
+    initialHash = "",
+    sessionStore = new Map(),
+    localStore = new Map(),
+    sessions = [
+      { sessionId: "chat-new", cwd: "/home/u/proj-a", title: "Newest Chat", updatedAt: "2026-12-03T12:00:00Z", archived: false },
+      { sessionId: "chat-old", cwd: "/home/u/proj-b", title: "Older Chat", updatedAt: "2026-12-03T10:00:00Z", archived: false },
+      { sessionId: "chat-arch", cwd: "/home/u/proj-a", title: "Archived Chat", updatedAt: "2026-12-01T10:00:00Z", archived: true },
+    ],
+    promptFetchOverride = null,
+  } = {}) {
+    function makeText(s, parent = null) {
+      return Object.assign(makeNodeBase(), {
+        nodeType: 3,
+        parentNode: parent,
+        data: String(s ?? ""),
+        get nodeValue() { return this.data; },
+        set nodeValue(v) { this.data = String(v ?? ""); },
+        get textContent() { return this.data; },
+        set textContent(v) { this.data = String(v ?? ""); },
+      });
+    }
+
+    const makeEl = (tag = "DIV", id = "") => {
+      const attrs = new Map();
+      const classes = new Set();
+      const listeners = new Map();
+    let popoverOpen = false;
+      const el = Object.assign(makeNodeBase(), {
+        nodeType: 1,
+        id,
+        tagName: tag,
+        _isDocRoot: id === "prompt-input",
+        dataset: {},
+        style: { setProperty() {}, removeProperty() {} },
+        classList: {
+          add(...xs) { xs.forEach((x) => classes.add(x)); el.className = [...classes].join(" "); },
+          remove(...xs) { xs.forEach((x) => classes.delete(x)); el.className = [...classes].join(" "); },
+          toggle(x, f) {
+            const on = f === undefined ? !classes.has(x) : Boolean(f);
+            if (on) classes.add(x); else classes.delete(x);
+            el.className = [...classes].join(" ");
+          },
+          contains(x) { return classes.has(x); },
+        },
+        hidden: false,
+        innerHTML: "",
+        value: "",
+        checked: false,
+        disabled: false,
+        open: false,
+        scrollTop: 0,
+        scrollHeight: 0,
+        clientHeight: 600,
+        children: [],
+        childElementCount: 0,
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        removeEventListener() {},
+        dispatchEvent(ev) {
+          for (const fn of listeners.get(ev.type) || []) fn(ev);
+        },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.get(k) ?? null; },
+        removeAttribute(k) { attrs.delete(k); },
+        hasAttribute(k) { return attrs.has(k); },
+        contains(target) {
+          if (target === el) return true;
+          return (el.childNodes || []).some((c) => c === target || c.contains?.(target));
+        },
+        closest() { return null; },
+        querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+        querySelectorAll(sel) {
+          const parts = String(sel || "").split(",").map((s) => s.trim());
+          const out = [];
+          const walk = (n) => {
+            for (const c of n.childNodes || []) {
+              if (c.nodeType === 1) {
+                const hit = parts.some((p) => {
+                  if (p.startsWith(".")) return c.classList.contains(p.slice(1));
+                  return c.tagName.toLowerCase() === p.toLowerCase();
+                });
+                if (hit) out.push(c);
+                walk(c);
+              }
+            }
+          };
+          walk(el);
+          return out;
+        },
+        append(...nodes) { wireParent(el, nodes); },
+        appendChild(c) { wireParent(el, [c]); return c; },
+        insertBefore(n, ref) { return wireParent(el, [n], ref); },
+        replaceChildren(...nodes) { el.childNodes = []; wireParent(el, nodes); },
+        focus() {},
+        select() {},
+        scrollTo(opts) { if (opts && typeof opts.top === "number") el.scrollTop = opts.top; },
+        scrollIntoView() {},
+        getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
+        matches() { return false; },
+        getAnimations() { return []; },
+        showPopover() {},
+        hidePopover() {},
+        showModal() { el.open = true; },
+        close() { el.open = false; },
+      });
+      Object.defineProperties(el, {
+        className: {
+          enumerable: true,
+          get() { return [...classes].join(" "); },
+          set(v) {
+            classes.clear();
+            String(v || "").split(/\s+/).filter(Boolean).forEach((x) => classes.add(x));
+          },
+        },
+        textContent: {
+          enumerable: true,
+          get() {
+            return (el.childNodes || [])
+              .map((c) => (c.nodeType === 3 ? (c.data ?? c.nodeValue ?? "") : c.textContent))
+              .join("");
+          },
+          set(v) {
+            const s = String(v ?? "");
+            el.childNodes = s ? [makeText(s, el)] : [];
+            el.children = [];
+            el.childElementCount = el.childNodes.length;
+          },
+        },
+      });
+      return el;
+    };
+
+    const elCache = new Map();
+    const getEl = (id) => {
+      if (!htmlIds.has(id)) return null;
+      if (!elCache.has(id)) elCache.set(id, makeEl("DIV", id));
+      return elCache.get(id);
+    };
+
+    const timers = [];
+    const loc = {
+      protocol: "http:",
+      host: "127.0.0.1:5003",
+      pathname: "/",
+      search: initialSearch,
+      hash: initialHash,
+      origin: "http://127.0.0.1:5003",
+      replace(u) {
+        const parsed = new URL(String(u), "http://127.0.0.1:5003");
+        loc.pathname = parsed.pathname;
+        loc.search = parsed.search;
+        loc.hash = parsed.hash;
+      },
+    };
+    const historyCalls = [];
+    const history = {
+      replaceState(_st, _title, nextUrl) {
+        const str = String(nextUrl ?? "");
+        historyCalls.push(str);
+        const parsed = new URL(str, "http://127.0.0.1:5003");
+        loc.pathname = parsed.pathname;
+        loc.search = parsed.search;
+        loc.hash = parsed.hash;
+      },
+    };
+
+    const win = {
+      __historyCalls: historyCalls,
+      navigator: { clipboard: { async writeText() {} } },
+      document: {
+        hidden: false,
+        documentElement: makeEl("HTML", "html"),
+        body: makeEl("BODY", "body"),
+        fonts: { ready: Promise.resolve() },
+        getElementById: (id) => getEl(id),
+        querySelector: () => makeEl(),
+        querySelectorAll: () => [],
+        createElement: (tag) => makeEl(String(tag || "div").toUpperCase()),
+        createElementNS: (_ns, tag) => makeEl(String(tag || "svg").toUpperCase()),
+        createTextNode: (t) => makeText(t),
+        createDocumentFragment: () => Object.assign(makeEl("#FRAG"), { nodeType: 11 }),
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      location: loc,
+      history,
+      innerWidth: 1280,
+      innerHeight: 800,
+      sessionStorage: {
+        getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
+        setItem: (k, v) => sessionStore.set(k, String(v)),
+        removeItem: (k) => sessionStore.delete(k),
+      },
+      localStorage: {
+        getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+        setItem: (k, v) => localStore.set(k, String(v)),
+        removeItem: (k) => localStore.delete(k),
+      },
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      CSS: { supports: () => true, escape: (s) => String(s) },
+      HTMLElement: { prototype: {} },
+      HTMLButtonElement: { prototype: {} },
+      ResizeObserver: class { observe() {} disconnect() {} },
+      WebSocket: class {
+        static OPEN = 1;
+        constructor() { this.readyState = 1; }
+        addEventListener() {}
+        send() {}
+        close() {}
+      },
+      requestAnimationFrame: (fn) => { const id = setTimeout(fn, 0); timers.push(id); return id; },
+      cancelAnimationFrame: (id) => clearTimeout(id),
+      setTimeout: (fn, ms) => { if (ms > 100) return 0; const id = setTimeout(fn, ms); timers.push(id); return id; },
+      clearTimeout: (id) => clearTimeout(id),
+      setInterval: () => 1,
+      clearInterval() {},
+      __winListeners: {},
+      addEventListener(t, fn) { (win.__winListeners[t] ||= []).push(fn); },
+      removeEventListener(t, fn) {
+        if (win.__winListeners[t]) win.__winListeners[t] = win.__winListeners[t].filter((f) => f !== fn);
+      },
+      dispatchEvent(ev) {
+        for (const fn of win.__winListeners[ev.type] || []) fn(ev);
+      },
+      getComputedStyle: () => ({ display: "block" }),
+      fetch: async (url, init = {}) => {
+        const clean = String(url).split("?")[0];
+        if (clean === "/api/bootstrap") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                version: "0.3.36",
+                acp: { connected: true, version: "1.5.25", name: "Mock ACP" },
+                sessions: structuredClone(sessions),
+                workspaces: [],
+                projects: [],
+                skillCommands: [],
+                settings: { defaultCwd: "/home/u/proj-a", allowlist: [] },
+                usingDefaultPassword: false,
+                bindAddr: "127.0.0.1:5003",
+              }),
+          };
+        }
+        const histM = /^\/api\/sessions\/([^/]+)\/history$/.exec(clean);
+        if (histM) {
+          const sid = decodeURIComponent(histM[1]);
+          const found = sessions.find((s) => s.sessionId === sid);
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                hasDiskHistory: true,
+                source: "disk",
+                sessionId: sid,
+                cwd: found?.cwd || "/home/u/proj-a",
+                title: found?.title || sid,
+                messages: [{ id: "m-1", role: "user", text: `hi ${sid}` }],
+                acpAttached: true,
+              }),
+          };
+        }
+        const promptM = /^\/api\/sessions\/([^/]+)\/prompt$/.exec(clean);
+        if (promptM && promptFetchOverride) {
+          return promptFetchOverride(decodeURIComponent(promptM[1]), init);
+        }
+        if (/^\/api\/sessions\/([^/]+)\/resume$/.test(clean)) {
+          const sid = decodeURIComponent(/^\/api\/sessions\/([^/]+)\/resume$/.exec(clean)[1]);
+          return { ok: true, status: 200, text: async () => JSON.stringify({ sessionId: sid, acpAttached: true }) };
+        }
+        if (clean.startsWith("/api/usage")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                summary: { total_cost: 0, total_tokens: 0, gemini_cost: 0, claude_cost: 0, monitor_cost: 0 },
+                chats: [],
+                models: [],
+                buckets: [],
+                rate_cards: [],
+                scan: { transcript_count: 0, scan_ms: 1, scanned_at: "2026-12-04T00:00:00Z" },
+              }),
+          };
+        }
+        if (clean.startsWith("/api/quota")) {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ available: false, buckets: [] }) };
+        }
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, isGitRepo: false, files: [], nodes: [], available: false, members: [], messages: [] }) };
+      },
+    };
+    win.window = win;
+    win.globalThis = win;
+    win.console = console;
+    win.AbortController = AbortController;
+    win.URL = URL;
+    win.URLSearchParams = URLSearchParams;
+    win.structuredClone = structuredClone;
+    win.TextEncoder = TextEncoder;
+
+    vm.runInNewContext(usageJs, win, { filename: "public/usage_ui.js" });
+    vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
+    vm.runInNewContext(
+      js +
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, openNewChatDraft, removeDeletedSessionFromState, sendPromptText, setView, getComposerMarkdown, setComposerMarkdown, saveComposerDraftForKey, restoreComposerDraftForKey, clearComposerDraftForKey, readPersistedChatId, persistActiveChatId, syncSendButtonState };",
+      win,
+      { filename: "public/app.js" },
+    );
+    return { win, timers, loc, getEl };
+  }
+
+  const sharedLocal = new Map();
+  const tab1Session = new Map();
+  const cleanupTimers = [];
+
+  try {
+    // 1. Fresh boot selects newest non-archived session & persists URL + sessionStorage + localStorage
+    const t1 = bootTab({ sessionStore: tab1Session, localStore: sharedLocal });
+    cleanupTimers.push(t1.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    let ex = t1.win.__testExports;
+    assert.equal(ex.state.activeChatId, "chat-new");
+    assert.equal(t1.loc.search, "?chat=chat-new");
+    assert.equal(tab1Session.get("agyremote.activeChatId"), "chat-new");
+    assert.equal(sharedLocal.get("agyremote.activeChatId"), "chat-new");
+
+    // 2. Switch to chat-old, simulate same-tab F5 reload with ?chat=chat-old
+    await ex.selectSession("chat-old", "/home/u/proj-b");
+    assert.equal(t1.loc.search, "?chat=chat-old");
+    assert.equal(tab1Session.get("agyremote.activeChatId"), "chat-old");
+    assert.equal(sharedLocal.get("agyremote.activeChatId"), "chat-old");
+
+    const t1Reload = bootTab({ initialSearch: t1.loc.search, sessionStore: tab1Session, localStore: sharedLocal });
+    cleanupTimers.push(t1Reload.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    ex = t1Reload.win.__testExports;
+    assert.equal(ex.state.activeChatId, "chat-old");
+    assert.equal(t1Reload.loc.search, "?chat=chat-old");
+
+    // 3. Multi-tab isolation & /login redirect fallback (per-tab sessionStorage beats shared localStorage)
+    const tab2Session = new Map();
+    const t2 = bootTab({ initialSearch: "?chat=chat-new", sessionStore: tab2Session, localStore: sharedLocal });
+    cleanupTimers.push(t2.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(t2.win.__testExports.state.activeChatId, "chat-new");
+    assert.equal(sharedLocal.get("agyremote.activeChatId"), "chat-new");
+
+    // Fresh Tab 3 (empty search + empty sessionStorage) uses shared localStorage fallback ("chat-new")
+    const t3 = bootTab({ initialSearch: "", sessionStore: new Map(), localStore: sharedLocal });
+    cleanupTimers.push(t3.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(t3.win.__testExports.state.activeChatId, "chat-new");
+    assert.equal(t3.loc.search, "?chat=chat-new");
+
+    // Simulate Tab 1 bouncing through /login and landing back on bare "/" (empty search, but tab1Session="chat-old")
+    const t1AfterLogin = bootTab({ initialSearch: "", sessionStore: tab1Session, localStore: sharedLocal });
+    cleanupTimers.push(t1AfterLogin.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(t1AfterLogin.win.__testExports.state.activeChatId, "chat-old");
+    assert.equal(t1AfterLogin.loc.search, "?chat=chat-old");
+
+    // 4. Stale/deleted ?chat= falls back cleanly to newest active; empty sessions clears stale ?chat=
+    const tDeleted = bootTab({ initialSearch: "?chat=missing-999", sessionStore: new Map(), localStore: new Map() });
+    cleanupTimers.push(tDeleted.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(tDeleted.win.__testExports.state.activeChatId, "chat-new");
+    assert.equal(tDeleted.loc.search, "?chat=chat-new");
+
+    const tEmpty = bootTab({
+      initialSearch: "?chat=missing-999&view=usage",
+      sessionStore: new Map([["agyremote.activeChatId", "missing-999"]]),
+      localStore: new Map([["agyremote.activeChatId", "missing-999"]]),
+      sessions: [],
+    });
+    cleanupTimers.push(tEmpty.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(tEmpty.win.__testExports.state.activeChatId, null);
+    assert.equal(new URLSearchParams(tEmpty.loc.search).get("chat"), null);
+    assert.equal(new URLSearchParams(tEmpty.loc.search).get("view"), "usage");
+    assert.equal(tEmpty.win.__testExports.state.inUsage, true);
+
+    // 5. Usage URL coexistence (?chat= survives setView("usage") + setView("chat") clearUsageUrl)
+    const tUsage = bootTab({ initialSearch: "?chat=chat-old", sessionStore: new Map(), localStore: new Map() });
+    cleanupTimers.push(tUsage.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    let uex = tUsage.win.__testExports;
+    uex.setView("usage");
+    await new Promise((r) => setTimeout(r, 20));
+    const usageParams = new URLSearchParams(tUsage.loc.search);
+    assert.equal(usageParams.get("chat"), "chat-old");
+    assert.equal(usageParams.get("view"), "usage");
+    uex.setView("chat");
+    const afterChatParams = new URLSearchParams(tUsage.loc.search);
+    assert.equal(afterChatParams.get("chat"), "chat-old");
+    assert.equal(afterChatParams.get("view"), null);
+
+    // openNewChatDraft clears ?chat & sessionStorage while keeping localStorage fallback
+    const lsDraft = new Map();
+    const ssDraft = new Map();
+    const tDraftNav = bootTab({ sessionStore: ssDraft, localStore: lsDraft });
+    cleanupTimers.push(tDraftNav.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    let dex = tDraftNav.win.__testExports;
+    assert.equal(lsDraft.get("agyremote.activeChatId"), "chat-new");
+    dex.openNewChatDraft();
+    assert.equal(tDraftNav.loc.search, "");
+    assert.equal(ssDraft.get("agyremote.activeChatId"), undefined);
+    assert.equal(lsDraft.get("agyremote.activeChatId"), "chat-new");
+
+    // removeDeletedSessionFromState cleans deleted stored ID & draft before picking next session
+    await dex.selectSession("chat-old", "/home/u/proj-b");
+    dex.setComposerMarkdown("Unsent deleted text", { focus: false });
+    dex.saveComposerDraftForKey("chat-old");
+    dex.removeDeletedSessionFromState("chat-old");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(dex.state.activeChatId, "chat-new");
+    assert.equal(dex.state.composerDrafts.has("chat-old"), false);
+    assert.equal(dex.getComposerMarkdown(), "");
+
+    // 6. Per-chat composer draft isolation (multiline + code fence + attachments + pagehide reload + cross-chat error rollback)
+    let rejectPendingSend;
+    const promptFailOnce = () =>
+      new Promise((resolve) => {
+        rejectPendingSend = () =>
+          resolve({
+            ok: false,
+            status: 500,
+            text: async () => JSON.stringify({ error: "Simulated prompt HTTP 500" }),
+          });
+      });
+    const draftSessionStore = new Map();
+    const tComp = bootTab({
+      sessionStore: draftSessionStore,
+      localStore: new Map(),
+    });
+    cleanupTimers.push(tComp.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    let cex = tComp.win.__testExports;
+    const chatNewCodeDraft = "Inspect `foo`\n\n```js\nconst a = 1;\n```";
+    cex.setComposerMarkdown(chatNewCodeDraft, { focus: false });
+    cex.state.attachments = [{ kind: "file", name: "notes.txt", text: "hi" }];
+    cex.syncSendButtonState();
+
+    // Switch to chat-old: saves chat-new's markdown & attachments and starts chat-old clean
+    await cex.selectSession("chat-old", "/home/u/proj-b");
+    assert.equal(cex.getComposerMarkdown(), "");
+    assert.equal(cex.state.attachments.length, 0);
+
+    cex.setComposerMarkdown("Draft for old chat", { focus: false });
+    cex.openNewChatDraft({ project: { key: "proj-a", name: "proj-a", cwd: "/home/u/proj-a" } });
+    assert.equal(cex.getComposerMarkdown(), "");
+    cex.setComposerMarkdown("New conversation prompt", { focus: false });
+    // Clicking "Change project" (openNewChatDraft again while already in __draft__) keeps __draft__ intact
+    cex.openNewChatDraft();
+    assert.equal(cex.getComposerMarkdown(), "New conversation prompt");
+
+    // Return to chat-new: exact markdown + attachments return
+    await cex.selectSession("chat-new", "/home/u/proj-a");
+    assert.equal(cex.getComposerMarkdown(), chatNewCodeDraft);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(cex.state.attachments.map((a) => a.name))),
+      ["notes.txt"],
+    );
+
+    // Flush via pagehide and reload a fresh tab context sharing draftSessionStore
+    tComp.win.dispatchEvent({ type: "pagehide" });
+    const tCompReload = bootTab({
+      initialSearch: tComp.loc.search,
+      sessionStore: draftSessionStore,
+      localStore: new Map(),
+      promptFetchOverride: promptFailOnce,
+    });
+    cleanupTimers.push(tCompReload.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    let rex = tCompReload.win.__testExports;
+    assert.equal(rex.state.activeChatId, "chat-new");
+    assert.equal(rex.getComposerMarkdown(), chatNewCodeDraft);
+    // Attachments are memory-only across full page reloads
+    assert.equal(rex.state.attachments.length, 0);
+
+    // Cross-chat failed-send rollback: send in chat-new, immediately switch to chat-old BEFORE reject
+    const sendPromise = rex.sendPromptText();
+    await new Promise((r) => setTimeout(r, 15));
+    await rex.selectSession("chat-old", "/home/u/proj-b");
+    assert.equal(rex.getComposerMarkdown(), "Draft for old chat");
+    rejectPendingSend();
+    await sendPromise;
+
+    // chat-old's live composer must remain completely intact; chat-new gets its failed draft restored
+    assert.equal(rex.getComposerMarkdown(), "Draft for old chat");
+    await rex.selectSession("chat-new", "/home/u/proj-a");
+    assert.equal(rex.getComposerMarkdown(), chatNewCodeDraft);
+
+    // Successful send clears that chat's stored draft from memory and sessionStorage
+    const tSendClear = bootTab({ sessionStore: draftSessionStore, localStore: new Map() });
+    cleanupTimers.push(tSendClear.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    const sex = tSendClear.win.__testExports;
+    assert.equal(sex.state.activeChatId, "chat-new");
+    assert.equal(sex.getComposerMarkdown(), chatNewCodeDraft);
+    await sex.sendPromptText();
+    assert.equal(sex.getComposerMarkdown(), "");
+    assert.equal(sex.state.composerDrafts.has("chat-new"), false);
+    const persistedAfterSend = JSON.parse(draftSessionStore.get("agyremote.composerDrafts") || "{}");
+    assert.equal(persistedAfterSend["chat-new"], undefined);
+    assert.equal(persistedAfterSend["chat-old"], "Draft for old chat");
+  } finally {
+    for (const arr of cleanupTimers) {
+      for (const id of arr) clearTimeout(id);
+    }
+  }
+});
+
+test("public web desktop ergonomics: native cursors, window focus dimming, sidebar resize, scroll memory, hover prefetch, command palette & global shortcuts", async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const stylesCss = fs.readFileSync(path.join(ROOT_DIR, "public/styles.css"), "utf8");
+  const usageJs = fs.readFileSync(path.join(ROOT_DIR, "public/usage_ui.js"), "utf8");
+  const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
+  const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
+  const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+
+  // 1. CSS desktop-physics & cursor audit
+  assert.match(stylesCss, /button\s*\{\s*cursor:\s*default;/);
+  assert.match(stylesCss, /a\[href\]\s*\{\s*cursor:\s*pointer;/);
+  assert.match(stylesCss, /\.inline-link-btn\s*\{[^}]*cursor:\s*pointer;/);
+  assert.match(stylesCss, /\.md-file-link\s*\{[^}]*cursor:\s*pointer;/);
+  const pointerRules = [...stylesCss.matchAll(/([^\n{}]+)\s*\{[^}]*cursor:\s*pointer;/g)].map((m) => m[1].trim());
+  assert.deepEqual(pointerRules, ["a[href]", ".inline-link-btn", ".md-file-link"]);
+  assert.match(stylesCss, /::selection\s*\{[^}]*background:\s*var\(--selection-bg\)/);
+  assert.match(stylesCss, /scrollbar-color:\s*var\(--scrollbar-thumb\)\s+var\(--scrollbar-track\)/);
+  assert.match(stylesCss, /@supports\s+not\s*\(scrollbar-color:\s*auto\)\s*\{[^}]*scrollbar-width:\s*auto;/);
+  assert.match(stylesCss, /body\.window-unfocused\s+\.topbar-title/);
+  assert.match(stylesCss, /\.sidebar-resizer\s*\{[^}]*cursor:\s*col-resize;/);
+  assert.match(stylesCss, /\.cmd-palette-dialog\[open\]\s*\{[^}]*display:\s*flex;/);
+  assert.match(stylesCss, /\.cmd-palette-dialog\s*\{[^}]*transition-behavior:\s*allow-discrete;/s);
+  assert.match(stylesCss, /\.cmd-palette-dialog\[open\]:where\(:not\(\[data-closing\]\)\)\s*\{[^}]*@starting-style\s*\{/s);
+  assert.equal(/transition:\s*[^;]*\ballow-discrete\b/.test(stylesCss), false);
+  assert.match(stylesCss, /\.ui-dialog\.settings-dialog\[open\]\s*\{[^}]*display:\s*flex;/);
+  assert.match(stylesCss, /\.ui-tooltip:is\(:popover-open,\s*\.is-open\)\s*\{[^}]*display:\s*flex;/);
+  assert.match(stylesCss, /@supports not selector\(:popover-open\)\s*\{[^}]*\.ui-tooltip:not\(\.is-open\)\s*\{[^}]*display:\s*none;/);
+  assert.match(html, /<dialog id="settings-dialog" class="ui-dialog settings-dialog" closedby="any" aria-labelledby="settings-dialog-title">/);
+  assert.equal(html.includes('id="view-settings"'), false);
+  assert.equal(html.includes('id="btn-settings-back"'), false);
+  assert.match(html, /<div id="toast-region" class="toast-region" popover="manual" aria-live="polite"><\/div>/);
+  assert.match(html, /<div id="ui-tooltip" class="ui-tooltip" popover="hint" role="tooltip"><\/div>/);
+  assert.equal(/id="btn-command-palette"[^>]*\btitle=/.test(html), false);
+  assert.match(stylesCss, /\.settings-header h1:focus,\s*\n\.settings-header h1:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+  assert.equal(/\.settings-header h1:focus-visible\s*\{[^}]*var\(--accent\)/.test(stylesCss), false);
+  assert.match(stylesCss, /\.usage-header h1:focus,\s*\n\.usage-header h1:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+  assert.equal(/\.usage-header h1:focus-visible\s*\{[^}]*var\(--accent\)/.test(stylesCss), false);
+  assert.match(stylesCss, /\.cmd-palette-input:focus,\s*\n\.cmd-palette-input:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+  assert.match(stylesCss, /\.ui-input:focus,\s*\n\.ui-input:focus-visible\s*\{[^}]*outline:\s*none;[^}]*border-color:\s*var\(--border-strong\);/s);
+  assert.match(stylesCss, /\.ui-textarea:focus,\s*\n\.ui-textarea:focus-visible\s*\{[^}]*outline:\s*none;[^}]*border-color:\s*var\(--border-strong\);/s);
+  assert.match(stylesCss, /\.model-picker-search:focus,\s*\n\.model-picker-search:focus-visible\s*\{[^}]*outline:\s*none;[^}]*border-color:\s*var\(--border-strong\);/s);
+  assert.match(stylesCss, /button:focus-visible,\s*\nselect:focus-visible,\s*\ninput\[type="checkbox"\]:focus-visible,\s*\ninput\[type="radio"\]:focus-visible,\s*\ninput\[type="range"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent\);/s);
+  assert.match(stylesCss, /input:where\(:not\(\[type="checkbox"\],\s*\[type="radio"\],\s*\[type="range"\]\)\):focus,\s*\ninput:where\(:not\(\[type="checkbox"\],\s*\[type="radio"\],\s*\[type="range"\]\)\):focus-visible,\s*\ntextarea:focus,\s*\ntextarea:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+  const accentOutlineBlocks = [...stylesCss.matchAll(/([^{}]+)\{[^}]*outline:\s*2px solid var\(--accent\)/g)].map((m) => m[1]);
+  assert.equal(accentOutlineBlocks.some((sel) => /(^|[\s,])(input|textarea):focus-visible\b/.test(sel)), false);
+  assert.equal(/color-mix\(/i.test(stylesCss), false);
+  assert.equal(/--[a-z0-9-]+-soft/i.test(stylesCss), false);
+  assert.equal(/text-transform:\s*uppercase/i.test(stylesCss), false);
+  assert.equal(/font-weight:\s*(600|700)\b/i.test(stylesCss), false);
+  assert.equal(/\bblur\(/i.test(stylesCss), false);
+
+  function wireParent(parent, nodes, refNode = null) {
+    let idx = refNode ? parent.childNodes.indexOf(refNode) : parent.childNodes.length;
+    if (idx < 0) idx = parent.childNodes.length;
+    const flat = [];
+    for (const n of nodes) {
+      if (!n) continue;
+      if (n.nodeType === 11) {
+        flat.push(...(n.childNodes || []));
+        n.childNodes = [];
+      } else {
+        flat.push(n);
+      }
+    }
+    for (const n of flat) {
+      if (n.parentNode) n.remove();
+      n.parentNode = parent;
+    }
+    parent.childNodes.splice(idx, 0, ...flat);
+    parent.children = parent.childNodes.filter((c) => c.nodeType === 1);
+    parent.childElementCount = parent.childNodes.length;
+    return flat[0] || null;
+  }
+
+  function makeNodeBase() {
+    return {
+      parentNode: null,
+      childNodes: [],
+      get firstChild() { return this.childNodes[0] || null; },
+      get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; },
+      remove() {
+        if (!this.parentNode) return;
+        const arr = this.parentNode.childNodes;
+        const i = arr.indexOf(this);
+        if (i >= 0) arr.splice(i, 1);
+        this.parentNode = null;
+      },
+      replaceWith(...nodes) {
+        if (!this.parentNode) return;
+        wireParent(this.parentNode, nodes, this);
+        this.remove();
+      },
+    };
+  }
+
+  function makeText(s, parent = null) {
+    return Object.assign(makeNodeBase(), {
+      nodeType: 3,
+      parentNode: parent,
+      data: String(s ?? ""),
+      get nodeValue() { return this.data; },
+      set nodeValue(v) { this.data = String(v ?? ""); },
+      get textContent() { return this.data; },
+      set textContent(v) { this.data = String(v ?? ""); },
+    });
+  }
+
+  let allowOverlaySupport = true;
+  let win;
+  const makeEl = (tag = "DIV", id = "") => {
+    const attrs = new Map();
+    const classes = new Set();
+    const listeners = new Map();
+    const styleProps = new Map();
+    let popoverOpen = false;
+    const el = Object.assign(makeNodeBase(), {
+      nodeType: 1,
+      id,
+      tagName: tag,
+      _isDocRoot: id === "prompt-input",
+      dataset: {},
+      style: {
+        setProperty(k, v) { styleProps.set(k, String(v)); },
+        getPropertyValue(k) { return styleProps.get(k) || ""; },
+        removeProperty(k) { styleProps.delete(k); },
+      },
+      classList: {
+        add(...xs) { xs.forEach((x) => classes.add(x)); el.className = [...classes].join(" "); },
+        remove(...xs) { xs.forEach((x) => classes.delete(x)); el.className = [...classes].join(" "); },
+        toggle(x, f) {
+          const on = f === undefined ? !classes.has(x) : Boolean(f);
+          if (on) classes.add(x); else classes.delete(x);
+          el.className = [...classes].join(" ");
+        },
+        contains(x) { return classes.has(x); },
+      },
+      hidden: false,
+      innerHTML: "",
+      value: "",
+      checked: false,
+      disabled: false,
+      open: false,
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 600,
+      children: [],
+      childElementCount: 0,
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      dispatchEvent(ev) {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+      contains(target) {
+        if (target === el) return true;
+        return (el.childNodes || []).some((c) => c === target || c.contains?.(target));
+      },
+      closest(sel) {
+        const wanted = String(sel || "").split(",").map((s) => s.trim().toLowerCase());
+        let cur = el;
+        while (cur) {
+          if (cur.nodeType === 1) {
+            const t = cur.tagName.toLowerCase();
+            if (
+              wanted.some(
+                (w) =>
+                  w === t ||
+                  (w.startsWith("#") && cur.id === w.slice(1)) ||
+                  (w.startsWith(".") && cur.classList.contains(w.slice(1))),
+              )
+            ) {
+              return cur;
+            }
+          }
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const parts = String(sel || "").split(",").map((s) => s.trim());
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.childNodes || []) {
+            if (c.nodeType === 1) {
+              const hit = parts.some((p) => {
+                if (p.startsWith(".")) return c.classList.contains(p.slice(1));
+                if (p.startsWith("#")) return c.id === p.slice(1);
+                return c.tagName.toLowerCase() === p.toLowerCase();
+              });
+              if (hit) out.push(c);
+              walk(c);
+            }
+          }
+        };
+        walk(el);
+        return out;
+      },
+      append(...nodes) { wireParent(el, nodes); },
+      appendChild(c) { wireParent(el, [c]); return c; },
+      insertBefore(n, ref) { return wireParent(el, [n], ref); },
+      replaceChildren(...nodes) { el.childNodes = []; wireParent(el, nodes); },
+      focus() { if (win) win.document.activeElement = el; },
+      blur() { if (win && win.document.activeElement === el) win.document.activeElement = win.document.body; },
+      select() {},
+      click() { el.dispatchEvent({ type: "click", target: el, preventDefault() {}, stopPropagation() {} }); },
+      scrollTo(opts) { if (opts && typeof opts.top === "number") el.scrollTop = opts.top; },
+      scrollIntoView() {},
+      getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
+      matches(sel) { return sel === ":popover-open" ? popoverOpen : false; },
+      getAnimations() { return []; },
+      showPopover() { popoverOpen = true; },
+      hidePopover() { popoverOpen = false; },
+      showModal() { el.open = true; },
+      close() {
+        if (!el.open) return;
+        el.open = false;
+        el.dispatchEvent({ type: "close", target: el });
+      },
+    });
+    Object.defineProperties(el, {
+      className: {
+        enumerable: true,
+        get() { return [...classes].join(" "); },
+        set(v) {
+          classes.clear();
+          String(v || "").split(/\s+/).filter(Boolean).forEach((x) => classes.add(x));
+        },
+      },
+      textContent: {
+        enumerable: true,
+        get() {
+          return (el.childNodes || [])
+            .map((c) => (c.nodeType === 3 ? (c.data ?? c.nodeValue ?? "") : c.textContent))
+            .join("");
+        },
+        set(v) {
+          const s = String(v ?? "");
+          el.childNodes = s ? [makeText(s, el)] : [];
+          el.children = [];
+          el.childElementCount = el.childNodes.length;
+        },
+      },
+      isConnected: {
+        enumerable: true,
+        get() {
+          let cur = el;
+          while (cur?.parentNode) cur = cur.parentNode;
+          return Boolean(
+            (cur?.id && htmlIds.has(cur.id)) ||
+              cur?.id === "body" ||
+              cur?.tagName === "BODY" ||
+              cur?._isDocRoot,
+          );
+        },
+      },
+    });
+    return el;
+  };
+
+  const elCache = new Map();
+  const getEl = (id) => {
+    if (!htmlIds.has(id)) return null;
+    if (!elCache.has(id)) {
+      const tag = id === "cmd-palette-input" || id === "chat-search" ? "INPUT" : id.endsWith("-dialog") ? "DIALOG" : "DIV";
+      elCache.set(id, makeEl(tag, id));
+    }
+    return elCache.get(id);
+  };
+
+  const timers = [];
+  const fetchLog = [];
+  const localStore = new Map();
+  const sessionStore = new Map();
+  const docEl = makeEl("HTML", "html");
+  const bodyEl = makeEl("BODY", "body");
+
+  let releaseSlowHistory = null;
+  const slowHistoryGate = new Promise((r) => { releaseSlowHistory = r; });
+  let slowHistoryUsed = false;
+  const deferredHistoryBySid = new Map();
+  const deferredEnvBySid = new Map();
+  let activeStartViewTransition = null;
+
+  const sessions = [
+    { sessionId: "chat-a", cwd: "/home/u/proj-a", title: "Alpha Refactor", updatedAt: "2026-12-05T12:00:00Z", archived: false },
+    { sessionId: "chat-b", cwd: "/home/u/proj-a", title: "Beta Fix", updatedAt: "2026-12-05T11:00:00Z", archived: false },
+    { sessionId: "chat-prefetch", cwd: "/home/u/proj-b", title: "Prefetch Target", updatedAt: "2026-12-05T10:00:00Z", archived: false },
+  ];
+
+  const settingsPanels = ["general", "models", "permissions", "acp", "storage", "devices", "security"].map((name) => {
+    const navBtn = makeEl("BUTTON");
+    navBtn.dataset.panel = name;
+    if (name === "general") navBtn.setAttribute("aria-current", "page");
+    const panelEl = makeEl("DIV");
+    panelEl.dataset.panel = name;
+    panelEl.hidden = name !== "general";
+    return { navBtn, panelEl };
+  });
+  const btnCloseSettings = getEl("btn-close-settings");
+  if (btnCloseSettings) btnCloseSettings.dataset.dialogClose = "settings-dialog";
+
+  win = {
+    navigator: { platform: "Linux x86_64", userAgent: "Mozilla/5.0", clipboard: { async writeText() {} } },
+    document: {
+      hidden: false,
+      activeElement: bodyEl,
+      hasFocus: () => true,
+      documentElement: docEl,
+      body: bodyEl,
+      fonts: { ready: Promise.resolve() },
+      getElementById: (id) => getEl(id),
+      querySelector: () => makeEl(),
+      querySelectorAll: (sel) => {
+        if (sel === "dialog") {
+          return [
+            getEl("command-palette-dialog"),
+            getEl("settings-dialog"),
+            getEl("pair-device-dialog"),
+          ].filter(Boolean);
+        }
+        if (sel === "[data-dialog-close]") return [btnCloseSettings].filter(Boolean);
+        if (sel === "#settings-nav [data-panel]") return settingsPanels.map((p) => p.navBtn);
+        if (sel === ".settings-panel") return settingsPanels.map((p) => p.panelEl);
+        return [];
+      },
+      createElement: (tag) => makeEl(String(tag || "div").toUpperCase()),
+      createElementNS: (_ns, tag) => makeEl(String(tag || "svg").toUpperCase()),
+      createTextNode: (t) => makeText(t),
+      createDocumentFragment: () => Object.assign(makeEl("#FRAG"), { nodeType: 11 }),
+      addEventListener() {},
+      removeEventListener() {},
+      startViewTransition: (arg) => {
+        if (typeof activeStartViewTransition === "function") {
+          return activeStartViewTransition(arg);
+        }
+        if (typeof arg === "function") arg();
+        else if (typeof arg?.update === "function") arg.update();
+        return {
+          ready: Promise.resolve(),
+          updateCallbackDone: Promise.resolve(),
+          finished: Promise.resolve(),
+          skipTransition() {},
+        };
+      },
+    },
+    location: { protocol: "http:", host: "127.0.0.1:5003", pathname: "/", search: "", hash: "", origin: "http://127.0.0.1:5003", replace() {} },
+    history: { replaceState() {} },
+    innerWidth: 1440,
+    innerHeight: 900,
+    sessionStorage: {
+      getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
+      setItem: (k, v) => sessionStore.set(k, String(v)),
+      removeItem: (k) => sessionStore.delete(k),
+    },
+    localStorage: {
+      getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+      setItem: (k, v) => localStore.set(k, String(v)),
+      removeItem: (k) => localStore.delete(k),
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    CSS: { supports: (prop) => (prop === "overlay" ? allowOverlaySupport : true), escape: (s) => String(s) },
+    HTMLElement: { prototype: {} },
+    HTMLButtonElement: { prototype: {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    WebSocket: class {
+      static OPEN = 1;
+      constructor() { this.readyState = 1; }
+      addEventListener() {}
+      send() {}
+      close() {}
+    },
+    requestAnimationFrame: (fn) => { const id = setTimeout(fn, 0); timers.push(id); return id; },
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    setTimeout: (fn, ms) => { const id = setTimeout(fn, ms); timers.push(id); return id; },
+    clearTimeout: (id) => clearTimeout(id),
+    setInterval: () => 1,
+    clearInterval() {},
+    __winListeners: {},
+    addEventListener(t, fn) { (win.__winListeners[t] ||= []).push(fn); },
+    removeEventListener(t, fn) {
+      if (win.__winListeners[t]) win.__winListeners[t] = win.__winListeners[t].filter((f) => f !== fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of win.__winListeners[ev.type] || []) fn(ev);
+    },
+    getComputedStyle: () => ({
+      display: "block",
+      getPropertyValue(k) { return docEl.style.getPropertyValue(k); },
+    }),
+    fetch: async (url, init = {}) => {
+      const clean = String(url).split("?")[0];
+      const method = init.method || "GET";
+      const reqEntry = { url: clean, fullUrl: String(url), method, hasSignal: Boolean(init?.signal), signal: init?.signal || null };
+      fetchLog.push(reqEntry);
+      if (clean === "/api/bootstrap") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              version: "0.3.36",
+              acp: { connected: true, version: "1.5.25", name: "Mock ACP" },
+              sessions: structuredClone(sessions),
+              workspaces: [],
+              projects: [],
+              skillCommands: [],
+              settings: { defaultCwd: "/home/u/proj-a", allowlist: [] },
+              usingDefaultPassword: false,
+              bindAddr: "127.0.0.1:5003",
+            }),
+        };
+      }
+      const histM = /^\/api\/sessions\/([^/]+)\/history$/.exec(clean);
+      if (histM) {
+        const sid = decodeURIComponent(histM[1]);
+        if (sid === "chat-prefetch" && !slowHistoryUsed) {
+          slowHistoryUsed = true;
+          await slowHistoryGate;
+        }
+        if (deferredHistoryBySid.has(sid)) {
+          await deferredHistoryBySid.get(sid);
+        }
+        const found = sessions.find((s) => s.sessionId === sid) || null;
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              hasDiskHistory: true,
+              source: "disk",
+              sessionId: sid,
+              cwd: found?.cwd || "/home/u/proj-a",
+              title: found?.title || sid,
+              messages: [{ id: `m-${sid}-1`, role: "user", text: `hello ${sid}` }],
+              acpAttached: true,
+            }),
+        };
+      }
+      if (clean === "/api/workspace/environment") {
+        const uObj = new URL(url, "http://127.0.0.1");
+        const qSid = uObj.searchParams.get("sessionId") || "";
+        const qCwd = uObj.searchParams.get("cwd") || "";
+        if (deferredEnvBySid.has(qSid)) {
+          await deferredEnvBySid.get(qSid);
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              environment: [
+                ["Project", qSid || "proj"],
+                ["Workspace", qCwd || "None"],
+              ],
+              context: {
+                used: 1234,
+                size: 1048576,
+                usedPct: 0,
+                freeTokens: 1047342,
+                breakdown: [],
+                topConsumers: [],
+              },
+              loaded: [],
+            }),
+        };
+      }
+      if (/^\/api\/sessions\/([^/]+)\/resume$/.test(clean)) {
+        const sid = decodeURIComponent(/^\/api\/sessions\/([^/]+)\/resume$/.exec(clean)[1]);
+        return { ok: true, status: 200, text: async () => JSON.stringify({ sessionId: sid, acpAttached: true }) };
+      }
+      if (clean === "/api/settings") {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ defaultCwd: "/home/u/proj-a", allowlist: [] }) };
+      }
+      if (clean === "/api/auth/sessions") {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ sessions: [] }) };
+      }
+      if (/^\/api\/sessions\/([^/]+)\/prompt$/.test(clean)) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, busy: true }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, isGitRepo: false, files: [], nodes: [], available: false, members: [], messages: [] }) };
+    },
+  };
+  win.window = win;
+  win.globalThis = win;
+  win.console = console;
+  win.AbortController = AbortController;
+  win.URL = URL;
+  win.URLSearchParams = URLSearchParams;
+  win.structuredClone = structuredClone;
+  win.TextEncoder = TextEncoder;
+
+  try {
+    vm.runInNewContext(usageJs, win, { filename: "public/usage_ui.js" });
+    vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
+    vm.runInNewContext(
+      js +
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, sendPromptText, setView, openSettingsView, closeSettingsModal, showToast, applySidebarWidth, clampInspectorWidth, scoreFuzzyMatch, scheduleSessionPrefetch, cancelScheduledSessionPrefetch, saveScrollPositionForSession, restoreScrollPositionForSession, getOrderedVisibleSidebarSessions, refreshEnvironment, renderEnvironmentPane, reconcileCachedSession, switchInspectorTab, RECONCILE_FRESH_MS };",
+      win,
+      { filename: "public/app.js" },
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    const ex = win.__testExports;
+    assert.equal(ex.state.activeChatId, "chat-a");
+
+    // 2. Window focus dimming
+    assert.equal(bodyEl.classList.contains("window-unfocused"), false);
+    win.dispatchEvent({ type: "blur" });
+    assert.equal(bodyEl.classList.contains("window-unfocused"), true);
+    win.dispatchEvent({ type: "focus" });
+    assert.equal(bodyEl.classList.contains("window-unfocused"), false);
+
+    // 3. Left sidebar resizing & clamping + dblclick reset
+    assert.equal(ex.applySidebarWidth(100, true), 210);
+    assert.equal(ex.applySidebarWidth(340, true), 340);
+    assert.equal(localStore.get("agyremote_sidebar_width"), "340");
+    assert.equal(docEl.style.getPropertyValue("--sidebar-width"), "340px");
+    // Inspector clamping respects custom sidebar width (1440 - 340 - 300 = 800)
+    assert.equal(ex.clampInspectorWidth(900), 800);
+    getEl("sidebar-resizer").dispatchEvent({ type: "dblclick" });
+    assert.equal(docEl.style.getPropertyValue("--sidebar-width"), "264px");
+    assert.equal(localStore.get("agyremote_sidebar_width"), "264");
+
+    // 4. Per-chat scroll position memory
+    const msgScroll = getEl("message-scroll");
+    msgScroll.scrollHeight = 2200;
+    msgScroll.clientHeight = 600;
+    msgScroll.scrollTop = 410; // dist = 1190 >= 90 -> saved as scrolled-up
+    await ex.selectSession("chat-b", "/home/u/proj-a");
+    assert.equal(ex.state.scrollPositions.get("chat-a")?.scrollTop, 410);
+    assert.equal(ex.state.scrollPositions.get("chat-a")?.atBottom, false);
+    // chat-b starts at bottom
+    msgScroll.scrollTop = 1600;
+    await ex.selectSession("chat-a", "/home/u/proj-a");
+    assert.equal(msgScroll.scrollTop, 410);
+    // Sending a prompt clears saved scroll memory
+    await ex.sendPromptText("Follow up");
+    assert.equal(ex.state.scrollPositions.has("chat-a"), false);
+    ex.state.activeSession.busy = false;
+
+    // 5. Hover-prefetching uncached chats & coalescing mid-flight clicks
+    // Hovering active or cached chats emits zero /history fetches
+    const logBeforeSkip = fetchLog.length;
+    ex.scheduleSessionPrefetch(sessions[0]); // active chat-a
+    await new Promise((r) => setTimeout(r, 150));
+    ex.scheduleSessionPrefetch(sessions[1]); // already cached chat-b
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(
+      fetchLog.slice(logBeforeSkip).some((r) => r.url.endsWith("/history")),
+      false,
+    );
+
+    // Hovering uncached chat-prefetch triggers 1 read-only GET /history and coalesces with selectSession()
+    const chatPrefetchRowBtn = getEl("chat-list").querySelectorAll(".chat-item").find((b) =>
+      (b.textContent || "").includes("Prefetch Target"),
+    );
+    assert.ok(chatPrefetchRowBtn);
+    const logBeforePrefetch = fetchLog.length;
+    chatPrefetchRowBtn.dispatchEvent({ type: "pointerenter", pointerType: "mouse" });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(
+      fetchLog.filter((r, i) => i >= logBeforePrefetch && r.url.endsWith("/chat-prefetch/history") && r.method === "GET").length,
+      1,
+    );
+    assert.equal(
+      fetchLog.slice(logBeforePrefetch).some((r) => r.url.endsWith("/load")),
+      false,
+    );
+
+    const clickSelectPromise = ex.selectSession("chat-prefetch", "/home/u/proj-b");
+    releaseSlowHistory();
+    await clickSelectPromise;
+    // Still exactly 1 GET /history call (coalesced, zero duplicate fetch)
+    assert.equal(
+      fetchLog.filter((r, i) => i >= logBeforePrefetch && r.url.endsWith("/chat-prefetch/history")).length,
+      1,
+    );
+    assert.equal(ex.state.activeChatId, "chat-prefetch");
+    assert.equal(ex.state.loadedCache.has("chat-prefetch"), true);
+
+    // 6. Command palette fuzzy scoring & keyboard workflow + global shortcuts
+    assert.ok(ex.scoreFuzzyMatch("alpha", "Alpha Refactor") > ex.scoreFuzzyMatch("ar", "Alpha Refactor"));
+    assert.equal(ex.scoreFuzzyMatch("zzz", "Alpha Refactor"), -1);
+
+    const fireKey = (opts) => {
+      let prevented = false;
+      win.dispatchEvent({
+        type: "keydown",
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        defaultPrevented: false,
+        isComposing: false,
+        keyCode: 0,
+        preventDefault() { prevented = true; },
+        ...opts,
+      });
+      return prevented;
+    };
+
+    const paletteDialog = getEl("command-palette-dialog");
+    const paletteInput = getEl("cmd-palette-input");
+    const uiTooltip = getEl("ui-tooltip");
+    const cmdBtn = getEl("btn-command-palette");
+
+    // Hovering sidebar Ctrl-K trigger opens #ui-tooltip without native title duplication
+    assert.equal(cmdBtn.hasAttribute("title"), false);
+    cmdBtn.dispatchEvent({ type: "pointerenter", pointerType: "mouse" });
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(uiTooltip.classList.contains("is-open"), true);
+    assert.match(uiTooltip.textContent, /Command palette/);
+    assert.match(uiTooltip.textContent, /Ctrl\+K/);
+    assert.equal(cmdBtn.getAttribute("aria-describedby"), "ui-tooltip");
+    cmdBtn.dispatchEvent({ type: "pointerleave" });
+    await new Promise((r) => setTimeout(r, 130));
+    assert.equal(uiTooltip.classList.contains("is-open"), false);
+    assert.equal(cmdBtn.getAttribute("aria-describedby"), null);
+
+    assert.equal(fireKey({ ctrlKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.open, true);
+
+    // Hovering Ctrl-K items shows rich tooltip; moving to sibling switches in 0ms; scroll/input hides it
+    const paletteRows = getEl("cmd-palette-list").querySelectorAll(".cmd-palette-item");
+    assert.ok(paletteRows.length >= 2);
+    paletteRows[0].dispatchEvent({ type: "pointerenter", pointerType: "mouse" });
+    await new Promise((r) => setTimeout(r, 230));
+    assert.equal(uiTooltip.classList.contains("is-open"), true);
+    assert.match(uiTooltip.textContent, /Alpha Refactor/);
+    assert.match(uiTooltip.textContent, /~\/proj-a/);
+    assert.match(uiTooltip.textContent, /Antigravity/);
+    assert.equal(paletteRows[0].getAttribute("aria-describedby"), "ui-tooltip");
+
+    paletteRows[1].dispatchEvent({ type: "pointerenter", pointerType: "mouse" });
+    assert.equal(uiTooltip.classList.contains("is-open"), true);
+    assert.match(uiTooltip.textContent, /Beta Fix/);
+    assert.equal(paletteRows[0].getAttribute("aria-describedby"), null);
+    assert.equal(paletteRows[1].getAttribute("aria-describedby"), "ui-tooltip");
+
+    getEl("cmd-palette-list").dispatchEvent({ type: "scroll" });
+    assert.equal(uiTooltip.classList.contains("is-open"), false);
+
+    // Keyboard navigation reveals tooltip after short dwell, and filtering hides it immediately
+    paletteInput.dispatchEvent({
+      type: "keydown",
+      key: "ArrowDown",
+      code: "ArrowDown",
+      isComposing: false,
+      keyCode: 40,
+      preventDefault() {},
+    });
+    await new Promise((r) => setTimeout(r, 380));
+    assert.equal(uiTooltip.classList.contains("is-open"), true);
+
+    // Filter to Terminal command and run via Enter
+    paletteInput.value = "terminal";
+    paletteInput.dispatchEvent({ type: "input" });
+    assert.equal(uiTooltip.classList.contains("is-open"), false);
+    paletteInput.dispatchEvent({
+      type: "keydown",
+      key: "Enter",
+      code: "Enter",
+      isComposing: false,
+      keyCode: 13,
+      preventDefault() {},
+    });
+    assert.equal(paletteDialog.open, false);
+    assert.equal(uiTooltip.classList.contains("is-open"), false);
+    assert.equal(bodyEl.classList.contains("inspector-collapsed"), false);
+    assert.equal(ex.state.activeInspectorTab, "terminal");
+
+    // Re-open & toggle closed with Cmd/Ctrl+K (both modern top-layer and [data-closing] fallback)
+    assert.equal(fireKey({ metaKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.open, true);
+    assert.equal(fireKey({ metaKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.open, false);
+
+    // Simulate browser without CSS.supports("overlay") using [data-closing] exit fallback + mid-close re-open
+    allowOverlaySupport = false;
+    let releasePaletteAnim = null;
+    paletteDialog.getAnimations = () => [{
+      finished: new Promise((r) => { releasePaletteAnim = r; }),
+    }];
+    let showModalCalls = 0;
+    const origShowModal = paletteDialog.showModal;
+    paletteDialog.showModal = () => {
+      if (paletteDialog.open) throw new Error("InvalidStateError: dialog already open");
+      showModalCalls += 1;
+      origShowModal();
+    };
+    assert.equal(fireKey({ ctrlKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.open, true);
+    assert.equal(showModalCalls, 1);
+    assert.equal(fireKey({ ctrlKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.hasAttribute("data-closing"), true);
+    assert.equal(paletteDialog.open, true);
+    // Re-open mid-close via Ctrl+K must clear [data-closing] and NOT call showModal again while open
+    assert.equal(fireKey({ ctrlKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.hasAttribute("data-closing"), false);
+    assert.equal(paletteDialog.open, true);
+    assert.equal(showModalCalls, 1);
+    releasePaletteAnim?.();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(paletteDialog.open, true);
+
+    // Close again and let fallback animation finish -> closes dialog cleanly
+    assert.equal(fireKey({ ctrlKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.hasAttribute("data-closing"), true);
+    releasePaletteAnim?.();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(paletteDialog.hasAttribute("data-closing"), false);
+    assert.equal(paletteDialog.open, false);
+    allowOverlaySupport = true;
+    paletteDialog.getAnimations = () => [];
+    paletteDialog.showModal = origShowModal;
+
+    // Cmd/Ctrl+B toggles sidebar; Cmd/Ctrl+\ toggles inspector
+    assert.equal(fireKey({ ctrlKey: true, key: "b", code: "KeyB" }), true);
+    assert.equal(bodyEl.classList.contains("sidebar-collapsed"), true);
+    assert.equal(fireKey({ ctrlKey: true, key: "b", code: "KeyB" }), true);
+    assert.equal(bodyEl.classList.contains("sidebar-collapsed"), false);
+
+    assert.equal(fireKey({ ctrlKey: true, key: "\\", code: "Backslash" }), true);
+    assert.equal(bodyEl.classList.contains("inspector-collapsed"), true);
+
+    // Alt+1..5 switches inspector tabs (including macOS Option special character with Digit5)
+    assert.equal(fireKey({ altKey: true, key: "∞", code: "Digit5" }), true);
+    assert.equal(bodyEl.classList.contains("inspector-collapsed"), false);
+    assert.equal(ex.state.activeInspectorTab, "files");
+
+    // Alt+ArrowUp / Alt+ArrowDown steps through visible sidebar chats
+    await ex.selectSession("chat-a", "/home/u/proj-a");
+    assert.equal(fireKey({ altKey: true, key: "ArrowDown", code: "ArrowDown" }), true);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(ex.state.activeChatId, "chat-b");
+    assert.equal(fireKey({ altKey: true, key: "ArrowUp", code: "ArrowUp" }), true);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(ex.state.activeChatId, "chat-a");
+
+    // '/' focuses composer outside editable controls, but NOT inside an input or Terminal
+    bodyEl.focus();
+    assert.equal(fireKey({ key: "/", code: "Slash" }), true);
+    assert.equal(win.document.activeElement, getEl("prompt-input"));
+
+    getEl("chat-search").focus();
+    assert.equal(fireKey({ key: "/", code: "Slash" }), false);
+
+    const termHost = makeEl("DIV");
+    termHost.classList.add("term-input");
+    termHost.focus();
+    assert.equal(fireKey({ ctrlKey: true, key: "k", code: "KeyK" }), false);
+    assert.equal(paletteDialog.open, false);
+
+    // Alt+N opens New Chat draft
+    bodyEl.focus();
+    assert.equal(fireKey({ altKey: true, key: "n", code: "KeyN" }), true);
+    assert.equal(ex.state.draftNewChat, true);
+
+    // 7. Floating Settings modal popup (#settings-dialog) & top-layer toast promotion
+    const settingsDialog = getEl("settings-dialog");
+    const openSettingsBtn = getEl("btn-open-settings");
+    const pairDialog = getEl("pair-device-dialog");
+    const toastRegion = getEl("toast-region");
+    const viewChat = getEl("view-chat");
+
+    assert.equal(fireKey({ ctrlKey: true, key: ",", code: "Comma" }), true);
+    assert.equal(settingsDialog.open, true);
+    assert.equal(ex.state.inSettings, true);
+    assert.equal(ex.state.activeView, "chat");
+    assert.equal(viewChat.hidden, false);
+    assert.equal(openSettingsBtn.getAttribute("aria-expanded"), "true");
+
+    // Toast promotes #toast-region above modal backdrop
+    ex.showToast("Settings saved");
+    assert.equal(toastRegion.matches(":popover-open"), true);
+
+    // Stacked child modal prevents Cmd/Ctrl+, from closing #settings-dialog underneath
+    pairDialog.showModal();
+    assert.equal(fireKey({ ctrlKey: true, key: ",", code: "Comma" }), false);
+    assert.equal(settingsDialog.open, true);
+    pairDialog.close();
+
+    // Cmd/Ctrl+, toggles Settings modal closed cleanly
+    assert.equal(fireKey({ ctrlKey: true, key: ",", code: "Comma" }), true);
+    assert.equal(settingsDialog.open, false);
+    assert.equal(ex.state.inSettings, false);
+    assert.equal(openSettingsBtn.getAttribute("aria-expanded"), "false");
+
+    // Clicking sidebar trigger opens modal, close button dismisses it, and spoke shortcut targets Devices
+    openSettingsBtn.click();
+    assert.equal(settingsDialog.open, true);
+    getEl("btn-close-settings").click();
+    assert.equal(settingsDialog.open, false);
+    assert.equal(ex.state.inSettings, false);
+
+    ex.openSettingsView("devices");
+    assert.equal(settingsDialog.open, true);
+    assert.equal(ex.state.activeSettingsPanel, "devices");
+    ex.setView("chat");
+    assert.equal(settingsDialog.open, false);
+
+    // 8. Rapid cycling across uncached/cached chats: zero aborted GET /history, coalescing, cache warming, and reconcile freshness/dedupe
+    const cycleSessions = [
+      { sessionId: "cycle-a", cwd: "/home/u/proj-a", title: "Cycle A", updatedAt: "2026-12-06T12:00:00Z", archived: false },
+      { sessionId: "cycle-b", cwd: "/home/u/proj-b", title: "Cycle B", updatedAt: "2026-12-06T11:00:00Z", archived: false },
+      { sessionId: "cycle-c", cwd: "/home/u/proj-a", title: "Cycle C", updatedAt: "2026-12-06T10:00:00Z", archived: false },
+      { sessionId: "cycle-fresh", cwd: "/home/u/proj-a", title: "Cycle Fresh", updatedAt: "2026-12-06T09:00:00Z", archived: false },
+    ];
+    sessions.push(...cycleSessions);
+    ex.state.sessions.push(...cycleSessions);
+    for (const s of cycleSessions) ex.state.loadedCache.delete(s.sessionId);
+
+    const makeGate = () => {
+      let release;
+      const promise = new Promise((r) => { release = r; });
+      return { promise, release };
+    };
+    const gateA = makeGate();
+    const gateB = makeGate();
+    const gateC = makeGate();
+    deferredHistoryBySid.set("cycle-a", gateA.promise);
+    deferredHistoryBySid.set("cycle-b", gateB.promise);
+    deferredHistoryBySid.set("cycle-c", gateC.promise);
+
+    const logCycleStart = fetchLog.length;
+    const pCycleA1 = ex.selectSession("cycle-a", "/home/u/proj-a");
+    const pCycleA2 = ex.selectSession("cycle-a", "/home/u/proj-a");
+    const pCycleB = ex.selectSession("cycle-b", "/home/u/proj-b");
+    const pCycleC = ex.selectSession("cycle-c", "/home/u/proj-a");
+
+    assert.equal(ex.state.activeChatId, "cycle-c");
+    const cycleHistReqs = fetchLog.slice(logCycleStart).filter((r) => r.method === "GET" && r.url.endsWith("/history"));
+    assert.equal(cycleHistReqs.length, 3);
+    assert.equal(cycleHistReqs.every((r) => r.hasSignal === false && !r.signal?.aborted), true);
+    assert.equal(cycleHistReqs.filter((r) => r.url.includes("/cycle-a/")).length, 1);
+
+    // Resolving cycle-a while cycle-c is active warms loadedCache without clobbering active cycle-c DOM
+    deferredHistoryBySid.delete("cycle-a");
+    gateA.release();
+    await Promise.all([pCycleA1, pCycleA2]);
+    assert.equal(ex.state.loadedCache.has("cycle-a"), true);
+    assert.equal(ex.state.activeChatId, "cycle-c");
+    assert.equal(getEl("active-chat-title").textContent, "Cycle C");
+
+    deferredHistoryBySid.delete("cycle-b");
+    deferredHistoryBySid.delete("cycle-c");
+    gateB.release();
+    gateC.release();
+    await Promise.all([pCycleB, pCycleC]);
+    assert.equal(ex.state.activeChatId, "cycle-c");
+
+    // Switching back to freshly cached cycle-a within RECONCILE_FRESH_MS skips redundant GET /history reconcile
+    const logFreshCached = fetchLog.length;
+    await ex.selectSession("cycle-a", "/home/u/proj-a");
+    assert.equal(
+      fetchLog.slice(logFreshCached).filter((r) => r.url.includes("/cycle-a/history")).length,
+      0,
+    );
+
+    // Hover-prefetching cycle-fresh then selecting it skips redundant reconcile too
+    const logHoverFresh = fetchLog.length;
+    ex.scheduleSessionPrefetch(cycleSessions[3]);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(ex.state.loadedCache.has("cycle-fresh"), true);
+    await ex.selectSession("cycle-fresh", "/home/u/proj-a");
+    assert.equal(
+      fetchLog.slice(logHoverFresh).filter((r) => r.url.includes("/cycle-fresh/history")).length,
+      1,
+    );
+
+    // Concurrent reconcileCachedSession calls deduplicate via state.reconcileInFlight
+    const gateRec = makeGate();
+    deferredHistoryBySid.set("cycle-a", gateRec.promise);
+    const logRecStart = fetchLog.length;
+    const rec1 = ex.reconcileCachedSession("cycle-a", "/home/u/proj-a");
+    const rec2 = ex.reconcileCachedSession("cycle-a", "/home/u/proj-a");
+    assert.equal(ex.state.reconcileInFlight.has("cycle-a"), true);
+    assert.equal(
+      fetchLog.slice(logRecStart).filter((r) => r.url.includes("/cycle-a/history")).length,
+      1,
+    );
+    deferredHistoryBySid.delete("cycle-a");
+    gateRec.release();
+    await Promise.all([rec1, rec2]);
+    assert.equal(ex.state.reconcileInFlight.has("cycle-a"), false);
+
+    // 9. Environment parallel load, loading indicator, envCache instant switch & stale loading deadlock recovery
+    const envCycleSessions = [
+      { sessionId: "env-1", cwd: "/home/u/proj-a", title: "Env One", updatedAt: "2026-12-06T12:00:00Z", archived: false },
+      { sessionId: "env-2", cwd: "/home/u/proj-b", title: "Env Two", updatedAt: "2026-12-06T11:00:00Z", archived: false },
+    ];
+    sessions.push(...envCycleSessions);
+    ex.state.sessions.push(...envCycleSessions);
+    ex.state.activeInspectorTab = "environment";
+    const gateEnv1Hist = makeGate();
+    const gateEnv1Data = makeGate();
+    deferredHistoryBySid.set("env-1", gateEnv1Hist.promise);
+    deferredEnvBySid.set("env-1", gateEnv1Data.promise);
+
+    const logEnvStart = fetchLog.length;
+    const pEnv1 = ex.selectSession("env-1", "/home/u/proj-a");
+    await new Promise((r) => setTimeout(r, 5));
+    // /api/workspace/environment starts immediately in parallel with /history
+    assert.equal(
+      fetchLog.slice(logEnvStart).filter((r) => r.url === "/api/workspace/environment" && r.fullUrl.includes("sessionId=env-1")).length,
+      1,
+    );
+    const loadingText = getEl("inspector-content").textContent;
+    assert.match(loadingText, /Loading environment…/);
+    assert.match(loadingText, /Context window · Loading…/);
+    assert.match(loadingText, /Loading artifacts and rules…/);
+    assert.equal(loadingText.includes("0 / 1.0M (0%)"), false);
+
+    deferredHistoryBySid.delete("env-1");
+    deferredEnvBySid.delete("env-1");
+    gateEnv1Hist.release();
+    gateEnv1Data.release();
+    await pEnv1;
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(
+      fetchLog.slice(logEnvStart).filter((r) => r.url === "/api/workspace/environment" && r.fullUrl.includes("sessionId=env-1")).length,
+      1,
+    );
+    assert.equal(ex.state.envState.dataKey, "env-1:/home/u/proj-a:agy");
+    assert.equal(ex.state.envCache.has("env-1:/home/u/proj-a:agy"), true);
+    assert.match(getEl("inspector-content").textContent, /1\.2K \/ 1\.0M/);
+
+    await ex.selectSession("env-2", "/home/u/proj-b");
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Returning to env-1 renders cached envData instantaneously even while background refresh is deferred
+    const gateEnv1Revisit = makeGate();
+    deferredEnvBySid.set("env-1", gateEnv1Revisit.promise);
+    await ex.selectSession("env-1", "/home/u/proj-a");
+    assert.match(getEl("inspector-content").textContent, /1\.2K \/ 1\.0M/);
+    assert.equal(getEl("inspector-content").textContent.includes("Loading environment…"), false);
+    deferredEnvBySid.delete("env-1");
+    gateEnv1Revisit.release();
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Stale refreshEnvironment response (cwd changes mid-flight while reqId === reqSeq) never deadlocks loading=true
+    const gateEnvStale = makeGate();
+    deferredEnvBySid.set("env-1", gateEnvStale.promise);
+    const pStaleEnv = ex.refreshEnvironment({ force: true });
+    assert.equal(ex.state.envState.loading, true);
+    ex.state.activeSession.cwd = "/home/u/proj-b";
+    deferredEnvBySid.delete("env-1");
+    gateEnvStale.release();
+    await pStaleEnv;
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(ex.state.envState.loading, false);
+    assert.equal(ex.state.envState.dataKey, "env-1:/home/u/proj-b:agy");
+
+    // 10. Rapid switchInspectorTab() skips overlapping View Transitions, survives rejected promises & throwing startViewTransition
+    bodyEl.classList.remove("inspector-collapsed");
+    ex.state.inUsage = false;
+    ex.state.activeInspectorTab = "environment";
+    let skipCalls = 0;
+    let releaseVt1;
+    const vt1Finished = new Promise((r) => { releaseVt1 = r; });
+    activeStartViewTransition = ({ update }) => {
+      update();
+      return {
+        ready: Promise.reject(new Error("vt ready aborted")),
+        updateCallbackDone: Promise.reject(new Error("vt update aborted")),
+        finished: vt1Finished,
+        skipTransition() { skipCalls += 1; },
+      };
+    };
+    ex.switchInspectorTab("changes", { animate: true });
+    assert.equal(ex.state.activeInspectorTab, "changes");
+    ex.switchInspectorTab("environment", { animate: true });
+    assert.equal(skipCalls, 1);
+    assert.equal(ex.state.activeInspectorTab, "environment");
+    assert.match(getEl("inspector-content").textContent, /1\.2K \/ 1\.0M/);
+    releaseVt1();
+    await new Promise((r) => setTimeout(r, 10));
+
+    activeStartViewTransition = () => {
+      throw new Error("startViewTransition unsupported");
+    };
+    ex.switchInspectorTab("files", { animate: true });
+    assert.equal(ex.state.activeInspectorTab, "files");
+    activeStartViewTransition = null;
+
+    // 11. Settings navigation highlights active tab with aria-current="page" and clears inactive tabs
+    const navBtns63 = settingsPanels.map((p) => p.navBtn);
+    const settingsNav = getEl("settings-nav");
+    settingsNav.dispatchEvent({ type: "click", target: { closest: () => navBtns63[0] } });
+    assert.equal(navBtns63[0].getAttribute("aria-current"), "page");
+    settingsNav.dispatchEvent({ type: "click", target: { closest: () => navBtns63[1] } });
+    assert.equal(navBtns63[0].getAttribute("aria-current"), null);
+    assert.equal(navBtns63[1].getAttribute("aria-current"), "page");
+    assert.equal(settingsPanels[1].panelEl.hidden, false);
+    assert.equal(settingsPanels[0].panelEl.hidden, true);
   } finally {
     for (const id of timers) clearTimeout(id);
   }

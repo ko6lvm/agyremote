@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { AuthStore, COOKIE_NAME } from "../lib/auth.js";
 import { ChatMetaStore } from "../lib/chat_meta.js";
+import { StateStore } from "../lib/state_store.js";
 import {
   AntigravityProjectStore,
   extractProjectFolderUris,
@@ -856,6 +857,111 @@ test("createAppServer enriches /api/sessions with live busy/busyStartedAt and DB
     assert.equal(row.title, "Live SQLite Title");
   } finally {
     if (app) await app.shutdown();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("AntigravityProjectStore with StateStore supports explicit projects, move overrides preserving real cwd, merges, and hidden suppression", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-proj-state-"));
+  let stateStore = null;
+  try {
+    const cfgDir = path.join(tmp, "cfg");
+    const projectsDir = path.join(tmp, "config", "projects");
+    const geminiRoot = path.join(tmp, "antigravity-cli");
+    const dirA = path.join(tmp, "repos", "alpha");
+    const dirB = path.join(tmp, "repos", "beta");
+    const dirManual = path.join(tmp, "custom", "manual-proj");
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.mkdirSync(dirB, { recursive: true });
+    fs.mkdirSync(dirManual, { recursive: true });
+
+    writeProjectJson(projectsDir, "uuid-alpha.json", {
+      id: "uuid-alpha",
+      name: "Alpha",
+      projectResources: { resources: [{ folderUri: pathToFileURL(dirA).href }] },
+    });
+    writeProjectJson(projectsDir, "uuid-beta.json", {
+      id: "uuid-beta",
+      name: "Beta",
+      projectResources: { resources: [{ folderUri: pathToFileURL(dirB).href }] },
+    });
+    createSyntheticSummaryDb(geminiRoot, [
+      { cid: "s-alpha", title: "Alpha Chat", projectId: "uuid-alpha", workspaceUris: JSON.stringify([pathToFileURL(dirA).href]) },
+      { cid: "s-beta", title: "Beta Chat", projectId: "uuid-beta", workspaceUris: JSON.stringify([pathToFileURL(dirB).href]) },
+    ]);
+
+    stateStore = new StateStore({ configDir: cfgDir });
+    const store = new AntigravityProjectStore({ geminiRoot, projectsDir, homeDir: tmp, stateStore, localNodeLabel: "Linux" });
+    store.refresh();
+
+    // Register explicit manual project
+    const manualProj = stateStore.registerProject({
+      nodeId: "local",
+      name: "Manual Target",
+      workspacePaths: [dirManual],
+    }).project;
+
+    // Move s-alpha into Manual Target -> project changes, real cwd (dirA) stays preserved!
+    stateStore.moveChatsToProject(["s-alpha"], manualProj.id);
+    const movedRes = store.resolveForSession({ sessionId: "s-alpha", cwd: dirA });
+    assert.equal(movedRes.projectId, manualProj.id);
+    assert.equal(movedRes.projectName, "Manual Target");
+    assert.equal(movedRes.cwd, dirA);
+
+    // Hide uuid-beta -> omitted from listProjects even though uuid-beta.json is still on disk
+    stateStore.removeProject("uuid-beta");
+    const listed = store.listProjects([
+      { sessionId: "s-alpha", ...movedRes, updatedAt: "2026-12-01T10:00:00Z" },
+    ]);
+    assert.equal(listed.some((p) => p.id === "uuid-beta"), false);
+    assert.equal(listed.some((p) => p.id === manualProj.id), true);
+    assert.equal(listed.some((p) => p.id === "uuid-alpha"), true);
+
+    // Merge Manual Target into uuid-alpha -> moved chat and workspaces roll into uuid-alpha
+    stateStore.mergeProjects({ sourceIds: [manualProj.id], targetId: "uuid-alpha" });
+    const mergedRes = store.resolveForSession({ sessionId: "s-alpha", cwd: dirA });
+    assert.equal(mergedRes.projectId, "uuid-alpha");
+    assert.equal(mergedRes.projectName, "Alpha");
+    assert.ok(mergedRes.projectWorkspacePaths.includes(dirManual));
+    assert.equal(mergedRes.cwd, dirA);
+  } finally {
+    stateStore?.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("AntigravityProjectStore never substitutes git child of homeDir and filters outside-of-project", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-proj-home-guard-"));
+  try {
+    const homeDir = path.join(tmp, "home");
+    const projectsDir = path.join(homeDir, ".gemini", "config", "projects");
+    const geminiRoot = path.join(homeDir, ".gemini", "antigravity-cli");
+    const repoChild = path.join(homeDir, "dotfiles");
+    fs.mkdirSync(path.join(repoChild, ".git"), { recursive: true });
+
+    writeProjectJson(projectsDir, "uuid-home.json", {
+      id: "uuid-home",
+      name: "home",
+      projectResources: {
+        resources: [{ folderUri: pathToFileURL(homeDir).href }],
+      },
+    });
+    writeProjectJson(projectsDir, "outside-of-project.json", {
+      id: "outside-of-project",
+      name: "outside-of-project",
+      projectResources: {},
+    });
+    createSyntheticSummaryDb(geminiRoot, [
+      { cid: "s-home-cwd", title: "Home CWD", projectId: "uuid-home", workspaceUris: JSON.stringify([pathToFileURL(homeDir).href]) },
+    ]);
+
+    const store = new AntigravityProjectStore({ geminiRoot, projectsDir, homeDir, localNodeLabel: "Linux" });
+    const resolved = store.resolveForSession({ sessionId: "s-home-cwd", cwd: homeDir });
+    assert.equal(resolved.cwd, homeDir, "homeDir cwd must not jump into homeDir/dotfiles git child");
+
+    const listed = store.listProjects([{ sessionId: "s-home-cwd", cwd: homeDir, updatedAt: "2026-12-01T10:00:00Z" }]);
+    assert.equal(listed.some((p) => p.id === "outside-of-project"), false);
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

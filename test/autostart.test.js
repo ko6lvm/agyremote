@@ -136,6 +136,7 @@ test("installSpokeAutostart requires spoke.json and supports install/uninstall o
 
     // Windows install falling back to HKCU Run when schtasks denies access
     const winCalls = [];
+    const beforeCwdEntries = new Set(fs.readdirSync(process.cwd()));
     const winRes = installSpokeAutostart({
       platform: "win32",
       homeDir: tmpDir,
@@ -155,6 +156,8 @@ test("installSpokeAutostart requires spoke.json and supports install/uninstall o
     assert.equal(winRes.backend, "hkcu-run");
     assert.equal(winRes.registryKey, WINDOWS_RUN_KEY);
     assert.ok(winCalls.some(([c, a]) => c === "reg.exe" && a[0] === "add" && a[2] === "/v" && a[3] === WINDOWS_TASK_NAME));
+    const newCwdEntries = fs.readdirSync(process.cwd()).filter((n) => !beforeCwdEntries.has(n));
+    assert.deepEqual(newCwdEntries, [], "win32-on-POSIX autostart test must not leak directories in process.cwd()");
 
     uninstallSpokeAutostart({
       platform: "win32",

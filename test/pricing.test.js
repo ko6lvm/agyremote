@@ -51,7 +51,9 @@ test("lib/pricing covers all 8 RATE_SPECS (including safety monitor Flash Lite),
   assert.equal(classifyPool("claude-opus-5-5"), "claude");
   assert.equal(classifyPool("claude-custom-unknown"), "claude");
   assert.equal(classifyPool("gemini-experimental"), "gemini");
-  assert.equal(classifyPool("gpt-oss-120b-medium"), "untagged");
+  assert.equal(classifyPool("gpt-oss-120b-medium"), "claude");
+  assert.equal(classifyPool("openai-o3"), "claude");
+  assert.equal(classifyPool("custom-unknown-model"), "untagged");
   assert.equal(classifyPool(null), "untagged");
 
   // Date-aware schedules + intro/standard overrides

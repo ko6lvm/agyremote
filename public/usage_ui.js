@@ -329,12 +329,50 @@
     return node;
   }
 
+  function numEl(doc, text, extraClass = "") {
+    return el(doc, "span", extraClass ? `usage-num tabular ${extraClass}` : "usage-num tabular", text);
+  }
+
+  function appendMixed(doc, node, parts) {
+    for (const part of parts) {
+      if (part === null || part === undefined || part === false || part === "") continue;
+      node.appendChild(typeof part === "string" ? doc.createTextNode(part) : part);
+    }
+    return node;
+  }
+
   function svgEl(doc, tag, attrs = {}) {
     const node = doc.createElementNS ? doc.createElementNS(SVG_NS, tag) : doc.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
       node.setAttribute(k, String(v));
     }
     return node;
+  }
+
+  function isMissingRoute404(err) {
+    return err?.status === 404 && /^(?:Unknown API route\b|Not Found$)/i.test(String(err?.message || "").trim());
+  }
+
+  function getModelBrand(rawModel, fallbackType = "") {
+    if (/opencode/i.test(String(fallbackType || ""))) return null;
+    const s = String(rawModel || "").trim();
+    if (!s) return null;
+    if (/^orchestrator(?:\s*\(custom\))?$/i.test(s) || /\borchestrator\s*\(custom\)/i.test(s)) return "agyremote";
+    if (/\bgemini\b|gemini-/i.test(s)) return "gemini";
+    if (/\bclaude\b|claude-|\b(?:sonnet|opus|haiku)\b/i.test(s)) return "claude";
+    return null;
+  }
+
+  function createModelBrandIcon(doc, rawModel, fallbackType = "") {
+    const brand = getModelBrand(rawModel, fallbackType);
+    if (!brand) return null;
+    const svg = svgEl(doc, "svg", {
+      class: `model-brand-icon is-${brand}`,
+      viewBox: "0 0 24 24",
+      "aria-hidden": "true",
+    });
+    svg.appendChild(svgEl(doc, "use", { href: `#brand-${brand}` }));
+    return svg;
   }
 
   function createIcon(doc, name, size = 14) {
@@ -374,7 +412,8 @@
   }
 
   function poolBadge(doc, pool) {
-    return badge(doc, pool, pool === "gemini" ? "green" : pool === "claude" ? "amber" : "muted");
+    const label = pool === "gemini" ? "Gemini" : pool === "claude" ? "Claude" : "Untagged";
+    return badge(doc, label, pool === "gemini" ? "green" : pool === "claude" ? "amber" : "muted");
   }
 
   function renderModelLabel(doc, rawModel, fallbackType, checkpoint = false) {
@@ -384,7 +423,15 @@
       return frag;
     }
     const { baseModel, effort } = splitModelEffort(rawModel);
-    frag.appendChild(doc.createTextNode(baseModel || rawModel));
+    const brandIcon = createModelBrandIcon(doc, baseModel || rawModel, fallbackType);
+    const labelText = baseModel || rawModel;
+    if (brandIcon) {
+      const wrap = el(doc, "span", "model-label-wrap");
+      wrap.append(brandIcon, el(doc, "span", "model-label-text", labelText));
+      frag.appendChild(wrap);
+    } else {
+      frag.appendChild(doc.createTextNode(labelText));
+    }
     if (effort) {
       frag.appendChild(el(doc, "span", "usage-model-effort", ` · ${effort}`));
     }
@@ -416,13 +463,186 @@
   }
 
   /** Render responsive stacked burn histogram + accessible active-bucket table. */
+  function ensureRowAnimWrappers(doc, tr) {
+    const cells = Array.from(tr?.children || []);
+    const pairs = [];
+    for (const cell of cells) {
+      let wrap = Array.from(cell.children || []).find((c) => c.classList?.contains?.("usage-row-anim"));
+      if (!wrap) {
+        wrap = el(doc, "div", "usage-row-anim");
+        const existing = Array.from(cell.childNodes || []);
+        for (const n of existing) wrap.appendChild(n);
+        cell.appendChild(wrap);
+      }
+      pairs.push({ cell, wrap });
+    }
+    return pairs;
+  }
+
+  function awaitAnimFinished(anim) {
+    if (anim?.finished && typeof anim.finished.then === "function") {
+      return anim.finished.catch(() => {});
+    }
+    return new Promise((resolve) => {
+      const prevFinish = anim?.onfinish;
+      const prevCancel = anim?.oncancel;
+      let done = false;
+      const settle = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      if (anim) {
+        anim.onfinish = (...args) => {
+          prevFinish?.(...args);
+          settle();
+        };
+        anim.oncancel = (...args) => {
+          prevCancel?.(...args);
+          settle();
+        };
+      } else {
+        settle();
+      }
+    });
+  }
+
+  function setUsageChildRowsExpanded(doc, win, childRows, expand) {
+    const rows = Array.isArray(childRows) ? childRows : [];
+    const reduceMotion = Boolean(win?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    const canAnimate = !reduceMotion && rows.length > 0 && typeof rows[0]?.animate === "function";
+    if (!canAnimate) {
+      for (const cr of rows) cr.hidden = !expand;
+      return;
+    }
+
+    const easing = "cubic-bezier(0.2, 0, 0, 1)";
+    for (const cr of rows) {
+      cr._rowAnimGen = (cr._rowAnimGen || 0) + 1;
+      const gen = cr._rowAnimGen;
+      if (Array.isArray(cr._rowAnims)) {
+        for (const a of cr._rowAnims) {
+          try {
+            a.cancel();
+          } catch {
+            // ignore cancel failures
+          }
+        }
+        cr._rowAnims = null;
+      }
+
+      const pairs = ensureRowAnimWrappers(doc, cr);
+      const anims = [];
+      if (expand) {
+        cr.hidden = false;
+        cr.classList?.remove?.("is-collapsing");
+        for (const { cell, wrap } of pairs) {
+          const cs = typeof win?.getComputedStyle === "function" ? win.getComputedStyle(cell) : null;
+          const padTop = cs?.paddingTop || "8px";
+          const padBottom = cs?.paddingBottom || "8px";
+          const endH = wrap.scrollHeight || wrap.offsetHeight || 20;
+          if (typeof cell.animate === "function") {
+            anims.push(
+              cell.animate(
+                [
+                  { paddingTop: "0px", paddingBottom: "0px" },
+                  { paddingTop: padTop, paddingBottom: padBottom },
+                ],
+                { duration: 175, easing },
+              ),
+            );
+          }
+          if (typeof wrap.animate === "function") {
+            anims.push(
+              wrap.animate(
+                [
+                  { height: "0px", opacity: 0, transform: "translateY(-4px)" },
+                  { height: `${endH}px`, opacity: 1, transform: "translateY(0)" },
+                ],
+                { duration: 175, easing },
+              ),
+            );
+          }
+        }
+        cr._rowAnims = anims;
+        if (anims.length > 0) {
+          Promise.all(anims.map(awaitAnimFinished)).then(() => {
+            if (cr._rowAnimGen === gen) cr._rowAnims = null;
+          });
+        }
+      } else {
+        if (cr.hidden) continue;
+        cr.classList?.add?.("is-collapsing");
+        for (const { cell, wrap } of pairs) {
+          const cs = typeof win?.getComputedStyle === "function" ? win.getComputedStyle(cell) : null;
+          const padTop = cs?.paddingTop || "8px";
+          const padBottom = cs?.paddingBottom || "8px";
+          const startH = wrap.offsetHeight || wrap.scrollHeight || 20;
+          if (typeof cell.animate === "function") {
+            anims.push(
+              cell.animate(
+                [
+                  { paddingTop: padTop, paddingBottom: padBottom },
+                  { paddingTop: "0px", paddingBottom: "0px" },
+                ],
+                { duration: 145, easing },
+              ),
+            );
+          }
+          if (typeof wrap.animate === "function") {
+            anims.push(
+              wrap.animate(
+                [
+                  { height: `${startH}px`, opacity: 1, transform: "translateY(0)" },
+                  { height: "0px", opacity: 0, transform: "translateY(-4px)" },
+                ],
+                { duration: 145, easing },
+              ),
+            );
+          }
+        }
+        cr._rowAnims = anims;
+        if (anims.length > 0) {
+          Promise.all(anims.map(awaitAnimFinished)).then(() => {
+            if (cr._rowAnimGen !== gen) return;
+            cr.hidden = true;
+            cr.classList?.remove?.("is-collapsing");
+            cr._rowAnims = null;
+          });
+        } else {
+          cr.hidden = true;
+          cr.classList?.remove?.("is-collapsing");
+          cr._rowAnims = null;
+        }
+      }
+    }
+  }
+
   function renderBurnHistogram(buckets, spanLabel, doc = globalScope.document) {
     const list = Array.isArray(buckets) ? buckets : [];
     const figure = el(doc, "figure", "usage-card usage-histogram");
 
+    const maxCost = Math.max(0, ...list.map((b) => Number(b.gemini_cost || 0) + Number(b.claude_cost || 0)));
+    const useTokensScale = maxCost <= 0;
+    const maxVal = useTokensScale
+      ? Math.max(1, ...list.map((b) => Number(b.total_tokens || 0)))
+      : Math.max(0.01, maxCost);
+    const hasMonitorActivity = list.some(
+      (b) => Number(b.monitor_cost || 0) > 0 || Number(b.monitor_calls || 0) > 0,
+    );
+    const hasUntaggedActivity =
+      useTokensScale ||
+      list.some(
+        (b) =>
+          Number(b.total_tokens || 0) > 0 &&
+          Number(b.gemini_cost || 0) + Number(b.claude_cost || 0) <= 0,
+      );
+    const activeBuckets = list.filter((item) => item.calls > 0);
+
     const header = el(doc, "div", "usage-histogram-head");
     const title = el(doc, "figcaption", "usage-card-title", `Burn Timeline (${spanLabel})`);
-    const legend = el(doc, "div", "usage-histogram-legend mono");
+    const headRight = el(doc, "div", "usage-histogram-head-right");
+    const legend = el(doc, "div", "usage-histogram-legend");
 
     const makeLegendItem = (toneClass, label) => {
       const span = el(doc, "span", "usage-legend-item");
@@ -432,33 +652,45 @@
       span.append(swatch, text);
       return span;
     };
-    legend.append(
-      makeLegendItem("is-gemini", "Gemini $"),
-      makeLegendItem("is-monitor", "Safety Monitors $"),
-      makeLegendItem("is-claude", "Claude $"),
-      makeLegendItem("is-untagged", "Untagged activity"),
-    );
-    header.append(title, legend);
+    legend.append(makeLegendItem("is-gemini", "Gemini $"));
+    if (hasMonitorActivity) {
+      legend.appendChild(makeLegendItem("is-monitor", "Safety Monitors $"));
+    }
+    legend.appendChild(makeLegendItem("is-claude", "Claude $"));
+    if (hasUntaggedActivity) {
+      legend.appendChild(makeLegendItem("is-untagged", "Untagged activity"));
+    }
+
+    const viewToggle = el(doc, "div", "usage-btn-group usage-hist-toggle");
+    viewToggle.setAttribute("role", "group");
+    viewToggle.setAttribute("aria-label", "Timeline view mode");
+    const chartViewBtn = el(doc, "button", "usage-seg-btn usage-hist-view-btn", "Chart");
+    chartViewBtn.type = "button";
+    chartViewBtn.dataset.histView = "chart";
+    chartViewBtn.setAttribute("aria-pressed", "true");
+    const tableViewBtn = el(doc, "button", "usage-seg-btn usage-hist-view-btn", "Table");
+    tableViewBtn.type = "button";
+    tableViewBtn.dataset.histView = "table";
+    tableViewBtn.setAttribute("aria-pressed", "false");
+    tableViewBtn.title = `${activeBuckets.length} active bucket(s)`;
+    viewToggle.append(chartViewBtn, tableViewBtn);
+
+    headRight.append(legend, viewToggle);
+    header.append(title, headRight);
 
     const readout = el(
       doc,
       "div",
-      "usage-histogram-readout mono",
-      "Hover, tap, or focus a bar to inspect bucket tokens and cost.",
+      "usage-histogram-readout tabular",
+      "Hover or select a bar to inspect bucket tokens and cost.",
     );
 
-    const maxCost = Math.max(0, ...list.map((b) => Number(b.gemini_cost || 0) + Number(b.claude_cost || 0)));
-    const useTokensScale = maxCost <= 0;
-    const maxVal = useTokensScale
-      ? Math.max(1, ...list.map((b) => Number(b.total_tokens || 0)))
-      : Math.max(0.01, maxCost);
-
     const width = 960;
-    const height = 156;
+    const height = 160;
     const padL = 56;
     const padR = 14;
     const padT = 10;
-    const padB = 26;
+    const padB = 28;
     const plotW = width - padL - padR;
     const plotH = height - padT - padB;
 
@@ -476,23 +708,23 @@
 
     for (const frac of [0, 0.5, 1]) {
       const y = padT + plotH * (1 - frac);
-      svg.appendChild(
-        svgEl(doc, "line", {
-          x1: padL,
-          y1: y,
-          x2: width - padR,
-          y2: y,
-          stroke: frac === 0 ? "var(--border)" : "var(--border-subtle)",
-          "stroke-width": 1,
-        }),
-      );
+      const lineAttrs = {
+        x1: padL,
+        y1: y,
+        x2: width - padR,
+        y2: y,
+        stroke: frac === 0 ? "var(--border)" : "var(--border-subtle)",
+        "stroke-width": 1,
+      };
+      if (frac > 0) lineAttrs["stroke-dasharray"] = "3 4";
+      svg.appendChild(svgEl(doc, "line", lineAttrs));
       const tick = svgEl(doc, "text", {
-        x: padL - 6,
+        x: padL - 8,
         y: y + 4,
         "text-anchor": "end",
         fill: "var(--text-muted)",
         "font-size": 11,
-        "font-family": "var(--font-mono)",
+        "font-family": "var(--font-sans)",
       });
       tick.textContent = useTokensScale ? fmtCompactTokens(maxVal * frac) : fmtUsd(maxVal * frac);
       svg.appendChild(tick);
@@ -500,8 +732,14 @@
 
     const n = Math.max(1, list.length);
     const stepW = plotW / n;
-    const barW = Math.max(2, Math.min(28, stepW - 2));
+    const barW = Math.max(2, Math.min(28, stepW - 3));
     const labelStep = Math.max(1, Math.ceil(n / 8));
+    const minTickGap = 92;
+    const endTickX = width - padR;
+    const endVisualCenterX = endTickX - 32;
+    let lastTickX = -Infinity;
+    let lastVisualCenterX = -Infinity;
+    let selectedGroup = null;
 
     list.forEach((b, idx) => {
       const x = padL + idx * stepW + (stepW - barW) / 2;
@@ -517,6 +755,7 @@
       const group = svgEl(doc, "g", {
         tabindex: "0",
         role: "button",
+        "aria-pressed": "false",
         "aria-label": `${b.label}: ${fmtUsd(totalCost)}, ${fmtCompactTokens(totTok)} tokens, ${b.calls} calls${monCost > 0 ? `, monitors ~${fmtUsd(monCost)}` : ""}`,
         class: "usage-histogram-bar-group",
       });
@@ -527,7 +766,8 @@
           y: padT,
           width: stepW,
           height: plotH,
-          fill: "transparent",
+          rx: 8,
+          class: "usage-histogram-col-bg",
         }),
       );
 
@@ -539,7 +779,7 @@
               y: padT + plotH - hTotal,
               width: barW,
               height: hTotal,
-              rx: 2,
+              rx: Math.min(4, hTotal / 2, barW / 2),
               fill: "var(--border-strong)",
             }),
           );
@@ -558,7 +798,7 @@
               y: yCursor,
               width: barW,
               height: hh,
-              rx: 1.5,
+              rx: Math.min(4, hh / 2, barW / 2),
               fill: "var(--green)",
             }),
           );
@@ -572,7 +812,7 @@
               y: yCursor,
               width: barW,
               height: hh,
-              rx: 1.5,
+              rx: Math.min(4, hh / 2, barW / 2),
               fill: "var(--red)",
             }),
           );
@@ -586,7 +826,7 @@
               y: yCursor,
               width: barW,
               height: hh,
-              rx: 1.5,
+              rx: Math.min(4, hh / 2, barW / 2),
               fill: "var(--amber)",
             }),
           );
@@ -598,56 +838,108 @@
             y: padT + plotH - 3,
             width: barW,
             height: 3,
-            rx: 1,
+            rx: 1.5,
             fill: "var(--border-strong)",
           }),
         );
       }
 
       const showReadout = () => {
-        const monPart =
-          Number(b.monitor_calls || 0) > 0 || monCost > 0
-            ? ` | Monitors ~${fmtUsd(monCost)} (${fmtInt(b.monitor_calls || 0)})`
-            : "";
-        readout.textContent = `${fmtLocalTime(b.start)} -> ${fmtLocalTime(b.end)} | ${b.calls} calls | ${fmtCompactTokens(totTok)} tokens (in=${fmtCompactTokens(b.input_tokens)}, cache=${fmtCompactTokens(b.cache_read_tokens)}, out=${fmtCompactTokens(b.output_tokens)}) | Gemini ${fmtUsd(gemCost)} | Claude ${fmtUsd(claudeCost)}${monPart}`;
+        if (selectedGroup && selectedGroup !== group) {
+          selectedGroup.classList?.remove?.("is-selected");
+          selectedGroup.setAttribute?.("aria-pressed", "false");
+        }
+        selectedGroup = group;
+        group.classList?.add?.("is-selected");
+        group.setAttribute?.("aria-pressed", "true");
+        readout.replaceChildren();
+        const parts = [
+          `${fmtLocalTime(b.start)} \u2013 ${fmtLocalTime(b.end)} · `,
+          numEl(doc, String(b.calls)),
+          " calls · ",
+          numEl(doc, fmtCompactTokens(totTok)),
+          " tokens (in ",
+          numEl(doc, fmtCompactTokens(b.input_tokens)),
+          ", cache ",
+          numEl(doc, fmtCompactTokens(b.cache_read_tokens)),
+          ", out ",
+          numEl(doc, fmtCompactTokens(b.output_tokens)),
+          ") · Gemini ",
+          numEl(doc, fmtUsd(gemCost)),
+          " · Claude ",
+          numEl(doc, fmtUsd(claudeCost)),
+        ];
+        if (Number(b.monitor_calls || 0) > 0 || monCost > 0) {
+          parts.push(" · Monitors ", numEl(doc, `~${fmtUsd(monCost)}`), " (", numEl(doc, fmtInt(b.monitor_calls || 0)), ")");
+        }
+        appendMixed(doc, readout, parts);
       };
       group.addEventListener("mouseenter", showReadout);
       group.addEventListener("focus", showReadout);
       group.addEventListener("click", showReadout);
+      group.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault?.();
+          showReadout();
+        }
+      });
       svg.appendChild(group);
 
-      if (idx % labelStep === 0 || idx === n - 1) {
+      let tickX = null;
+      let tickAnchor = "middle";
+      if (idx === 0) {
+        tickX = padL;
+        tickAnchor = "start";
+        lastTickX = padL;
+        lastVisualCenterX = padL + 32;
+      } else if (idx === n - 1 && n > 1) {
+        if (endTickX - lastTickX >= 72) {
+          tickX = endTickX;
+          tickAnchor = "end";
+          lastTickX = endTickX;
+          lastVisualCenterX = endVisualCenterX;
+        }
+      } else {
+        const midX = padL + idx * stepW + stepW / 2;
+        if (
+          idx % labelStep === 0 &&
+          midX - lastTickX >= 72 &&
+          endTickX - midX >= 72 &&
+          midX - lastVisualCenterX >= minTickGap &&
+          endVisualCenterX - midX >= minTickGap
+        ) {
+          tickX = midX;
+          tickAnchor = "middle";
+          lastTickX = midX;
+          lastVisualCenterX = midX;
+        }
+      }
+      if (tickX !== null) {
         const lbl = svgEl(doc, "text", {
-          x: padL + idx * stepW + stepW / 2,
-          y: height - 6,
-          "text-anchor": idx === n - 1 ? "end" : "middle",
+          x: tickX,
+          y: height - 7,
+          "text-anchor": tickAnchor,
           fill: "var(--text-muted)",
           "font-size": 11,
-          "font-family": "var(--font-mono)",
+          "font-family": "var(--font-sans)",
+          class: "usage-histogram-xtick",
         });
         lbl.textContent = b.label;
         svg.appendChild(lbl);
       }
     });
 
-    const activeBuckets = list.filter((item) => item.calls > 0);
-    const details = el(doc, "details", "usage-bucket-details");
-    const summary = el(
-      doc,
-      "summary",
-      "usage-bucket-summary",
-      `Bucket table (${activeBuckets.length} active buckets)`,
-    );
-    details.appendChild(summary);
+    const tablePanel = el(doc, "div", "usage-bucket-panel");
+    tablePanel.hidden = true;
 
     if (!activeBuckets.length) {
-      details.appendChild(el(doc, "div", "usage-empty-note", "No active buckets in this time window."));
+      tablePanel.appendChild(el(doc, "div", "usage-empty-note", "No active buckets in this time window."));
     } else {
       const tableWrap = el(doc, "div", "usage-table-wrap usage-bucket-table-wrap");
       tableWrap.setAttribute("role", "region");
       tableWrap.setAttribute("aria-label", "Active time buckets");
       tableWrap.tabIndex = 0;
-      const table = el(doc, "table", "usage-table mono tabular");
+      const table = el(doc, "table", "usage-table");
       const cap = el(doc, "caption", "sr-only", "Time bucketed token and cost breakdown");
       table.appendChild(cap);
 
@@ -674,29 +966,64 @@
       for (const b of activeBuckets) {
         const tr = el(doc, "tr");
         const cells = [
-          [b.label, false],
-          [fmtInt(b.calls), true],
-          [fmtInt(b.input_tokens), true],
-          [fmtInt(b.cache_read_tokens), true],
-          [fmtInt(b.output_tokens), true],
-          [fmtUsd(b.gemini_cost), true],
-          [Number(b.monitor_cost || 0) > 0 ? `~${fmtUsd(b.monitor_cost)}` : "—", true],
-          [fmtUsd(b.claude_cost), true],
+          { txt: b.label, isNum: false },
+          { txt: fmtInt(b.calls), isNum: true },
+          { txt: fmtCompactTokens(b.input_tokens), isNum: true, tip: `${fmtInt(b.input_tokens)} tokens` },
+          { txt: fmtCompactTokens(b.cache_read_tokens), isNum: true, tip: `${fmtInt(b.cache_read_tokens)} tokens`, muted: true },
+          { txt: fmtCompactTokens(b.output_tokens), isNum: true, tip: `${fmtInt(b.output_tokens)} tokens` },
+          { txt: fmtUsd(b.gemini_cost), isNum: true },
+          { txt: Number(b.monitor_cost || 0) > 0 ? `~${fmtUsd(b.monitor_cost)}` : "—", isNum: true },
+          { txt: fmtUsd(b.claude_cost), isNum: true },
         ];
-        cells.forEach(([txt, isNum], i) => {
-          const cell = el(doc, i === 0 ? "th" : "td", isNum ? "is-num" : "", txt);
+        cells.forEach(({ txt, isNum, tip, muted }, i) => {
+          const cls = isNum
+            ? txt === "—"
+              ? "is-num usage-muted-cell"
+              : muted
+                ? "is-num tabular usage-muted-cell"
+                : "is-num tabular"
+            : "";
+          const cell = el(doc, i === 0 ? "th" : "td", cls, txt);
           if (i === 0) cell.scope = "row";
+          if (tip) cell.title = tip;
           tr.appendChild(cell);
         });
         tbody.appendChild(tr);
       }
       table.appendChild(tbody);
       tableWrap.appendChild(table);
-      details.appendChild(tableWrap);
+      tablePanel.appendChild(tableWrap);
     }
 
+    const setHistView = (mode) => {
+      const showTable = mode === "table";
+      chartWrap.hidden = showTable;
+      readout.hidden = showTable;
+      tablePanel.hidden = !showTable;
+      chartViewBtn.setAttribute("aria-pressed", String(!showTable));
+      tableViewBtn.setAttribute("aria-pressed", String(showTable));
+      const histWin = doc?.defaultView || globalScope;
+      const reduceMotion = Boolean(histWin?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+      const animTarget = showTable ? tablePanel : chartWrap;
+      if (!reduceMotion && typeof animTarget?.animate === "function") {
+        try {
+          animTarget.animate(
+            [
+              { opacity: 0, transform: "translateY(4px)" },
+              { opacity: 1, transform: "translateY(0)" },
+            ],
+            { duration: 150, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+          );
+        } catch {
+          // ignore WAAPI failures
+        }
+      }
+    };
+    chartViewBtn.addEventListener("click", () => setHistView("chart"));
+    tableViewBtn.addEventListener("click", () => setHistView("table"));
+
     chartWrap.appendChild(svg);
-    figure.append(header, chartWrap, readout, details);
+    figure.append(header, readout, chartWrap, tablePanel);
     return figure;
   }
 
@@ -810,7 +1137,14 @@
     const scanStatusEl = doc.getElementById("usage-scan-status");
     const syncQuotaBtn = doc.getElementById("btn-usage-sync-quota");
     const syncQuotaLabel = doc.getElementById("label-usage-sync-quota");
-    const liveBucketBtns = Array.from(doc.querySelectorAll(".usage-bucket-btn"));
+    const filtersRowEl = doc.getElementById("usage-filters-row");
+    const searchBoxEl = doc.getElementById("usage-search-box");
+    const groupToggleEl = doc.getElementById("usage-group-toggle");
+    const activeWindowChipEl = doc.getElementById("usage-active-window-chip");
+    const activeWindowLabelEl = doc.getElementById("usage-active-window-label");
+    const clearWindowBtn = doc.getElementById("btn-usage-clear-window");
+    const customSinceBtn = doc.getElementById("btn-usage-custom-since");
+    const customSincePopover = doc.getElementById("usage-custom-since-popover");
     const cutoffLabelEl = doc.getElementById("usage-cutoff-label");
     const errorBannerEl = doc.getElementById("usage-error-banner");
     const tabContentEl = doc.getElementById("usage-tab-content");
@@ -827,7 +1161,6 @@
     const chatDialog = doc.getElementById("usage-chat-dialog");
     const chatDialogTitle = doc.getElementById("usage-chat-dialog-title");
     const chatDialogSubtitle = doc.getElementById("usage-chat-dialog-subtitle");
-    const chatDialogOpenBtn = doc.getElementById("btn-usage-chat-open");
     const chatDialogBody = doc.getElementById("usage-chat-dialog-body");
 
     const calDialog = doc.getElementById("usage-calibrate-dialog");
@@ -838,6 +1171,8 @@
     const calCwkInput = doc.getElementById("usage-cfg-cwk");
     const calCollapsedListEl = doc.getElementById("usage-cfg-collapsed-projects-list");
     const calCustomRulesListEl = doc.getElementById("usage-cfg-custom-rules-list");
+    const calDeletedSummaryEl = doc.getElementById("usage-cfg-deleted-summary");
+    const calDeletedProjectsListEl = doc.getElementById("usage-cfg-deleted-projects-list");
     const calErrorEl = doc.getElementById("usage-cfg-error");
 
     const tabBtns = Array.from(doc.querySelectorAll(".usage-tab-btn"));
@@ -1023,16 +1358,18 @@
       deviceFilterEl.hidden = false;
       const buttons = [];
 
+      const totalNodesCost = nodesList.reduce((sum, item) => sum + Number(item?.cost_usd || 0), 0);
       const allBtn = el(doc, "button", "usage-seg-btn usage-device-btn", "All");
       allBtn.type = "button";
       allBtn.dataset.usageDevice = "all";
       allBtn.setAttribute("aria-pressed", String(state.device === "all"));
+      allBtn.title = `All synced devices · ${fmtUsd(totalNodesCost)}`;
       allBtn.addEventListener("click", () => {
         if (state.device === "all") return;
         state.device = "all";
         renderDeviceFilterBar();
         syncUrl();
-        void loadUsageOnly();
+        void loadAll({ refreshLiveQuota: false });
       });
       buttons.push(allBtn);
 
@@ -1044,13 +1381,25 @@
         btn.setAttribute("aria-pressed", String(state.device === n.node_id));
         const dot = el(doc, "span", `usage-sync-dot ${n.online ? "is-online" : "is-offline"}`);
         dot.setAttribute("aria-hidden", "true");
-        btn.append(dot, doc.createTextNode(n.label || n.node_id));
+        const syncSuffix =
+          n.node_id === "local" || n.online
+            ? "live"
+            : n.synced_at
+              ? `synced ${fmtRelativeAgo(n.synced_at)}`
+              : "not synced";
+        const spendEl = numEl(doc, fmtUsd(n.cost_usd || 0), "usage-device-spend");
+        btn.append(dot, doc.createTextNode(n.label || n.node_id), spendEl);
+        const monNote =
+          Number(n.monitor_calls || 0) > 0
+            ? ` · incl. ~${fmtUsd(n.monitor_cost_usd || 0)} monitors (${fmtInt(n.monitor_calls)} calls)`
+            : "";
+        btn.title = `${n.label || n.node_id} (${syncSuffix}): ${fmtUsd(n.cost_usd || 0)}${monNote}`;
         btn.addEventListener("click", () => {
           if (state.device === n.node_id) return;
           state.device = n.node_id;
           renderDeviceFilterBar();
           syncUrl();
-          void loadUsageOnly();
+          void loadAll({ refreshLiveQuota: false });
         });
         buttons.push(btn);
       }
@@ -1069,20 +1418,21 @@
       for (const btn of presetBtns) {
         btn.setAttribute("aria-pressed", String(btn.dataset?.usageSince === state.since));
       }
+      const isPreset = PRESETS.includes(state.since);
       const activeBucketId = getActiveLiveBucketId();
-      for (const btn of liveBucketBtns) {
-        const bid = btn.dataset?.liveBucket || "";
-        const bucket = findLiveBucket(bid);
-        const isActive = Boolean(bucket?.window_active);
-        btn.disabled = !isActive;
-        btn.setAttribute("aria-pressed", String(Boolean(isActive && activeBucketId === bucket?.id)));
-        if (bucket) {
-          const poolLabel = bucket.pool === "claude" ? "Claude / 3P" : "Gemini";
-          btn.title = bucket.window_active
-            ? `${poolLabel} ${bucket.name}: ${fmtLocalTime(bucket.window_start)} -> resets ${fmtLocalTime(bucket.reset_time)}`
-            : `${poolLabel} ${bucket.name}: not started yet (starts on your next ${poolLabel} turn)`;
+      if (activeWindowChipEl && activeWindowLabelEl) {
+        if (!isPreset) {
+          activeWindowChipEl.hidden = false;
+          activeWindowLabelEl.textContent = formatWindowLabel(state.since);
+        } else {
+          activeWindowChipEl.hidden = true;
+          activeWindowLabelEl.textContent = "";
         }
       }
+      customSinceBtn?.classList?.toggle?.("is-active", !isPreset && !activeBucketId);
+      if (filtersRowEl) filtersRowEl.hidden = state.tab === "export";
+      if (searchBoxEl) searchBoxEl.hidden = state.tab !== "overview";
+      if (groupToggleEl) groupToggleEl.hidden = state.tab !== "overview";
       for (const btn of groupBtns) {
         btn.setAttribute("aria-pressed", String(btn.dataset?.usageGroup === state.group));
       }
@@ -1110,14 +1460,20 @@
       if (!scanStatusEl) return;
       const scan = usage?.scan || overview?.scan;
       if (!scan) return;
-      const sourceLabel = liveQuota?.source === "statusline" ? "statusLine" : "agy /quota";
+      const sourceLabel = liveQuota?.source === "statusline" ? "statusLine" : "agy usage";
       const syncMeta = liveQuota?.fetched_at
         ? ` · ${sourceLabel} ${fmtRelativeAgo(liveQuota.fetched_at)}`
         : liveQuota?.refreshing
-          ? " · syncing agy /quota..."
+          ? " · syncing agy usage..."
           : "";
       const statusText = `${scan.transcript_count} transcripts scanned in ${scan.scan_ms}ms · ${fmtLocalTime(scan.scanned_at)}${syncMeta}`;
-      scanStatusEl.textContent = statusText;
+      scanStatusEl.replaceChildren();
+      appendMixed(doc, scanStatusEl, [
+        numEl(doc, String(scan.transcript_count)),
+        " transcripts scanned in ",
+        numEl(doc, String(scan.scan_ms)),
+        `ms · ${fmtLocalTime(scan.scanned_at)}${syncMeta}`,
+      ]);
       scanStatusEl.title = statusText;
     }
 
@@ -1147,55 +1503,6 @@
     function renderOverviewTab(data) {
       const nodes = [];
 
-      // 1. Rolling window strip
-      if (overview?.windows) {
-        const strip = el(doc, "section", "usage-window-strip");
-        strip.setAttribute("aria-label", "Rolling window comparison");
-
-        for (const w of PRESETS) {
-          const item = overview.windows[w];
-          if (!item) continue;
-          const active = state.since === w;
-          const stats =
-            active &&
-            !state.until &&
-            state.pool === "all" &&
-            state.project === "all" &&
-            state.device === "all" &&
-            !state.q.trim()
-              ? data.summary
-              : item;
-          const btn = el(doc, "button", `usage-window-card${active ? " is-active" : ""}`);
-          btn.type = "button";
-          btn.setAttribute("aria-pressed", String(active));
-          btn.addEventListener("click", () => setSince(w));
-
-          const top = el(doc, "div", "usage-window-card-top");
-          top.append(
-            el(doc, "span", `usage-window-key mono${active ? " is-active" : ""}`, w),
-            el(doc, "span", "usage-muted-sm mono", `${stats.chats_total} chats`),
-          );
-          const mid = el(doc, "div", "usage-window-cost mono tabular", fmtUsd(stats.total_cost_usd));
-          const midExcl = el(
-            doc,
-            "div",
-            "usage-muted-xs mono tabular",
-            `cache excl. ${fmtUsd(stats.total_cost_excl_cache_usd)}`,
-          );
-          midExcl.title = "Uncached input + output only (excludes discounted cache reads)";
-          const sub = el(
-            doc,
-            "div",
-            "usage-muted-sm mono tabular",
-            `${fmtCompactTokens(stats.total_tokens)} tok · ${stats.calls} calls`,
-          );
-          btn.append(top, mid, midExcl, sub);
-          strip.appendChild(btn);
-        }
-        nodes.push(strip);
-      }
-
-      // 2. Selected Window Summary Bar
       const { summary, quota } = data;
       const g5Live = findLiveBucket("gemini-5h");
       const gwkLive = findLiveBucket("gemini-weekly");
@@ -1204,145 +1511,13 @@
       const activeBucketId = getActiveLiveBucketId();
       const winTag = formatWindowLabel();
 
-      const summaryBar = el(doc, "section", "usage-summary-grid");
-      summaryBar.setAttribute("aria-label", "Selected window summary metrics");
-
-      // Cell 1: Combined Burn
-      const cCombined = el(doc, "div", "usage-summary-cell");
-      const combinedExcl = el(
-        doc,
-        "div",
-        "usage-muted-sm mono tabular",
-        `cache excl. ${fmtUsd(summary.total_cost_excl_cache_usd)}`,
-      );
-      combinedExcl.title =
-        "Uncached input + output only. The main total above already applies 95% cache-read discounts on Gemini 4 & Claude 5.5 (90% on Gemini 3.8 Flash).";
-      cCombined.append(
-        el(doc, "div", "usage-cell-label", `Combined Burn (${winTag})`),
-        el(doc, "div", "usage-cell-value mono tabular", fmtUsd(summary.total_cost_usd)),
-        combinedExcl,
-        el(
-          doc,
-          "div",
-          "usage-muted-sm mono tabular",
-          `Gemini ${fmtUsd(summary.gemini_cost_usd)} · Claude ${fmtUsd(summary.claude_cost_usd)}`,
-        ),
-      );
-      if (Number(summary.monitor_calls || 0) > 0) {
-        const gemShare =
-          summary.gemini_cost_usd > 0
-            ? `${((Number(summary.monitor_cost_usd || 0) / summary.gemini_cost_usd) * 100).toFixed(1)}% of Gemini`
-            : "est.";
-        const monLine = el(
-          doc,
-          "div",
-          "usage-tag-line mono is-red",
-          `Safety Monitors ~${fmtUsd(summary.monitor_cost_usd || 0)} (${gemShare})`,
-        );
-        monLine.title =
-          "Estimated background safety monitor burn (sir_flash_lite + gemini-4-hydrogen-sonar) parsed from CLI/ACP logs and included in Gemini totals.";
-        cCombined.appendChild(monLine);
-      }
-      if (liveQuota?.last_error) {
-        cCombined.append(
-          el(doc, "div", "usage-warn-sm mono", `agy stale: ${liveQuota.last_error}`),
-        );
-      }
-
-      // Cell 2: Tokens & Cache Ratio
-      const cTokens = el(doc, "div", "usage-summary-cell");
-      const tokMain = el(doc, "div", "usage-cell-value mono tabular", fmtCompactTokens(summary.total_tokens));
-      tokMain.title = `${fmtInt(summary.total_tokens)} exact tokens`;
-      const tokSub = el(
-        doc,
-        "div",
-        "usage-muted-sm mono tabular",
-        `in ${fmtCompactTokens(summary.input_tokens)} · cache ${fmtCompactTokens(summary.cache_read_tokens)} (${fmtPct(summary.cache_hit_ratio)}) · out ${fmtCompactTokens(summary.output_tokens)}`,
-      );
-      cTokens.append(el(doc, "div", "usage-cell-label", "Tokens (Window)"), tokMain, tokSub);
-      if (summary.unpriced_tokens > 0) {
-        cTokens.append(
-          el(doc, "div", "usage-warn-sm mono", `${fmtCompactTokens(summary.unpriced_tokens)} unpriced excluded`),
-        );
-      }
-
-      // Cell 3: Chats & Calls
-      const cChats = el(doc, "div", "usage-summary-cell");
-      cChats.append(
-        el(doc, "div", "usage-cell-label", "Chats & LLM Calls"),
-        el(
-          doc,
-          "div",
-          "usage-cell-value mono tabular",
-          `${fmtInt(summary.chats_total)} chats · ${fmtInt(summary.calls)} calls`,
-        ),
-        el(
-          doc,
-          "div",
-          "usage-muted-sm mono",
-          `${summary.chats_partial} partial (started before cutoff) · ${summary.chats_new} new`,
-        ),
-      );
-
-      for (const sw of [
-        {
-          count: summary.switch_count,
-          tokens: summary.switch_re_uncached_tokens,
-          penalty: summary.switch_penalty_usd,
-          label: "model switches",
-          tone: "is-amber",
-          title:
-            "Manual mid-chat model switches: extra API spend from re-reading prior context uncached (input rate minus cache-read rate).",
-        },
-        {
-          count: summary.auto_switch_count,
-          tokens: summary.auto_switch_re_uncached_tokens,
-          penalty: summary.auto_switch_penalty_usd,
-          label: "auto-switches",
-          tone: "is-purple",
-          title:
-            "Automated orchestrator planner <-> executor routing transitions (excluded from manual SWITCH totals): extra API spend from uncached context re-reads.",
-        },
-      ]) {
-        if (sw.count <= 0) continue;
-        const swInfo = el(
-          doc,
-          "div",
-          `usage-tag-line mono ${sw.tone}`,
-          `${fmtInt(sw.count)} ${sw.label} · ${fmtCompactTokens(sw.tokens)} cold (+${fmtUsd(sw.penalty)})`,
-        );
-        swInfo.title = sw.title;
-        cChats.appendChild(swInfo);
-      }
-
-      if (summary.rewind_count > 0) {
-        const rwText =
-          summary.rewind_re_uncached_tokens > 0
-            ? `${fmtInt(summary.rewind_count)} rewinds · ${fmtCompactTokens(summary.rewind_re_uncached_tokens)} cold (+${fmtUsd(summary.rewind_penalty_usd)})`
-            : `${fmtInt(summary.rewind_count)} rewinds`;
-        const rwInfo = el(doc, "div", "usage-tag-line mono is-blue", rwText);
-        rwInfo.title =
-          "Chat /rewind boundaries: extra API spend from cold-cache context re-reads when resuming from an earlier step.";
-        cChats.appendChild(rwInfo);
-      }
-
-      if (Number(summary.monitor_calls || 0) > 0) {
-        const monCallsTxt = `${fmtInt(summary.monitor_calls)} safety monitors (${fmtInt(summary.monitor_s2_calls || 0)} S2 · ${fmtInt(summary.monitor_s3_calls || 0)} S3 · ~${fmtCompactTokens(summary.monitor_tokens || 0)} tok · ~${fmtUsd(summary.monitor_cost_usd || 0)})`;
-        const monInfo = el(doc, "div", "usage-tag-line mono is-red", monCallsTxt);
-        monInfo.title =
-          "Hidden background safety monitor LLM calls (Stage 2 sir_flash_lite + Stage 3 severe_internal_risks_agy / gemini-4-hydrogen-sonar) parsed from CLI/ACP logs.";
-        cChats.appendChild(monInfo);
-      }
-
-      summaryBar.append(cCombined, cTokens, cChats);
-      nodes.push(summaryBar);
-
-      // 3. Per-Pool Quota & Burn Grid
+      // 1. Quota Hero Grid (leads Overview)
       const quotaGrid = el(doc, "section", "usage-quota-grid");
       quotaGrid.setAttribute("aria-label", "Per-pool quota and burn");
 
       const makeQuotaBarRow = (
         label,
+        poolKey,
         poolLabel,
         bucket,
         fallbackBurned,
@@ -1350,7 +1525,8 @@
         fallbackCap,
         includeCache,
       ) => {
-        const isIdle = Boolean(bucket && !bucket.window_active);
+        const isExpired = Boolean(bucket && bucket.window_expired);
+        const isIdle = Boolean(bucket && !bucket.window_active && !isExpired);
         const isLiveActive = Boolean(bucket && bucket.window_active);
         const burned = bucket
           ? includeCache
@@ -1373,27 +1549,26 @@
               ? burned / fallbackCap
               : 0;
         const pctUsed = ratio * 100;
-        const pctLeft = Math.max(0, 100 - pctUsed);
         const secLeft = isLiveActive
           ? Math.max(0, Math.floor((Date.parse(bucket.reset_time) - Date.now()) / 1000))
           : null;
         const isSelected = Boolean(isLiveActive && activeBucketId === bucket.id);
 
-        let capTxt;
+        let capParts;
         if (impliedCap) {
-          capTxt = `est. cap ~${fmtUsd(impliedCap)}`;
+          capParts = ["est. cap ", numEl(doc, `~${fmtUsd(impliedCap)}`)];
         } else if (bucket?.calibrating) {
-          capTxt = "est. cap calibrating (<2% used)";
+          capParts = ["est. cap calibrating (<", numEl(doc, "2%"), " used)"];
         } else if (hasFallbackCap) {
-          capTxt = `fallback cap ${fmtUsd(fallbackCap)}`;
+          capParts = ["fallback cap ", numEl(doc, fmtUsd(fallbackCap))];
         } else {
-          capTxt = "cap unset";
+          capParts = ["cap unset"];
         }
 
         const row = el(
           doc,
           "button",
-          `usage-quota-row${isSelected ? " is-selected" : ""}${isLiveActive ? " is-clickable" : ""}`,
+          `usage-quota-row is-pool-${poolKey}${isSelected ? " is-selected" : ""}${isLiveActive ? " is-clickable" : ""}`,
         );
         row.type = "button";
         row.disabled = !isLiveActive;
@@ -1424,29 +1599,57 @@
               : "";
           row.title = `Click to filter ${label} steps since ${fmtLocalTime(bucket.window_start)}. ${modeDesc} and vary with model mix & promos.${altNote}${stdNote}${monNote}`;
           row.addEventListener("click", () => setLiveBucket(bucket));
+        } else if (isExpired) {
+          row.title = `${poolLabel} ${label} window rolled over at ${fmtLocalTime(bucket.reset_time)}; click Sync quota to fetch the new window.`;
         } else if (isIdle) {
           row.title = `${poolLabel} ${label} window has not started yet (starts on your next ${poolLabel} turn).`;
         }
 
-        const rowMeta = el(doc, "div", "usage-quota-row-meta mono tabular");
-        const leftTxt = isIdle
-          ? `${label} · 100.0% left`
-          : secLeft !== null
-            ? `${label} · ${pctLeft.toFixed(1)}% left · resets ${fmtDurationSeconds(secLeft)}`
-            : `${label} · fallback estimate`;
-        const monInline =
-          !isIdle && Number(bucket?.monitor_burned_usd || 0) > 0
-            ? ` (incl. ~${fmtUsd(bucket.monitor_burned_usd)} mon)`
-            : "";
-        const rightTxt = isIdle
-          ? "not started"
-          : bucket || hasFallbackCap
-            ? `${pctUsed.toFixed(1)}% used · ${fmtUsd(burned)}${monInline} · ${capTxt}`
-            : `${fmtUsd(burned)}${monInline} · ${capTxt}`;
+        const monParts =
+          !isIdle && !isExpired && Number(bucket?.monitor_burned_usd || 0) > 0
+            ? [" (incl. ", numEl(doc, `~${fmtUsd(bucket.monitor_burned_usd)}`), " mon)"]
+            : [];
+
+        const rowMeta = el(doc, "div", "usage-quota-row-meta");
+        const leftGroup = el(doc, "div", "usage-quota-left-group");
+        const pctSpan = el(doc, "span", "usage-quota-pct");
+        if (isIdle) {
+          appendMixed(doc, pctSpan, [numEl(doc, "0.0%"), " used"]);
+        } else if (bucket || hasFallbackCap) {
+          appendMixed(doc, pctSpan, [numEl(doc, `${pctUsed.toFixed(1)}%`), " used"]);
+        } else {
+          pctSpan.textContent = "fallback";
+        }
+        const inlineCost = el(doc, "span", "usage-quota-inline-cost");
+        if (isExpired) {
+          inlineCost.textContent = "· Sync quota to refresh";
+        } else if (isIdle) {
+          inlineCost.textContent = `· Starts on your next ${poolLabel} turn`;
+        } else {
+          appendMixed(doc, inlineCost, [
+            "· ",
+            numEl(doc, fmtUsd(burned)),
+            ...monParts,
+            " · ",
+            ...capParts,
+          ]);
+        }
+        leftGroup.append(
+          el(doc, "span", "usage-quota-left", label),
+          pctSpan,
+          inlineCost,
+        );
+        const rightTxt = isExpired
+          ? "Rolled over (stale)"
+          : isIdle
+            ? "Not started"
+            : secLeft !== null
+              ? `Resets in ${fmtDurationSeconds(secLeft)}`
+              : "Fallback estimate";
 
         rowMeta.append(
-          el(doc, "span", "usage-quota-left", leftTxt),
-          el(doc, "span", "usage-quota-right", rightTxt),
+          leftGroup,
+          el(doc, "span", "usage-quota-right tabular", rightTxt),
         );
 
         const track = el(doc, "div", "usage-progress-track");
@@ -1464,24 +1667,33 @@
         const card = el(doc, "div", "usage-pool-card");
 
         const topHead = el(doc, "div", "usage-pool-head");
-        const headLeftWrap = el(doc, "div", "usage-pool-head-left");
-        const headLeft = el(doc, "div", "usage-pool-title-row");
-        headLeft.append(
-          el(doc, "span", "usage-cell-label", `${spec.title} (${winTag})`),
-          el(doc, "span", "usage-cell-value mono tabular", fmtUsd(spec.apiCost)),
-        );
-        const poolExcl = el(
-          doc,
-          "div",
-          `usage-muted-sm mono tabular${includeCache ? "" : " is-amber-txt"}`,
-          `cache excl. ${fmtUsd(spec.apiCostExclCache)}`,
-        );
-        poolExcl.title = `Uncached input + output only in ${spec.poolLabel} pool (${winTag})`;
-        headLeftWrap.append(headLeft, poolExcl);
+        const headLeft = el(doc, "div", "usage-pool-head-left");
+        const iconBadge = el(doc, "div", `usage-pool-icon is-${spec.poolKey}`);
+        iconBadge.setAttribute("aria-hidden", "true");
+        const brandSvg = svgEl(doc, "svg", {
+          class: "usage-pool-brand-svg",
+          viewBox: "0 0 24 24",
+          "aria-hidden": "true",
+        });
+        brandSvg.appendChild(svgEl(doc, "use", { href: `#brand-${spec.poolKey}` }));
+        iconBadge.appendChild(brandSvg);
 
-        const headRight = el(doc, "div", "usage-pool-head-right mono");
+        const titleStack = el(doc, "div", "usage-pool-title-stack");
+        const tokSub = appendMixed(doc, el(doc, "div", "usage-muted-xs"), [
+          `${winTag} · `,
+          numEl(doc, fmtCompactTokens(spec.poolTokens)),
+          " tok",
+        ]);
+        tokSub.title = `${fmtInt(spec.poolTokens)} exact tokens in ${spec.poolLabel} pool (${winTag})`;
+        titleStack.append(
+          el(doc, "div", "usage-cell-label", spec.title),
+          tokSub,
+        );
+        headLeft.append(iconBadge, titleStack);
+
+        const headRight = el(doc, "div", "usage-pool-head-right");
         const cacheLabel = el(doc, "label", "usage-cache-toggle");
-        cacheLabel.title = `Toggle whether ${spec.poolLabel} 5h/Weekly quota burn and est. $ cap include cache reads (y) or assume no cache (n).`;
+        cacheLabel.title = `Toggle whether ${spec.poolLabel} 5h/Weekly quota burn and est. $ cap include cache reads or exclude them.`;
         const cacheInput = doc.createElement("input");
         cacheInput.type = "checkbox";
         cacheInput.setAttribute("role", "switch");
@@ -1503,25 +1715,28 @@
           doc,
           "span",
           `usage-cache-state${includeCache ? "" : " is-amber-txt"}`,
-          includeCache ? "y" : "n",
+          "Include cache",
         );
-        cacheLabel.append(doc.createTextNode("Cache:"), cacheInput, cacheState);
-
-        const tokNote = el(
-          doc,
-          "div",
-          "usage-muted-sm mono tabular",
-          `${fmtCompactTokens(spec.poolTokens)} tok`,
-        );
-        tokNote.title = `${fmtInt(spec.poolTokens)} exact tokens in ${spec.poolLabel} pool (${winTag})`;
-        headRight.append(cacheLabel, tokNote);
-        topHead.append(headLeftWrap, headRight);
+        cacheLabel.append(cacheInput, cacheState);
+        headRight.appendChild(cacheLabel);
+        topHead.append(headLeft, headRight);
         card.appendChild(topHead);
+
+        const heroRow = el(doc, "div", "usage-pool-hero");
+        const heroVal = el(doc, "div", "usage-hero-value usage-num tabular", fmtUsd(spec.apiCost));
+        const heroSub = appendMixed(
+          doc,
+          el(doc, "div", `usage-hero-sub${includeCache ? "" : " is-amber-txt"}`),
+          ["excl. cache ", numEl(doc, fmtUsd(spec.apiCostExclCache))],
+        );
+        heroSub.title = `Uncached input + output only in ${spec.poolLabel} pool (${winTag})`;
+        heroRow.append(heroVal, heroSub);
+        card.appendChild(heroRow);
 
         const barsWrap = el(doc, "div", "usage-quota-bars");
         barsWrap.append(
-          makeQuotaBarRow("5h", spec.poolLabel, spec.bucket5h, spec.ov5h, spec.ov5hExcl, spec.cap5h, includeCache),
-          makeQuotaBarRow("Weekly", spec.poolLabel, spec.bucketWk, spec.ovWk, spec.ovWkExcl, spec.capWk, includeCache),
+          makeQuotaBarRow("5h", spec.poolKey, spec.poolLabel, spec.bucket5h, spec.ov5h, spec.ov5hExcl, spec.cap5h, includeCache),
+          makeQuotaBarRow("Weekly", spec.poolKey, spec.poolLabel, spec.bucketWk, spec.ovWk, spec.ovWkExcl, spec.capWk, includeCache),
         );
         card.appendChild(barsWrap);
 
@@ -1541,7 +1756,7 @@
             el(
               doc,
               "div",
-              "usage-muted-sm mono",
+              "usage-muted-xs tabular",
               `Includes pre-reset spend (weekly reset ${fmtLocalTime(spec.bucketWk.window_start)})`,
             ),
           );
@@ -1595,29 +1810,238 @@
       );
       nodes.push(quotaGrid);
 
-      // 3a. Safety Monitors Burn Category Card
+      if (liveQuota?.calibration_partial) {
+        const calBar = el(doc, "div", "usage-calibration-bar");
+        const staleNames = Array.isArray(liveQuota.stale_nodes)
+          ? liveQuota.stale_nodes.map((sn) => sn.label || sn.node_id).filter(Boolean).join(", ")
+          : "";
+        const warn = el(
+          doc,
+          "span",
+          "usage-sync-warn",
+          staleNames
+            ? `Partial calibration (stale: ${staleNames})`
+            : "Partial calibration (offline/stale spoke)",
+        );
+        warn.title =
+          "One or more paired devices are offline or haven't synced recently; implied $ cap may exclude unsynced turns.";
+        calBar.appendChild(warn);
+        nodes.push(calBar);
+      }
+
+      // 2. Three Separate Tonal KPI Tiles
+      const summaryBar = el(doc, "section", "usage-summary-grid");
+      summaryBar.setAttribute("aria-label", "Selected window summary metrics");
+
+      // Tile 1: Combined Burn + Proportional Pool Split Bar
+      const cCombined = el(doc, "div", "usage-summary-cell");
+      const combinedExcl = appendMixed(doc, el(doc, "div", "usage-muted-sm"), [
+        "excl. cache ",
+        numEl(doc, fmtUsd(summary.total_cost_excl_cache_usd)),
+      ]);
+      combinedExcl.title =
+        "Uncached input + output only. The main total above already applies 95% cache-read discounts on Gemini 4 & Claude 5.5 (90% on Gemini 3.8 Flash).";
+      cCombined.append(
+        el(doc, "div", "usage-cell-label", `Combined Burn (${winTag})`),
+        el(doc, "div", "usage-cell-value usage-num tabular", fmtUsd(summary.total_cost_usd)),
+        combinedExcl,
+      );
+
+      const gemTot = Math.max(0, Number(summary.gemini_cost_usd || 0));
+      const monTot = Math.min(gemTot, Math.max(0, Number(summary.monitor_cost_usd || 0)));
+      const gemAgentTot = Math.max(0, gemTot - monTot);
+      const claudeTot = Math.max(0, Number(summary.claude_cost_usd || 0));
+      const poolSplitTotal = gemAgentTot + monTot + claudeTot;
+      if (poolSplitTotal > 0) {
+        const splitBar = el(doc, "div", "usage-split-bar");
+        splitBar.setAttribute("aria-hidden", "true");
+        splitBar.title = `Gemini ${fmtUsd(gemTot)} · Claude ${fmtUsd(claudeTot)}${monTot > 0 ? ` · Safety Monitors ~${fmtUsd(monTot)}` : ""}`;
+        if (gemAgentTot > 0) {
+          const seg = el(doc, "div", "usage-split-seg is-gemini");
+          seg.style.width = `${((gemAgentTot / poolSplitTotal) * 100).toFixed(2)}%`;
+          splitBar.appendChild(seg);
+        }
+        if (monTot > 0) {
+          const seg = el(doc, "div", "usage-split-seg is-monitor");
+          seg.style.width = `${((monTot / poolSplitTotal) * 100).toFixed(2)}%`;
+          splitBar.appendChild(seg);
+        }
+        if (claudeTot > 0) {
+          const seg = el(doc, "div", "usage-split-seg is-claude");
+          seg.style.width = `${((claudeTot / poolSplitTotal) * 100).toFixed(2)}%`;
+          splitBar.appendChild(seg);
+        }
+        cCombined.appendChild(splitBar);
+      }
+
+      cCombined.appendChild(
+        appendMixed(doc, el(doc, "div", "usage-muted-sm"), [
+          "Gemini ",
+          numEl(doc, fmtUsd(summary.gemini_cost_usd)),
+          " · Claude ",
+          numEl(doc, fmtUsd(summary.claude_cost_usd)),
+        ]),
+      );
+      if (Number(summary.monitor_calls || 0) > 0) {
+        const gemShareParts =
+          summary.gemini_cost_usd > 0
+            ? [
+                numEl(doc, `${((Number(summary.monitor_cost_usd || 0) / summary.gemini_cost_usd) * 100).toFixed(1)}%`),
+                " of Gemini",
+              ]
+            : ["est."];
+        const monLine = appendMixed(doc, el(doc, "div", "usage-tag-line is-red"), [
+          "Safety Monitors ",
+          numEl(doc, `~${fmtUsd(summary.monitor_cost_usd || 0)}`),
+          " (",
+          ...gemShareParts,
+          ")",
+        ]);
+        monLine.title =
+          "Estimated background safety monitor burn (sir_flash_lite + gemini-4-hydrogen-sonar) parsed from CLI/ACP logs and included in Gemini totals.";
+        cCombined.appendChild(monLine);
+      }
+      if (liveQuota?.last_error) {
+        cCombined.append(
+          el(doc, "div", "usage-warn-sm", `agy stale: ${liveQuota.last_error}`),
+        );
+      }
+
+      // Tile 2: Tokens & Cache Ratio
+      const cTokens = el(doc, "div", "usage-summary-cell");
+      const tokRow = el(doc, "div", "usage-kpi-value-row");
+      const tokMain = el(doc, "div", "usage-cell-value usage-num tabular", fmtCompactTokens(summary.total_tokens));
+      tokMain.title = `${fmtInt(summary.total_tokens)} exact tokens`;
+      const cachePill = appendMixed(doc, el(doc, "span", "usage-kpi-pill is-green"), [
+        numEl(doc, fmtPct(summary.cache_hit_ratio)),
+        " cache hit",
+      ]);
+      tokRow.append(tokMain, cachePill);
+      const tokSub = appendMixed(doc, el(doc, "div", "usage-muted-sm"), [
+        "in ",
+        numEl(doc, fmtCompactTokens(summary.input_tokens)),
+        " · cache ",
+        numEl(doc, fmtCompactTokens(summary.cache_read_tokens)),
+        " · out ",
+        numEl(doc, fmtCompactTokens(summary.output_tokens)),
+      ]);
+      tokSub.title = `Input ${fmtInt(summary.input_tokens)} · Cache Read ${fmtInt(summary.cache_read_tokens)} · Output ${fmtInt(summary.output_tokens)}`;
+      cTokens.append(el(doc, "div", "usage-cell-label", "Tokens (Window)"), tokRow, tokSub);
+      if (summary.unpriced_tokens > 0) {
+        cTokens.append(
+          appendMixed(doc, el(doc, "div", "usage-warn-sm"), [
+            numEl(doc, fmtCompactTokens(summary.unpriced_tokens)),
+            " unpriced excluded",
+          ]),
+        );
+      }
+
+      // Tile 3: Activity (Chats & LLM Calls + Compact Event Pills)
+      const cChats = el(doc, "div", "usage-summary-cell");
+      cChats.append(
+        el(doc, "div", "usage-cell-label", "Chats & LLM Calls"),
+        appendMixed(doc, el(doc, "div", "usage-cell-value"), [
+          numEl(doc, fmtInt(summary.chats_total)),
+          " chats · ",
+          numEl(doc, fmtInt(summary.calls)),
+          " calls",
+        ]),
+        appendMixed(doc, el(doc, "div", "usage-muted-sm"), [
+          numEl(doc, String(summary.chats_partial)),
+          " partial · ",
+          numEl(doc, String(summary.chats_new)),
+          " new",
+        ]),
+      );
+
+      const kpiPills = el(doc, "div", "usage-kpi-pills");
+      for (const sw of [
+        {
+          count: summary.switch_count,
+          tokens: summary.switch_re_uncached_tokens,
+          penalty: summary.switch_penalty_usd,
+          label: "Switch",
+          tone: "is-amber",
+          titlePrefix: "Manual mid-chat model switches",
+        },
+        {
+          count: summary.auto_switch_count,
+          tokens: summary.auto_switch_re_uncached_tokens,
+          penalty: summary.auto_switch_penalty_usd,
+          label: "Auto",
+          tone: "is-purple",
+          titlePrefix: "Automated orchestrator planner <-> executor transitions (excluded from manual Switch totals)",
+        },
+      ]) {
+        if (sw.count <= 0) continue;
+        const pill = appendMixed(doc, el(doc, "span", `usage-kpi-pill ${sw.tone}`), [
+          `${sw.label} `,
+          numEl(doc, fmtInt(sw.count)),
+          " · +",
+          numEl(doc, fmtUsd(sw.penalty)),
+        ]);
+        pill.title = `${sw.titlePrefix}: ${fmtInt(sw.count)} transitions · ${fmtInt(sw.tokens)} cold tokens (+${fmtUsd(sw.penalty)} extra API cost)`;
+        kpiPills.appendChild(pill);
+      }
+      if (summary.rewind_count > 0) {
+        const rwParts =
+          summary.rewind_penalty_usd > 0
+            ? [
+                "Rewind ",
+                numEl(doc, fmtInt(summary.rewind_count)),
+                " · +",
+                numEl(doc, fmtUsd(summary.rewind_penalty_usd)),
+              ]
+            : ["Rewind ", numEl(doc, fmtInt(summary.rewind_count))];
+        const rwPill = appendMixed(doc, el(doc, "span", "usage-kpi-pill is-blue"), rwParts);
+        rwPill.title = `Chat /rewind boundaries: ${fmtInt(summary.rewind_count)} · ${fmtInt(summary.rewind_re_uncached_tokens)} cold tokens`;
+        kpiPills.appendChild(rwPill);
+      }
+      if (Number(summary.monitor_calls || 0) > 0) {
+        const monPill = appendMixed(doc, el(doc, "span", "usage-kpi-pill is-red"), [
+          "Monitors ",
+          numEl(doc, fmtInt(summary.monitor_calls)),
+          " · ",
+          numEl(doc, `~${fmtUsd(summary.monitor_cost_usd || 0)}`),
+        ]);
+        monPill.title = `Background safety monitors: ${fmtInt(summary.monitor_s2_calls || 0)} Stage 2 + ${fmtInt(summary.monitor_s3_calls || 0)} Stage 3 · ~${fmtCompactTokens(summary.monitor_tokens || 0)} tok`;
+        kpiPills.appendChild(monPill);
+      }
+      if (kpiPills.childNodes.length > 0) {
+        cChats.appendChild(kpiPills);
+      }
+
+      summaryBar.append(cCombined, cTokens, cChats);
+      nodes.push(summaryBar);
+
+      // 3. Safety Monitors Burn Category Card
       const monCallsTotal = Number(summary.monitor_calls || 0);
       if (monCallsTotal > 0 || state.pool === "monitors") {
         const monCard = el(doc, "section", "usage-card usage-monitor-card");
         monCard.setAttribute("aria-label", "Safety monitors burn category");
 
         const monHead = el(doc, "div", "usage-pool-head");
-        const monHeadLeft = el(doc, "div", "usage-pool-head-left");
+        const monHeadLeft = el(doc, "div", "usage-pool-title-stack");
         const monTitleRow = el(doc, "div", "usage-pool-title-row");
         monTitleRow.append(
           el(doc, "span", "usage-cell-label", `Safety Monitors Burn (${winTag})`),
-          el(doc, "span", "usage-cell-value mono tabular is-red-txt", `~${fmtUsd(summary.monitor_cost_usd || 0)}`),
+          el(doc, "span", "usage-cell-value usage-num tabular is-red-txt", `~${fmtUsd(summary.monitor_cost_usd || 0)}`),
         );
-        const callShare =
-          summary.calls > 0 ? `${((monCallsTotal / summary.calls) * 100).toFixed(1)}% of all LLM calls` : "0% of calls";
+        const sharePct =
+          summary.calls > 0 ? `${((monCallsTotal / summary.calls) * 100).toFixed(1)}%` : "0%";
         monHeadLeft.append(
           monTitleRow,
-          el(
-            doc,
-            "div",
-            "usage-muted-sm mono tabular",
-            `${fmtInt(monCallsTotal)} hidden calls (${callShare}) · ~${fmtCompactTokens(summary.monitor_tokens || 0)} est. tok · ${fmtCompactTokens(summary.monitor_chars || 0)} chars`,
-          ),
+          appendMixed(doc, el(doc, "div", "usage-muted-sm"), [
+            numEl(doc, fmtInt(monCallsTotal)),
+            " hidden calls (",
+            numEl(doc, sharePct),
+            summary.calls > 0 ? " of all LLM calls" : " of calls",
+            ") · ",
+            numEl(doc, `~${fmtCompactTokens(summary.monitor_tokens || 0)}`),
+            " est. tok · ",
+            numEl(doc, fmtCompactTokens(summary.monitor_chars || 0)),
+            " chars",
+          ]),
         );
 
         const monHeadRight = el(doc, "div", "usage-pool-head-right");
@@ -1639,17 +2063,27 @@
         monHead.append(monHeadLeft, monHeadRight);
         monCard.appendChild(monHead);
 
-        const monGrid = el(doc, "div", "usage-monitor-grid mono tabular");
-        const makeStageRow = (stageLabel, modelName, detailLeft, detailRight, tip) => {
+        const monGrid = el(doc, "div", "usage-monitor-grid");
+        const makeStageRow = (stageLabel, modelName, detailLeftParts, detailRightParts, tip) => {
           const r = el(doc, "div", "usage-monitor-stage-row");
           if (tip) r.title = tip;
           const left = el(doc, "div", "usage-monitor-stage-left");
+          const detailLeftEl = appendMixed(
+            doc,
+            el(doc, "span", "usage-muted-xs"),
+            Array.isArray(detailLeftParts) ? detailLeftParts : [detailLeftParts],
+          );
           left.append(
             badge(doc, stageLabel, "red"),
             el(doc, "span", "is-strong", modelName),
-            el(doc, "span", "usage-muted-xs", detailLeft),
+            detailLeftEl,
           );
-          r.append(left, el(doc, "span", "usage-quota-right", detailRight));
+          const detailRightEl = appendMixed(
+            doc,
+            el(doc, "span", "usage-quota-right"),
+            Array.isArray(detailRightParts) ? detailRightParts : [detailRightParts],
+          );
+          r.append(left, detailRightEl);
           return r;
         };
 
@@ -1659,66 +2093,25 @@
         monGrid.append(
           makeStageRow(
             "Stage 2",
+            "Pre-check",
             "sir_flash_lite",
-            "MODEL_TIER_FLASH_LITE",
-            `${fmtInt(s2Calls)} calls · ~${fmtUsd(summary.monitor_s2_cost_usd || 0)}`,
+            [numEl(doc, fmtInt(s2Calls)), " calls · ", numEl(doc, `~${fmtUsd(summary.monitor_s2_cost_usd || 0)}`)],
             "Pre-check safety monitor triggered by Stage 1 agy_tool_safety flags (est. $0.10/M input, $0.40/M output)",
           ),
           makeStageRow(
             "Stage 3",
-            "severe_internal_risks_agy",
-            `gemini-4-hydrogen-sonar · ${fmtInt(s3Trig)}/${fmtInt(s3Calls)} triggered`,
-            `${fmtInt(s3Calls)} calls · ~${fmtUsd(summary.monitor_s3_cost_usd || 0)}`,
+            "Full review",
+            [
+              "severe_internal_risks_agy · gemini-4-hydrogen-sonar · ",
+              numEl(doc, `${fmtInt(s3Trig)}/${fmtInt(s3Calls)}`),
+              " triggered",
+            ],
+            [numEl(doc, fmtInt(s3Calls)), " calls · ", numEl(doc, `~${fmtUsd(summary.monitor_s3_cost_usd || 0)}`)],
             "Full-trajectory safety review monitor billed against Gemini quota (Gemini 4 Hydrogen rate $1.50/M input, $7.50/M output)",
           ),
         );
         monCard.appendChild(monGrid);
         nodes.push(monCard);
-      }
-
-      // 3b. Multi-device Sync & Spend Strip
-      const nodesMeta = Array.isArray(data.nodes) ? data.nodes : [];
-      if (nodesMeta.length > 1) {
-        const syncStrip = el(doc, "section", "usage-sync-strip");
-        syncStrip.setAttribute("aria-label", "Device usage sync status");
-        const syncItems = el(doc, "div", "usage-sync-items");
-        for (const n of nodesMeta) {
-          const item = el(doc, "span", "usage-sync-item mono");
-          const dot = el(doc, "span", `usage-sync-dot ${n.online ? "is-online" : "is-offline"}`);
-          dot.setAttribute("aria-hidden", "true");
-          const syncSuffix =
-            n.node_id === "local" || n.online
-              ? "live"
-              : n.synced_at
-                ? `synced ${fmtRelativeAgo(n.synced_at)}`
-                : "not synced";
-          item.append(
-            dot,
-            doc.createTextNode(`${n.label || n.node_id} ${fmtUsd(n.cost_usd || 0)} (${syncSuffix})`),
-          );
-          if (Number(n.monitor_calls || 0) > 0) {
-            item.title = `${n.label || n.node_id}: ${fmtUsd(n.cost_usd || 0)} total, incl. ~${fmtUsd(n.monitor_cost_usd || 0)} across ${fmtInt(n.monitor_calls)} safety monitor call(s)`;
-          }
-          syncItems.appendChild(item);
-        }
-        syncStrip.appendChild(syncItems);
-        if (liveQuota?.calibration_partial) {
-          const staleNames = Array.isArray(liveQuota.stale_nodes)
-            ? liveQuota.stale_nodes.map((sn) => sn.label || sn.node_id).filter(Boolean).join(", ")
-            : "";
-          const warn = el(
-            doc,
-            "span",
-            "usage-sync-warn mono",
-            staleNames
-              ? `Partial calibration (stale: ${staleNames})`
-              : "Partial calibration (offline/stale spoke)",
-          );
-          warn.title =
-            "One or more paired devices are offline or haven't synced recently; implied $ cap may exclude unsynced turns.";
-          syncStrip.appendChild(warn);
-        }
-        nodes.push(syncStrip);
       }
 
       // 4. Burn Histogram
@@ -1733,7 +2126,8 @@
     function renderChatTable(data) {
       const section = el(doc, "section", "usage-card usage-table-section");
       const bar = el(doc, "div", "usage-section-head");
-      const h2 = el(doc, "h2", "usage-card-title", `Per-Chat Usage (${data.chats.length})`);
+      const h2 = el(doc, "h2", "usage-card-title");
+      appendMixed(doc, h2, ["Per-Chat Usage (", numEl(doc, String(data.chats.length)), ")"]);
       h2.id = "usage-chats-heading";
       const barRight = el(doc, "div", "usage-section-head-right");
       const hint = el(
@@ -1838,6 +2232,10 @@
           toggleIconWrap.appendChild(createIcon(doc, "chevronDown", 12));
           toggleBtn.appendChild(toggleIconWrap);
           titleCellWrap.appendChild(toggleBtn);
+        } else {
+          const spacer = el(doc, "span", "usage-disclosure-spacer");
+          spacer.setAttribute("aria-hidden", "true");
+          titleCellWrap.appendChild(spacer);
         }
 
         const isTitleGroup = row.is_collapsed_project && row.cid.startsWith("collapsed:");
@@ -1848,23 +2246,24 @@
           : `${row.title} (${row.cid})`;
         openBtn.addEventListener("click", () => void openChatDetail(row.cid));
 
-        const statusBadge =
-          row.status === "PARTIAL" ? badge(doc, "PARTIAL", "blue") : badge(doc, "NEW", "green");
-        statusBadge.title =
-          row.status === "PARTIAL"
-            ? `Started at ${fmtLocalTime(row.first_ts)} (before cutoff); counting only steps >= cutoff`
-            : `Started inside window (${fmtLocalTime(row.first_ts)})`;
-
-        titleRow.append(openBtn, statusBadge);
-        if (row.node_id && row.node_id !== "local" && row.node_id !== "mixed" && row.node_label) {
-          titleRow.appendChild(badge(doc, row.node_label, "muted"));
+        titleRow.append(openBtn);
+        if (row.status === "PARTIAL") {
+          const statusBadge = badge(doc, "Partial", "blue");
+          statusBadge.title = `Started at ${fmtLocalTime(row.first_ts)} (before cutoff); counting only steps >= cutoff`;
+          titleRow.appendChild(statusBadge);
+        }
+        if (row.deleted_on_disk) {
+          const delBadge = badge(doc, "Deleted", "muted");
+          delBadge.classList.add("usage-deleted-badge");
+          delBadge.title = "Deleted on disk — historical step usage preserved in SQLite ledger";
+          titleRow.appendChild(delBadge);
         }
         if (row.is_monitor_bucket) {
-          const monB = badge(doc, "MONITOR", "red");
+          const monB = badge(doc, "Monitor", "red");
           monB.title = "Unattributed background safety monitor calls from CLI/ACP logs";
           titleRow.appendChild(monB);
         } else if (row.is_collapsed_project) {
-          const projBadge = badge(doc, isTitleGroup ? "COLLAPSED" : "PROJECT", "muted");
+          const projBadge = badge(doc, isTitleGroup ? "Collapsed" : "Project", "muted");
           projBadge.title = isTitleGroup
             ? "Collapsed group: all chats matching this title rule aggregated into one row"
             : "Collapsed project: all chats and subagents aggregated into one row";
@@ -1879,52 +2278,48 @@
           {
             count: row.switch_count,
             penalty: row.switch_penalty_usd,
-            tag: "SWITCH",
+            tag: "Switch",
             tone: "is-amber",
-            title: "Manual mid-chat model switches (extra API spend from cold-cache re-reads)",
+            title: `Manual mid-chat model switches: ${fmtInt(row.switch_count)} (+${fmtUsd(row.switch_penalty_usd)} cold-cache penalty)`,
           },
           {
             count: row.auto_switch_count,
             penalty: row.auto_switch_penalty_usd,
-            tag: "AUTOSW",
+            tag: "Auto",
             tone: "is-purple",
-            title: "Automated orchestrator planner <-> executor transitions (excluded from SWITCH)",
+            title: `Automated orchestrator planner <-> executor transitions: ${fmtInt(row.auto_switch_count)} (+${fmtUsd(row.auto_switch_penalty_usd)} cold-cache penalty, excluded from manual Switch totals)`,
           },
         ]) {
           if (sw.count <= 0) continue;
-          const swSpan = el(doc, "span", `usage-tag-inline mono ${sw.tone}`);
-          swSpan.append(
-            el(doc, "span", "usage-tag-label", sw.tag),
-            doc.createTextNode(` \u00d7${sw.count} (+${fmtUsd(sw.penalty)})`),
-          );
-          swSpan.title = sw.title;
-          titleRow.appendChild(swSpan);
+          const swPill = appendMixed(doc, el(doc, "span", `usage-event-pill ${sw.tone}`), [
+            `${sw.tag} `,
+            numEl(doc, fmtInt(sw.count)),
+          ]);
+          swPill.title = sw.title;
+          titleRow.appendChild(swPill);
         }
         if (row.rewind_count > 0) {
-          const rwSpan = el(doc, "span", "usage-tag-inline mono is-blue");
-          rwSpan.append(
-            el(doc, "span", "usage-tag-label", "REWIND"),
-            doc.createTextNode(
-              row.rewind_penalty_usd > 0
-                ? ` \u00d7${row.rewind_count} (+${fmtUsd(row.rewind_penalty_usd)})`
-                : ` \u00d7${row.rewind_count}`,
-            ),
-          );
-          rwSpan.title = "Chat /rewind boundaries (extra API spend from cold-cache re-reads)";
-          titleRow.appendChild(rwSpan);
+          const rwPill = appendMixed(doc, el(doc, "span", "usage-event-pill is-blue"), [
+            "Rewind ",
+            numEl(doc, fmtInt(row.rewind_count)),
+          ]);
+          rwPill.title =
+            row.rewind_penalty_usd > 0
+              ? `Chat /rewind boundaries: ${fmtInt(row.rewind_count)} (+${fmtUsd(row.rewind_penalty_usd)} cold-cache penalty)`
+              : `Chat /rewind boundaries: ${fmtInt(row.rewind_count)}`;
+          titleRow.appendChild(rwPill);
         }
         if (Number(row.monitor_calls || 0) > 0) {
-          const monSpan = el(doc, "span", "usage-tag-inline mono is-red");
-          const s3Part = Number(row.monitor_s3_calls || 0) > 0 ? ` S3 \u00d7${fmtInt(row.monitor_s3_calls)}` : "";
-          monSpan.append(
-            el(doc, "span", "usage-tag-label", "MON"),
-            doc.createTextNode(` \u00d7${fmtInt(row.monitor_calls)}${s3Part} (~${fmtUsd(row.monitor_cost_usd || 0)})`),
-          );
-          monSpan.title = `Background safety monitors: ${fmtInt(row.monitor_s2_calls || 0)} Stage 2 (sir_flash_lite) + ${fmtInt(row.monitor_s3_calls || 0)} Stage 3 (gemini-4-hydrogen-sonar) · ~${fmtCompactTokens(row.monitor_tokens || 0)} est. tokens · ~${fmtUsd(row.monitor_cost_usd || 0)} est. cost`;
-          titleRow.appendChild(monSpan);
+          const monPill = appendMixed(doc, el(doc, "span", "usage-event-pill is-red"), [
+            "Mon ",
+            numEl(doc, fmtInt(row.monitor_calls)),
+            ...(Number(row.monitor_s3_calls || 0) > 0 ? [" · S3 \u00d7", numEl(doc, fmtInt(row.monitor_s3_calls))] : []),
+          ]);
+          monPill.title = `Background safety monitors: ${fmtInt(row.monitor_s2_calls || 0)} Stage 2 (sir_flash_lite) + ${fmtInt(row.monitor_s3_calls || 0)} Stage 3 (gemini-4-hydrogen-sonar) · ~${fmtCompactTokens(row.monitor_tokens || 0)} est. tokens · ~${fmtUsd(row.monitor_cost_usd || 0)} est. cost`;
+          titleRow.appendChild(monPill);
         }
 
-        const metaLine = el(doc, "div", "usage-chat-meta mono");
+        const metaLine = el(doc, "div", "usage-chat-meta");
         const appendProjectChip = () => {
           if (!row.project_name) return;
           const isActiveProj =
@@ -1933,7 +2328,7 @@
           const projBtn = el(
             doc,
             "button",
-            `usage-project-chip mono${isActiveProj ? " is-active" : ""}`,
+            `usage-project-chip${isActiveProj ? " is-active" : ""}`,
             row.project_name,
           );
           projBtn.type = "button";
@@ -1950,9 +2345,7 @@
         };
 
         if (row.is_monitor_bucket) {
-          const monB = badge(doc, "MONITOR", "red");
-          monB.title = "Unattributed background safety monitor calls from CLI/ACP logs";
-          titleRow.appendChild(monB);
+          metaLine.appendChild(el(doc, "span", "", "Unattributed safety monitors"));
         } else if (row.is_collapsed_project) {
           if (isTitleGroup) {
             appendProjectChip();
@@ -1962,7 +2355,9 @@
           }
         } else {
           appendProjectChip();
-          metaLine.appendChild(el(doc, "span", "", row.cid.slice(0, 8)));
+          if (row.node_id && row.node_id !== "local" && row.node_id !== "mixed" && row.node_label) {
+            metaLine.appendChild(badge(doc, row.node_label, "muted"));
+          }
           if (row.agent_name) {
             metaLine.appendChild(el(doc, "span", "", `agent:${row.agent_name}`));
           }
@@ -1974,47 +2369,62 @@
             baseModels.length <= 2
               ? baseModels.join(", ")
               : `${baseModels.slice(0, 2).join(", ")} +${baseModels.length - 2}`;
+          const modelsWrap = el(doc, "span", "usage-chat-models-wrap");
+          const brandIcon = createModelBrandIcon(doc, baseModels[0]);
+          if (brandIcon) modelsWrap.appendChild(brandIcon);
           const modelSpan = el(doc, "span", "truncate usage-chat-models-hint", modelText);
           if (row.models?.length > 0) modelSpan.title = row.models.join(", ");
-          metaLine.appendChild(modelSpan);
+          modelsWrap.appendChild(modelSpan);
+          metaLine.appendChild(modelsWrap);
         }
 
         titleContent.append(titleRow, metaLine);
         titleCellWrap.appendChild(titleContent);
         tdTitle.appendChild(titleCellWrap);
 
-        const tdCalls = el(
-          doc,
-          "td",
-          "is-num mono tabular",
-          `${fmtInt(row.calls_in_window)} / ${fmtInt(row.calls_total)}`,
-        );
-        const tdIn = el(doc, "td", "is-num mono tabular", fmtInt(row.input_tokens));
-        const tdCache = el(doc, "td", "is-num mono tabular usage-muted-cell", fmtInt(row.cache_read_tokens));
-        const tdOut = el(doc, "td", "is-num mono tabular", fmtInt(row.output_tokens));
-        const tdTot = el(doc, "td", "is-num mono tabular is-strong", fmtCompactTokens(row.total_tokens));
+        const tdCalls = appendMixed(doc, el(doc, "td", "is-num"), [
+          numEl(doc, fmtInt(row.calls_in_window)),
+          " / ",
+          numEl(doc, fmtInt(row.calls_total)),
+        ]);
+        const tdIn = el(doc, "td", "is-num tabular", fmtCompactTokens(row.input_tokens));
+        tdIn.title = `${fmtInt(row.input_tokens)} input tokens`;
+        const tdCache = el(doc, "td", "is-num tabular usage-muted-cell", fmtCompactTokens(row.cache_read_tokens));
+        tdCache.title = `${fmtInt(row.cache_read_tokens)} cache-read tokens`;
+        const tdOut = el(doc, "td", "is-num tabular", fmtCompactTokens(row.output_tokens));
+        tdOut.title = `${fmtInt(row.output_tokens)} output tokens`;
+        const tdTot = el(doc, "td", "is-num tabular is-strong", fmtCompactTokens(row.total_tokens));
         tdTot.title = `${fmtInt(row.total_tokens)} tokens`;
 
-        const tdCost = el(doc, "td", "is-num mono tabular");
-        tdCost.appendChild(el(doc, "div", "is-strong", fmtUsd(row.total_cost)));
+        const tdCost = el(doc, "td", "is-num");
+        tdCost.appendChild(el(doc, "div", "is-strong usage-num tabular", fmtUsd(row.total_cost)));
         if (row.gemini_cost > 0 && row.claude_cost > 0) {
-          tdCost.appendChild(
-            el(doc, "div", "usage-muted-xs", `G:${fmtUsd(row.gemini_cost)} C:${fmtUsd(row.claude_cost)}`),
-          );
+          const rowSplit = row.gemini_cost + row.claude_cost;
+          const costSplit = el(doc, "div", "usage-cost-split-bar");
+          costSplit.title = `Gemini ${fmtUsd(row.gemini_cost)} · Claude ${fmtUsd(row.claude_cost)}`;
+          const gemSeg = el(doc, "div", "usage-split-seg is-gemini");
+          gemSeg.style.width = `${((row.gemini_cost / rowSplit) * 100).toFixed(1)}%`;
+          const claSeg = el(doc, "div", "usage-split-seg is-claude");
+          claSeg.style.width = `${((row.claude_cost / rowSplit) * 100).toFixed(1)}%`;
+          costSplit.append(gemSeg, claSeg);
+          tdCost.appendChild(costSplit);
         } else if (row.unpriced_tokens > 0 && row.total_cost === 0) {
           tdCost.appendChild(el(doc, "div", "usage-warn-xs", "unpriced"));
         }
         if (Number(row.monitor_cost_usd || 0) > 0) {
           tdCost.appendChild(
-            el(doc, "div", "usage-muted-xs is-red-txt", `mon ~${fmtUsd(row.monitor_cost_usd)}`),
+            appendMixed(doc, el(doc, "div", "usage-muted-xs is-red-txt"), [
+              "mon ",
+              numEl(doc, `~${fmtUsd(row.monitor_cost_usd)}`),
+            ]),
           );
         }
 
-        const tdRecent = el(doc, "td", "is-num mono usage-muted-cell", fmtRelativeAgo(row.last_active));
+        const tdRecent = el(doc, "td", "is-num usage-muted-cell tabular", fmtRelativeAgo(row.last_active));
         tdRecent.title = fmtLocalTime(row.last_active);
 
         const tdOpen = el(doc, "td", "usage-col-open");
-        if (!row.is_collapsed_project && !row.is_monitor_bucket) {
+        if (!row.is_collapsed_project && !row.is_monitor_bucket && !row.deleted_on_disk) {
           const jumpBtn = el(doc, "button", "icon-btn icon-btn-xs usage-open-chat-btn");
           jumpBtn.type = "button";
           jumpBtn.setAttribute("aria-label", `Open ${row.title} in chat`);
@@ -2032,34 +2442,40 @@
           const childRows = breakdown.map((m) => {
             const childTr = el(doc, "tr", "usage-child-row");
             childTr.hidden = true;
-            const childModelTd = el(doc, "td", "usage-child-model-cell mono");
+            const childModelTd = el(doc, "td", "usage-child-model-cell");
             const childModelWrap = el(doc, "div", "usage-child-model-wrap");
             const labelSpan = el(doc, "span", "");
             labelSpan.appendChild(renderModelLabel(doc, m.model));
             labelSpan.title = m.model;
             childModelWrap.append(labelSpan, poolBadge(doc, m.pool));
             if (m.is_monitor) {
-              childModelWrap.appendChild(badge(doc, "monitor", "red"));
+              childModelWrap.appendChild(badge(doc, "Monitor", "red"));
             }
             childModelTd.appendChild(childModelWrap);
 
-            const childTot = el(doc, "td", "is-num mono tabular", fmtCompactTokens(m.total_tokens));
+            const childIn = el(doc, "td", "is-num tabular", fmtCompactTokens(m.input_tokens));
+            childIn.title = `${fmtInt(m.input_tokens)} input tokens`;
+            const childCache = el(doc, "td", "is-num tabular usage-muted-cell", fmtCompactTokens(m.cache_read_tokens));
+            childCache.title = `${fmtInt(m.cache_read_tokens)} cache-read tokens`;
+            const childOut = el(doc, "td", "is-num tabular", fmtCompactTokens(m.output_tokens));
+            childOut.title = `${fmtInt(m.output_tokens)} output tokens`;
+            const childTot = el(doc, "td", "is-num tabular", fmtCompactTokens(m.total_tokens));
             childTot.title = `${fmtInt(m.total_tokens)} tokens`;
 
             childTr.append(
               childModelTd,
-              el(doc, "td", "is-num mono tabular", fmtInt(m.calls)),
-              el(doc, "td", "is-num mono tabular", fmtInt(m.input_tokens)),
-              el(doc, "td", "is-num mono tabular usage-muted-cell", fmtInt(m.cache_read_tokens)),
-              el(doc, "td", "is-num mono tabular", fmtInt(m.output_tokens)),
+              el(doc, "td", "is-num tabular", fmtInt(m.calls)),
+              childIn,
+              childCache,
+              childOut,
               childTot,
               el(
                 doc,
                 "td",
-                `is-num mono tabular ${m.priced ? "is-strong" : "usage-muted-cell"}`,
+                m.priced ? "is-num tabular is-strong" : "is-num usage-muted-cell",
                 m.priced ? fmtUsd(m.cost_usd) : "unpriced",
               ),
-              el(doc, "td", "is-num mono usage-muted-cell", "—"),
+              el(doc, "td", "is-num usage-muted-cell", "—"),
               el(doc, "td", "usage-col-open", ""),
             );
             return childTr;
@@ -2069,7 +2485,7 @@
             expanded = next;
             toggleBtn.setAttribute("aria-expanded", String(expanded));
             toggleIconWrap.classList.toggle("is-collapsed", !expanded);
-            for (const cr of childRows) cr.hidden = !expanded;
+            setUsageChildRowsExpanded(doc, win, childRows, expanded);
           };
           toggleBtn.addEventListener("click", () => {
             setExpanded(!expanded);
@@ -2104,7 +2520,7 @@
       h2Mod.id = "usage-models-heading";
       const modRight = el(doc, "div", "usage-section-head-right");
       modRight.appendChild(
-        el(doc, "span", "usage-muted-sm mono", `Pricing mode: ${data.quota?.pricing_mode || "auto"}`),
+        el(doc, "span", "usage-muted-sm", `Pricing mode: ${data.quota?.pricing_mode || "auto"}`),
       );
       modHead.append(h2Mod, modRight);
       modSection.appendChild(modHead);
@@ -2145,30 +2561,48 @@
           if (!grp.hasEffortTiers) {
             const m = grp.children[0];
             const tr = el(doc, "tr");
-            const tdModel = el(doc, "td", "mono");
-            tdModel.append(
-              el(doc, "div", "is-strong", grp.baseModel),
-              el(doc, "div", "usage-muted-xs", grp.family),
-            );
+            const tdModel = el(doc, "td");
+            const cellWrap = el(doc, "div", "usage-chat-cell-wrap");
+            const spacer = el(doc, "span", "usage-disclosure-spacer");
+            spacer.setAttribute("aria-hidden", "true");
+            const modelCol = el(doc, "div", "usage-chat-content");
+            const titleDiv = el(doc, "div", "is-strong");
+            const brandIcon = createModelBrandIcon(doc, grp.baseModel, grp.pool);
+            if (brandIcon) {
+              const wrap = el(doc, "span", "model-label-wrap");
+              wrap.append(brandIcon, el(doc, "span", "model-label-text", grp.baseModel));
+              titleDiv.appendChild(wrap);
+            } else {
+              titleDiv.textContent = grp.baseModel;
+            }
+            modelCol.append(titleDiv, el(doc, "div", "usage-muted-xs", grp.family));
+            cellWrap.append(spacer, modelCol);
+            tdModel.appendChild(cellWrap);
             const tdPool = el(doc, "td");
             tdPool.appendChild(poolBadge(doc, grp.pool));
             if (m.is_monitor) {
-              tdPool.append(doc.createTextNode(" "), badge(doc, "monitor", "red"));
+              tdPool.append(doc.createTextNode(" "), badge(doc, "Monitor", "red"));
             }
-            const tdTot = el(doc, "td", "is-num mono tabular is-strong", fmtCompactTokens(m.total_tokens));
+            const tdIn = el(doc, "td", "is-num tabular", fmtCompactTokens(m.input_tokens));
+            tdIn.title = `${fmtInt(m.input_tokens)} input tokens`;
+            const tdCache = el(doc, "td", "is-num tabular usage-muted-cell", fmtCompactTokens(m.cache_read_tokens));
+            tdCache.title = `${fmtInt(m.cache_read_tokens)} cache-read tokens`;
+            const tdOut = el(doc, "td", "is-num tabular", fmtCompactTokens(m.output_tokens));
+            tdOut.title = `${fmtInt(m.output_tokens)} output tokens`;
+            const tdTot = el(doc, "td", "is-num tabular is-strong", fmtCompactTokens(m.total_tokens));
             tdTot.title = `${fmtInt(m.total_tokens)} tokens`;
             tr.append(
               tdModel,
               tdPool,
-              el(doc, "td", "is-num mono tabular", fmtInt(m.calls)),
-              el(doc, "td", "is-num mono tabular", fmtInt(m.input_tokens)),
-              el(doc, "td", "is-num mono tabular usage-muted-cell", fmtInt(m.cache_read_tokens)),
-              el(doc, "td", "is-num mono tabular", fmtInt(m.output_tokens)),
+              el(doc, "td", "is-num tabular", fmtInt(m.calls)),
+              tdIn,
+              tdCache,
+              tdOut,
               tdTot,
               el(
                 doc,
                 "td",
-                `is-num mono tabular is-strong ${m.priced ? "" : "usage-muted-cell"}`,
+                m.priced ? "is-num tabular is-strong" : "is-num is-strong usage-muted-cell",
                 m.priced ? fmtUsd(m.cost_usd) : "unpriced",
               ),
             );
@@ -2179,7 +2613,7 @@
           let expanded = false;
           const headerTr = el(doc, "tr", "usage-group-row");
 
-          const tdModel = el(doc, "td", "mono");
+          const tdModel = el(doc, "td");
           const modelCellWrap = el(doc, "div", "usage-chat-cell-wrap");
           const toggleBtn = el(doc, "button", "icon-btn icon-btn-xs usage-disclosure-btn");
           toggleBtn.type = "button";
@@ -2190,10 +2624,22 @@
           toggleBtn.appendChild(iconWrap);
           const modelTextCol = el(doc, "div", "usage-chat-content");
           const titleWrap = el(doc, "div", "usage-chat-title-row");
-          const tierCountLabel = grp.children.length === 1 ? "1 tier" : `${grp.children.length} tiers`;
+          const titleSpan = el(doc, "span", "is-strong");
+          const brandIcon = createModelBrandIcon(doc, grp.baseModel, grp.pool);
+          if (brandIcon) {
+            const wrap = el(doc, "span", "model-label-wrap");
+            wrap.append(brandIcon, el(doc, "span", "model-label-text", grp.baseModel));
+            titleSpan.appendChild(wrap);
+          } else {
+            titleSpan.textContent = grp.baseModel;
+          }
           titleWrap.append(
-            el(doc, "span", "is-strong", grp.baseModel),
-            el(doc, "span", "usage-muted-xs", `(${tierCountLabel})`),
+            titleSpan,
+            appendMixed(doc, el(doc, "span", "usage-muted-xs"), [
+              "(",
+              numEl(doc, String(grp.children.length)),
+              grp.children.length === 1 ? " tier)" : " tiers)",
+            ]),
           );
           modelTextCol.append(titleWrap, el(doc, "div", "usage-muted-xs", grp.family));
           modelCellWrap.append(toggleBtn, modelTextCol);
@@ -2202,23 +2648,29 @@
           const tdPool = el(doc, "td");
           tdPool.appendChild(poolBadge(doc, grp.pool));
           if (grp.children.some((c) => c.is_monitor)) {
-            tdPool.append(doc.createTextNode(" "), badge(doc, "monitor", "red"));
+            tdPool.append(doc.createTextNode(" "), badge(doc, "Monitor", "red"));
           }
-          const tdTot = el(doc, "td", "is-num mono tabular is-strong", fmtCompactTokens(grp.total_tokens));
+          const grpIn = el(doc, "td", "is-num tabular is-strong", fmtCompactTokens(grp.input_tokens));
+          grpIn.title = `${fmtInt(grp.input_tokens)} input tokens`;
+          const grpCache = el(doc, "td", "is-num tabular usage-muted-cell", fmtCompactTokens(grp.cache_read_tokens));
+          grpCache.title = `${fmtInt(grp.cache_read_tokens)} cache-read tokens`;
+          const grpOut = el(doc, "td", "is-num tabular is-strong", fmtCompactTokens(grp.output_tokens));
+          grpOut.title = `${fmtInt(grp.output_tokens)} output tokens`;
+          const tdTot = el(doc, "td", "is-num tabular is-strong", fmtCompactTokens(grp.total_tokens));
           tdTot.title = `${fmtInt(grp.total_tokens)} tokens`;
 
           headerTr.append(
             tdModel,
             tdPool,
-            el(doc, "td", "is-num mono tabular is-strong", fmtInt(grp.calls)),
-            el(doc, "td", "is-num mono tabular is-strong", fmtInt(grp.input_tokens)),
-            el(doc, "td", "is-num mono tabular usage-muted-cell", fmtInt(grp.cache_read_tokens)),
-            el(doc, "td", "is-num mono tabular is-strong", fmtInt(grp.output_tokens)),
+            el(doc, "td", "is-num tabular is-strong", fmtInt(grp.calls)),
+            grpIn,
+            grpCache,
+            grpOut,
             tdTot,
             el(
               doc,
               "td",
-              `is-num mono tabular is-strong ${grp.priced ? "" : "usage-muted-cell"}`,
+              grp.priced ? "is-num tabular is-strong" : "is-num is-strong usage-muted-cell",
               grp.priced ? fmtUsd(grp.cost_usd) : "unpriced",
             ),
           );
@@ -2227,22 +2679,28 @@
             const effort = child.effort ?? splitModelEffort(child.model).effort ?? child.model;
             const childTr = el(doc, "tr", "usage-child-row");
             childTr.hidden = true;
-            const childModelTd = el(doc, "td", "usage-child-model-cell mono", effort);
+            const childModelTd = el(doc, "td", "usage-child-model-cell", effort);
             childModelTd.title = child.model;
-            const childTot = el(doc, "td", "is-num mono tabular", fmtCompactTokens(child.total_tokens));
+            const childIn = el(doc, "td", "is-num tabular", fmtCompactTokens(child.input_tokens));
+            childIn.title = `${fmtInt(child.input_tokens)} input tokens`;
+            const childCache = el(doc, "td", "is-num tabular usage-muted-cell", fmtCompactTokens(child.cache_read_tokens));
+            childCache.title = `${fmtInt(child.cache_read_tokens)} cache-read tokens`;
+            const childOut = el(doc, "td", "is-num tabular", fmtCompactTokens(child.output_tokens));
+            childOut.title = `${fmtInt(child.output_tokens)} output tokens`;
+            const childTot = el(doc, "td", "is-num tabular", fmtCompactTokens(child.total_tokens));
             childTot.title = `${fmtInt(child.total_tokens)} tokens`;
             childTr.append(
               childModelTd,
               el(doc, "td", "", ""),
-              el(doc, "td", "is-num mono tabular", fmtInt(child.calls)),
-              el(doc, "td", "is-num mono tabular", fmtInt(child.input_tokens)),
-              el(doc, "td", "is-num mono tabular usage-muted-cell", fmtInt(child.cache_read_tokens)),
-              el(doc, "td", "is-num mono tabular", fmtInt(child.output_tokens)),
+              el(doc, "td", "is-num tabular", fmtInt(child.calls)),
+              childIn,
+              childCache,
+              childOut,
               childTot,
               el(
                 doc,
                 "td",
-                `is-num mono tabular ${child.priced ? "is-strong" : "usage-muted-cell"}`,
+                child.priced ? "is-num tabular is-strong" : "is-num usage-muted-cell",
                 child.priced ? fmtUsd(child.cost_usd) : "unpriced",
               ),
             );
@@ -2253,7 +2711,7 @@
             expanded = next;
             toggleBtn.setAttribute("aria-expanded", String(expanded));
             iconWrap.classList.toggle("is-collapsed", !expanded);
-            for (const cr of childRows) cr.hidden = !expanded;
+            setUsageChildRowsExpanded(doc, win, childRows, expanded);
           };
           const toggleGroup = () => {
             setExpanded(!expanded);
@@ -2319,13 +2777,13 @@
       for (const rc of data.rate_cards || []) {
         const tr = el(doc, "tr");
         const tdPool = el(doc, "td");
-        tdPool.appendChild(badge(doc, rc.pool, rc.pool === "gemini" ? "green" : "amber"));
+        tdPool.appendChild(poolBadge(doc, rc.pool));
         tr.append(
           el(doc, "td", "is-strong", rc.family),
           tdPool,
-          el(doc, "td", "is-num mono tabular", `$${Number(rc.input_per_m).toFixed(2)}`),
-          el(doc, "td", "is-num mono tabular", `$${Number(rc.cache_read_per_m).toFixed(3)}`),
-          el(doc, "td", "is-num mono tabular", `$${Number(rc.output_per_m).toFixed(2)}`),
+          el(doc, "td", "is-num tabular", `$${Number(rc.input_per_m).toFixed(2)}`),
+          el(doc, "td", "is-num tabular", `$${Number(rc.cache_read_per_m).toFixed(3)}`),
+          el(doc, "td", "is-num tabular", `$${Number(rc.output_per_m).toFixed(2)}`),
           el(doc, "td", "usage-muted-cell", rc.schedule_note),
         );
         rBody.appendChild(tr);
@@ -2343,7 +2801,7 @@
       const origin = win.location?.origin || "http://127.0.0.1:5003";
       const apiUrl = `${origin}/api/usage?${qs.toString()}`;
       const curlCmd = `curl -s -b "agyremote_session=<cookie>" "${apiUrl}" | python3 -m json.tool`;
-      const agyQuotaCmd = "agy -p /quota --output-format json --log-file /dev/null";
+      const agyQuotaCmd = "agy usage --json";
 
       const card = el(doc, "section", "usage-card usage-export-card");
       card.appendChild(el(doc, "h2", "usage-card-title", "Retrieve Active Window via API or Export"));
@@ -2352,7 +2810,7 @@
         const box = el(doc, "div", "usage-snippet-box");
         box.appendChild(el(doc, "div", "usage-muted-sm", labelText));
         const row = el(doc, "div", "usage-snippet-row");
-        const pre = el(doc, "pre", "usage-snippet-pre mono", cmdText);
+        const pre = el(doc, "pre", "usage-snippet-pre", cmdText);
         const copyBtn = el(doc, "button", "secondary-btn btn-xs usage-copy-btn");
         copyBtn.type = "button";
         const copyLabel = el(doc, "span", "", "Copy");
@@ -2379,7 +2837,10 @@
       const exportRow = el(doc, "div", "usage-export-actions");
       const csvLink = el(doc, "a", "primary-btn usage-export-link");
       csvLink.href = `/api/usage/export?format=csv&${qs.toString()}`;
-      csvLink.append(createIcon(doc, "download", 14), el(doc, "span", "", `Download CSV (${data.chats.length} chats)`));
+      csvLink.append(
+        createIcon(doc, "download", 14),
+        appendMixed(doc, el(doc, "span"), ["Download CSV (", numEl(doc, String(data.chats.length)), " chats)"]),
+      );
 
       const jsonLink = el(doc, "a", "secondary-btn usage-export-link");
       jsonLink.href = `/api/usage/export?format=json&${qs.toString()}`;
@@ -2399,10 +2860,9 @@
 
       if (chatDialogTitle) chatDialogTitle.textContent = "Loading chat details...";
       if (chatDialogSubtitle) chatDialogSubtitle.textContent = cid;
-      if (chatDialogOpenBtn) chatDialogOpenBtn.hidden = true;
       if (chatDialogBody) {
         chatDialogBody.scrollTop = 0;
-        chatDialogBody.replaceChildren(el(doc, "p", "usage-muted-sm mono", "Scanning step timeline..."));
+        chatDialogBody.replaceChildren(el(doc, "p", "usage-muted-sm", "Scanning step timeline..."));
       }
       chatDialog.showModal?.();
 
@@ -2428,7 +2888,7 @@
         if (err?.name === "AbortError") return;
         if (chatDialogBody) {
           chatDialogBody.replaceChildren(
-            el(doc, "p", "usage-warn-sm mono is-danger-txt", `Failed to load chat: ${err.message}`),
+            el(doc, "p", "usage-warn-sm is-danger-txt", `Failed to load chat: ${err.message}`),
           );
         }
       }
@@ -2436,16 +2896,13 @@
 
     function renderChatDetail(detail) {
       const isTitleGroup = detail.is_collapsed_project && detail.cid.startsWith("collapsed:");
-      const hideOpenChat = Boolean(detail.is_collapsed_project || detail.is_monitor_bucket);
-      activeDetailCid = hideOpenChat ? null : detail.cid;
-      if (chatDialogOpenBtn) {
-        chatDialogOpenBtn.hidden = hideOpenChat;
-      }
+      activeDetailCid = null;
       if (chatDialogTitle) chatDialogTitle.textContent = detail.title;
       if (chatDialogSubtitle) {
+        const deletedSuffix = detail.deleted_on_disk ? " · Deleted on disk" : "";
         const subtitleText = detail.is_collapsed_project
-          ? `${isTitleGroup ? "Collapsed group" : "Collapsed project"}${isTitleGroup && detail.project_name ? ` · ${detail.project_name}` : ""} · first step ${fmtLocalTime(detail.first_ts)} · cutoff ${fmtLocalTime(detail.window.cutoff)}`
-          : `${detail.project_name ? `${detail.project_name} · ` : ""}${detail.cid} · first step ${fmtLocalTime(detail.first_ts)} · cutoff ${fmtLocalTime(detail.window.cutoff)}`;
+          ? `${isTitleGroup ? "Collapsed group" : "Collapsed project"}${isTitleGroup && detail.project_name ? ` · ${detail.project_name}` : ""} · first step ${fmtLocalTime(detail.first_ts)} · cutoff ${fmtLocalTime(detail.window.cutoff)}${deletedSuffix}`
+          : `${detail.project_name ? `${detail.project_name} · ` : ""}${detail.cid} · first step ${fmtLocalTime(detail.first_ts)} · cutoff ${fmtLocalTime(detail.window.cutoff)}${deletedSuffix}`;
         chatDialogSubtitle.textContent = subtitleText;
         chatDialogSubtitle.title = subtitleText;
       }
@@ -2456,29 +2913,47 @@
         {
           count: detail.in_window.switch_count,
           tone: "is-amber",
-          text: `Model switches in window: ${fmtInt(detail.in_window.switch_count)} switch(es) forced cold-cache re-reads (+${fmtUsd(detail.in_window.switch_penalty_usd)} extra API cost).`,
+          parts: [
+            "Model switches in window: ",
+            numEl(doc, fmtInt(detail.in_window.switch_count)),
+            " switch(es) forced cold-cache re-reads (+",
+            numEl(doc, fmtUsd(detail.in_window.switch_penalty_usd)),
+            " extra API cost).",
+          ],
           title: "Extra API spend from re-reading prior context uncached (input rate minus cache-read rate).",
         },
         {
           count: detail.in_window.auto_switch_count,
           tone: "is-purple",
-          text: `Auto-switches in window: ${fmtInt(detail.in_window.auto_switch_count)} orchestrator planner <-> executor transition(s) (+${fmtUsd(detail.in_window.auto_switch_penalty_usd)} extra API cost).`,
+          parts: [
+            "Auto-switches in window: ",
+            numEl(doc, fmtInt(detail.in_window.auto_switch_count)),
+            " orchestrator planner <-> executor transition(s) (+",
+            numEl(doc, fmtUsd(detail.in_window.auto_switch_penalty_usd)),
+            " extra API cost).",
+          ],
           title:
             "Automated orchestrator planner <-> executor routing transitions (excluded from manual SWITCH totals).",
         },
       ]) {
         if (sw.count <= 0) continue;
-        const banner = el(doc, "div", `usage-detail-banner ${sw.tone}`, sw.text);
+        const banner = appendMixed(doc, el(doc, "div", `usage-detail-banner ${sw.tone}`), sw.parts);
         banner.title = sw.title;
         bodyNodes.push(banner);
       }
 
       if (detail.in_window.rewind_count > 0) {
-        const rwBannerText =
+        const rwParts =
           detail.in_window.rewind_penalty_usd > 0
-            ? `Rewinds in window: ${fmtInt(detail.in_window.rewind_count)} rewind(s) forced cold-cache re-reads (+${fmtUsd(detail.in_window.rewind_penalty_usd)} extra API cost).`
-            : `Rewinds in window: ${fmtInt(detail.in_window.rewind_count)} rewind(s).`;
-        const rwBanner = el(doc, "div", "usage-detail-banner is-blue", rwBannerText);
+            ? [
+                "Rewinds in window: ",
+                numEl(doc, fmtInt(detail.in_window.rewind_count)),
+                " rewind(s) forced cold-cache re-reads (+",
+                numEl(doc, fmtUsd(detail.in_window.rewind_penalty_usd)),
+                " extra API cost).",
+              ]
+            : ["Rewinds in window: ", numEl(doc, fmtInt(detail.in_window.rewind_count)), " rewind(s)."];
+        const rwBanner = appendMixed(doc, el(doc, "div", "usage-detail-banner is-blue"), rwParts);
         rwBanner.title =
           "Chat /rewind boundaries: extra API spend from re-reading prior context uncached (input rate minus cache-read rate).";
         bodyNodes.push(rwBanner);
@@ -2486,12 +2961,19 @@
 
       if (Number(detail.in_window.monitor_calls || 0) > 0) {
         const mw = detail.in_window;
-        const monBanner = el(
-          doc,
-          "div",
-          "usage-detail-banner is-red",
-          `Safety monitors in window: ${fmtInt(mw.monitor_calls)} call(s) (${fmtInt(mw.monitor_s2_calls || 0)} Stage 2 flash-lite · ${fmtInt(mw.monitor_s3_calls || 0)} Stage 3 hydrogen-sonar) · ~${fmtCompactTokens(mw.monitor_tokens || 0)} est. tokens (~${fmtUsd(mw.monitor_cost_usd || 0)} est. API cost, included in totals).`,
-        );
+        const monBanner = appendMixed(doc, el(doc, "div", "usage-detail-banner is-red"), [
+          "Safety monitors in window: ",
+          numEl(doc, fmtInt(mw.monitor_calls)),
+          " call(s) (",
+          numEl(doc, fmtInt(mw.monitor_s2_calls || 0)),
+          " Stage 2 flash-lite · ",
+          numEl(doc, fmtInt(mw.monitor_s3_calls || 0)),
+          " Stage 3 hydrogen-sonar) · ",
+          numEl(doc, `~${fmtCompactTokens(mw.monitor_tokens || 0)}`),
+          " est. tokens (",
+          numEl(doc, `~${fmtUsd(mw.monitor_cost_usd || 0)}`),
+          " est. API cost, included in totals).",
+        ]);
         monBanner.title =
           "Hidden background safety monitor LLM calls parsed from CLI/ACP logs (~4 chars per token).";
         bodyNodes.push(monBanner);
@@ -2504,12 +2986,13 @@
             ? "this collapsed project has activity"
             : "this chat started";
         bodyNodes.push(
-          el(
-            doc,
-            "div",
-            "usage-detail-banner is-blue",
-            `Partial window: ${subject} before cutoff (${fmtLocalTime(detail.first_ts)}). ${fmtInt(detail.excluded_steps_before)} earlier steps were excluded; showing ${fmtInt(detail.in_window.calls)} steps from cutoff onward.`,
-          ),
+          appendMixed(doc, el(doc, "div", "usage-detail-banner is-blue"), [
+            `Partial window: ${subject} before cutoff (${fmtLocalTime(detail.first_ts)}). `,
+            numEl(doc, fmtInt(detail.excluded_steps_before)),
+            " earlier steps were excluded; showing ",
+            numEl(doc, fmtInt(detail.in_window.calls)),
+            " steps from cutoff onward.",
+          ]),
         );
       }
 
@@ -2519,28 +3002,37 @@
         const box = el(doc, "div", "usage-card usage-detail-stat-box");
         box.append(
           el(doc, "div", "is-strong", title),
-          el(
-            doc,
-            "div",
-            "mono tabular",
-            `${fmtUsd(stats.total_cost_usd)} · ${fmtCompactTokens(stats.total_tokens)} tok · ${fmtInt(stats.calls)} calls`,
-          ),
-          el(doc, "div", "usage-muted-xs mono tabular", `cache excl. ${fmtUsd(stats.total_cost_excl_cache_usd)}`),
-          el(
-            doc,
-            "div",
-            "usage-muted-xs mono tabular",
-            `in ${fmtInt(stats.input_tokens)} · cache ${fmtInt(stats.cache_read_tokens)} · out ${fmtInt(stats.output_tokens)}`,
-          ),
+          appendMixed(doc, el(doc, "div"), [
+            numEl(doc, fmtUsd(stats.total_cost_usd)),
+            " · ",
+            numEl(doc, fmtCompactTokens(stats.total_tokens)),
+            " tok · ",
+            numEl(doc, fmtInt(stats.calls)),
+            " calls",
+          ]),
+          appendMixed(doc, el(doc, "div", "usage-muted-xs"), [
+            "cache excl. ",
+            numEl(doc, fmtUsd(stats.total_cost_excl_cache_usd)),
+          ]),
+          appendMixed(doc, el(doc, "div", "usage-muted-xs"), [
+            "in ",
+            numEl(doc, fmtInt(stats.input_tokens)),
+            " · cache ",
+            numEl(doc, fmtInt(stats.cache_read_tokens)),
+            " · out ",
+            numEl(doc, fmtInt(stats.output_tokens)),
+          ]),
         );
         if (Number(stats.monitor_calls || 0) > 0) {
           box.appendChild(
-            el(
-              doc,
-              "div",
-              "usage-muted-xs mono tabular is-red-txt",
-              `monitors: ${fmtInt(stats.monitor_calls)} calls (${fmtInt(stats.monitor_s3_calls || 0)} S3) · ~${fmtUsd(stats.monitor_cost_usd || 0)}`,
-            ),
+            appendMixed(doc, el(doc, "div", "usage-muted-xs is-red-txt"), [
+              "monitors: ",
+              numEl(doc, fmtInt(stats.monitor_calls)),
+              " calls (",
+              numEl(doc, fmtInt(stats.monitor_s3_calls || 0)),
+              " S3) · ",
+              numEl(doc, `~${fmtUsd(stats.monitor_cost_usd || 0)}`),
+            ]),
           );
         }
         return box;
@@ -2563,11 +3055,15 @@
       if (detailModels.length > 0) {
         const modWrap = el(doc, "div", "usage-card usage-table-section");
         const modBar = el(doc, "div", "usage-section-head");
-        const h2DetailModels = el(doc, "h2", "usage-card-title", `Models in Window (${detailModels.length})`);
+        const h2DetailModels = appendMixed(doc, el(doc, "h2", "usage-card-title"), [
+          "Models in Window (",
+          numEl(doc, String(detailModels.length)),
+          ")",
+        ]);
         h2DetailModels.id = "usage-detail-models-heading";
         modBar.append(
           h2DetailModels,
-          el(doc, "span", "usage-muted-xs mono", "Aggregated by model / effort"),
+          el(doc, "span", "usage-muted-xs", "Aggregated by model / effort"),
         );
         modWrap.appendChild(modBar);
 
@@ -2575,7 +3071,7 @@
         mScroll.setAttribute("role", "region");
         mScroll.setAttribute("aria-labelledby", "usage-detail-models-heading");
         mScroll.tabIndex = 0;
-        const mTable = el(doc, "table", "usage-table usage-table-compact mono tabular");
+        const mTable = el(doc, "table", "usage-table usage-table-compact");
         const mHead = el(doc, "thead");
         const mTrH = el(doc, "tr");
         for (const [lbl, right] of [
@@ -2602,16 +3098,21 @@
           const tdPool = el(doc, "td", "");
           tdPool.appendChild(poolBadge(doc, m.pool));
           if (m.is_monitor) {
-            tdPool.append(doc.createTextNode(" "), badge(doc, "monitor", "red"));
+            tdPool.append(doc.createTextNode(" "), badge(doc, "Monitor", "red"));
           }
           mTr.append(
             tdMod,
             tdPool,
-            el(doc, "td", "is-num", fmtInt(m.calls)),
-            el(doc, "td", "is-num", fmtInt(m.input_tokens)),
-            el(doc, "td", "is-num usage-muted-cell", fmtInt(m.cache_read_tokens)),
-            el(doc, "td", "is-num", fmtInt(m.output_tokens)),
-            el(doc, "td", `is-num is-strong ${m.priced ? "" : "usage-warn-txt"}`, m.priced ? fmtUsd(m.cost_usd) : "unpriced"),
+            el(doc, "td", "is-num tabular", fmtInt(m.calls)),
+            el(doc, "td", "is-num tabular", fmtInt(m.input_tokens)),
+            el(doc, "td", "is-num tabular usage-muted-cell", fmtInt(m.cache_read_tokens)),
+            el(doc, "td", "is-num tabular", fmtInt(m.output_tokens)),
+            el(
+              doc,
+              "td",
+              m.priced ? "is-num tabular is-strong" : "is-num is-strong usage-warn-txt",
+              m.priced ? fmtUsd(m.cost_usd) : "unpriced",
+            ),
           );
           mBody.appendChild(mTr);
         }
@@ -2629,7 +3130,11 @@
 
       const stepWrap = el(doc, "div", "usage-card usage-table-section");
       const stepHeadBar = el(doc, "div", "usage-section-head");
-      const h2DetailSteps = el(doc, "h2", "usage-card-title", `Steps in Window (${(detail.steps || []).length})`);
+      const h2DetailSteps = appendMixed(doc, el(doc, "h2", "usage-card-title"), [
+        "Steps in Window (",
+        numEl(doc, String((detail.steps || []).length)),
+        ")",
+      ]);
       h2DetailSteps.id = "usage-detail-steps-heading";
       const rightMeta = el(doc, "div", "usage-section-head-right");
       if (hasGroups) {
@@ -2638,7 +3143,7 @@
         rightMeta.appendChild(ctrl.btn);
       }
       rightMeta.appendChild(
-        el(doc, "span", "usage-muted-xs mono", detail.steps_truncated ? "Showing latest 400 steps" : "Newest first"),
+        el(doc, "span", "usage-muted-xs", detail.steps_truncated ? "Showing latest 400 steps" : "Newest first"),
       );
       stepHeadBar.append(h2DetailSteps, rightMeta);
       stepWrap.appendChild(stepHeadBar);
@@ -2654,7 +3159,7 @@
       tScroll.setAttribute("role", "region");
       tScroll.setAttribute("aria-labelledby", "usage-detail-steps-heading");
       tScroll.tabIndex = 0;
-      const table = el(doc, "table", "usage-table usage-table-compact mono tabular");
+      const table = el(doc, "table", "usage-table usage-table-compact");
       table.appendChild(el(doc, "caption", "sr-only", "Chronological steps inside selected window"));
       const thead = el(doc, "thead");
       const trH = el(doc, "tr");
@@ -2693,20 +3198,27 @@
                 : "";
         const tr = el(doc, "tr", rowClass);
 
-        const stepLabel = isMonitor
-          ? s.step_index != null
-            ? `~${s.step_index}`
-            : "mon"
-          : !detail.is_collapsed_project && s.is_subagent
-            ? `${s.step_index ?? "?"} (${s.agent_name || s.cid.slice(0, 6)})`
-            : String(s.step_index ?? "?");
+        let stepTd;
+        if (isMonitor) {
+          stepTd =
+            s.step_index != null
+              ? el(doc, "td", "is-num tabular", `~${s.step_index}`)
+              : el(doc, "td", "is-num", "mon");
+        } else if (!detail.is_collapsed_project && s.is_subagent) {
+          stepTd = appendMixed(doc, el(doc, "td", "is-num"), [
+            numEl(doc, String(s.step_index ?? "?")),
+            ` (${s.agent_name || s.cid.slice(0, 6)})`,
+          ]);
+        } else {
+          stepTd = el(doc, "td", s.step_index != null ? "is-num tabular" : "is-num", String(s.step_index ?? "?"));
+        }
 
         const modelCell = el(doc, "td", "");
         const titleParts = [];
         if (isMonitor) {
           const stage = Number(s.monitor_stage || 2);
           modelCell.append(
-            el(doc, "span", "usage-tag-label is-red-txt", `MON S${stage}`),
+            el(doc, "span", "usage-tag-label is-red-txt", `Monitor S${stage}`),
             doc.createTextNode(" "),
             renderModelLabel(doc, s.model, s.type, false),
           );
@@ -2719,7 +3231,7 @@
         } else {
           if (isRewind) {
             modelCell.append(
-              el(doc, "span", "usage-tag-label is-blue-txt", "REWIND"),
+              el(doc, "span", "usage-tag-label is-blue-txt", "Rewind"),
               doc.createTextNode(` (from #${s.rewound_from_step})`),
             );
             titleParts.push(
@@ -2736,8 +3248,8 @@
           }
           if (isSwitch && s.model && s.switched_from) {
             modelCell.append(
-              el(doc, "span", `usage-tag-label ${switchTone}`, isAutoSwitch ? "AUTOSW" : "SWITCH"),
-              doc.createTextNode(` ${formatSwitchModelName(s.switched_from)} -> ${formatSwitchModelName(s.model)}`),
+              el(doc, "span", `usage-tag-label ${switchTone}`, isAutoSwitch ? "Auto-switch" : "Switch"),
+              doc.createTextNode(` ${formatSwitchModelName(s.switched_from)} \u2192 ${formatSwitchModelName(s.model)}`),
             );
             if (s.re_uncached_tokens > 0) {
               titleParts.push(
@@ -2753,21 +3265,32 @@
         if (titleParts.length > 0) modelCell.title = titleParts.join(" · ");
 
         const costCell = el(doc, "td", "is-num");
-        costCell.textContent = isMonitor ? `~${fmtUsd(s.cost_usd)}` : fmtUsd(s.cost_usd);
+        costCell.appendChild(el(doc, "div", "tabular", isMonitor ? `~${fmtUsd(s.cost_usd)}` : fmtUsd(s.cost_usd)));
         if (isSwitch && s.switch_penalty_usd > 0) {
-          costCell.appendChild(el(doc, "div", `usage-muted-xs ${switchTone}`, `+${fmtUsd(s.switch_penalty_usd)} cold`));
+          costCell.appendChild(
+            appendMixed(
+              doc,
+              el(doc, "div", `usage-muted-xs ${isAutoSwitch ? "is-purple-txt" : "is-amber-txt"}`),
+              [numEl(doc, `+${fmtUsd(s.switch_penalty_usd)}`), " cold"],
+            ),
+          );
         } else if (!isSwitch && isRewind && s.rewind_penalty_usd > 0) {
-          costCell.appendChild(el(doc, "div", "usage-muted-xs is-blue-txt", `+${fmtUsd(s.rewind_penalty_usd)} cold`));
+          costCell.appendChild(
+            appendMixed(doc, el(doc, "div", "usage-muted-xs is-blue-txt"), [
+              numEl(doc, `+${fmtUsd(s.rewind_penalty_usd)}`),
+              " cold",
+            ]),
+          );
         }
 
         const estPrefix = isMonitor || s.estimated_tokens ? "~" : "";
         tr.append(
           el(doc, "td", `usage-muted-cell${nested ? " usage-child-model-cell" : ""}`, fmtLocalTime(s.ts)),
-          el(doc, "td", "is-num", stepLabel),
+          stepTd,
           modelCell,
-          el(doc, "td", "is-num", `${estPrefix}${fmtInt(s.input_tokens)}`),
-          el(doc, "td", "is-num usage-muted-cell", fmtInt(s.cache_read_tokens)),
-          el(doc, "td", "is-num", `${estPrefix}${fmtInt(s.output_tokens)}`),
+          el(doc, "td", "is-num tabular", `${estPrefix}${fmtInt(s.input_tokens)}`),
+          el(doc, "td", "is-num tabular usage-muted-cell", fmtInt(s.cache_read_tokens)),
+          el(doc, "td", "is-num tabular", `${estPrefix}${fmtInt(s.output_tokens)}`),
           costCell,
         );
         return tr;
@@ -2783,12 +3306,12 @@
         const headerTr = el(doc, "tr", entry.isMonitor ? "usage-group-row usage-row-monitor" : "usage-group-row");
 
         const tsTd = el(doc, "td", "usage-muted-cell", fmtLocalTime(entry.lastTs));
-        tsTd.title = `${fmtLocalTime(entry.firstTs)} -> ${fmtLocalTime(entry.lastTs)}`;
+        tsTd.title = `${fmtLocalTime(entry.firstTs)} \u2192 ${fmtLocalTime(entry.lastTs)}`;
         const stepRange =
           entry.minStepIndex !== null && entry.maxStepIndex !== null
             ? `${entry.isMonitor ? "~" : ""}${entry.minStepIndex}\u2013${entry.maxStepIndex}`
             : String(entry.steps.length);
-        const stepTd = el(doc, "td", "is-num usage-muted-cell", stepRange);
+        const stepTd = el(doc, "td", "is-num tabular usage-muted-cell", stepRange);
 
         const modelTd = el(doc, "td", "");
         const modelWrap = el(doc, "div", "usage-chat-cell-wrap");
@@ -2802,7 +3325,7 @@
         const modelSpan = el(doc, "span", "is-strong");
         if (entry.isMonitor) {
           modelSpan.append(
-            el(doc, "span", "usage-tag-label is-red-txt", `MON S${entry.monitorStage || 2}`),
+            el(doc, "span", "usage-tag-label is-red-txt", `Monitor S${entry.monitorStage || 2}`),
             doc.createTextNode(" "),
           );
         }
@@ -2810,7 +3333,11 @@
         modelWrap.append(
           toggleBtn,
           modelSpan,
-          el(doc, "span", "usage-muted-xs", `(${fmtInt(entry.steps.length)} ${entry.isMonitor ? "checks" : "steps"})`),
+          appendMixed(doc, el(doc, "span", "usage-muted-xs"), [
+            "(",
+            numEl(doc, fmtInt(entry.steps.length)),
+            entry.isMonitor ? " checks)" : " steps)",
+          ]),
         );
         modelTd.appendChild(modelWrap);
 
@@ -2819,10 +3346,10 @@
           tsTd,
           stepTd,
           modelTd,
-          el(doc, "td", "is-num is-strong", `${grpPrefix}${fmtInt(entry.input_tokens)}`),
-          el(doc, "td", "is-num usage-muted-cell", fmtInt(entry.cache_read_tokens)),
-          el(doc, "td", "is-num is-strong", `${grpPrefix}${fmtInt(entry.output_tokens)}`),
-          el(doc, "td", "is-num is-strong", `${grpPrefix}${fmtUsd(entry.cost_usd)}`),
+          el(doc, "td", "is-num tabular is-strong", `${grpPrefix}${fmtInt(entry.input_tokens)}`),
+          el(doc, "td", "is-num tabular usage-muted-cell", fmtInt(entry.cache_read_tokens)),
+          el(doc, "td", "is-num tabular is-strong", `${grpPrefix}${fmtInt(entry.output_tokens)}`),
+          el(doc, "td", "is-num tabular is-strong", `${grpPrefix}${fmtUsd(entry.cost_usd)}`),
         );
 
         const childRows = entry.steps.map((st) => {
@@ -2834,7 +3361,7 @@
           expanded = next;
           toggleBtn.setAttribute("aria-expanded", String(expanded));
           iconWrap.classList.toggle("is-collapsed", !expanded);
-          for (const cr of childRows) cr.hidden = !expanded;
+          setUsageChildRowsExpanded(doc, win, childRows, expanded);
         };
         const toggleGroup = () => {
           setExpanded(!expanded);
@@ -2867,7 +3394,7 @@
       matchInput.value = matchVal;
       matchInput.placeholder = "Match project or chat title";
       matchInput.setAttribute("aria-label", "Match project name, ID, or chat title");
-      matchInput.className = "ui-input mono usage-cal-match-input";
+      matchInput.className = "ui-input usage-cal-match-input";
 
       const nickInput = doc.createElement("input");
       nickInput.type = "text";
@@ -2936,9 +3463,13 @@
           cb.dataset.role = "proj-check";
           cb.value = value;
           cb.checked = isChecked;
-          const nameSpan = el(doc, "span", "mono truncate", p.name || p.id);
+          const nameSpan = el(doc, "span", "truncate", p.name || p.id);
           nameSpan.title = p.id ? `${p.name} (${p.id})` : p.name;
-          const countSpan = el(doc, "span", "usage-muted-xs mono tabular", `(${p.transcript_count})`);
+          const countSpan = appendMixed(doc, el(doc, "span", "usage-muted-xs"), [
+            "(",
+            numEl(doc, String(p.transcript_count)),
+            ")",
+          ]);
           countSpan.title = `${p.transcript_count} scanned transcript(s)`;
           label.append(cb, nameSpan, countSpan);
 
@@ -2974,6 +3505,121 @@
         customRows.push(createCustomCollapseRow("", ""));
       }
       calCustomRulesListEl.replaceChildren(...customRows);
+    }
+
+    function renderDeletedProjectsLedger(allProjects = [], errText = "") {
+      if (!calDeletedProjectsListEl) return;
+      if (errText) {
+        if (calDeletedSummaryEl) calDeletedSummaryEl.textContent = errText;
+        calDeletedProjectsListEl.replaceChildren(el(doc, "p", "setting-desc", errText));
+        return;
+      }
+      const list = Array.isArray(allProjects) ? allProjects : [];
+      const retired = list.filter((p) => p && (p.hidden || p.deletedOnDiskAt) && !p.mergedIntoId);
+      const targets = list.filter((p) => p && !p.hidden && !p.mergedIntoId);
+      if (calDeletedSummaryEl) {
+        calDeletedSummaryEl.textContent = `${retired.length} retired/deleted project${retired.length === 1 ? "" : "s"}`;
+      }
+      if (!retired.length) {
+        calDeletedProjectsListEl.replaceChildren(
+          el(doc, "p", "setting-desc", "No retired or deleted projects currently in the ledger."),
+        );
+        return;
+      }
+
+      const nodes = retired.map((proj) => {
+        const row = el(doc, "div", "usage-cal-deleted-row");
+        const info = el(doc, "div", "usage-cal-deleted-info");
+        const titleLine = el(doc, "div", "usage-cal-deleted-title");
+        titleLine.appendChild(el(doc, "span", "truncate", proj.name || proj.id));
+        if (proj.nodeId && proj.nodeId !== "local") {
+          titleLine.appendChild(badge(doc, proj.nodeLabel || proj.nodeId, "muted"));
+        }
+        titleLine.appendChild(badge(doc, "Deleted", "muted"));
+        info.appendChild(titleLine);
+        if (proj.primaryCwd || proj.workspacePaths?.[0]) {
+          info.appendChild(el(doc, "div", "setting-desc mono truncate", proj.primaryCwd || proj.workspacePaths[0]));
+        }
+
+        const actions = el(doc, "div", "usage-cal-deleted-actions");
+        if (targets.length > 0) {
+          const sel = el(doc, "select", "ui-select usage-del-merge-select");
+          for (const t of targets) {
+            if (t.id === proj.id) continue;
+            const opt = el(doc, "option", "", t.nodeId && t.nodeId !== "local" ? `${t.name} (${t.nodeLabel || t.nodeId})` : t.name);
+            opt.value = t.id;
+            if (!sel.value) sel.value = t.id;
+            sel.appendChild(opt);
+          }
+          if (sel.childNodes.length > 0) {
+            const mergeBtn = el(doc, "button", "secondary-btn btn-xs", "Merge");
+            mergeBtn.type = "button";
+            mergeBtn.addEventListener("click", async () => {
+              if (!sel.value) return;
+              mergeBtn.disabled = true;
+              try {
+                await apiFetch("/api/projects/merge", {
+                  method: "POST",
+                  body: { sourceIds: [proj.id], targetId: sel.value },
+                });
+                showToast(`Merged "${proj.name || proj.id}" into target project`);
+                await refreshDeletedProjectsLedger();
+                if (isActiveView()) await loadAll({ refreshLiveQuota: false });
+              } catch (err) {
+                showToast(err?.message || "Merge failed");
+              } finally {
+                mergeBtn.disabled = false;
+              }
+            });
+            actions.append(sel, mergeBtn);
+          }
+        }
+
+        const purgeBtn = el(doc, "button", "secondary-btn btn-xs", "Purge");
+        purgeBtn.type = "button";
+        let confirming = false;
+        purgeBtn.addEventListener("click", async () => {
+          if (!confirming) {
+            confirming = true;
+            purgeBtn.className = "danger-btn btn-xs";
+            purgeBtn.textContent = "Confirm purge";
+            return;
+          }
+          purgeBtn.disabled = true;
+          try {
+            await apiFetch("/api/usage/ledger", {
+              method: "DELETE",
+              body: { confirm: true, projectId: proj.id, nodeId: proj.nodeId || "local" },
+            });
+            showToast(`Purged deleted usage history for "${proj.name || proj.id}"`);
+            await refreshDeletedProjectsLedger();
+            if (isActiveView()) await loadAll({ refreshLiveQuota: false });
+          } catch (err) {
+            showToast(err?.message || "Purge failed");
+            confirming = false;
+            purgeBtn.className = "secondary-btn btn-xs";
+            purgeBtn.textContent = "Purge";
+            purgeBtn.disabled = false;
+          }
+        });
+        actions.appendChild(purgeBtn);
+        row.append(info, actions);
+        return row;
+      });
+      calDeletedProjectsListEl.replaceChildren(...nodes);
+    }
+
+    async function refreshDeletedProjectsLedger() {
+      if (!calDeletedProjectsListEl) return;
+      try {
+        const res = await apiFetch("/api/projects?includeHidden=1");
+        renderDeletedProjectsLedger(res?.projects || []);
+      } catch (err) {
+        const msg = isMissingRoute404(err)
+          ? "Restart agyremote.service to manage retired SQLite project history."
+          : err?.message || "Could not inspect deleted projects";
+        renderDeletedProjectsLedger([], msg);
+      }
     }
 
     async function openCalibrationDialog() {
@@ -3015,6 +3661,7 @@
         quotaCfg?.collapsed_nicknames ?? {},
         projList ?? [],
       );
+      void refreshDeletedProjectsLedger();
       calDialog.showModal?.();
     }
 
@@ -3151,20 +3798,9 @@
       inflight = ctrl;
       try {
         const qs = buildUsageQueryParams();
-        const ovQs = new win.URLSearchParams({ group: state.group });
-        if (state.device && state.device !== "all") ovQs.set("device", state.device);
-        const [ov, us, lqResp] = await Promise.all([
-          apiFetch(`/api/usage/overview?${ovQs.toString()}`, { signal: ctrl?.signal }),
-          apiFetch(`/api/usage?${qs.toString()}`, { signal: ctrl?.signal }),
-          apiFetch("/api/quota?refresh=0", { signal: ctrl?.signal }).catch(() => null),
-        ]);
+        const us = await apiFetch(`/api/usage?${qs.toString()}`, { signal: ctrl?.signal });
         if (ctrl?.signal?.aborted) return;
-        overview = ov;
         usage = us;
-        if (lqResp) {
-          liveQuota = lqResp.raw || lqResp;
-          onLiveQuotaUpdated(lqResp);
-        }
         showError(null);
         syncProjectSelectOptions();
         renderDeviceFilterBar();
@@ -3191,7 +3827,7 @@
         liveQuota = lqResp?.raw || lqResp;
         onLiveQuotaUpdated(lqResp);
         if (lqResp?.error) showToast(lqResp.error);
-        else showToast("Synced /quota");
+        else showToast("Synced quota");
         if (reconcileActiveLiveBucket()) {
           syncControlsFromState();
           await loadUsageOnly();
@@ -3207,7 +3843,7 @@
           syncQuotaBtn.disabled = false;
           syncQuotaBtn.classList.remove("spinning");
         }
-        if (syncQuotaLabel) syncQuotaLabel.textContent = "Sync /quota";
+        if (syncQuotaLabel) syncQuotaLabel.textContent = "Sync quota";
       }
     }
 
@@ -3280,13 +3916,9 @@
         });
       }
 
-      for (const btn of liveBucketBtns) {
-        btn.addEventListener("click", () => {
-          const bid = btn.dataset?.liveBucket || "";
-          const bucket = findLiveBucket(bid);
-          if (bucket?.window_active) setLiveBucket(bucket);
-        });
-      }
+      clearWindowBtn?.addEventListener("click", () => {
+        setSince("24h");
+      });
 
       syncQuotaBtn?.addEventListener("click", () => void syncLiveQuotaNow());
       doc.getElementById("btn-usage-calibrate")?.addEventListener("click", () => void openCalibrationDialog());
@@ -3297,8 +3929,10 @@
         const raw = customSinceInput?.value?.trim() || "";
         if (raw) {
           setSince(raw);
+          customSincePopover?.hidePopover?.();
         } else if (datetimePicker?.value) {
           setSince(datetimePicker.value);
+          customSincePopover?.hidePopover?.();
         }
       });
 
@@ -3306,6 +3940,7 @@
         if (datetimePicker.value) {
           if (customSinceInput) customSinceInput.value = datetimePicker.value;
           setSince(datetimePicker.value);
+          customSincePopover?.hidePopover?.();
         }
       });
 
@@ -3354,11 +3989,6 @@
 
       doc.getElementById("btn-close-usage-chat-dialog")?.addEventListener("click", () => {
         chatDialog?.close?.();
-      });
-      chatDialogOpenBtn?.addEventListener("click", () => {
-        const cid = activeDetailCid;
-        chatDialog?.close?.();
-        if (cid) onOpenChat(cid);
       });
 
       doc.getElementById("btn-close-usage-calibrate")?.addEventListener("click", () => {
@@ -3464,6 +4094,9 @@
     buildCollapsedConfig,
     bucketQuerySince,
     resolveActiveLiveBucketId,
+    getModelBrand,
+    renderModelLabel,
+    setUsageChildRowsExpanded,
     renderBurnHistogram,
     createUsageController,
   };
