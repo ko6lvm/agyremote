@@ -859,7 +859,15 @@ private fun FilesTabView(
                 AgyIconButton(icon = AgyIcons.Copy, contentDescription = "Copy file", size = 30.dp, iconSize = 14.dp, onClick = { copyToClipboard(openFile.content) })
             }
             HorizontalDivider(color = palette.borderSubtle)
-            if (openFile.binary) {
+            if (openFile.isImageFile) {
+                Box(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    WorkspaceImageCard(
+                        alt = openFile.path.substringAfterLast('/').substringAfterLast('\\'),
+                        url = openFile.path,
+                        explicitSource = openFile.source,
+                    )
+                }
+            } else if (openFile.binary) {
                 Text("Binary file (${openFile.size} bytes) — preview unavailable.", fontSize = 12.5.sp, color = palette.textMuted)
             } else if (openFile.kind == "markdown" && !rawMode) {
                 Box(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {

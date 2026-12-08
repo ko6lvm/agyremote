@@ -1,9 +1,12 @@
 package org.ko6lvm.agyremote.shared
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.cio.CIO
+import org.jetbrains.skia.Image
 import org.ko6lvm.agyremote.shared.model.MAX_ATTACHMENT_BYTES
 import org.ko6lvm.agyremote.shared.model.PersistedAppPreferences
 import org.ko6lvm.agyremote.shared.model.PersistedHostState
@@ -193,3 +196,8 @@ actual fun PlatformPredictiveBackHandler(
     onCancel: () -> Unit,
     onBack: () -> Unit,
 ) = Unit
+
+actual fun decodeImageBytes(bytes: ByteArray): ImageBitmap? =
+    runCatching {
+        if (bytes.isEmpty()) null else Image.makeFromEncoded(bytes).toComposeImageBitmap()
+    }.getOrNull()

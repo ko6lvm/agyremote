@@ -17,6 +17,8 @@ sealed class MdBlock {
     ) : MdBlock()
     data class NumberedList(val start: Int, val items: List<List<MdInline>>) : MdBlock()
     data class Table(val headers: List<List<MdInline>>, val rows: List<List<List<MdInline>>>) : MdBlock()
+    data class DisplayMath(val tex: String) : MdBlock()
+    data class Image(val alt: String, val url: String) : MdBlock()
     data object HorizontalRule : MdBlock()
 }
 
@@ -27,6 +29,8 @@ sealed class MdInline {
     data class Strike(val value: String, val children: List<MdInline> = emptyList()) : MdInline()
     data class Code(val value: String) : MdInline()
     data class Link(val label: String, val url: String) : MdInline()
+    data class InlineMath(val tex: String) : MdInline()
+    data class Image(val alt: String, val url: String) : MdInline()
 }
 
 /**
@@ -65,18 +69,44 @@ object MarkdownParser {
                 continue
             }
 
-            // Fenced code block (``` or ~~~)
+            // Fenced code block (``` or ~~~) including ```math / ```latex / ```tex
             if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
                 val fence = trimmed.substring(0, 3)
                 val lang = trimmed.substring(3).trim()
                 val codeLines = mutableListOf<String>()
                 i += 1
-                while (i < lines.size && !lines[i].trim().startsWith(fence)) {
+                var closed = false
+                while (i < lines.size) {
+                    if (lines[i].trim().startsWith(fence)) {
+                        closed = true
+                        i += 1
+                        break
+                    }
                     codeLines.add(lines[i])
                     i += 1
                 }
-                if (i < lines.size) i += 1
-                out.add(MdBlock.CodeFence(language = lang, code = codeLines.joinToString("\n")))
+                val code = codeLines.joinToString("\n")
+                if (closed && lang.lowercase() in setOf("math", "latex", "tex") && code.isNotBlank()) {
+                    out.add(MdBlock.DisplayMath(code.trim()))
+                } else {
+                    out.add(MdBlock.CodeFence(language = lang, code = code))
+                }
+                continue
+            }
+
+            // Display math block ($$...$$, \[...\], or standalone \begin{env}...\end{env})
+            val mathBlock = MathParser.matchDisplayMathBlock(lines, i)
+            if (mathBlock != null) {
+                out.add(MdBlock.DisplayMath(mathBlock.tex))
+                i = mathBlock.nextIdx
+                continue
+            }
+
+            // Standalone image line (![alt](url) or <img ...>)
+            val standaloneImg = tryParseStandaloneImageLine(trimmed)
+            if (standaloneImg != null) {
+                out.add(MdBlock.Image(alt = standaloneImg.alt, url = standaloneImg.url))
+                i += 1
                 continue
             }
 
@@ -140,12 +170,17 @@ object MarkdownParser {
                     items.add(parsed)
                     structured.add(BulletItem(inlines = parsed, indent = indent, checked = checked))
                     i += 1
+                    var peek = i
+                    while (peek < lines.size && lines[peek].isBlank()) peek += 1
+                    if (peek > i && peek < lines.size && bulletRe.matches(lines[peek])) {
+                        i = peek
+                    }
                 }
                 out.add(MdBlock.BulletList(items = items, structuredItems = structured))
                 continue
             }
 
-            // Numbered list
+            // Numbered list (supports loose blank-line-separated items)
             val nmFirst = numberedRe.matchEntire(line)
             if (nmFirst != null) {
                 val startNum = nmFirst.groupValues[1].toIntOrNull() ?: 1
@@ -154,6 +189,11 @@ object MarkdownParser {
                     val m = numberedRe.matchEntire(lines[i]) ?: break
                     items.add(parseInlines(m.groupValues[2]))
                     i += 1
+                    var peek = i
+                    while (peek < lines.size && lines[peek].isBlank()) peek += 1
+                    if (peek > i && peek < lines.size && numberedRe.matches(lines[peek])) {
+                        i = peek
+                    }
                 }
                 out.add(MdBlock.NumberedList(startNum, items))
                 continue
@@ -169,6 +209,7 @@ object MarkdownParser {
                 if (headingRe.matches(curTrim) || hrRe.matches(curTrim)) break
                 if (curTrim.startsWith(">") || bulletRe.matches(cur) || numberedRe.matches(cur)) break
                 if (cur.contains('|') && i + 1 < lines.size && tableSepRe.matches(lines[i + 1])) break
+                if (MathParser.isDisplayMathStartLine(lines, i) || tryParseStandaloneImageLine(curTrim) != null) break
                 paraLines.add(cur)
                 i += 1
             }
@@ -218,8 +259,43 @@ object MarkdownParser {
     }
 
     private data class ParsedLink(val label: String, val url: String, val nextIndex: Int)
+    private data class ParsedHtmlImg(val alt: String, val url: String, val nextIndex: Int)
 
-    private fun tryReadBalancedLink(text: String, startIdx: Int): ParsedLink? {
+    private val imgSrcRe = Regex("""\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')""", RegexOption.IGNORE_CASE)
+    private val imgAltRe = Regex("""\balt\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+
+    private fun tryReadHtmlImage(text: String, startIdx: Int): ParsedHtmlImg? {
+        if (startIdx < 0 || startIdx + 4 >= text.length || text[startIdx] != '<') return null
+        val sub = text.substring(startIdx, (startIdx + 6).coerceAtMost(text.length)).lowercase()
+        if (!sub.startsWith("<img") || (sub.length > 4 && !sub[4].isWhitespace() && sub[4] != '/' && sub[4] != '>')) {
+            return null
+        }
+        val close = text.indexOf('>', startIdx + 4)
+        if (close == -1 || close - startIdx > 1024) return null
+        val tag = text.substring(startIdx, close + 1)
+        val srcM = imgSrcRe.find(tag) ?: return null
+        val rawSrc = (srcM.groupValues[1].ifEmpty { srcM.groupValues[2] }).trim()
+        if (rawSrc.isEmpty() || rawSrc.startsWith("javascript:", ignoreCase = true)) return null
+        val altM = imgAltRe.find(tag)
+        val alt = if (altM != null) (altM.groupValues[1].ifEmpty { altM.groupValues[2] }).trim() else ""
+        return ParsedHtmlImg(alt = alt, url = rawSrc, nextIndex = close + 1)
+    }
+
+    private fun tryParseStandaloneImageLine(trimmed: String): ParsedHtmlImg? {
+        if (trimmed.startsWith("![")) {
+            val link = tryReadBalancedLink(trimmed, 1, allowEmptyLabel = true)
+            if (link != null && link.nextIndex == trimmed.length) {
+                return ParsedHtmlImg(alt = link.label, url = link.url, nextIndex = trimmed.length)
+            }
+        }
+        if (trimmed.startsWith("<img", ignoreCase = true)) {
+            val img = tryReadHtmlImage(trimmed, 0)
+            if (img != null && img.nextIndex == trimmed.length) return img
+        }
+        return null
+    }
+
+    private fun tryReadBalancedLink(text: String, startIdx: Int, allowEmptyLabel: Boolean = false): ParsedLink? {
         val n = text.length
         if (startIdx >= n || text[startIdx] != '[') return null
         var i = startIdx + 1
@@ -242,7 +318,7 @@ object MarkdownParser {
         }
         if (bracketDepth != 0 || i + 1 >= n || text[i + 1] != '(') return null
         val label = text.substring(startIdx + 1, i)
-        if (label.isEmpty()) return null
+        if (!allowEmptyLabel && label.isEmpty()) return null
         var j = i + 2
         var parenDepth = 1
         while (j < n) {
@@ -291,6 +367,39 @@ object MarkdownParser {
                 }
             }
 
+            // Image ![alt](url)
+            if (ch == '!' && i + 1 < n && text[i + 1] == '[') {
+                val parsed = tryReadBalancedLink(text, i + 1, allowEmptyLabel = true)
+                if (parsed != null) {
+                    flushBuf()
+                    out.add(MdInline.Image(alt = parsed.label, url = parsed.url))
+                    i = parsed.nextIndex
+                    continue
+                }
+            }
+
+            // Inline HTML <img ...>
+            if (ch == '<' && i + 4 < n && (text[i + 1] == 'i' || text[i + 1] == 'I')) {
+                val img = tryReadHtmlImage(text, i)
+                if (img != null) {
+                    flushBuf()
+                    out.add(MdInline.Image(alt = img.alt, url = img.url))
+                    i = img.nextIndex
+                    continue
+                }
+            }
+
+            // Inline LaTeX math ($...$, $$...$$, \(...\), \[...\])
+            if (ch == '$' || (ch == '\\' && i + 1 < n && (text[i + 1] == '(' || text[i + 1] == '['))) {
+                val math = MathParser.tryReadInlineMath(text, i)
+                if (math != null) {
+                    flushBuf()
+                    out.add(MdInline.InlineMath(math.tex))
+                    i = math.nextIdx
+                    continue
+                }
+            }
+
             // Link [label](url) with balanced brackets/backticks/parens
             if (ch == '[') {
                 val parsed = tryReadBalancedLink(text, i)
@@ -302,14 +411,14 @@ object MarkdownParser {
                 }
             }
 
-            // Bold **...** or __...__ (recursively parses inner links/code)
+            // Bold **...** or __...__ (recursively parses inner links/code/math)
             if ((ch == '*' && i + 1 < n && text[i + 1] == '*') || (ch == '_' && i + 1 < n && text[i + 1] == '_')) {
                 val delim = text.substring(i, i + 2)
                 val end = text.indexOf(delim, i + 2)
                 if (end > i + 2) {
                     val inner = text.substring(i + 2, end)
                     flushBuf()
-                    val children = if (inner.contains('[') || inner.contains('`') || inner.contains('*') || inner.contains('~')) {
+                    val children = if (inner.contains('[') || inner.contains('`') || inner.contains('*') || inner.contains('~') || inner.contains('$') || inner.contains("\\(")) {
                         parseInlines(inner, depth + 1)
                     } else {
                         emptyList()

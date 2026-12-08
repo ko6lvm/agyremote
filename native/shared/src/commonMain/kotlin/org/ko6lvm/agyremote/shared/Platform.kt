@@ -1,6 +1,7 @@
 package org.ko6lvm.agyremote.shared
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.ImageBitmap
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -130,3 +131,5 @@ expect fun PlatformPredictiveBackHandler(
     onCancel: () -> Unit = {},
     onBack: () -> Unit,
 )
+
+expect fun decodeImageBytes(bytes: ByteArray): ImageBitmap?

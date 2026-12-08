@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -575,6 +576,9 @@ private fun WorkspaceShell(
     )
     val maxBackShiftPx = with(density) { 16.dp.toPx() }
 
+    CompositionLocalProvider(
+        LocalWorkspaceImageLoader provides { url, src -> store.loadWorkspaceImage(url, src) },
+    ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isCompact = maxWidth < 780.dp
         val backAction = resolveBackAction(
@@ -892,6 +896,7 @@ private fun WorkspaceShell(
                 }
             }
         }
+    }
     }
 
     renamingSession?.let { target ->

@@ -117,4 +117,43 @@ class MarkdownParserTest {
         assertEquals(null, list.structuredItems[2].checked)
         assertEquals(2, list.structuredItems[2].indent)
     }
+
+    @Test
+    fun phase5_parsesLooseListsDisplayMathInlineMathAndImages() {
+        val md = """
+            1. Step one with inline math ${'$'}E = mc^2${'$'} and currency ${'$'}5 to ${'$'}10.
+
+            2. Step two with inline image <img src="charts/out.png" alt="Plot"> here.
+
+            3. Step three.
+
+            ```math
+            \frac{a + b}{c} = \sum_{i=1}^{n} x_i
+            ```
+
+            $$
+            \sqrt{x^2 + 1}
+            $$
+
+            ![Diagram](artifacts/arch.png)
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(md)
+        val numList = assertIs<MdBlock.NumberedList>(blocks[0])
+        assertEquals(1, numList.start)
+        assertEquals(3, numList.items.size)
+        assertTrue(numList.items[0].any { it is MdInline.InlineMath && it.tex == "E = mc^2" })
+        assertTrue(numList.items[0].filterIsInstance<MdInline.InlineMath>().size == 1)
+        assertTrue(numList.items[1].any { it is MdInline.Image && it.url == "charts/out.png" && it.alt == "Plot" })
+
+        val fenceMath = assertIs<MdBlock.DisplayMath>(blocks[1])
+        assertTrue(fenceMath.tex.contains("\\frac{a + b}{c}"))
+
+        val blockMath = assertIs<MdBlock.DisplayMath>(blocks[2])
+        assertEquals("\\sqrt{x^2 + 1}", blockMath.tex)
+
+        val imgBlock = assertIs<MdBlock.Image>(blocks[3])
+        assertEquals("Diagram", imgBlock.alt)
+        assertEquals("artifacts/arch.png", imgBlock.url)
+    }
 }

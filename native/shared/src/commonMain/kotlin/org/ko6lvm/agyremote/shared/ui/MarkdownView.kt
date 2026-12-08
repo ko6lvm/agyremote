@@ -1,6 +1,7 @@
 package org.ko6lvm.agyremote.shared.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,26 +14,35 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -41,22 +51,29 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import org.ko6lvm.agyremote.shared.copyToClipboard
 import org.ko6lvm.agyremote.shared.markdown.MarkdownParser
 import org.ko6lvm.agyremote.shared.markdown.MdBlock
 import org.ko6lvm.agyremote.shared.markdown.MdInline
 import org.ko6lvm.agyremote.shared.openExternalUrl
+import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
+import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
 import org.ko6lvm.agyremote.shared.ui.theme.AgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.AgyPalette
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
+
+val LocalWorkspaceImageLoader = staticCompositionLocalOf<(suspend (url: String, source: String?) -> ImageBitmap?)?> { null }
 
 @Composable
 fun MarkdownView(
@@ -98,7 +115,7 @@ fun MarkdownView(
                             else -> 14.5.sp
                         }
                         Text(
-                            text = buildInlineAnnotated(block.inlines, palette, fonts, linkHandler),
+                            text = buildInlineAnnotated(block.inlines, palette, fonts, linkHandler, size),
                             fontSize = size,
                             fontWeight = FontWeight.Medium,
                             color = palette.textPrimary,
@@ -107,13 +124,39 @@ fun MarkdownView(
                     }
 
                     is MdBlock.Paragraph -> {
-                        Text(
-                            text = buildInlineAnnotated(block.inlines, palette, fonts, linkHandler),
-                            fontSize = baseFontSize,
-                            color = palette.textPrimary,
-                            lineHeight = 22.sp,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        if (block.inlines.any { it is MdInline.Image }) {
+                            val runBuf = mutableListOf<MdInline>()
+                            @Composable
+                            fun flushRun() {
+                                if (runBuf.isNotEmpty()) {
+                                    Text(
+                                        text = buildInlineAnnotated(runBuf.toList(), palette, fonts, linkHandler, baseFontSize),
+                                        fontSize = baseFontSize,
+                                        color = palette.textPrimary,
+                                        lineHeight = 22.sp,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    runBuf.clear()
+                                }
+                            }
+                            for (node in block.inlines) {
+                                if (node is MdInline.Image) {
+                                    flushRun()
+                                    WorkspaceImageCard(alt = node.alt, url = node.url, onOpenFallback = linkHandler)
+                                } else {
+                                    runBuf.add(node)
+                                }
+                            }
+                            flushRun()
+                        } else {
+                            Text(
+                                text = buildInlineAnnotated(block.inlines, palette, fonts, linkHandler, baseFontSize),
+                                fontSize = baseFontSize,
+                                color = palette.textPrimary,
+                                lineHeight = 22.sp,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
 
                     is MdBlock.Blockquote -> {
@@ -130,7 +173,7 @@ fun MarkdownView(
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = buildInlineAnnotated(block.inlines, palette, fonts, linkHandler),
+                                text = buildInlineAnnotated(block.inlines, palette, fonts, linkHandler, baseFontSize),
                                 fontSize = baseFontSize,
                                 color = palette.textSecondary,
                                 lineHeight = 21.sp,
@@ -158,7 +201,7 @@ fun MarkdownView(
                                         )
                                     }
                                     Text(
-                                        text = buildInlineAnnotated(item.inlines, palette, fonts, linkHandler),
+                                        text = buildInlineAnnotated(item.inlines, palette, fonts, linkHandler, baseFontSize),
                                         fontSize = baseFontSize,
                                         color = if (item.checked == true) palette.textSecondary else palette.textPrimary,
                                         lineHeight = 21.5.sp,
@@ -182,7 +225,7 @@ fun MarkdownView(
                                         color = palette.textMuted,
                                     )
                                     Text(
-                                        text = buildInlineAnnotated(item, palette, fonts, linkHandler),
+                                        text = buildInlineAnnotated(item, palette, fonts, linkHandler, baseFontSize),
                                         fontSize = baseFontSize,
                                         color = palette.textPrimary,
                                         lineHeight = 21.5.sp,
@@ -195,6 +238,14 @@ fun MarkdownView(
 
                     is MdBlock.CodeFence -> {
                         CodeFenceCard(language = block.language, code = block.code)
+                    }
+
+                    is MdBlock.DisplayMath -> {
+                        DisplayMathCard(tex = block.tex, baseFontSize = baseFontSize)
+                    }
+
+                    is MdBlock.Image -> {
+                        WorkspaceImageCard(alt = block.alt, url = block.url, onOpenFallback = linkHandler)
                     }
 
                     is MdBlock.Table -> {
@@ -295,6 +346,199 @@ private fun plainInlineLength(inlines: List<MdInline>): Int = inlines.sumOf {
         is MdInline.Strike -> if (it.children.isNotEmpty()) plainInlineLength(it.children) else it.value.length
         is MdInline.Code -> it.value.length + 2
         is MdInline.Link -> it.label.trim().removeSurrounding("`").removeSurrounding("**").length
+        is MdInline.InlineMath -> it.tex.length
+        is MdInline.Image -> it.alt.ifBlank { it.url.substringAfterLast('/') }.length
+    }
+}
+
+@Composable
+fun WorkspaceImageCard(
+    alt: String,
+    url: String,
+    explicitSource: String? = null,
+    onOpenFallback: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
+    val loader = LocalWorkspaceImageLoader.current
+    var bitmap by remember(url, explicitSource) { mutableStateOf<ImageBitmap?>(null) }
+    var loading by remember(url, explicitSource) { mutableStateOf(false) }
+    var attempted by remember(url, explicitSource) { mutableStateOf(false) }
+    var showLightbox by remember(url) { mutableStateOf(false) }
+    var zoom2x by remember(url) { mutableStateOf(false) }
+
+    LaunchedEffect(url, explicitSource, loader) {
+        if (loader == null) {
+            bitmap = null
+            loading = false
+            attempted = true
+            return@LaunchedEffect
+        }
+        loading = true
+        bitmap = runCatching { loader(url, explicitSource) }.getOrNull()
+        loading = false
+        attempted = true
+    }
+
+    val bmp = bitmap
+    val displayAlt = alt.ifBlank { url.substringAfterLast('/').substringAfterLast('\\').ifBlank { "Image" } }
+
+    if (bmp != null) {
+        Surface(
+            color = palette.bgSurface,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, palette.border),
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { showLightbox = true },
+        ) {
+            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = displayAlt,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .clip(RoundedCornerShape(7.dp)),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = displayAlt,
+                        fontSize = 11.5.sp,
+                        color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("Tap to zoom", fontSize = 11.sp, color = palette.textMuted)
+                }
+            }
+        }
+
+        if (showLightbox) {
+            Dialog(
+                onDismissRequest = { showLightbox = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Surface(
+                    color = palette.bgPopover,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier
+                        .padding(16.dp)
+                        .widthIn(max = 900.dp)
+                        .fillMaxWidth(0.95f)
+                        .fillMaxHeight(0.88f),
+                ) {
+                    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = displayAlt,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            )
+                            AgySegmentedControl(
+                                options = listOf(false to "1x", true to "2x"),
+                                selected = zoom2x,
+                                onSelect = { zoom2x = it },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            AgyIconButton(
+                                icon = AgyIcons.Copy,
+                                contentDescription = "Copy image path",
+                                size = 30.dp,
+                                iconSize = 14.dp,
+                                onClick = { copyToClipboard(url) },
+                            )
+                            AgyIconButton(
+                                icon = AgyIcons.Close,
+                                contentDescription = "Close preview",
+                                size = 30.dp,
+                                iconSize = 15.dp,
+                                onClick = { showLightbox = false },
+                            )
+                        }
+                        HorizontalDivider(color = palette.borderSubtle)
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .background(palette.bgCanvas, RoundedCornerShape(9.dp))
+                                .horizontalScroll(rememberScrollState())
+                                .verticalScroll(rememberScrollState()),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = displayAlt,
+                                contentScale = ContentScale.Fit,
+                                modifier = if (zoom2x) {
+                                    Modifier.width(maxWidth * 2f).padding(12.dp)
+                                } else {
+                                    Modifier.fillMaxWidth().padding(8.dp)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } else if (loading || !attempted) {
+        Surface(
+            color = palette.bgSidebar,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, palette.borderSubtle),
+            modifier = modifier,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.6.dp, color = palette.accent)
+                Text(displayAlt, fontSize = 12.sp, fontFamily = fonts.mono, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    } else {
+        Surface(
+            color = palette.bgSidebar,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, palette.borderSubtle),
+            modifier = modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = onOpenFallback != null) {
+                onOpenFallback?.invoke(url)
+            },
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(AgyIcons.Image, null, tint = palette.textMuted, modifier = Modifier.size(14.dp))
+                Text(
+                    text = displayAlt,
+                    fontSize = 12.sp,
+                    fontFamily = fonts.mono,
+                    color = if (onOpenFallback != null) palette.blue else palette.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -420,20 +664,21 @@ private fun AnnotatedString.Builder.appendInlines(
     palette: AgyPalette,
     fonts: AgyFonts,
     onLinkClick: ((String) -> Unit)?,
+    baseFontSize: TextUnit = 14.5.sp,
 ) {
     for (node in inlines) {
         when (node) {
             is MdInline.Text -> append(node.value)
             is MdInline.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Medium)) {
-                if (node.children.isNotEmpty()) appendInlines(node.children, palette, fonts, onLinkClick)
+                if (node.children.isNotEmpty()) appendInlines(node.children, palette, fonts, onLinkClick, baseFontSize)
                 else append(node.value)
             }
             is MdInline.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                if (node.children.isNotEmpty()) appendInlines(node.children, palette, fonts, onLinkClick)
+                if (node.children.isNotEmpty()) appendInlines(node.children, palette, fonts, onLinkClick, baseFontSize)
                 else append(node.value)
             }
             is MdInline.Strike -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = palette.textMuted)) {
-                if (node.children.isNotEmpty()) appendInlines(node.children, palette, fonts, onLinkClick)
+                if (node.children.isNotEmpty()) appendInlines(node.children, palette, fonts, onLinkClick, baseFontSize)
                 else append(node.value)
             }
             is MdInline.Code -> withStyle(
@@ -445,6 +690,14 @@ private fun AnnotatedString.Builder.appendInlines(
                 ),
             ) {
                 append(" ${node.value} ")
+            }
+            is MdInline.InlineMath -> {
+                appendInlineMath(node.tex, palette, fonts, baseFontSize)
+            }
+            is MdInline.Image -> {
+                withStyle(SpanStyle(color = palette.blue, textDecoration = TextDecoration.Underline)) {
+                    append(node.alt.ifBlank { node.url.substringAfterLast('/') })
+                }
             }
             is MdInline.Link -> {
                 val trimmedLabel = node.label.trim()
@@ -491,7 +744,8 @@ fun buildInlineAnnotated(
     palette: AgyPalette,
     fonts: AgyFonts = AgyFonts(),
     onLinkClick: ((String) -> Unit)? = null,
+    baseFontSize: TextUnit = 14.5.sp,
 ): AnnotatedString =
     buildAnnotatedString {
-        appendInlines(inlines, palette, fonts, onLinkClick)
+        appendInlines(inlines, palette, fonts, onLinkClick, baseFontSize)
     }

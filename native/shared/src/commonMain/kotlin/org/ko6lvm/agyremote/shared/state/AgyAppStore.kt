@@ -1,5 +1,6 @@
 package org.ko6lvm.agyremote.shared.state
 
+import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -10,6 +11,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -30,6 +33,7 @@ import org.ko6lvm.agyremote.shared.createDefaultHostStorage
 import org.ko6lvm.agyremote.shared.createPlatformNotifier
 import org.ko6lvm.agyremote.shared.currentEpochMillis
 import org.ko6lvm.agyremote.shared.currentEpochSeconds
+import org.ko6lvm.agyremote.shared.decodeImageBytes
 import org.ko6lvm.agyremote.shared.defaultDeviceName
 import org.ko6lvm.agyremote.shared.markdown.MarkdownParser
 import org.ko6lvm.agyremote.shared.model.AcpStatus
@@ -524,6 +528,9 @@ class AgyAppStore(
     private val sessionWsSeq: MutableMap<String, Long> = mutableMapOf()
     private val terminalLruKeys = ArrayDeque<String>()
     private val terminalScrollbackCache = LinkedHashMap<String, String>()
+    private val imageCacheMutex = Mutex()
+    private val imageLruKeys = ArrayDeque<String>()
+    private val imageBitmapCache = LinkedHashMap<String, ImageBitmap>()
 
     fun contractPath(path: String, nodeId: String? = activeNodeId()): String =
         _state.value.contractPath(path, nodeId)
@@ -3302,6 +3309,76 @@ class AgyAppStore(
 
     fun closeWorkspaceFile() {
         _state.update { it.copy(inspector = it.inspector.copy(openFile = null, openFileHighlightLines = null)) }
+    }
+
+    suspend fun loadWorkspaceImage(rawUrl: String, explicitSource: String? = null): ImageBitmap? {
+        val currentApi = api ?: return null
+        val session = _state.value.activeSession ?: return null
+        val clean = rawUrl.trim()
+        if (clean.isEmpty()) return null
+        if (clean.startsWith("http://", ignoreCase = true) ||
+            clean.startsWith("https://", ignoreCase = true) ||
+            clean.startsWith("javascript:", ignoreCase = true) ||
+            clean.startsWith("data:", ignoreCase = true)
+        ) {
+            return null
+        }
+        val cwd = session.cwd
+        val sid = session.sessionId
+        val nodeId = session.nodeId?.takeIf { it.isNotBlank() && it != "local" }
+
+        val (relPath, source) = when {
+            clean.startsWith("file://", ignoreCase = true) -> {
+                val fsPath = clean.removePrefix("file://").removePrefix("file:")
+                    .replace(Regex("^/([A-Za-z]:/)"), "$1")
+                if (explicitSource != null) {
+                    fsPath to explicitSource
+                } else {
+                    val normCwd = cwd.replace('\\', '/').trimEnd('/')
+                    val normFs = fsPath.replace('\\', '/')
+                    if (normCwd.isNotEmpty() && normFs.startsWith("$normCwd/", ignoreCase = true)) {
+                        normFs.substring(normCwd.length + 1) to "workspace"
+                    } else {
+                        fsPath to "external"
+                    }
+                }
+            }
+            clean.startsWith("artifacts/", ignoreCase = true) -> {
+                clean.substring("artifacts/".length) to (explicitSource ?: "artifacts")
+            }
+            else -> clean to (explicitSource ?: "workspace")
+        }
+        if (relPath.endsWith(".svg", ignoreCase = true)) return null
+
+        val cacheKey = "${nodeId ?: "local"}:$cwd:$sid:$source:$relPath"
+        imageCacheMutex.withLock {
+            imageBitmapCache[cacheKey]?.let { hit ->
+                imageLruKeys.remove(cacheKey)
+                imageLruKeys.addLast(cacheKey)
+                return hit
+            }
+        }
+
+        val bytes = runCatching {
+            currentApi.getWorkspaceRawBytes(
+                cwd = cwd,
+                sessionId = sid,
+                relPath = relPath,
+                source = source,
+                nodeId = nodeId,
+            )
+        }.getOrNull() ?: return null
+        val bmp = decodeImageBytes(bytes) ?: return null
+        imageCacheMutex.withLock {
+            imageLruKeys.remove(cacheKey)
+            imageLruKeys.addLast(cacheKey)
+            imageBitmapCache[cacheKey] = bmp
+            while (imageLruKeys.size > 24) {
+                val evicted = imageLruKeys.removeFirst()
+                imageBitmapCache.remove(evicted)
+            }
+        }
+        return bmp
     }
 
     fun refreshSwarm() {
