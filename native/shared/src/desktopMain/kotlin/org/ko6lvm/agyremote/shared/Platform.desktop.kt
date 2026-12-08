@@ -4,9 +4,11 @@ import androidx.compose.runtime.Composable
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.cio.CIO
+import org.ko6lvm.agyremote.shared.model.MAX_ATTACHMENT_BYTES
 import org.ko6lvm.agyremote.shared.model.PersistedAppPreferences
 import org.ko6lvm.agyremote.shared.model.PersistedHostState
 import org.ko6lvm.agyremote.shared.model.PromptAttachment
+import org.ko6lvm.agyremote.shared.model.classifyAttachmentBytes
 import org.ko6lvm.agyremote.shared.net.AgyJson
 import java.awt.Desktop
 import java.awt.FileDialog
@@ -17,7 +19,6 @@ import java.io.File
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
-import java.util.Base64
 import kotlin.concurrent.thread
 
 actual fun createPlatformHttpClient(block: HttpClientConfig<*>.() -> Unit): HttpClient =
@@ -110,56 +111,35 @@ actual fun openExternalUrl(url: String) {
     }
 }
 
-actual fun pickAttachmentFile(onPicked: (PromptAttachment?) -> Unit) {
+actual fun pickAttachmentFiles(onPicked: (List<PromptAttachment>) -> Unit) {
     thread(isDaemon = true, name = "agy-file-picker") {
         val result = runCatching {
-            val dialog = FileDialog(null as Frame?, "Attach file", FileDialog.LOAD)
-            dialog.isVisible = true
-            val dir = dialog.directory
-            val fileName = dialog.file
+            val dialog = FileDialog(null as Frame?, "Attach files", FileDialog.LOAD).apply {
+                isMultipleMode = true
+                isVisible = true
+            }
+            val selectedFiles = dialog.files?.toList().orEmpty().ifEmpty {
+                val dir = dialog.directory
+                val fileName = dialog.file
+                if (!dir.isNullOrBlank() && !fileName.isNullOrBlank()) listOf(File(dir, fileName)) else emptyList()
+            }
             dialog.dispose()
-            if (dir.isNullOrBlank() || fileName.isNullOrBlank()) return@runCatching null
-            val file = File(dir, fileName)
-            if (!file.isFile || file.length() > 10L * 1024L * 1024L) return@runCatching null
-            val bytes = file.readBytes()
-            val mime = runCatching { Files.probeContentType(file.toPath()) }.getOrNull()
-                ?: guessMimeFromName(file.name)
-            if (mime.startsWith("image/")) {
-                PromptAttachment(
-                    kind = "image",
+            selectedFiles.mapNotNull { file ->
+                if (!file.isFile || file.length() > MAX_ATTACHMENT_BYTES.toLong()) {
+                    return@mapNotNull null
+                }
+                val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@mapNotNull null
+                val mime = runCatching { Files.probeContentType(file.toPath()) }.getOrNull()
+                classifyAttachmentBytes(
                     name = file.name,
                     mimeType = mime,
-                    data = Base64.getEncoder().encodeToString(bytes),
-                    size = bytes.size,
-                )
-            } else {
-                // Reject binary non-image files (matching web app.js:10366)
-                val probeLen = minOf(bytes.size, 4096)
-                val hasNul = (0 until probeLen).any { bytes[it] == 0.toByte() }
-                if (hasNul) return@runCatching null
-                PromptAttachment(
-                    kind = "file",
-                    name = file.name,
-                    mimeType = if (mime == "application/octet-stream") "text/plain" else mime,
+                    bytes = bytes,
                     path = file.absolutePath,
-                    text = bytes.toString(Charsets.UTF_8),
-                    size = bytes.size,
                 )
             }
-        }.getOrNull()
+        }.getOrDefault(emptyList())
         onPicked(result)
     }
-}
-
-private fun guessMimeFromName(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
-    "png" -> "image/png"
-    "jpg", "jpeg" -> "image/jpeg"
-    "webp" -> "image/webp"
-    "gif" -> "image/gif"
-    "pdf" -> "application/pdf"
-    "json" -> "application/json"
-    "md", "txt", "kt", "js", "ts", "py", "sh", "c", "h", "cpp", "rs", "go" -> "text/plain"
-    else -> "application/octet-stream"
 }
 
 private class DesktopPlatformNotifier : PlatformNotifier {

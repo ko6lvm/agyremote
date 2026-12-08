@@ -36,10 +36,10 @@ expect fun copyToClipboard(text: String)
 expect fun openExternalUrl(url: String)
 
 /**
- * Opens the native file/image picker and invokes [onPicked] with a base64-encoded [PromptAttachment]
- * (max 10 MiB), or null if cancelled or too large.
+ * Opens the native file/image picker (multi-select) and invokes [onPicked] with classified
+ * [PromptAttachment] items (max 6 MiB per file), or empty list if cancelled.
  */
-expect fun pickAttachmentFile(onPicked: (PromptAttachment?) -> Unit)
+expect fun pickAttachmentFiles(onPicked: (List<PromptAttachment>) -> Unit)
 
 sealed class NativeNotificationEvent {
     data class PermissionRequired(
@@ -91,6 +91,7 @@ expect fun createBackgroundKeepAliveController(): BackgroundKeepAliveController
 data class SharedIncomingItem(
     val text: String? = null,
     val attachment: PromptAttachment? = null,
+    val attachments: List<PromptAttachment> = emptyList(),
 )
 
 /**

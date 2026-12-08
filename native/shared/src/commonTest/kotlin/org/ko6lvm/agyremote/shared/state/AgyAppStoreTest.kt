@@ -7,6 +7,7 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +18,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.ko6lvm.agyremote.shared.BackgroundKeepAliveController
 import org.ko6lvm.agyremote.shared.HostStateStorage
 import org.ko6lvm.agyremote.shared.NativeNotificationEvent
@@ -30,6 +33,7 @@ import org.ko6lvm.agyremote.shared.model.PermissionOption
 import org.ko6lvm.agyremote.shared.model.PersistedAppPreferences
 import org.ko6lvm.agyremote.shared.model.PersistedHostState
 import org.ko6lvm.agyremote.shared.model.ProjectInfo
+import org.ko6lvm.agyremote.shared.model.PromptAttachment
 import org.ko6lvm.agyremote.shared.model.ProviderCatalogModel
 import org.ko6lvm.agyremote.shared.model.ProviderCatalogResponse
 import org.ko6lvm.agyremote.shared.model.SessionMetaUpdate
@@ -896,6 +900,103 @@ class AgyAppStoreTest {
             // Rollback saved failed prompt back to s-local's draft without overwriting s-win's draft!
             assertEquals("Keep in win", store.state.value.draftText)
             assertEquals("Prompt that fails after switch", store.state.value.composerDrafts["s-local"]?.text)
+        } finally {
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun phase2_deviceOpenCodeGatingMoveResetForkAndAttachmentCap() = runBlocking {
+        val storage = MemoryStorage().apply {
+            saved = PersistedHostState(baseUrl = "https://agy.ko6lvm.org", token = "tok", sid = "sid1", expiresAt = 0L)
+        }
+        var lastMetaBody: JsonObject? = null
+        var lastForkPath: String? = null
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val engine = MockEngine { req ->
+                val rawBody = (req.body as? TextContent)?.text
+                when (req.url.encodedPath) {
+                    "/api/bootstrap" -> respond(
+                        content = """{"version":"0.4.4","localNodeLabel":"Hub","providers":{"opencode":{"connected":false,"detected":false,"enabled":false}},"nodes":[{"nodeId":"lin-1","label":"Linux Box","online":true,"appVersion":"0.4.4","providers":{"opencode":{"connected":true,"enabled":true,"detected":true}},"machineConfig":{"opencodeEnabled":true,"opencodeDetected":true}}],"sessions":[{"sessionId":"s1","title":"Main chat","cwd":"/home/u/app","provider":"agy","projectId":"p1","projectName":"app","busy":false}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/sessions" -> respond(
+                        content = """{"sessions":[{"sessionId":"s1","title":"Main chat","cwd":"/home/u/app","provider":"agy","projectId":"","projectName":"app","busy":false}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/sessions/s1/history" -> respond(
+                        content = """{"sessionId":"s1","provider":"agy","source":"disk","acpAttached":true,"hasDiskHistory":true,"messages":[]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/sessions/s1/meta" -> {
+                        lastMetaBody = rawBody?.let { AgyJson.decodeFromString<JsonObject>(it) }
+                        respond(
+                            content = """{"ok":true}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                    "/api/sessions/s1/fork" -> {
+                        lastForkPath = "${req.url.encodedPath}?mode=${rawBody?.let { AgyJson.decodeFromString<JsonObject>(it)["mode"]?.jsonPrimitive?.content }}"
+                        respond(
+                            content = """{"sessionId":"s1-fork","title":"Main chat (fork)","cwd":"/home/u/app","provider":"agy","source":"memory","acpAttached":true,"messages":[{"id":"m-b","role":"fork_banner","text":"Forked"}]}""",
+                            status = HttpStatusCode.Created,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                    else -> respond(
+                        content = """{"error":"unexpected ${req.url.encodedPath}"}""",
+                        status = HttpStatusCode.NotFound,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+            }
+            val http = HttpClient(engine) { install(ContentNegotiation) { json(AgyJson) } }
+            val store = AgyAppStore(
+                storage = storage,
+                scope = storeScope,
+                apiFactory = { url, token, headers -> AgyApiClient(url, token, headers, httpClient = http) },
+                socketClient = AcpSocketClient(storeScope, httpClient = http),
+                terminalSocketClient = TerminalSocketClient(storeScope, httpClient = http),
+                notifier = RecordingNotifier(),
+                keepAlive = RecordingKeepAlive(),
+            )
+            awaitUntil { store.state.value.authenticated }
+
+            // Per-device OpenCode gating: lin-1 supports OpenCode, local Hub does not -> switching sidebar device resets OpenCode filter
+            assertTrue(store.state.value.isOpenCodeAvailableOnNode("lin-1"))
+            assertFalse(store.state.value.isOpenCodeAvailableOnNode("local"))
+            store.setSidebarDeviceFilter("lin-1")
+            store.setProviderFilter(ProviderFilter.OpenCode)
+            assertEquals(ProviderFilter.OpenCode, store.state.value.providerFilter)
+            store.setSidebarDeviceFilter("local")
+            assertEquals(ProviderFilter.All, store.state.value.providerFilter)
+
+            // moveSessionToProject(sid, null) must send explicit empty string "" so AgyJson doesn't elide null
+            store.moveSessionToProject("s1", null)
+            awaitUntil { lastMetaBody != null }
+            assertEquals("", lastMetaBody!!["projectId"]?.jsonPrimitive?.content)
+
+            // Multi-file addAttachments enforces 6 MiB limit while keeping valid files
+            val okFile = PromptAttachment(kind = "file", name = "notes.txt", mimeType = "text/plain", text = "hi", size = 2)
+            val bigFile = PromptAttachment(kind = "file", name = "huge.bin", mimeType = "application/octet-stream", data = "AA==", size = 7 * 1024 * 1024)
+            store.addAttachments(listOf(okFile, bigFile))
+            assertEquals(1, store.state.value.pendingAttachments.size)
+            assertEquals("notes.txt", store.state.value.pendingAttachments.first().name)
+            assertTrue(store.state.value.errorMessage!!.contains("6 MiB"))
+
+            // /fork deep triggers fork endpoint and activates forked chat
+            store.selectSession("s1")
+            awaitUntil { store.state.value.activeSessionId == "s1" && !store.state.value.loadingHistory }
+            store.updateDraftText("/fork deep")
+            store.sendPrompt()
+            awaitUntil { store.state.value.activeSessionId == "s1-fork" }
+            assertEquals("/api/sessions/s1/fork?mode=deep", lastForkPath)
+            assertEquals("", store.state.value.draftText)
         } finally {
             storeScope.cancel()
         }

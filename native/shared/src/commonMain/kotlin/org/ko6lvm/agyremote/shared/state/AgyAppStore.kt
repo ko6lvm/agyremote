@@ -648,8 +648,12 @@ class AgyAppStore(
                         val nextDraft = if (!consumed.text.isNullOrBlank()) {
                             if (st.draftText.isBlank()) consumed.text else "${st.draftText}\n${consumed.text}"
                         } else st.draftText
-                        val nextAtt = if (consumed.attachment != null) {
-                            st.pendingAttachments + consumed.attachment
+                        val incomingAtts = buildList {
+                            consumed.attachment?.let(::add)
+                            addAll(consumed.attachments)
+                        }
+                        val nextAtt = if (incomingAtts.isNotEmpty()) {
+                            st.pendingAttachments + incomingAtts
                         } else st.pendingAttachments
                         st.copy(draftText = nextDraft, pendingAttachments = nextAtt)
                     }

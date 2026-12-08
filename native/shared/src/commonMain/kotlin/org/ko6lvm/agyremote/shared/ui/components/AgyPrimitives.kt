@@ -150,9 +150,11 @@ fun AgyPillTrigger(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     leadingIcon: ImageVector? = null,
+    leadingIconTint: Color? = null,
     showChevron: Boolean = true,
     active: Boolean = false,
     fillWidth: Boolean = false,
+    enabled: Boolean = true,
     height: Dp = 30.dp,
 ) {
     val palette = LocalAgyPalette.current
@@ -164,7 +166,8 @@ fun AgyPillTrigger(
             .height(height)
             .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
             .clip(RoundedCornerShape(9.dp))
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.48f),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp),
@@ -175,7 +178,7 @@ fun AgyPillTrigger(
                 Icon(
                     imageVector = leadingIcon,
                     contentDescription = null,
-                    tint = palette.textSecondary,
+                    tint = leadingIconTint ?: palette.textSecondary,
                     modifier = Modifier.size(14.dp),
                 )
             }
@@ -325,6 +328,7 @@ fun <T> AgySegmentedControl(
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    isOptionEnabled: (T) -> Boolean = { true },
 ) {
     val palette = LocalAgyPalette.current
     Row(
@@ -338,6 +342,7 @@ fun <T> AgySegmentedControl(
     ) {
         options.forEach { (item, label) ->
             val active = item == selected
+            val optEnabled = isOptionEnabled(item)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -347,7 +352,8 @@ fun <T> AgySegmentedControl(
                         if (active) Modifier.border(1.dp, palette.border, RoundedCornerShape(7.dp))
                         else Modifier,
                     )
-                    .clickable { onSelect(item) }
+                    .alpha(if (optEnabled) 1f else 0.42f)
+                    .clickable(enabled = optEnabled) { onSelect(item) }
                     .padding(vertical = 5.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -401,6 +407,7 @@ fun AgySendButton(
 fun AgyStopButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val palette = LocalAgyPalette.current
     Box(
@@ -409,7 +416,8 @@ fun AgyStopButton(
             .clip(RoundedCornerShape(10.dp))
             .background(palette.bgSurface)
             .border(1.dp, palette.red, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
+            .alpha(if (enabled) 1f else 0.42f)
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,9 +45,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -68,10 +71,15 @@ import kotlinx.coroutines.delay
 import org.ko6lvm.agyremote.shared.currentEpochMillis
 import org.ko6lvm.agyremote.shared.model.AgyModelCatalog
 import org.ko6lvm.agyremote.shared.model.ConfigOption
+import org.ko6lvm.agyremote.shared.model.ConfigOptionChoice
+import org.ko6lvm.agyremote.shared.model.CreateProjectRequest
 import org.ko6lvm.agyremote.shared.model.FileTreeNode
+import org.ko6lvm.agyremote.shared.model.FsBrowseResponse
 import org.ko6lvm.agyremote.shared.model.ModelState
+import org.ko6lvm.agyremote.shared.model.NodeDefaultInfo
 import org.ko6lvm.agyremote.shared.model.OrchestratorSpec
 import org.ko6lvm.agyremote.shared.model.OrchestratorState
+import org.ko6lvm.agyremote.shared.model.PairedNode
 import org.ko6lvm.agyremote.shared.model.ProjectInfo
 import org.ko6lvm.agyremote.shared.model.PromptAttachment
 import org.ko6lvm.agyremote.shared.model.ProviderCatalogModel
@@ -80,8 +88,9 @@ import org.ko6lvm.agyremote.shared.model.SessionSummary
 import org.ko6lvm.agyremote.shared.model.WorkspaceEntry
 import org.ko6lvm.agyremote.shared.model.buildNewChatChoices
 import org.ko6lvm.agyremote.shared.net.WsConnectionState
-import org.ko6lvm.agyremote.shared.pickAttachmentFile
+import org.ko6lvm.agyremote.shared.pickAttachmentFiles
 import org.ko6lvm.agyremote.shared.state.AgyAppState
+import org.ko6lvm.agyremote.shared.state.ProjectSessionGroup
 import org.ko6lvm.agyremote.shared.state.StagedHandoffState
 import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
 import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
@@ -102,7 +111,7 @@ fun ComposerArea(
     isCompact: Boolean,
     slashMenuDismissed: Boolean = false,
     onDraftChange: (String) -> Unit,
-    onAddAttachment: (PromptAttachment) -> Unit,
+    onAddAttachments: (List<PromptAttachment>) -> Unit,
     onOpenWorkspaceFilePicker: () -> Unit,
     onRemoveAttachment: (Int) -> Unit,
     onSendPrompt: (Boolean) -> Unit,
@@ -119,6 +128,9 @@ fun ComposerArea(
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
     val active = state.activeSession ?: return
+    val isOffline = state.activeOffline || !active.nodeOnline
+    val openCodeAvailable = state.isOpenCodeAvailableOnNode(active.resolvedNodeId)
+    val canSwitchBackend = active.provider == "opencode" || openCodeAvailable
     var editorFocused by remember { mutableStateOf(false) }
     var attachMenuOpen by remember { mutableStateOf(false) }
 
@@ -469,6 +481,7 @@ fun ComposerArea(
                                     iconSize = 15.dp,
                                     bordered = true,
                                     active = attachMenuOpen,
+                                    enabled = !isOffline,
                                     onClick = { attachMenuOpen = true },
                                 )
                                 DropdownMenu(
@@ -478,11 +491,11 @@ fun ComposerArea(
                                 ) {
                                     DropdownMenuItem(
                                         leadingIcon = { Icon(AgyIcons.Image, null, tint = palette.textSecondary, modifier = Modifier.size(15.dp)) },
-                                        text = { Text("Attach image or local file", fontSize = 13.sp, color = palette.textPrimary) },
+                                        text = { Text("Attach photos or files", fontSize = 13.sp, color = palette.textPrimary) },
                                         onClick = {
                                             attachMenuOpen = false
-                                            pickAttachmentFile { picked ->
-                                                if (picked != null) onAddAttachment(picked)
+                                            pickAttachmentFiles { picked ->
+                                                if (picked.isNotEmpty()) onAddAttachments(picked)
                                             }
                                         },
                                     )
@@ -495,17 +508,32 @@ fun ComposerArea(
                                         },
                                     )
                                     DropdownMenuItem(
-                                        leadingIcon = { Icon(AgyIcons.Refresh, null, tint = palette.textSecondary, modifier = Modifier.size(15.dp)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                AgyIcons.Refresh,
+                                                null,
+                                                tint = if (canSwitchBackend) palette.textSecondary else palette.textMuted,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        },
+                                        enabled = canSwitchBackend,
                                         text = {
+                                            val label = if (active.provider == "opencode") {
+                                                "Switch to Antigravity"
+                                            } else if (canSwitchBackend) {
+                                                "Switch to OpenCode"
+                                            } else {
+                                                "OpenCode unavailable on host"
+                                            }
                                             Text(
-                                                text = if (active.provider == "opencode") "Switch to Antigravity" else "Switch to OpenCode",
+                                                text = label,
                                                 fontSize = 13.sp,
-                                                color = palette.textPrimary,
+                                                color = if (canSwitchBackend) palette.textPrimary else palette.textMuted,
                                             )
                                         },
                                         onClick = {
                                             attachMenuOpen = false
-                                            onStageSwitchProvider()
+                                            if (canSwitchBackend) onStageSwitchProvider()
                                         },
                                     )
                                 }
@@ -514,6 +542,7 @@ fun ComposerArea(
                             if (!isCompact) {
                                 AgyPillTrigger(
                                     label = if (active.provider == "opencode") "OpenCode" else "Antigravity",
+                                    enabled = !isOffline && canSwitchBackend,
                                     onClick = onStageSwitchProvider,
                                 )
                             }
@@ -524,9 +553,12 @@ fun ComposerArea(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            val modelLabel = resolveActiveModelPill(state, compact = isCompact)
+                            val (modelLabel, activeBrand) = resolveActiveModelPill(state, compact = isCompact)
                             AgyPillTrigger(
                                 label = modelLabel,
+                                leadingIcon = brandIconVector(activeBrand),
+                                leadingIconTint = brandIconColor(activeBrand),
+                                enabled = !isOffline,
                                 onClick = onOpenModelPicker,
                                 modifier = Modifier.widthIn(max = if (isCompact) 185.dp else 280.dp),
                             )
@@ -535,12 +567,12 @@ fun ComposerArea(
                             val canQueue = active.busy && hasDraft
 
                             if (active.busy) {
-                                AgyStopButton(onClick = onCancelTurn)
+                                AgyStopButton(onClick = onCancelTurn, enabled = !isOffline)
                             }
                             if (!active.busy || canQueue) {
                                 AgySendButton(
                                     onClick = { onSendPrompt(active.busy) },
-                                    enabled = hasDraft && !state.sendingPrompt && !state.attachingSession,
+                                    enabled = !isOffline && hasDraft && !state.sendingPrompt && !state.attachingSession,
                                     isQueue = active.busy,
                                 )
                             }
@@ -549,15 +581,18 @@ fun ComposerArea(
                 }
             }
 
-            // Footnote (.composer-footnote) — live connection status + attaching/elapsed timer
-            if (!isCompact || state.attachingSession || elapsedLabel.isNotBlank() || state.wsState != WsConnectionState.Connected) {
+            // Footnote (.composer-footnote) — live connection status + offline lock + attaching/elapsed timer
+            if (!isCompact || isOffline || state.attachingSession || elapsedLabel.isNotBlank() || state.wsState != WsConnectionState.Connected) {
                 val prov = if (active.provider == "opencode") "OpenCode ACP" else "Antigravity ACP"
-                val connPrefix = when (state.wsState) {
-                    WsConnectionState.Connected -> "Connected to $prov"
-                    WsConnectionState.Connecting -> "Connecting to $prov..."
-                    WsConnectionState.Disconnected -> "Offline · reconnecting..."
+                val hostName = active.nodeLabel?.takeIf { it.isNotBlank() } ?: "Device"
+                val connPrefix = when {
+                    isOffline -> "$hostName is offline · read-only cache"
+                    state.wsState == WsConnectionState.Connected -> "Connected to $prov"
+                    state.wsState == WsConnectionState.Connecting -> "Connecting to $prov..."
+                    else -> "Offline · reconnecting..."
                 }
                 val footnote = when {
+                    isOffline -> connPrefix
                     state.attachingSession -> "Attaching session..."
                     elapsedLabel.isNotBlank() -> "$connPrefix · Running $elapsedLabel"
                     else -> connPrefix
@@ -566,6 +601,7 @@ fun ComposerArea(
                     text = footnote,
                     fontSize = 11.5.sp,
                     color = when {
+                        isOffline -> palette.amber
                         state.wsState == WsConnectionState.Disconnected -> palette.red
                         state.wsState == WsConnectionState.Connecting || state.attachingSession -> palette.amber
                         elapsedLabel.isNotBlank() -> palette.green
@@ -579,35 +615,152 @@ fun ComposerArea(
     }
 }
 
-private fun resolveActiveModelPill(state: AgyAppState, compact: Boolean): String {
-    val active = state.activeSession ?: return "Model"
+internal fun modelBrandFor(rawModel: String?, provider: String = "agy"): String? {
+    if (provider == "opencode") return null
+    val s = rawModel?.trim().orEmpty()
+    if (s.isEmpty()) return null
+    if (AgyModelCatalog.isPresetModelId(s)) return "gemini"
+    val lower = s.lowercase()
+    if (lower == "orchestrator" || lower.contains("orchestrator (custom)") || lower.startsWith("custom orchestrator")) {
+        return "agyremote"
+    }
+    if (lower.contains("gemini")) return "gemini"
+    if (lower.contains("claude") || lower.contains("sonnet") || lower.contains("opus") || lower.contains("haiku")) {
+        return "claude"
+    }
+    return null
+}
+
+private fun brandIconVector(brand: String?) = when (brand) {
+    "gemini" -> AgyIcons.GeminiSparkle
+    "claude" -> AgyIcons.ClaudeStarburst
+    "agyremote" -> AgyIcons.AgyRemoteSparkle
+    else -> null
+}
+
+@Composable
+private fun brandIconColor(brand: String?): Color? {
+    val palette = LocalAgyPalette.current
+    return when (brand) {
+        "gemini" -> palette.blue
+        "claude", "agyremote" -> palette.accent
+        else -> null
+    }
+}
+
+@Composable
+fun ModelBrandIcon(brand: String?, modifier: Modifier = Modifier.size(13.dp)) {
+    val vec = brandIconVector(brand) ?: return
+    val tint = brandIconColor(brand) ?: LocalAgyPalette.current.textSecondary
+    Icon(imageVector = vec, contentDescription = null, tint = tint, modifier = modifier)
+}
+
+private val CLI_PERMISSION_LABELS = mapOf(
+    "always-proceed" to "Always proceed",
+    "proceed-in-sandbox" to "Proceed in sandbox",
+    "request-review" to "Request review",
+    "strict" to "Strict",
+)
+
+internal fun formatDefaultModeSummary(
+    state: AgyAppState,
+    targetNodeId: String? = state.activeSession?.resolvedNodeId,
+): Pair<String, String> {
+    val nid = targetNodeId?.takeIf { it.isNotBlank() } ?: "local"
+    var skipAll = false
+    var perm = ""
+    var nonWs = false
+
+    if (nid == "local") {
+        val srv = state.serverSettings
+        skipAll = srv?.dangerouslySkipPermissions == true
+        perm = srv?.cliSettings?.toolPermission?.takeIf { it.isNotBlank() }
+            ?: srv?.cliToolPermission?.takeIf { it.isNotBlank() }
+            ?: "request-review"
+        nonWs = srv?.cliSettings?.allowNonWorkspaceAccess == true
+    } else {
+        val node = state.nodes.firstOrNull { it.id == nid }
+        val locked = node?.capabilities?.lockMachineConfig == true
+        val mc = node?.machineConfig
+        skipAll = mc?.dangerouslySkipPermissions ?: (!locked && state.serverSettings?.dangerouslySkipPermissions == true)
+        perm = mc?.cliToolPermission?.takeIf { it.isNotBlank() }
+            ?: if (!locked) state.serverSettings?.cliToolPermission.orEmpty() else ""
+        nonWs = mc?.allowNonWorkspaceAccess
+            ?: (!locked && perm.isNotBlank() && state.serverSettings?.nonWorkspaceFiles == "allow")
+    }
+
+    if (skipAll) {
+        return "Skip all permissions" to "Follows CLI settings · Skip all permissions"
+    }
+    if (perm.isNotBlank()) {
+        val label = CLI_PERMISSION_LABELS[perm] ?: perm
+        val suffix = if (nonWs && perm == "always-proceed") " (+ non-workspace)" else ""
+        return "$label$suffix" to "Follows CLI settings · $label$suffix"
+    }
+    val nodeLabel = if (nid == "local") {
+        state.localNodeLabel.ifBlank { "This Device" }
+    } else {
+        state.nodes.firstOrNull { it.id == nid }?.label?.ifBlank { nid } ?: nid
+    }
+    return "per CLI settings" to "Follows $nodeLabel settings.json"
+}
+
+internal fun agyModeDescription(state: AgyAppState, modeValue: String, fallback: String = ""): String =
+    when (modeValue.trim().lowercase()) {
+        "default" -> formatDefaultModeSummary(state).second
+        "accept-edits" -> "Auto-approve workspace file edits"
+        "plan" -> "Outline a plan before making edits"
+        "turbo" -> "Auto-approve tools in this chat (asks on plans)"
+        else -> fallback
+    }
+
+internal fun ensureTurboModeChoices(modeOpt: ConfigOption?): List<ConfigOptionChoice> {
+    val existing = modeOpt?.options.orEmpty()
+    val byVal = existing.associateBy { it.value }
+    val defaults = listOf(
+        ConfigOptionChoice("default", "Default", "Follows CLI settings"),
+        ConfigOptionChoice("accept-edits", "Accept edits", "Auto-approve workspace file edits"),
+        ConfigOptionChoice("plan", "Plan", "Outline a plan before making edits"),
+        ConfigOptionChoice("turbo", "Turbo", "Auto-approve tools in this chat (asks on plans)"),
+    )
+    val ordered = defaults.map { base -> byVal[base.value] ?: base }
+    val extras = existing.filter { opt -> defaults.none { it.value == opt.value } }
+    return ordered + extras
+}
+
+private fun resolveActiveModelPill(state: AgyAppState, compact: Boolean): Pair<String, String?> {
+    val active = state.activeSession ?: return "Model" to null
     val ms = state.activeModelState
     if (ms != null && active.provider == "agy") {
         if (ms.isOrchestrator) {
             val phase = if (ms.effectivePhase == "execute") "Exec" else "Plan"
-            return if (compact) "Orch · $phase" else "Orchestrator · $phase"
+            val label = if (compact) "Orch · $phase" else "Orchestrator · $phase"
+            return label to "agyremote"
         }
         if (ms.model.isNotBlank()) {
             val shortName = AgyModelCatalog.displayName(ms.model, compact)
             val eff = ms.effort?.takeIf { it.isNotBlank() }?.let { " · ${effortDisplayLabel(it)}" } ?: ""
-            return "$shortName$eff"
+            return "$shortName$eff" to modelBrandFor(ms.model, "agy")
         }
     }
     val modelOpt = state.activeConfigOptions.firstOrNull { it.category == "model" || it.id == "model" }
+    val rawId = modelOpt?.currentValue.orEmpty()
     val rawName = modelOpt?.options?.firstOrNull { it.value == modelOpt.currentValue }?.name
-        ?: modelOpt?.currentValue?.takeIf { it.isNotBlank() }
+        ?: rawId.takeIf { it.isNotBlank() }
         ?: if (active.provider == "opencode") "OpenCode" else "Model"
     val display = AgyModelCatalog.displayName(rawName, compact)
     val effortOpt = state.activeConfigOptions.firstOrNull {
         it.category == "thought_level" || it.id == "thought_level" || it.id == "effort"
     }
     val effortVal = effortOpt?.currentValue?.takeIf { it.isNotBlank() && !it.equals("default", ignoreCase = true) }
-    return if (!effortVal.isNullOrBlank()) "$display · ${effortDisplayLabel(effortVal)}" else display
+    val full = if (!effortVal.isNullOrBlank()) "$display · ${effortDisplayLabel(effortVal)}" else display
+    return full to modelBrandFor(rawId.ifBlank { rawName }, active.provider)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ModelPickerDialog(
+    appState: AgyAppState,
     provider: String,
     configOptions: List<ConfigOption>,
     modelState: ModelState?,
@@ -752,7 +905,7 @@ fun ModelPickerDialog(
                                     .padding(bottom = 68.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text("Native presets", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                                Text("Presets", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -764,6 +917,7 @@ fun ModelPickerDialog(
                                     ).forEach { (presetId, presetLabel) ->
                                         ModelChoiceChip(
                                             label = presetLabel,
+                                            leadingBrand = "gemini",
                                             selected = activePresetId == presetId,
                                             onClick = {
                                                 onSaveModelState(
@@ -783,8 +937,13 @@ fun ModelPickerDialog(
 
                                 HorizontalDivider(color = palette.borderSubtle)
 
-                                Text("Custom roles", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
-                                // Single unified Planner / Executor role switcher (replaces duplicate switch + stacked sections)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    ModelBrandIcon("agyremote", modifier = Modifier.size(13.dp))
+                                    Text("Orchestrator (Custom)", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -820,6 +979,7 @@ fun ModelPickerDialog(
                                     AgyModelCatalog.agyModels.forEach { m ->
                                         ModelChoiceChip(
                                             label = m.label,
+                                            leadingBrand = modelBrandFor(m.id, "agy"),
                                             selected = activeRoleModel == m.id,
                                             onClick = {
                                                 val clamped = AgyModelCatalog.clampEffortForModel(m.id, activeRoleEffort, catModels).orEmpty()
@@ -850,6 +1010,19 @@ fun ModelPickerDialog(
                                 } else {
                                     Text("Thinking effort: Fixed by model", fontSize = 11.5.sp, color = palette.textMuted)
                                 }
+
+                                HorizontalDivider(color = palette.borderSubtle)
+                                val effectiveOptions = configOptions.ifEmpty { catalog?.configOptions.orEmpty() }
+                                val modeOpt = effectiveOptions.firstOrNull { it.category == "mode" || it.id == "mode" }
+                                val activeMode = modelState?.userMode?.takeIf { it.isNotBlank() }
+                                    ?: modeOpt?.currentValue?.takeIf { it.isNotBlank() }
+                                    ?: "default"
+                                AgyModeSelectorBlock(
+                                    appState = appState,
+                                    modeChoices = ensureTurboModeChoices(modeOpt),
+                                    activeMode = activeMode,
+                                    onSelectMode = { valStr -> onSelectConfigOption("mode", valStr) },
+                                )
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
@@ -919,6 +1092,9 @@ fun ModelPickerDialog(
                                 ?: effectiveOptions.firstOrNull { it.category == "thought_level" || it.id == "thought_level" }?.currentValue.orEmpty()
                             val validEfforts = AgyModelCatalog.getValidEffortsForModel(currentModel, catModels)
                             val modeOpt = effectiveOptions.firstOrNull { it.category == "mode" || it.id == "mode" }
+                            val activeMode = modelState?.userMode?.takeIf { it.isNotBlank() }
+                                ?: modeOpt?.currentValue?.takeIf { it.isNotBlank() }
+                                ?: "default"
 
                             LazyColumn(
                                 modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
@@ -935,6 +1111,7 @@ fun ModelPickerDialog(
                                             AgyModelCatalog.agyModels.forEach { m ->
                                                 ModelChoiceChip(
                                                     label = m.label,
+                                                    leadingBrand = modelBrandFor(m.id, "agy"),
                                                     selected = currentModel == m.id,
                                                     onClick = { onSelectConfigOption("model", m.id) },
                                                 )
@@ -959,30 +1136,13 @@ fun ModelPickerDialog(
                                         }
                                     }
                                 }
-                                if (modeOpt != null && modeOpt.options.isNotEmpty()) {
-                                    item(key = "agy-mode") {
-                                        val activeMode = modelState?.userMode?.takeIf { it.isNotBlank() } ?: modeOpt.currentValue
-                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text(
-                                                text = modeOpt.name.ifBlank { "Mode" },
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = palette.textSecondary,
-                                            )
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                modeOpt.options.forEach { ch ->
-                                                    ModelChoiceChip(
-                                                        label = ch.name.ifBlank { ch.value },
-                                                        selected = ch.value == activeMode,
-                                                        onClick = { onSelectConfigOption("mode", ch.value) },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
+                                item(key = "agy-mode") {
+                                    AgyModeSelectorBlock(
+                                        appState = appState,
+                                        modeChoices = ensureTurboModeChoices(modeOpt),
+                                        activeMode = activeMode,
+                                        onSelectMode = { valStr -> onSelectConfigOption("mode", valStr) },
+                                    )
                                 }
                             }
                         }
@@ -1097,8 +1257,50 @@ private fun OrchestratorRoleTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ModelChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun AgyModeSelectorBlock(
+    appState: AgyAppState,
+    modeChoices: List<ConfigOptionChoice>,
+    activeMode: String,
+    onSelectMode: (String) -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    val desc = agyModeDescription(appState, activeMode, modeChoices.firstOrNull { it.value == activeMode }?.description.orEmpty())
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Mode", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            modeChoices.forEach { ch ->
+                val isTurbo = ch.value == "turbo"
+                ModelChoiceChip(
+                    label = ch.name.ifBlank { ch.value },
+                    leadingIcon = if (isTurbo) AgyIcons.Bolt else null,
+                    selected = ch.value == activeMode,
+                    onClick = { onSelectMode(ch.value) },
+                )
+            }
+        }
+        if (desc.isNotBlank()) {
+            Text(
+                text = desc,
+                fontSize = 11.5.sp,
+                color = if (activeMode == "turbo") palette.amber else palette.textMuted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModelChoiceChip(
+    label: String,
+    selected: Boolean,
+    leadingBrand: String? = null,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    onClick: () -> Unit,
+) {
     val palette = LocalAgyPalette.current
     Surface(
         color = if (selected) palette.accent else palette.bgCanvas,
@@ -1108,13 +1310,23 @@ private fun ModelChoiceChip(label: String, selected: Boolean, onClick: () -> Uni
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick),
     ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            color = if (selected) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
+        Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            val resolvedIcon = leadingIcon ?: brandIconVector(leadingBrand)
+            if (resolvedIcon != null) {
+                val iconTint = if (selected) Color.White else (brandIconColor(leadingBrand) ?: palette.textSecondary)
+                Icon(resolvedIcon, null, tint = iconTint, modifier = Modifier.size(12.dp))
+            }
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                color = if (selected) Color.White else palette.textPrimary,
+            )
+        }
     }
 }
 
@@ -1245,6 +1457,7 @@ fun HandoffPreviewDialog(
                             AgyModelCatalog.agyModels.forEach { m ->
                                 ModelChoiceChip(
                                     label = m.label,
+                                    leadingBrand = modelBrandFor(m.id, "agy"),
                                     selected = staged.targetModel == m.id,
                                     onClick = {
                                         val eff = AgyModelCatalog.clampEffortForModel(m.id, staged.targetEffort.ifBlank { "high" })
@@ -1374,17 +1587,54 @@ fun HandoffPreviewDialog(
 fun NewChatDialog(
     projects: List<ProjectInfo>,
     workspaces: List<WorkspaceEntry>,
-    onCreate: (provider: String, cwd: String, additionalDirectories: List<String>) -> Unit,
+    nodes: List<PairedNode>,
+    localNodeLabel: String,
+    nodeDefaults: Map<String, NodeDefaultInfo>,
+    initialNodeId: String,
+    isOpenCodeAvailable: (String) -> Boolean,
+    onSelectNode: (String) -> Unit,
+    onCreate: (provider: String, cwd: String, additionalDirectories: List<String>, nodeId: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
+    var targetNodeId by remember(initialNodeId) { mutableStateOf(initialNodeId.ifBlank { "local" }) }
     var provider by remember { mutableStateOf("agy") }
-    val choices = remember(projects, workspaces) {
+    var searchQuery by remember { mutableStateOf("") }
+    var customCwd by remember { mutableStateOf("") }
+    var useCustomPath by remember { mutableStateOf(false) }
+
+    val openCodeAllowed = isOpenCodeAvailable(targetNodeId)
+    LaunchedEffect(targetNodeId, openCodeAllowed) {
+        if (!openCodeAllowed && provider == "opencode") {
+            provider = "agy"
+        }
+    }
+
+    val allChoices = remember(projects, workspaces) {
         buildNewChatChoices(projects, workspaces)
     }
-    var selectedKey by remember(choices) { mutableStateOf(choices.firstOrNull()?.key ?: "") }
-    val selectedChoice = choices.firstOrNull { it.key == selectedKey } ?: choices.firstOrNull()
+    val hostChoices = remember(allChoices, targetNodeId, nodes.size) {
+        if (nodes.isEmpty()) {
+            allChoices
+        } else {
+            allChoices.filter { it.nodeId == targetNodeId }.ifEmpty { allChoices }
+        }
+    }
+    val q = searchQuery.trim().lowercase()
+    val filteredChoices = remember(hostChoices, q) {
+        hostChoices.filter { c ->
+            q.isEmpty() ||
+                c.label.lowercase().contains(q) ||
+                c.displayPath.lowercase().contains(q)
+        }
+    }
+    var selectedKey by remember(hostChoices) { mutableStateOf(hostChoices.firstOrNull()?.key ?: "") }
+    val selectedChoice = filteredChoices.firstOrNull { it.key == selectedKey }
+        ?: filteredChoices.firstOrNull()
+        ?: hostChoices.firstOrNull()
+
+    val pathPlaceholder = nodeDefaults[targetNodeId]?.defaultParentDir?.takeIf { it.isNotBlank() } ?: "~/Projects"
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1392,32 +1642,143 @@ fun NewChatDialog(
         title = { Text("New chat", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (nodes.isNotEmpty()) {
+                    Text("Device", fontSize = 12.sp, color = palette.textSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        DeviceTargetChip(
+                            label = localNodeLabel.ifBlank { "This Device" },
+                            online = true,
+                            selected = targetNodeId == "local",
+                            onClick = {
+                                targetNodeId = "local"
+                                onSelectNode("local")
+                            },
+                        )
+                        nodes.forEach { node ->
+                            DeviceTargetChip(
+                                label = node.label.ifBlank { node.id },
+                                online = node.online,
+                                selected = targetNodeId == node.id,
+                                enabled = node.online,
+                                onClick = {
+                                    targetNodeId = node.id
+                                    onSelectNode(node.id)
+                                },
+                            )
+                        }
+                    }
+                }
+
                 AgySegmentedControl(
                     options = listOf("agy" to "Antigravity", "opencode" to "OpenCode"),
                     selected = provider,
+                    isOptionEnabled = { it != "opencode" || openCodeAllowed },
                     onSelect = { provider = it },
                 )
-                Text("Project workspace", fontSize = 12.sp, color = palette.textSecondary)
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                if (!openCodeAllowed) {
+                    Text(
+                        text = "OpenCode is unavailable on this device.",
+                        fontSize = 11.5.sp,
+                        color = palette.textMuted,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    items(choices, key = { it.key }) { choice ->
-                        val sel = choice.key == selectedChoice?.key
-                        Surface(
-                            color = if (sel) palette.bgSurfaceHover else palette.bgCanvas,
-                            shape = RoundedCornerShape(9.dp),
-                            border = BorderStroke(1.dp, if (sel) palette.accent else palette.borderSubtle),
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).clickable { selectedKey = choice.key },
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                Text(choice.label, fontSize = 13.sp, fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal, color = palette.textPrimary)
-                                if (choice.displayPath.isNotBlank()) {
+                    Text("Workspace", fontSize = 12.sp, color = palette.textSecondary)
+                    Text(
+                        text = if (useCustomPath) "Pick from list" else "Custom path",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.accent,
+                        modifier = Modifier.clickable { useCustomPath = !useCustomPath },
+                    )
+                }
+
+                if (useCustomPath) {
+                    AgyFlatInput(
+                        value = customCwd,
+                        onValueChange = { customCwd = it },
+                        placeholder = "$pathPlaceholder/my-repo (or blank for general)",
+                        mono = true,
+                    )
+                } else {
+                    AgySearchInput(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = "Search projects...",
+                    )
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        items(filteredChoices, key = { "${it.nodeId}:${it.key}" }) { choice ->
+                            val sel = choice.key == selectedChoice?.key
+                            Surface(
+                                color = if (sel) palette.bgSurfaceHover else palette.bgCanvas,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, if (sel) palette.accent else palette.borderSubtle),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { selectedKey = choice.key },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(AgyIcons.Folder, null, tint = if (sel) palette.accent else palette.textMuted, modifier = Modifier.size(13.dp))
                                     Text(
-                                        text = choice.displayPath,
-                                        fontSize = 11.sp,
-                                        fontFamily = fonts.mono,
-                                        color = palette.textMuted,
+                                        text = choice.label,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (choice.displayPath.isNotBlank()) {
+                                        Text(
+                                            text = choice.displayPath,
+                                            fontSize = 11.sp,
+                                            fontFamily = fonts.mono,
+                                            color = palette.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 170.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item(key = "__general__") {
+                            val sel = selectedKey == "__general__" || (filteredChoices.isEmpty() && selectedChoice == null)
+                            Surface(
+                                color = if (sel) palette.bgSurfaceHover else palette.bgCanvas,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, if (sel) palette.accent else palette.borderSubtle),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { selectedKey = "__general__" },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(AgyIcons.Plus, null, tint = palette.textMuted, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        text = "General (no folder)",
+                                        fontSize = 13.sp,
+                                        color = palette.textSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1433,9 +1794,20 @@ fun NewChatDialog(
                 text = "Create",
                 accentFill = true,
                 onClick = {
-                    val chosen = selectedChoice
-                    if (chosen != null) {
-                        onCreate(provider, chosen.cwd, chosen.additionalDirectories)
+                    if (useCustomPath) {
+                        onCreate(provider, customCwd.trim(), emptyList(), targetNodeId)
+                        onDismiss()
+                    } else if (selectedKey == "__general__") {
+                        onCreate(provider, "", emptyList(), targetNodeId)
+                        onDismiss()
+                    } else {
+                        val chosen = selectedChoice
+                        onCreate(
+                            provider,
+                            chosen?.cwd.orEmpty(),
+                            chosen?.additionalDirectories.orEmpty(),
+                            chosen?.nodeId ?: targetNodeId,
+                        )
                         onDismiss()
                     }
                 },
@@ -1450,51 +1822,292 @@ fun NewChatDialog(
 }
 
 @Composable
-fun NewFolderDialog(
-    onCreate: (parentDir: String, name: String, initGit: Boolean) -> Unit,
+private fun DeviceTargetChip(
+    label: String,
+    online: Boolean,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    Surface(
+        color = if (selected) palette.bgSurfaceHover else palette.bgCanvas,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, if (selected) palette.accent else palette.borderSubtle),
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (online) palette.green else palette.textMuted),
+            )
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                color = if (selected) palette.textPrimary else palette.textSecondary,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+fun AddProjectDialog(
+    nodes: List<PairedNode>,
+    localNodeLabel: String,
+    nodeDefaults: Map<String, NodeDefaultInfo>,
+    initialNodeId: String,
+    fsBrowse: FsBrowseResponse?,
+    fsBrowseLoading: Boolean,
+    onBrowseFs: (path: String, nodeId: String?) -> Unit,
+    onCreateProject: (CreateProjectRequest) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
-    var parentDir by remember { mutableStateOf("~/Projects") }
-    var name by remember { mutableStateOf("") }
+    val fonts = LocalAgyFonts.current
+    var mode by remember { mutableStateOf("existing") }
+    var targetNodeId by remember(initialNodeId) { mutableStateOf(initialNodeId.ifBlank { "local" }) }
+    val remoteNode = targetNodeId.takeIf { it != "local" }
+    val defaultParent = nodeDefaults[targetNodeId]?.defaultParentDir?.takeIf { it.isNotBlank() } ?: "~/Projects"
+
+    var parentDir by remember(targetNodeId, defaultParent) { mutableStateOf(defaultParent) }
+    var newName by remember { mutableStateOf("") }
     var initGit by remember { mutableStateOf(true) }
+    var selectedExistingPath by remember { mutableStateOf("") }
+    var existingDisplayName by remember { mutableStateOf("") }
+
+    LaunchedEffect(mode, targetNodeId) {
+        if (mode == "existing") {
+            selectedExistingPath = ""
+            onBrowseFs("", remoteNode)
+        }
+    }
+
+    LaunchedEffect(fsBrowse?.currentPath) {
+        val cur = fsBrowse?.currentPath.orEmpty()
+        if (cur.isNotBlank() && selectedExistingPath.isBlank()) {
+            selectedExistingPath = cur
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.bgPopover,
-        title = { Text("New project folder", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
+        title = { Text("Add project", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Parent directory", fontSize = 12.sp, color = palette.textSecondary)
-                AgyFlatInput(value = parentDir, onValueChange = { parentDir = it }, placeholder = "~/Projects", mono = true)
-                Text("Folder name", fontSize = 12.sp, color = palette.textSecondary)
-                AgyFlatInput(value = name, onValueChange = { name = it }, placeholder = "my-project", mono = true)
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable { initGit = !initGit }.padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Surface(
-                        color = if (initGit) palette.accent else palette.bgInput,
-                        shape = RoundedCornerShape(5.dp),
-                        border = BorderStroke(1.dp, if (initGit) palette.accent else palette.border),
-                        modifier = Modifier.size(18.dp),
+                AgySegmentedControl(
+                    options = listOf("existing" to "Existing folder", "create" to "Create new folder"),
+                    selected = mode,
+                    onSelect = { mode = it },
+                )
+
+                if (nodes.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (initGit) {
-                            Icon(AgyIcons.Check, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.padding(2.dp))
+                        DeviceTargetChip(
+                            label = localNodeLabel.ifBlank { "This Device" },
+                            online = true,
+                            selected = targetNodeId == "local",
+                            onClick = { targetNodeId = "local" },
+                        )
+                        nodes.forEach { node ->
+                            DeviceTargetChip(
+                                label = node.label.ifBlank { node.id },
+                                online = node.online,
+                                selected = targetNodeId == node.id,
+                                enabled = node.online,
+                                onClick = { targetNodeId = node.id },
+                            )
                         }
                     }
-                    Text("Initialize Git repository", fontSize = 13.sp, color = palette.textPrimary)
+                }
+
+                if (mode == "existing") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val hasParent = !fsBrowse?.parentPath.isNullOrBlank()
+                        AgyIconButton(
+                            icon = AgyIcons.ChevronLeft,
+                            contentDescription = "Parent directory",
+                            size = 28.dp,
+                            iconSize = 14.dp,
+                            bordered = true,
+                            enabled = hasParent && !fsBrowseLoading,
+                            onClick = {
+                                val parent = fsBrowse?.parentPath ?: return@AgyIconButton
+                                selectedExistingPath = parent
+                                onBrowseFs(parent, remoteNode)
+                            },
+                        )
+                        Text(
+                            text = fsBrowse?.displayPath?.ifBlank { fsBrowse.currentPath } ?: "Loading...",
+                            fontSize = 12.sp,
+                            fontFamily = fonts.mono,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "Use folder",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = !fsBrowse?.currentPath.isNullOrBlank()) {
+                                    selectedExistingPath = fsBrowse?.currentPath.orEmpty()
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                        )
+                    }
+
+                    Surface(
+                        color = palette.bgCanvas,
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 180.dp),
+                    ) {
+                        if (fsBrowseLoading && fsBrowse?.dirs.isNullOrEmpty()) {
+                            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = palette.accent)
+                            }
+                        } else {
+                            val dirs = fsBrowse?.dirs.orEmpty()
+                            if (dirs.isEmpty()) {
+                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                    Text("No subdirectories", fontSize = 12.sp, color = palette.textMuted)
+                                }
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentPadding = PaddingValues(4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    items(dirs, key = { it.path }) { dir ->
+                                        val isChosen = selectedExistingPath == dir.path
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(if (isChosen) palette.bgSurfaceHover else Color.Transparent)
+                                                .clickable {
+                                                    selectedExistingPath = dir.path
+                                                    onBrowseFs(dir.path, remoteNode)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        ) {
+                                            Icon(AgyIcons.Folder, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                                            Text(
+                                                text = dir.name,
+                                                fontSize = 12.5.sp,
+                                                color = palette.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (dir.hasGit) {
+                                                Text("git", fontSize = 10.5.sp, fontFamily = fonts.mono, color = palette.green)
+                                            }
+                                            AgyIconButton(
+                                                icon = AgyIcons.Check,
+                                                contentDescription = "Select folder",
+                                                size = 22.dp,
+                                                iconSize = 12.dp,
+                                                tint = if (isChosen) palette.accent else palette.textMuted,
+                                                onClick = { selectedExistingPath = dir.path },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Selected: ${selectedExistingPath.ifBlank { fsBrowse?.currentPath ?: "None" }}",
+                        fontSize = 11.5.sp,
+                        fontFamily = fonts.mono,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    AgyFlatInput(
+                        value = existingDisplayName,
+                        onValueChange = { existingDisplayName = it },
+                        placeholder = "Display name (optional)",
+                    )
+                } else {
+                    Text("Parent directory", fontSize = 12.sp, color = palette.textSecondary)
+                    AgyFlatInput(value = parentDir, onValueChange = { parentDir = it }, placeholder = defaultParent, mono = true)
+                    Text("Folder name", fontSize = 12.sp, color = palette.textSecondary)
+                    AgyFlatInput(value = newName, onValueChange = { newName = it }, placeholder = "my-project", mono = true)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { initGit = !initGit }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            color = if (initGit) palette.accent else palette.bgInput,
+                            shape = RoundedCornerShape(5.dp),
+                            border = BorderStroke(1.dp, if (initGit) palette.accent else palette.border),
+                            modifier = Modifier.size(18.dp),
+                        ) {
+                            if (initGit) {
+                                Icon(AgyIcons.Check, null, tint = Color.White, modifier = Modifier.padding(2.dp))
+                            }
+                        }
+                        Text("Initialize Git repository", fontSize = 13.sp, color = palette.textPrimary)
+                    }
                 }
             }
         },
         confirmButton = {
+            val canConfirm = if (mode == "existing") {
+                selectedExistingPath.isNotBlank() || !fsBrowse?.currentPath.isNullOrBlank()
+            } else {
+                newName.isNotBlank()
+            }
             AgySurfaceButton(
-                text = "Create folder",
+                text = if (mode == "existing") "Add project" else "Create project",
                 accentFill = true,
-                enabled = name.isNotBlank(),
+                enabled = canConfirm,
                 onClick = {
-                    onCreate(parentDir.trim(), name.trim(), initGit)
+                    val req = if (mode == "existing") {
+                        CreateProjectRequest(
+                            mode = "existing",
+                            nodeId = remoteNode,
+                            path = selectedExistingPath.ifBlank { fsBrowse?.currentPath.orEmpty() },
+                            name = existingDisplayName.trim().takeIf { it.isNotEmpty() },
+                        )
+                    } else {
+                        CreateProjectRequest(
+                            mode = "create",
+                            nodeId = remoteNode,
+                            parentDir = parentDir.trim().ifBlank { defaultParent },
+                            name = newName.trim(),
+                            initGit = initGit,
+                        )
+                    }
+                    onCreateProject(req)
                     onDismiss()
                 },
             )
@@ -1505,6 +2118,318 @@ fun NewFolderDialog(
             }
         },
     )
+}
+
+@Composable
+fun RenameProjectDialog(
+    group: ProjectSessionGroup,
+    onRename: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    var text by remember(group.key) { mutableStateOf(group.label) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.bgPopover,
+        title = { Text("Rename project", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
+        text = { AgyFlatInput(value = text, onValueChange = { text = it }, placeholder = "Project name") },
+        confirmButton = {
+            AgySurfaceButton(
+                text = "Save",
+                accentFill = true,
+                enabled = text.isNotBlank(),
+                onClick = {
+                    onRename(text.trim())
+                    onDismiss()
+                },
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.textSecondary) }
+        },
+    )
+}
+
+@Composable
+fun MoveChatToProjectDialog(
+    session: SessionSummary,
+    projects: List<ProjectInfo>,
+    groups: List<ProjectSessionGroup>,
+    onMove: (projectId: String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    val fonts = LocalAgyFonts.current
+    val targetNode = session.resolvedNodeId
+    var search by remember { mutableStateOf("") }
+    var selectedProjectId by remember(session.sessionId) { mutableStateOf<String?>(session.projectId.takeIf { it.isNotBlank() }) }
+
+    val candidates = remember(projects, groups, targetNode) {
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<Pair<String, String>>()
+        projects.filter { (it.nodeId ?: "local") == targetNode }.forEach { p ->
+            val pid = p.id.ifBlank { p.key }
+            if (pid.isNotBlank() && pid != "__unassigned__" && seen.add(pid)) {
+                out.add(pid to p.name.ifBlank { pid })
+            }
+        }
+        groups.filter { (it.nodeId ?: "local") == targetNode }.forEach { g ->
+            val pid = g.projectId.ifBlank { g.key }
+            if (pid.isNotBlank() && pid != "__unassigned__" && seen.add(pid)) {
+                out.add(pid to g.label)
+            }
+        }
+        out
+    }
+    val q = search.trim().lowercase()
+    val filtered = remember(candidates, q) {
+        candidates.filter { (_, label) -> q.isEmpty() || label.lowercase().contains(q) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.bgPopover,
+        title = { Text("Move chat to project", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = session.displayTitle,
+                    fontSize = 12.sp,
+                    color = palette.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                AgySearchInput(value = search, onValueChange = { search = it }, placeholder = "Filter projects...")
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    item(key = "__default__") {
+                        val sel = selectedProjectId == null
+                        Surface(
+                            color = if (sel) palette.bgSurfaceHover else palette.bgCanvas,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (sel) palette.accent else palette.borderSubtle),
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { selectedProjectId = null },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(AgyIcons.Refresh, null, tint = palette.textMuted, modifier = Modifier.size(13.dp))
+                                Text("Default (from folder path)", fontSize = 13.sp, color = palette.textPrimary)
+                            }
+                        }
+                    }
+                    items(filtered, key = { it.first }) { (pid, label) ->
+                        val sel = selectedProjectId == pid
+                        Surface(
+                            color = if (sel) palette.bgSurfaceHover else palette.bgCanvas,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (sel) palette.accent else palette.borderSubtle),
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { selectedProjectId = pid },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(AgyIcons.Folder, null, tint = if (sel) palette.accent else palette.textMuted, modifier = Modifier.size(13.dp))
+                                Text(
+                                    text = label,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(pid.take(10), fontSize = 10.5.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            AgySurfaceButton(
+                text = "Move",
+                accentFill = true,
+                onClick = {
+                    onMove(selectedProjectId)
+                    onDismiss()
+                },
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.textSecondary) }
+        },
+    )
+}
+
+@Composable
+fun MergeProjectDialog(
+    sourceGroup: ProjectSessionGroup,
+    allGroups: List<ProjectSessionGroup>,
+    onMerge: (targetId: String, targetName: String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    val sourcePid = sourceGroup.projectId.ifBlank { sourceGroup.key }
+    val sourceNode = sourceGroup.nodeId ?: "local"
+    val targets = remember(allGroups, sourcePid, sourceNode) {
+        allGroups.filter { g ->
+            val pid = g.projectId.ifBlank { g.key }
+            (g.nodeId ?: "local") == sourceNode && pid != sourcePid && pid != "__unassigned__"
+        }
+    }
+    var selectedTargetId by remember(targets) { mutableStateOf(targets.firstOrNull()?.let { it.projectId.ifBlank { it.key } }.orEmpty()) }
+    var targetNameOverride by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.bgPopover,
+        title = { Text("Merge \"${sourceGroup.label}\"", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Move all chats and folders into another project on the same device.",
+                    fontSize = 12.5.sp,
+                    color = palette.textSecondary,
+                )
+                if (targets.isEmpty()) {
+                    Text("No other projects on this device to merge into.", fontSize = 12.sp, color = palette.textMuted)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        items(targets, key = { it.key }) { target ->
+                            val tid = target.projectId.ifBlank { target.key }
+                            val sel = tid == selectedTargetId
+                            Surface(
+                                color = if (sel) palette.bgSurfaceHover else palette.bgCanvas,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, if (sel) palette.accent else palette.borderSubtle),
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { selectedTargetId = tid },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(AgyIcons.Merge, null, tint = if (sel) palette.accent else palette.textMuted, modifier = Modifier.size(13.dp))
+                                    Text(target.label, fontSize = 13.sp, color = palette.textPrimary, modifier = Modifier.weight(1f))
+                                    Text("${target.sessions.size}", fontSize = 11.sp, color = palette.textMuted)
+                                }
+                            }
+                        }
+                    }
+                    AgyFlatInput(
+                        value = targetNameOverride,
+                        onValueChange = { targetNameOverride = it },
+                        placeholder = "Merged project name (optional)",
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            AgySurfaceButton(
+                text = "Merge",
+                accentFill = true,
+                enabled = selectedTargetId.isNotBlank(),
+                onClick = {
+                    onMerge(selectedTargetId, targetNameOverride.trim().takeIf { it.isNotEmpty() })
+                    onDismiss()
+                },
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.textSecondary) }
+        },
+    )
+}
+
+@Composable
+fun DeleteProjectDialog(
+    group: ProjectSessionGroup,
+    onConfirm: (archiveChats: Boolean, cleanConversations: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    var archiveChats by remember { mutableStateOf(true) }
+    var cleanConversations by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.bgPopover,
+        title = { Text("Remove \"${group.label}\"?", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Removes this project from your sidebar. Your code directory on disk and token usage history in Usage & Quota are preserved.",
+                    fontSize = 12.5.sp,
+                    color = palette.textSecondary,
+                )
+                DialogCheckboxRow(
+                    label = "Archive ${group.sessions.size} chat(s) in this project",
+                    checked = archiveChats,
+                    onToggle = { archiveChats = !archiveChats },
+                )
+                DialogCheckboxRow(
+                    label = "Also delete local conversation files from CLI storage",
+                    checked = cleanConversations,
+                    onToggle = { cleanConversations = !cleanConversations },
+                    warning = cleanConversations,
+                )
+            }
+        },
+        confirmButton = {
+            AgySurfaceButton(
+                text = "Remove",
+                dangerOutline = true,
+                onClick = {
+                    onConfirm(archiveChats, cleanConversations)
+                    onDismiss()
+                },
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.textSecondary) }
+        },
+    )
+}
+
+@Composable
+private fun DialogCheckboxRow(
+    label: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    warning: Boolean = false,
+) {
+    val palette = LocalAgyPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Surface(
+            color = if (checked) (if (warning) palette.amber else palette.accent) else palette.bgInput,
+            shape = RoundedCornerShape(5.dp),
+            border = BorderStroke(1.dp, if (checked) (if (warning) palette.amber else palette.accent) else palette.border),
+            modifier = Modifier.size(18.dp),
+        ) {
+            if (checked) {
+                Icon(AgyIcons.Check, null, tint = Color.White, modifier = Modifier.padding(2.dp))
+            }
+        }
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            color = if (warning) palette.amber else palette.textPrimary,
+        )
+    }
 }
 
 @Composable

@@ -46,7 +46,7 @@ object AndroidAppContext {
     var currentActivity: WeakReference<Activity>? = null
 
     @Volatile
-    var filePickerLauncher: ((onPicked: (PromptAttachment?) -> Unit) -> Unit)? = null
+    var filePickerLauncher: ((onPicked: (List<PromptAttachment>) -> Unit) -> Unit)? = null
 
     @Volatile
     var keepAliveToggleHandler: ((active: Boolean, statusText: String) -> Unit)? = null
@@ -193,12 +193,12 @@ actual fun openExternalUrl(url: String) {
     }
 }
 
-actual fun pickAttachmentFile(onPicked: (PromptAttachment?) -> Unit) {
+actual fun pickAttachmentFiles(onPicked: (List<PromptAttachment>) -> Unit) {
     val launcher = AndroidAppContext.filePickerLauncher
     if (launcher != null) {
         launcher(onPicked)
     } else {
-        onPicked(null)
+        onPicked(emptyList())
     }
 }
 

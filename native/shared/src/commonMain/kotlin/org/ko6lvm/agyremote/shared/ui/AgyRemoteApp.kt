@@ -14,7 +14,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -51,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -63,6 +66,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -92,12 +96,14 @@ import org.ko6lvm.agyremote.shared.createBiometricAuthHelper
 import org.ko6lvm.agyremote.shared.currentEpochMillis
 import org.ko6lvm.agyremote.shared.defaultDeviceName
 import org.ko6lvm.agyremote.shared.model.PersistedHostProfile
+import org.ko6lvm.agyremote.shared.model.PromptAttachment
 import org.ko6lvm.agyremote.shared.model.SessionSummary
 import org.ko6lvm.agyremote.shared.net.WsConnectionState
 import org.ko6lvm.agyremote.shared.state.AgyAppState
 import org.ko6lvm.agyremote.shared.state.AgyAppStore
 import org.ko6lvm.agyremote.shared.state.AppView
 import org.ko6lvm.agyremote.shared.state.InspectorTab
+import org.ko6lvm.agyremote.shared.state.ProjectSessionGroup
 import org.ko6lvm.agyremote.shared.state.ProviderFilter
 import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
 import org.ko6lvm.agyremote.shared.ui.components.AgyFooterButton
@@ -232,19 +238,35 @@ fun AgyRemoteApp(
                 NewChatDialog(
                     projects = state.projects,
                     workspaces = state.workspaces,
-                    onCreate = { prov, cwd, extraDirs ->
+                    nodes = state.nodes,
+                    localNodeLabel = state.localNodeLabel,
+                    nodeDefaults = state.nodeDefaults,
+                    initialNodeId = state.draftNodeId,
+                    isOpenCodeAvailable = { nid -> state.isOpenCodeAvailableOnNode(nid) },
+                    onSelectNode = store::setDraftNodeId,
+                    onCreate = { prov, cwd, extraDirs, nodeId ->
                         store.openView(AppView.Chat)
-                        store.createNewSession(provider = prov, cwd = cwd, additionalDirectories = extraDirs)
+                        store.createNewSession(
+                            provider = prov,
+                            cwd = cwd,
+                            additionalDirectories = extraDirs,
+                            nodeId = nodeId,
+                        )
                     },
                     onDismiss = { showNewChatDialog = false },
                 )
             }
 
             if (showNewFolderDialog && state.authenticated) {
-                NewFolderDialog(
-                    onCreate = { parent, name, initGit ->
-                        store.createWorkspaceFolder(parentDir = parent, name = name, initGit = initGit)
-                    },
+                AddProjectDialog(
+                    nodes = state.nodes,
+                    localNodeLabel = state.localNodeLabel,
+                    nodeDefaults = state.nodeDefaults,
+                    initialNodeId = state.draftNodeId,
+                    fsBrowse = state.fsBrowse,
+                    fsBrowseLoading = state.fsBrowseLoading,
+                    onBrowseFs = store::browseFs,
+                    onCreateProject = store::createProject,
                     onDismiss = { showNewFolderDialog = false },
                 )
             }
@@ -494,6 +516,10 @@ private fun WorkspaceShell(
     val palette = LocalAgyPalette.current
     var renamingSession by remember { mutableStateOf<SessionSummary?>(null) }
     var deletingSession by remember { mutableStateOf<SessionSummary?>(null) }
+    var movingSession by remember { mutableStateOf<SessionSummary?>(null) }
+    var renamingGroup by remember { mutableStateOf<ProjectSessionGroup?>(null) }
+    var mergingGroup by remember { mutableStateOf<ProjectSessionGroup?>(null) }
+    var deletingGroup by remember { mutableStateOf<ProjectSessionGroup?>(null) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showHandoffPreview by remember { mutableStateOf(false) }
     var showWorkspaceFilePicker by remember { mutableStateOf(false) }
@@ -614,6 +640,7 @@ private fun WorkspaceShell(
                                 store.selectSession(sid)
                                 scope.launch { drawerState.close() }
                             },
+                            onSetDeviceFilter = store::setSidebarDeviceFilter,
                             onSetFilter = store::setProviderFilter,
                             onSetProjectFilter = store::setProjectFilter,
                             onSearchChange = store::setSessionSearchQuery,
@@ -626,7 +653,12 @@ private fun WorkspaceShell(
                                 scope.launch { drawerState.close() }
                                 onOpenNewFolder()
                             },
+                            onRenameGroup = { renamingGroup = it },
+                            onMergeGroup = { mergingGroup = it },
+                            onDeleteGroup = { deletingGroup = it },
                             onRenameSession = { renamingSession = it },
+                            onMoveSession = { movingSession = it },
+                            onForkSession = { s -> store.forkSession(s.sessionId) },
                             onToggleArchiveSession = { s -> store.setSessionArchived(s.sessionId, !s.archived) },
                             onDeleteSession = { deletingSession = it },
                             onOpenUsage = {
@@ -704,13 +736,19 @@ private fun WorkspaceShell(
                                 store.openView(AppView.Chat)
                                 store.selectSession(sid)
                             },
+                            onSetDeviceFilter = store::setSidebarDeviceFilter,
                             onSetFilter = store::setProviderFilter,
                             onSetProjectFilter = store::setProjectFilter,
                             onSearchChange = store::setSessionSearchQuery,
                             onToggleShowArchived = { store.setShowArchived(!state.showArchived) },
                             onNewChat = onOpenNewChat,
                             onNewFolder = onOpenNewFolder,
+                            onRenameGroup = { renamingGroup = it },
+                            onMergeGroup = { mergingGroup = it },
+                            onDeleteGroup = { deletingGroup = it },
                             onRenameSession = { renamingSession = it },
+                            onMoveSession = { movingSession = it },
+                            onForkSession = { s -> store.forkSession(s.sessionId) },
                             onToggleArchiveSession = { s -> store.setSessionArchived(s.sessionId, !s.archived) },
                             onDeleteSession = { deletingSession = it },
                             onOpenUsage = { store.openView(AppView.Usage) },
@@ -830,26 +868,28 @@ private fun WorkspaceShell(
         val active = state.activeSession
         if (active != null) {
             ModelPickerDialog(
+                appState = state,
                 provider = active.provider,
                 configOptions = state.activeConfigOptions,
                 modelState = state.activeModelState,
-                catalog = state.providerCatalogs[active.provider],
+                catalog = state.effectiveProviderCatalog(active.provider, active.resolvedNodeId, active.cwd),
                 pinnedOpenCodeModels = state.pinnedOpenCodeModels,
                 onDismiss = { showModelPicker = false },
                 onSelectConfigOption = store::setConfigOption,
                 onSaveModelState = store::setModelState,
                 onTogglePinOpenCode = store::togglePinnedOpenCodeModel,
-                onRequestCatalog = store::loadProviderCatalog,
+                onRequestCatalog = { pid -> store.loadProviderCatalog(pid, active.cwd, active.nodeId) },
             )
         }
     }
 
     if (showHandoffPreview) {
         state.stagedHandoff?.let { staged ->
+            val active = state.activeSession
             HandoffPreviewDialog(
                 staged = staged,
-                targetCatalog = state.providerCatalogs[staged.targetProvider],
-                onRequestTargetCatalog = store::loadProviderCatalog,
+                targetCatalog = state.effectiveProviderCatalog(staged.targetProvider, active?.resolvedNodeId, staged.cwd),
+                onRequestTargetCatalog = { pid -> store.loadProviderCatalog(pid, staged.cwd, active?.nodeId) },
                 onChangeMode = store::updateHandoffMode,
                 onChangeTarget = { model, effort, label, ms ->
                     store.updateHandoffTarget(model = model, effort = effort, toModelLabel = label, modelState = ms)
@@ -859,6 +899,46 @@ private fun WorkspaceShell(
                 onDismiss = { showHandoffPreview = false },
             )
         }
+    }
+
+    movingSession?.let { target ->
+        MoveChatToProjectDialog(
+            session = target,
+            projects = state.projects,
+            groups = state.groupedProjectSessions,
+            onMove = { pid -> store.moveSessionToProject(target.sessionId, pid) },
+            onDismiss = { movingSession = null },
+        )
+    }
+
+    renamingGroup?.let { group ->
+        val pid = group.projectId.ifBlank { group.key }
+        RenameProjectDialog(
+            group = group,
+            onRename = { newName -> store.renameProject(pid, newName) },
+            onDismiss = { renamingGroup = null },
+        )
+    }
+
+    mergingGroup?.let { group ->
+        val srcPid = group.projectId.ifBlank { group.key }
+        MergeProjectDialog(
+            sourceGroup = group,
+            allGroups = state.groupedProjectSessions,
+            onMerge = { targetId, targetName -> store.mergeProjects(listOf(srcPid), targetId, targetName) },
+            onDismiss = { mergingGroup = null },
+        )
+    }
+
+    deletingGroup?.let { group ->
+        val pid = group.projectId.ifBlank { group.key }
+        DeleteProjectDialog(
+            group = group,
+            onConfirm = { archiveChats, cleanConversations ->
+                store.deleteProject(pid, archiveChats = archiveChats, cleanConversations = cleanConversations)
+            },
+            onDismiss = { deletingGroup = null },
+        )
     }
 
     if (showWorkspaceFilePicker) {
@@ -964,8 +1044,9 @@ private fun MainCenterArea(
                 store.selectInspectorTab(InspectorTab.Files)
                 store.openWorkspaceFile(path, if (path.startsWith("artifacts/")) "artifacts" else "workspace")
             },
+            onSaveScrollPosition = store::saveScrollPosition,
             onDraftChange = store::updateDraftText,
-            onAddAttachment = store::addAttachment,
+            onAddAttachments = store::addAttachments,
             onOpenWorkspaceFilePicker = onOpenWorkspaceFilePicker,
             onRemoveAttachment = store::removeAttachment,
             onSendPrompt = { queue -> store.sendPrompt(queueIfBusy = queue) },
@@ -975,6 +1056,7 @@ private fun MainCenterArea(
             onStageSwitchProvider = {
                 val active = state.activeSession ?: return@ChatPane
                 val target = if (active.provider == "opencode") "agy" else "opencode"
+                if (target == "opencode" && !state.isOpenCodeAvailableOnNode(active.resolvedNodeId)) return@ChatPane
                 store.stageHandoff(targetProvider = target)
             },
             onOpenHandoffPreview = onOpenHandoffPreview,
@@ -996,13 +1078,19 @@ private fun SidebarContent(
     searchFocusRequester: FocusRequester,
     onCloseMobileDrawer: () -> Unit,
     onSelectSession: (String) -> Unit,
+    onSetDeviceFilter: (String) -> Unit,
     onSetFilter: (ProviderFilter) -> Unit,
     onSetProjectFilter: (String) -> Unit,
     onSearchChange: (String) -> Unit,
     onToggleShowArchived: () -> Unit,
     onNewChat: () -> Unit,
     onNewFolder: () -> Unit,
+    onRenameGroup: (ProjectSessionGroup) -> Unit,
+    onMergeGroup: (ProjectSessionGroup) -> Unit,
+    onDeleteGroup: (ProjectSessionGroup) -> Unit,
     onRenameSession: (SessionSummary) -> Unit,
+    onMoveSession: (SessionSummary) -> Unit,
+    onForkSession: (SessionSummary) -> Unit,
     onToggleArchiveSession: (SessionSummary) -> Unit,
     onDeleteSession: (SessionSummary) -> Unit,
     onOpenUsage: () -> Unit,
@@ -1109,6 +1197,37 @@ private fun SidebarContent(
                 modifier = Modifier.focusRequester(searchFocusRequester),
             )
 
+            // Zero clutter when unpaired: show device filter pills only when paired nodes exist
+            if (state.nodes.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SidebarDeviceChip(
+                        label = "All",
+                        online = null,
+                        selected = state.sidebarDeviceFilter == "all",
+                        onClick = { onSetDeviceFilter("all") },
+                    )
+                    SidebarDeviceChip(
+                        label = state.localNodeLabel.ifBlank { "This Device" },
+                        online = true,
+                        selected = state.sidebarDeviceFilter == "local",
+                        onClick = { onSetDeviceFilter("local") },
+                    )
+                    state.nodes.forEach { node ->
+                        SidebarDeviceChip(
+                            label = node.label.ifBlank { node.id },
+                            online = node.online,
+                            selected = state.sidebarDeviceFilter == node.id,
+                            onClick = { onSetDeviceFilter(node.id) },
+                        )
+                    }
+                }
+            }
+
+            val openCodeFilterEnabled = state.isOpenCodeAvailableOnNode(state.sidebarDeviceFilter)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1121,6 +1240,7 @@ private fun SidebarContent(
                         ProviderFilter.OpenCode to "OpenCode",
                     ),
                     selected = state.providerFilter,
+                    isOptionEnabled = { filter -> filter != ProviderFilter.OpenCode || openCodeFilterEnabled },
                     onSelect = onSetFilter,
                     modifier = Modifier.weight(1f),
                 )
@@ -1136,7 +1256,7 @@ private fun SidebarContent(
             }
         }
 
-        // .chat-list — canonical projectKey groups (prevents same-basename collisions) + collapsible headers
+        // .chat-list — canonical projectKey groups (prevents same-basename collisions) + collapsible headers + project menu
         val collapsedProjects = remember { mutableStateMapOf<String, Boolean>() }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
@@ -1146,14 +1266,23 @@ private fun SidebarContent(
             state.groupedProjectSessions.forEach { group ->
                 val isCollapsed = collapsedProjects[group.key] == true
                 val hasHiddenBusy = isCollapsed && group.sessions.any { it.busy }
+                val hasHiddenApproval = isCollapsed && group.sessions.any { it.pendingApprovalCount > 0 }
                 val hasHiddenUnread = isCollapsed && group.sessions.any { it.sessionId in state.unreadSessionIds }
+                val isRemoteGroup = group.nodeId != null && group.nodeId != "local"
+                val canManageGroup = group.key != "__unassigned__" && group.projectId.isNotBlank()
+                val hasMergeTarget = state.groupedProjectSessions.any { other ->
+                    other.key != group.key &&
+                        other.key != "__unassigned__" &&
+                        (other.nodeId ?: "local") == (group.nodeId ?: "local")
+                }
                 item(key = "hdr-${group.key}") {
+                    var groupMenuOpen by remember(group.key) { mutableStateOf(false) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(7.dp))
                             .clickable { collapsedProjects[group.key] = !isCollapsed }
-                            .padding(start = 6.dp, end = 6.dp, top = 11.dp, bottom = 4.dp),
+                            .padding(start = 6.dp, end = 4.dp, top = 11.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -1172,6 +1301,12 @@ private fun SidebarContent(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        if (isRemoteGroup) {
+                            NodeTagPill(
+                                label = group.nodeLabel?.takeIf { it.isNotBlank() } ?: group.nodeId.orEmpty(),
+                                online = group.nodeOnline,
+                            )
+                        }
                         Text(
                             text = "${group.sessions.size}",
                             fontSize = 11.sp,
@@ -1180,8 +1315,54 @@ private fun SidebarContent(
                         )
                         if (hasHiddenBusy) {
                             BusyPulseDot(color = palette.green)
+                        } else if (hasHiddenApproval) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(palette.amber))
                         } else if (hasHiddenUnread) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(palette.accent))
+                        }
+                        if (canManageGroup) {
+                            Box {
+                                AgyIconButton(
+                                    icon = AgyIcons.MoreVertical,
+                                    contentDescription = "Project actions",
+                                    size = 20.dp,
+                                    iconSize = 12.dp,
+                                    tint = palette.textMuted,
+                                    onClick = { groupMenuOpen = true },
+                                )
+                                DropdownMenu(
+                                    expanded = groupMenuOpen,
+                                    onDismissRequest = { groupMenuOpen = false },
+                                    containerColor = palette.bgPopover,
+                                ) {
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(AgyIcons.Pencil, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp)) },
+                                        text = { Text("Rename project", fontSize = 13.sp, color = palette.textPrimary) },
+                                        onClick = {
+                                            groupMenuOpen = false
+                                            onRenameGroup(group)
+                                        },
+                                    )
+                                    if (hasMergeTarget) {
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(AgyIcons.Merge, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp)) },
+                                            text = { Text("Merge project...", fontSize = 13.sp, color = palette.textPrimary) },
+                                            onClick = {
+                                                groupMenuOpen = false
+                                                onMergeGroup(group)
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(AgyIcons.Trash, null, tint = palette.red, modifier = Modifier.size(14.dp)) },
+                                        text = { Text("Remove project...", fontSize = 13.sp, color = palette.red) },
+                                        onClick = {
+                                            groupMenuOpen = false
+                                            onDeleteGroup(group)
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1193,6 +1374,8 @@ private fun SidebarContent(
                             unread = session.sessionId in state.unreadSessionIds,
                             onClick = { onSelectSession(session.sessionId) },
                             onRename = { onRenameSession(session) },
+                            onMove = { onMoveSession(session) },
+                            onFork = { onForkSession(session) },
                             onToggleArchive = { onToggleArchiveSession(session) },
                             onDelete = { onDeleteSession(session) },
                         )
@@ -1249,6 +1432,43 @@ private fun SidebarContent(
                         fontFamily = fonts.mono,
                         color = palette.textMuted,
                     )
+                }
+            }
+
+            // #nodes-status-list: shown only when paired nodes exist; jumps to Settings -> Devices
+            if (state.nodes.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    state.nodes.forEach { node ->
+                        val nodeIcon = if (node.platform.contains("darwin", ignoreCase = true)) AgyIcons.Laptop else AgyIcons.Desktop
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(7.dp))
+                                .clickable(onClick = onOpenSettings)
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (node.online) palette.green else palette.textMuted),
+                            )
+                            Icon(nodeIcon, null, tint = palette.textMuted, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = node.label.ifBlank { node.id },
+                                fontSize = 12.sp,
+                                color = if (node.online) palette.textSecondary else palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!node.online) {
+                                Text("offline", fontSize = 10.5.sp, color = palette.textMuted)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1312,18 +1532,89 @@ private fun BusyPulseDot(color: Color) {
 }
 
 @Composable
+private fun SidebarDeviceChip(
+    label: String,
+    online: Boolean?,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    Surface(
+        color = if (selected) palette.bgSurface else Color.Transparent,
+        shape = RoundedCornerShape(7.dp),
+        border = BorderStroke(1.dp, if (selected) palette.border else palette.borderSubtle),
+        modifier = Modifier.clip(RoundedCornerShape(7.dp)).clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (online != null) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (online) palette.green else palette.textMuted),
+                )
+            }
+            Text(
+                text = label,
+                fontSize = 11.5.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                color = if (selected) palette.textPrimary else palette.textSecondary,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun NodeTagPill(label: String, online: Boolean) {
+    val palette = LocalAgyPalette.current
+    Surface(
+        color = palette.bgSurface,
+        shape = RoundedCornerShape(5.dp),
+        border = BorderStroke(1.dp, palette.borderSubtle),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(if (online) palette.green else palette.textMuted),
+            )
+            Text(
+                text = if (online) label else "$label · offline",
+                fontSize = 10.sp,
+                color = palette.textMuted,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
 private fun SessionRow(
     session: SessionSummary,
     selected: Boolean,
     unread: Boolean,
     onClick: () -> Unit,
     onRename: () -> Unit,
+    onMove: () -> Unit,
+    onFork: () -> Unit,
     onToggleArchive: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
     var menuOpen by remember { mutableStateOf(false) }
+    val isRemote = session.nodeId != null && session.nodeId != "local"
+    val canFork = session.nodeOnline && !session.busy
 
     Row(
         modifier = Modifier
@@ -1344,13 +1635,14 @@ private fun SessionRow(
                 text = session.displayTitle,
                 fontSize = 13.sp,
                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                color = if (session.archived) palette.textMuted else palette.textPrimary,
+                color = if (session.archived || !session.nodeOnline) palette.textMuted else palette.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (session.provider == "opencode" || session.archived) {
+            if (session.provider == "opencode" || session.archived || (isRemote && !session.nodeOnline)) {
                 val sub = buildList {
                     if (session.provider == "opencode") add("opencode")
+                    if (isRemote && !session.nodeOnline) add("offline")
                     if (session.archived) add("archived")
                 }.joinToString(" · ")
                 Text(sub, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
@@ -1358,7 +1650,10 @@ private fun SessionRow(
         }
         if (session.busy) {
             BusyPulseDot(color = palette.green)
-        } else if (unread) {
+        }
+        if (session.pendingApprovalCount > 0) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(palette.amber))
+        } else if (!session.busy && unread) {
             Box(Modifier.size(7.dp).clip(CircleShape).background(palette.accent))
         }
         Box {
@@ -1381,6 +1676,23 @@ private fun SessionRow(
                     onClick = {
                         menuOpen = false
                         onRename()
+                    },
+                )
+                DropdownMenuItem(
+                    leadingIcon = { Icon(AgyIcons.FolderMove, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp)) },
+                    text = { Text("Move to project...", fontSize = 13.sp, color = palette.textPrimary) },
+                    onClick = {
+                        menuOpen = false
+                        onMove()
+                    },
+                )
+                DropdownMenuItem(
+                    leadingIcon = { Icon(AgyIcons.Fork, null, tint = if (canFork) palette.textSecondary else palette.textMuted, modifier = Modifier.size(14.dp)) },
+                    enabled = canFork,
+                    text = { Text("Fork chat", fontSize = 13.sp, color = if (canFork) palette.textPrimary else palette.textMuted) },
+                    onClick = {
+                        menuOpen = false
+                        onFork()
                     },
                 )
                 DropdownMenuItem(
@@ -1419,8 +1731,9 @@ private fun ChatPane(
     onOpenSwarmBoard: () -> Unit,
     onLoadEarlier: () -> Unit,
     onOpenFileInInspector: (String) -> Unit,
+    onSaveScrollPosition: (String, Int, Int) -> Unit,
     onDraftChange: (String) -> Unit,
-    onAddAttachment: (org.ko6lvm.agyremote.shared.model.PromptAttachment) -> Unit,
+    onAddAttachments: (List<PromptAttachment>) -> Unit,
     onOpenWorkspaceFilePicker: () -> Unit,
     onRemoveAttachment: (Int) -> Unit,
     onSendPrompt: (Boolean) -> Unit,
@@ -1456,10 +1769,30 @@ private fun ChatPane(
         m.text.length + m.blocks.sumOf { it.proseContent.length + it.text.length + it.output.length }
     } ?: 0
 
+    DisposableEffect(state.activeSessionId) {
+        val sid = state.activeSessionId
+        onDispose {
+            if (sid != null) {
+                onSaveScrollPosition(
+                    sid,
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset,
+                )
+            }
+        }
+    }
+
     LaunchedEffect(state.activeSessionId, state.loadingHistory) {
-        if (!state.loadingHistory && state.activeMessages.isNotEmpty()) {
-            val targetIdx = (state.activeMessages.size + if (active?.busy == true) 2 else 1)
-            listState.scrollToItem(targetIdx)
+        val sid = state.activeSessionId
+        if (!state.loadingHistory && sid != null && state.activeMessages.isNotEmpty()) {
+            val saved = state.scrollPositions[sid]
+            if (saved != null) {
+                val maxIdx = (state.activeMessages.size + 1).coerceAtLeast(0)
+                listState.scrollToItem(saved.first.coerceIn(0, maxIdx), saved.second.coerceAtLeast(0))
+            } else {
+                val targetIdx = (state.activeMessages.size + if (active?.busy == true) 2 else 1)
+                listState.scrollToItem(targetIdx)
+            }
         }
     }
 
@@ -1512,13 +1845,25 @@ private fun ChatPane(
                     }
                 }
                 if (active != null) {
-                    Text(
-                        text = active.displayProject,
-                        fontSize = 12.sp,
-                        color = palette.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = active.displayProject,
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (active.nodeId != null && active.nodeId != "local") {
+                            NodeTagPill(
+                                label = active.nodeLabel?.takeIf { it.isNotBlank() } ?: active.nodeId,
+                                online = active.nodeOnline,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1697,6 +2042,33 @@ private fun ChatPane(
             }
         }
 
+        // Offline / read-only cache banner above composer
+        if (active != null && (state.activeOffline || !active.nodeOnline || state.activeHistorySource == "offline_cache")) {
+            val offlineHost = active.nodeLabel?.takeIf { it.isNotBlank() } ?: "Device"
+            Surface(
+                color = palette.bgSurface,
+                border = BorderStroke(1.dp, palette.border),
+                shape = RoundedCornerShape(9.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isCompact) 10.dp else 18.dp, vertical = 4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(AgyIcons.WifiOff, null, tint = palette.amber, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = "$offlineHost is offline · Showing cached read-only transcript (rename & archive still work).",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
         // Floating Bottom Composer
         if (active != null) {
             ComposerArea(
@@ -1704,7 +2076,7 @@ private fun ChatPane(
                 isCompact = isCompact,
                 slashMenuDismissed = slashMenuDismissed,
                 onDraftChange = onDraftChange,
-                onAddAttachment = onAddAttachment,
+                onAddAttachments = onAddAttachments,
                 onOpenWorkspaceFilePicker = onOpenWorkspaceFilePicker,
                 onRemoveAttachment = onRemoveAttachment,
                 onSendPrompt = onSendPrompt,

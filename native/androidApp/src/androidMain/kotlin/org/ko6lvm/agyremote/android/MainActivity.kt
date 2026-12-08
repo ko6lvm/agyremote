@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
-import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -18,23 +17,28 @@ import androidx.activity.result.contract.ActivityResultContracts
 import org.ko6lvm.agyremote.shared.AndroidAppContext
 import org.ko6lvm.agyremote.shared.SharedIncomingBridge
 import org.ko6lvm.agyremote.shared.SharedIncomingItem
+import org.ko6lvm.agyremote.shared.model.MAX_ATTACHMENT_BYTES
 import org.ko6lvm.agyremote.shared.model.PromptAttachment
+import org.ko6lvm.agyremote.shared.model.classifyAttachmentBytes
 import org.ko6lvm.agyremote.shared.ui.AgyRemoteApp
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.lang.ref.WeakReference
 
 class MainActivity : ComponentActivity() {
-    private var pendingFileCallback: ((PromptAttachment?) -> Unit)? = null
+    private var pendingFilesCallback: ((List<PromptAttachment>) -> Unit)? = null
 
-    private val openDocumentLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        val cb = pendingFileCallback
-        pendingFileCallback = null
-        if (uri == null || cb == null) {
-            cb?.invoke(null)
+    private val openMultipleDocumentsLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        val cb = pendingFilesCallback
+        pendingFilesCallback = null
+        if (cb == null) return@registerForActivityResult
+        if (uris.isEmpty()) {
+            cb.invoke(emptyList())
             return@registerForActivityResult
         }
-        cb.invoke(readUriAsAttachment(uri))
+        cb.invoke(uris.mapNotNull { readUriAsAttachment(it) })
     }
 
     private val notifPermissionLauncher = registerForActivityResult(
@@ -91,9 +95,9 @@ class MainActivity : ComponentActivity() {
         AndroidAppContext.currentActivity = WeakReference(this)
 
         AndroidAppContext.filePickerLauncher = { cb ->
-            pendingFileCallback = cb
+            pendingFilesCallback = cb
             runOnUiThread {
-                openDocumentLauncher.launch(arrayOf("*/*"))
+                openMultipleDocumentsLauncher.launch(arrayOf("*/*"))
             }
         }
 
@@ -149,25 +153,31 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleShareIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        val mimeType = intent.type ?: return
-        if (mimeType.startsWith("text/")) {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
-            if (!sharedText.isNullOrBlank()) {
-                SharedIncomingBridge.publish(SharedIncomingItem(text = sharedText))
-            }
-        } else if (mimeType.startsWith("image/") || mimeType == "*/*") {
+        val action = intent?.action ?: return
+        if (action == Intent.ACTION_SEND_MULTIPLE) {
             @Suppress("DEPRECATION")
-            val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            val uris: List<Uri> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             } else {
-                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
             }
-            if (uri != null) {
-                readUriAsAttachment(uri)?.let { att ->
-                    SharedIncomingBridge.publish(SharedIncomingItem(attachment = att))
-                }
+            val atts = uris.mapNotNull { readUriAsAttachment(it) }
+            if (atts.isNotEmpty()) {
+                SharedIncomingBridge.publish(SharedIncomingItem(attachments = atts))
             }
+            return
+        }
+        if (action != Intent.ACTION_SEND) return
+        @Suppress("DEPRECATION")
+        val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+        val att = uri?.let { readUriAsAttachment(it) }
+        if (!sharedText.isNullOrBlank() || att != null) {
+            SharedIncomingBridge.publish(SharedIncomingItem(text = sharedText, attachment = att))
         }
     }
 
@@ -183,30 +193,30 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
-            if (bytes.size > 10 * 1024 * 1024) return@runCatching null
-            if (mime.startsWith("image/")) {
-                PromptAttachment(
-                    kind = "image",
-                    name = displayName,
-                    mimeType = mime,
-                    data = Base64.encodeToString(bytes, Base64.NO_WRAP),
-                    size = bytes.size,
-                )
-            } else {
-                val probeLen = minOf(bytes.size, 4096)
-                val hasNul = (0 until probeLen).any { bytes[it] == 0.toByte() }
-                if (hasNul) return@runCatching null
-                val safeName = displayName.replace("/", "_").replace("\\", "_")
-                PromptAttachment(
-                    kind = "file",
-                    name = displayName,
-                    mimeType = if (mime == "application/octet-stream") "text/plain" else mime,
-                    path = "file:///upload/$safeName",
-                    text = bytes.toString(Charsets.UTF_8),
-                    size = bytes.size,
-                )
-            }
+            val bytes = contentResolver.openInputStream(uri)?.use { stream ->
+                readBoundedBytes(stream, MAX_ATTACHMENT_BYTES)
+            } ?: return@runCatching null
+            val safeName = displayName.replace("/", "_").replace("\\", "_")
+            classifyAttachmentBytes(
+                name = displayName,
+                mimeType = mime,
+                bytes = bytes,
+                path = "file:///upload/$safeName",
+            )
         }.getOrNull()
+    }
+
+    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
     }
 }
