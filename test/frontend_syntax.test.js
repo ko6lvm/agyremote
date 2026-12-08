@@ -792,23 +792,40 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
               totalFreedBytes: 1536,
             };
       } else if (url === "/api/sessions" && method === "POST") {
-        const cwd = reqBody?.cwd || "/home/u/Projects/agyremote";
+        const isGen = reqBody?.projectId === "proj-gen";
+        const cwd = isGen ? "" : reqBody?.cwd || "/home/u/Projects/agyremote";
         const extra = Array.isArray(reqBody?.additionalDirectories) ? reqBody.additionalDirectories : [];
-        payload = {
-          sessionId: "s-created-draft",
-          cwd,
-          projectId: cwd.includes("hmg-phone-profiles") ? "proj-ioniq5" : "proj-agy",
-          projectName: cwd.includes("hmg-phone-profiles") ? "ioniq5" : "agyremote",
-          projectKey: cwd.includes("hmg-phone-profiles") ? "proj-ioniq5" : "proj-agy",
-          projectCwd: cwd,
-          projectWorkspacePaths: [cwd, ...extra],
-          title: "New conversation",
-          acpTitle: "New conversation",
-          messages: [],
-          configOptions: [],
-          availableCommands: [],
-          acpAttached: true,
-        };
+        payload = isGen
+          ? {
+              sessionId: "s-created-draft",
+              cwd: "",
+              projectId: "proj-gen",
+              projectName: "general",
+              projectKey: "proj-gen",
+              projectCwd: "",
+              projectWorkspacePaths: [],
+              title: "New conversation",
+              acpTitle: "New conversation",
+              messages: [],
+              configOptions: [],
+              availableCommands: [],
+              acpAttached: true,
+            }
+          : {
+              sessionId: "s-created-draft",
+              cwd,
+              projectId: cwd.includes("hmg-phone-profiles") ? "proj-ioniq5" : "proj-agy",
+              projectName: cwd.includes("hmg-phone-profiles") ? "ioniq5" : "agyremote",
+              projectKey: cwd.includes("hmg-phone-profiles") ? "proj-ioniq5" : "proj-agy",
+              projectCwd: cwd,
+              projectWorkspacePaths: [cwd, ...extra],
+              title: "New conversation",
+              acpTitle: "New conversation",
+              messages: [],
+              configOptions: [],
+              availableCommands: [],
+              acpAttached: true,
+            };
       } else if (url.startsWith("/api/sessions/s-frozen/history")) {
         payload = {
           source: "disk",
@@ -1201,9 +1218,20 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
 
   try {
     vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, loadStoragePanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey, getModelBrand, isMissingRoute404, wireAnimatedDetails, buildProjectCandidatesForNode, activateSettingsPanel, animateCollapsiblePanel, renderPlanModeBlock, renderChecklistCard, toggleArchiveSession, animateArchiveChatRow, attachLocalFile, renderAttachmentChips, extractFilesFromDataTransfer, beginBottomScrollAnchor, openCommandPalette, closeCommandPalette, formatModelShortName, getEffectiveConfigOptions, getValidEffortsForModel, getAgyCatalogForNode, cacheAgyConfigOptions };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, loadStoragePanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey, getModelBrand, isMissingRoute404, wireAnimatedDetails, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, activateSettingsPanel, animateCollapsiblePanel, renderPlanModeBlock, renderChecklistCard, toggleArchiveSession, animateArchiveChatRow, attachLocalFile, renderAttachmentChips, extractFilesFromDataTransfer, beginBottomScrollAnchor, openCommandPalette, closeCommandPalette, formatModelShortName, getEffectiveConfigOptions, getValidEffortsForModel, getAgyCatalogForNode, cacheAgyConfigOptions, buildDraftProjectOptions, resolveDefaultDraftProject, findPreferredLinuxNodeId, selectDraftProject, renderDraftProjectMenu, syncDraftProjectControl, readLastDraftProject, saveLastDraftProject };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
+    const draftProjMenuEl = getEl("draft-project-menu");
+    const draftProjContainerEl = getEl("draft-project-menu-container");
+    draftProjContainerEl.dataset.menuKind = "draft-project";
+    draftProjContainerEl.append(
+      getEl("draft-project-device-chips"),
+      getEl("draft-project-list"),
+      getEl("draft-project-new-folder-btn"),
+    );
+    draftProjMenuEl.appendChild(draftProjContainerEl);
+    draftProjMenuEl.querySelector = (sel) =>
+      sel === "[data-menu-kind]" ? draftProjContainerEl : draftProjMenuEl.querySelectorAll(sel)[0] || null;
 
     // 1. Live msg-* /compact reconciles cleanly with incoming disk turn-* user + compaction messages
     const sess = {
@@ -1448,10 +1476,10 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       projSections.map((sec) => sec.querySelectorAll(".project-folder-name")[0].textContent),
       ["agyremote", "general", "Unassigned", "ioniq5"],
     );
-    // "+" button appears only on folders that own a workspace folder (agyremote & ioniq5)
+    // "+" button appears on configured projects (including folderless SQL projects like general), omitted on Unassigned
     assert.deepEqual(
       projSections.map((sec) => sec.querySelectorAll(".project-folder-new-btn").length),
-      [1, 0, 0, 1],
+      [1, 1, 0, 1],
     );
     // Multi-folder ioniq5 merges both chats into a single folder
     assert.equal(projSections[3].querySelectorAll(".chat-item-wrap").length, 2);
@@ -1563,38 +1591,50 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       ["agyremote", "general", "Unassigned", "ioniq5"],
     );
 
-    // 8. Workerless "New chat" draft flow chooses project before creating session/worker
+    // 8. Workerless "New chat" draft flow defaults to latest SQL project in composer popover and creates session on first prompt
     win.__fetchLog.length = 0;
     getEl("btn-new-chat").dispatchEvent({ type: "click", stopPropagation() {} });
     assert.equal(ex.state.draftNewChat, true);
     assert.equal(ex.state.activeSession, null);
-    assert.equal(getEl("composer-footnote").textContent, "No worker attached · choose a project to start");
+    assert.equal(getEl("draft-project-dropdown-wrap").hidden, false);
+    assert.equal(ex.state.draftProject?.name, "agyremote");
+    assert.equal(getEl("composer-footnote").textContent, "Starts Antigravity on your first message");
     assert.equal(
       win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"),
       false,
     );
-    const draftCards = getEl("message-list").querySelectorAll(".draft-project-card");
-    assert.equal(draftCards.length, 2);
+    const draftOpts = getEl("draft-project-list").querySelectorAll(".draft-project-option");
+    assert.equal(draftOpts.length, 3);
     assert.deepEqual(
-      draftCards.map((c) => c.querySelectorAll(".draft-project-name")[0].textContent),
-      ["agyremote", "ioniq5"],
+      draftOpts.map((c) => c.querySelectorAll(".menu-item-title")[0].textContent),
+      ["agyremote", "general", "ioniq5"],
     );
 
-    // Sending prompt in draft mode refuses until a project is picked
+    // Explicitly clearing draftProject refuses to spawn when sending
+    ex.state.draftProject = null;
     await ex.sendPromptText("hello without project");
     assert.equal(
       win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"),
       false,
     );
 
-    // Picking ioniq5 spawns ONE worker with primary cwd + additionalDirectories and exits draft mode
-    draftCards[1].dispatchEvent({ type: "click", stopPropagation() {} });
+    // Selecting ioniq5 in popover updates draftProject without spawning, then sending spawns ONE worker with primary cwd + additionalDirectories
+    const ioniqOpt = draftOpts.find((o) => o.textContent.includes("ioniq5"));
+    assert.ok(ioniqOpt);
+    await ex.handleMenuSelection(draftProjMenuEl, ioniqOpt);
+    assert.equal(ex.state.draftProject?.name, "ioniq5");
+    assert.equal(
+      win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"),
+      false,
+    );
+    await ex.sendPromptText("hello ioniq5");
     await new Promise((r) => setTimeout(r, 25));
     const createReqs = win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/sessions");
     assert.equal(createReqs.length, 1);
     assert.deepEqual(createReqs[0].body, {
       cwd: "/home/u/Projects/hmg-phone-profiles",
       additionalDirectories: ["/home/u/Projects/hmg-aa-ev"],
+      projectId: "proj-ioniq5",
     });
     assert.equal(ex.state.draftNewChat, false);
     assert.equal(ex.state.activeChatId, "s-created-draft");
@@ -1762,6 +1802,125 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     ex.state.changesViewMode = "all";
     ex.renderChangesPane();
     assert.equal(inspectorContent.querySelectorAll(".changes-all-card").length, 2);
+    assert.ok(inspectorContent.querySelectorAll(".changes-all-card")[0].querySelectorAll(".changes-all-caret").length === 1);
+
+    // 11b. Active-context topConsumers disclosure & Changes pane enter/exit/expand animations
+    const prevEnvData = ex.state.envState.data;
+    const prevTopTab = ex.state.activeInspectorTab;
+    const prevCtxExp = ex.state.ctxConsumersExpanded;
+    const prevViewMode = ex.state.changesViewMode;
+    const prevAllExpanded = new Set(ex.state.changesAllExpanded);
+    const origCreateForAnim = win.document.createElement;
+    const recordedAnims = [];
+    const cloneMockNode = (src) => {
+      const copy = origCreateForAnim(src.tagName || "DIV");
+      copy.className = src.className || "";
+      copy.scrollTop = src.scrollTop || 0;
+      copy.animate = (frames, opts) => {
+        const a = { el: copy, frames, opts, onfinish: null, oncancel: null, cancel() {} };
+        recordedAnims.push(a);
+        return a;
+      };
+      return copy;
+    };
+    win.document.createElement = (tag) => {
+      const node = origCreateForAnim(tag);
+      node.animate = (frames, opts) => {
+        const a = { el: node, frames, opts, onfinish: null, oncancel: null, cancel() {} };
+        recordedAnims.push(a);
+        return a;
+      };
+      node.cloneNode = () => cloneMockNode(node);
+      return node;
+    };
+    try {
+      ex.state.ctxConsumersExpanded = false;
+      ex.state.activeInspectorTab = "environment";
+      ex.state.envState.data = {
+        environment: [["Workspace", "/home/u/repo"]],
+        context: {
+          used: 50000,
+          size: 1048576,
+          usedPct: 5,
+          freeTokens: 998576,
+          breakdown: [],
+          topConsumers: [{ label: "server.js read", tokens: 12000 }],
+        },
+        loaded: [],
+      };
+      ex.renderEnvironmentPane();
+      const ctxDet = inspectorContent.querySelectorAll(".ctx-consumers")[0];
+      assert.ok(ctxDet);
+      assert.equal(ctxDet.querySelectorAll(".ctx-consumers-caret").length, 1);
+      ctxDet.offsetHeight = 30;
+      ctxDet.scrollHeight = 96;
+      const ctxSum = ctxDet.querySelectorAll("summary")[0];
+      ctxSum.offsetHeight = 30;
+      recordedAnims.length = 0;
+      ctxSum.dispatchEvent({ type: "click", target: ctxSum, preventDefault() {} });
+      assert.equal(ctxDet.open, true);
+      assert.equal(ex.state.ctxConsumersExpanded, true);
+      assert.equal(recordedAnims.some((a) => a.el === ctxDet && a.frames[1].height === "96px"), true);
+      ctxDet.offsetHeight = 96;
+      recordedAnims.length = 0;
+      ctxSum.dispatchEvent({ type: "click", target: ctxSum, preventDefault() {} });
+      assert.equal(ctxDet.classList.contains("is-closing"), true);
+      const closeCtxAnim = recordedAnims.find((a) => a.el === ctxDet && a.frames[1].height === "30px");
+      assert.ok(closeCtxAnim);
+      closeCtxAnim.onfinish?.();
+      assert.equal(ctxDet.open, false);
+      assert.equal(ex.state.ctxConsumersExpanded, false);
+
+      ex.state.activeInspectorTab = "changes";
+      ex.state.changesViewMode = "list";
+      ex.state.changesAllExpanded = new Set();
+      ex.renderChangesPane();
+      recordedAnims.length = 0;
+      inspectorContent.querySelectorAll(".changes-file-row")[0].dispatchEvent({ type: "click", stopPropagation() {} });
+      assert.equal(ex.state.changesViewMode, "file");
+      assert.equal(inspectorContent.querySelectorAll(".changes-main-stage").length, 1);
+      assert.equal(recordedAnims.some((a) => a.frames[0].transform === "translateX(18px)"), true);
+      const ghostEnter = recordedAnims.find((a) => a.el.classList.contains("changes-exit-ghost"));
+      assert.ok(ghostEnter);
+      ghostEnter.onfinish?.();
+      assert.equal(inspectorContent.querySelectorAll(".changes-exit-ghost").length, 0);
+
+      recordedAnims.length = 0;
+      inspectorContent.querySelectorAll(".changes-back-btn")[0].dispatchEvent({ type: "click" });
+      assert.equal(ex.state.changesViewMode, "list");
+      assert.equal(recordedAnims.some((a) => a.frames[0].transform === "translateX(-18px)"), true);
+
+      ex.state.changesViewMode = "all";
+      ex.renderChangesPane();
+      const allCards = inspectorContent.querySelectorAll(".changes-all-card");
+      assert.equal(allCards.length, 2);
+      for (const c of allCards) {
+        c.offsetHeight = 140;
+        c.scrollHeight = 140;
+        c.querySelectorAll("summary")[0].offsetHeight = 32;
+      }
+      const expandBtn = inspectorContent.querySelectorAll("button").find((b) => b.textContent === "Collapse all");
+      assert.ok(expandBtn);
+      recordedAnims.length = 0;
+      expandBtn.dispatchEvent({ type: "click" });
+      assert.equal(expandBtn.textContent, "Expand all");
+      assert.equal(allCards.every((c) => c.classList.contains("is-closing")), true);
+      for (const a of recordedAnims) a.onfinish?.();
+      assert.equal(allCards.every((c) => !c.open && !c.classList.contains("is-closing")), true);
+      for (const c of allCards) c.offsetHeight = 32;
+      recordedAnims.length = 0;
+      expandBtn.dispatchEvent({ type: "click" });
+      assert.equal(expandBtn.textContent, "Collapse all");
+      assert.equal(allCards.every((c) => c.open), true);
+      assert.equal(recordedAnims.filter((a) => a.el.classList.contains("changes-all-card")).length, 2);
+    } finally {
+      win.document.createElement = origCreateForAnim;
+      ex.state.envState.data = prevEnvData;
+      ex.state.activeInspectorTab = prevTopTab;
+      ex.state.ctxConsumersExpanded = prevCtxExp;
+      ex.state.changesViewMode = prevViewMode;
+      ex.state.changesAllExpanded = prevAllExpanded;
+    }
 
     // 12. Activity phase labels, topbar activity bar, spinner, and collapsed-folder busy dot
     assert.equal(ex.deriveWorkingPhase({ compacting: true }).label, "Compacting context");
@@ -2400,6 +2559,16 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(stylesCss.includes(".topbar-swarm-btn"), false);
     assert.ok(indexHtml.includes('<symbol id="brand-agyremote"'));
     assert.ok(stylesCss.includes(".model-brand-icon.is-agyremote"));
+    assert.match(stylesCss, /--claude:\s*light-dark\(#c96442,\s*#d97757\)/);
+    assert.match(stylesCss, /--usage-tint-claude:\s*light-dark\(/);
+    assert.match(stylesCss, /\.model-brand-icon\.is-claude\s*\{[^}]*color:\s*var\(--claude\)/);
+    assert.match(stylesCss, /\.model-brand-icon\.is-agyremote\s*\{[^}]*color:\s*var\(--accent\)/);
+    assert.match(stylesCss, /\.usage-pool-icon\.is-claude\s*\{[^}]*background:\s*var\(--usage-tint-claude\);[^}]*color:\s*var\(--claude\)/s);
+    assert.match(stylesCss, /\.usage-split-seg\.is-claude\s*\{[^}]*background:\s*var\(--claude\)/);
+    assert.match(stylesCss, /\.usage-legend-swatch\.is-claude\s*\{[^}]*background:\s*var\(--claude\)/);
+    assert.match(stylesCss, /\.usage-badge\.is-claude\s*\{[^}]*background:\s*var\(--usage-tint-claude\);[^}]*color:\s*var\(--claude\)/s);
+    assert.match(stylesCss, /\.usage-quota-row\.is-pool-claude\.is-selected\s*\{[^}]*background:\s*var\(--usage-tint-claude\);[^}]*border-color:\s*var\(--claude\)/s);
+    assert.match(stylesCss, /\.usage-child-model-wrap\s*\{[^}]*display:\s*flex;/);
 
     ex.state.settings.defaultOrchestrator = {
       planner: { model: "gemini-4-neon", effort: "xhigh" },
@@ -2727,9 +2896,9 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     );
     assert.ok(ex.state.workspaces.some((w) => w.path === "/home/u/Projects/fresh-app"));
     assert.ok(ex.state.projects.some((p) => p.cwd === "/home/u/Projects/fresh-app"));
-    const draftNamesAfterCreate = getEl("message-list")
-      .querySelectorAll(".draft-project-card")
-      .map((c) => c.querySelectorAll(".draft-project-name")[0].textContent);
+    const draftNamesAfterCreate = getEl("draft-project-list")
+      .querySelectorAll(".menu-item-title")
+      .map((c) => c.textContent);
     assert.ok(draftNamesAfterCreate.includes("fresh-app"));
 
     // 22c. Duplicate folder (409) shows inline error and keeps dialog open
@@ -4115,19 +4284,27 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.ok(wsDatalistVals.includes("~/Projects/DXoIP"));
 
     ex.openNewChatDraft();
-    const mergedCards = getEl("message-list").querySelectorAll(".draft-project-card");
-    const mergedNames = mergedCards.map((c) => c.querySelectorAll(".draft-project-name")[0].textContent);
-    const mergedPaths = mergedCards.map((c) => c.querySelectorAll(".draft-project-path")[0].textContent);
-    assert.deepEqual(mergedNames, ["agyremote", "ioniq5", "general", "Home (~)", "DXoIP", "hmg-ep-ar"]);
+    const mergedOpts = getEl("draft-project-list").querySelectorAll(".draft-project-option");
+    const mergedNames = mergedOpts.map((c) => c.querySelectorAll(".menu-item-title")[0].textContent);
+    const mergedPaths = mergedOpts.map((c) => c.querySelectorAll(".draft-project-row-sub")[0].textContent);
+    assert.equal(mergedNames.includes("agyremote"), true);
+    assert.equal(mergedNames.includes("ioniq5"), true);
+    assert.equal(mergedNames.includes("gclc-ci-auto"), true);
+    assert.equal(mergedNames.includes("general"), true);
+    assert.equal(mergedNames.includes("Home (~)"), true);
+    assert.equal(mergedNames.includes("DXoIP"), true);
+    assert.equal(mergedNames.includes("hmg-ep-ar"), true);
     assert.equal(mergedNames.includes("agy-elicit-probe-e52EGv"), false);
     assert.equal(mergedNames.includes("legacy-no-flags"), false);
     assert.equal(mergedNames.includes("stray-ws"), false);
     assert.equal(mergedNames.includes("hmg-aa-ev"), false);
-    assert.equal(mergedPaths[2], "~/general"); // ad-hoc ws:* must NOT display "+2 more" leaked dirs
+    const genOptIdx = mergedNames.indexOf("general");
+    assert.equal(mergedPaths[genOptIdx], "~/general"); // ad-hoc ws:* must NOT display "+2" leaked dirs
 
-    // Clicking ad-hoc ws:/home/u/general must NOT attach leaked secondary directories
+    // Selecting ad-hoc ws:/home/u/general and sending prompt must NOT attach leaked secondary directories
     win.__fetchLog.length = 0;
-    mergedCards[2].dispatchEvent({ type: "click", stopPropagation() {} });
+    await ex.handleMenuSelection(draftProjMenuEl, mergedOpts[genOptIdx]);
+    await ex.sendPromptText("hello general ws");
     await new Promise((r) => setTimeout(r, 25));
     const genCreateReq = win.__fetchLog.find((r) => r.method === "POST" && r.url === "/api/sessions");
     assert.ok(genCreateReq);
@@ -4561,31 +4738,36 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.ok(getEl("chat-list").querySelectorAll(".chat-item-title")[0].textContent.includes("PC Chat"));
     getEl("sidebar-device-filter").querySelectorAll(".device-filter-btn").find((b) => b.dataset.deviceFilter === "all").dispatchEvent({ type: "click" });
 
-    // New Chat stage renders .draft-device-filter, deduplicates by (nodeId, path), adapts .draft-custom-device placeholder
+    // New Chat composer popover renders #draft-project-device-chips, deduplicates by (nodeId, path), adapts search placeholder & smart custom path
     ex.openNewChatDraft();
-    const draftFilterEl = getEl("message-list").querySelectorAll(".draft-device-filter")[0];
-    assert.ok(draftFilterEl);
-    const m2DraftCards = getEl("message-list").querySelectorAll(".draft-project-card");
-    assert.equal(m2DraftCards.length, 3);
-    const offlineMacCard = m2DraftCards.find((c) => c.classList.contains("is-offline-node"));
-    assert.ok(offlineMacCard);
-    assert.equal(offlineMacCard.disabled, true);
+    const draftChipsEl = getEl("draft-project-device-chips");
+    assert.equal(draftChipsEl.hidden, false);
+    const m2DraftOpts = getEl("draft-project-list").querySelectorAll(".draft-project-option");
+    assert.equal(m2DraftOpts.length, 3);
+    const offlineMacOpt = m2DraftOpts.find((c) => c.classList.contains("is-offline-node"));
+    assert.ok(offlineMacOpt);
+    assert.equal(offlineMacOpt.disabled, true);
 
-    const draftSearchInp = getEl("message-list").querySelectorAll(".draft-project-search")[0];
+    const draftSearchInp = getEl("draft-project-search");
     assert.ok(draftSearchInp);
     draftSearchInp.value = "nomatch-xyz";
     draftSearchInp.dispatchEvent({ type: "input" });
-    assert.equal(m2DraftCards.every((c) => c.hidden), true);
+    assert.equal(getEl("draft-project-list").querySelectorAll(".draft-project-option").length, 0);
     draftSearchInp.value = "";
     draftSearchInp.dispatchEvent({ type: "input" });
-    assert.equal(m2DraftCards.some((c) => !c.hidden), true);
+    assert.equal(getEl("draft-project-list").querySelectorAll(".draft-project-option").length, 3);
 
-    const customDevSel = getEl("message-list").querySelectorAll(".draft-custom-device")[0];
-    assert.ok(customDevSel);
-    const customInp = getEl("message-list").querySelectorAll(".draft-custom-form")[0].querySelectorAll(".ui-input")[0];
-    customDevSel.value = "pc";
-    customDevSel.dispatchEvent({ type: "change" });
-    assert.ok(customInp.placeholder.includes("C:\\"));
+    const pcChipBtn = draftChipsEl.querySelectorAll(".model-chip-btn").find((b) => b.dataset?.deviceFilter === "pc");
+    assert.ok(pcChipBtn);
+    pcChipBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.ok(draftSearchInp.placeholder.includes("C:\\"));
+    draftSearchInp.value = "C:\\Users\\ryanj\\Projects\\custom";
+    draftSearchInp.dispatchEvent({ type: "input" });
+    const customPathOpt = getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.dataset?.customPath === "1");
+    assert.ok(customPathOpt);
+    assert.match(customPathOpt.textContent, /Use folder "C:\\Users\\ryanj\\Projects\\custom"/);
+    draftSearchInp.value = "";
+    ex.state.draftDeviceFilter = "all";
 
     // Create folder dialog switches parent default dir & preview path separator cleanly when switching to PC
     ex.openCreateFolderDialog();
@@ -4692,10 +4874,12 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     const promptCalls = win.__fetchLog.filter((f) => f.url === "/api/sessions/pc-1/prompt?nodeId=pc" && f.method === "POST");
     assert.equal(promptCalls.length, 2);
 
-    // Compact 1-per-row New Chat list layout invariants
+    // Option A New Chat composer popover layout invariants
     const draftCss = fs.readFileSync(path.join(ROOT_DIR, "public/styles.css"), "utf8");
-    assert.ok(draftCss.includes(".draft-project-grid {\n  display: flex;\n  flex-direction: column;"));
-    assert.ok(draftCss.includes(".draft-project-card {\n  width: 100%;"));
+    assert.ok(draftCss.includes(".draft-project-trigger {"));
+    assert.ok(draftCss.includes(".menu-popover.draft-project-popover {"));
+    assert.ok(draftCss.includes(".draft-project-picker-list {"));
+    assert.ok(draftCss.includes(".draft-project-option {"));
     assert.ok(draftCss.includes(".composer-pill-btn.is-unavailable,"));
     assert.ok(draftCss.includes('[focusgroup~="menu"] button:disabled {'));
 
@@ -4742,19 +4926,19 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       { id: "proj-pc-nooc", key: "node:pc:proj-pc", name: "winproj", cwd: "C:\\Users\\ryan\\proj", nodeId: "pc", nodeLabel: "PC", nodeOnline: true, chatCount: 1 },
     ];
     ex.state.draftDeviceFilter = "all";
-    ex.state.draftProvider = "opencode";
     ex.openNewChatDraft();
-    ex.renderMessages({ preserveScroll: false });
-    const ocGateDraftCards = getEl("message-list").querySelectorAll(".draft-project-card");
-    const pcDraftCard = ocGateDraftCards.find((c) => c.textContent.includes("winproj"));
-    const localDraftCard = ocGateDraftCards.find((c) => c.textContent.includes("localproj"));
-    assert.equal(localDraftCard?.disabled, false);
-    assert.equal(pcDraftCard?.disabled, true);
-    assert.match(pcDraftCard?.textContent || "", /No OpenCode/);
-    const ocDraftDeviceBtns = getEl("message-list").querySelectorAll(".draft-device-filter")[0]?.querySelectorAll("button") || [];
-    const ocDraftPcBtn = ocDraftDeviceBtns.find((b) => b.textContent.includes("PC"));
+    ex.state.draftProvider = "opencode";
+    ex.syncComposerControls();
+    const ocGateDraftOpts = getEl("draft-project-list").querySelectorAll(".draft-project-option");
+    const pcDraftOpt = ocGateDraftOpts.find((c) => c.textContent.includes("winproj"));
+    const localDraftOpt = ocGateDraftOpts.find((c) => c.textContent.includes("localproj"));
+    assert.equal(localDraftOpt?.disabled, false);
+    assert.equal(pcDraftOpt?.disabled, true);
+    assert.match(pcDraftOpt?.textContent || "", /No OpenCode/);
+    const ocDraftDeviceBtns = getEl("draft-project-device-chips").querySelectorAll(".model-chip-btn");
+    const ocDraftPcBtn = ocDraftDeviceBtns.find((b) => b.dataset?.deviceFilter === "pc");
     assert.ok(ocDraftPcBtn);
-    ocDraftPcBtn.dispatchEvent({ type: "click" });
+    ocDraftPcBtn.dispatchEvent({ type: "click", stopPropagation() {} });
     assert.equal(ex.state.draftDeviceFilter, "pc");
     assert.equal(ex.state.draftProvider, "agy");
 
@@ -5649,17 +5833,21 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     ex.state.providerFilter = prevProvPf;
     ex.state.sessions = prevSessPf;
 
-    // buildProjectCandidatesForNode filters sentinel/temp projects and deduplicates normalized paths
+    // buildProjectCandidatesForNode filters sentinel/temp/missing-ws projects, keeps folderless SQL projects, and deduplicates normalized paths
     const prevProjsCand = ex.state.projects;
     ex.state.projects = [
       { id: "outside-of-project", key: "outside-of-project", name: "outside-of-project", nodeId: "local", cwd: "/home/u/Projects/outside-of-project" },
       { id: "default-cli-project", key: "default-cli-project", name: "default-cli-project", nodeId: "local", cwd: "/tmp/default-cli-project" },
       { id: "p-temp", key: "p-temp", name: "Temp", nodeId: "local", cwd: "/tmp/x", isTemp: true },
+      { id: "proj-gen", key: "proj-gen", name: "general", nodeId: "local", cwd: "", cwdExists: false },
+      { id: "", key: "ws:/home/u/missing-dir", name: "missing-dir", nodeId: "local", cwd: "/home/u/missing-dir", cwdExists: false },
       { id: "p-real-1", key: "p-real-1", name: "RealApp", nodeId: "local", cwd: "/home/u/code/app" },
       { id: "p-real-dup", key: "p-real-dup", name: "RealAppDup", nodeId: "local", cwd: "/home/u/code/app/" },
     ];
     const filteredCands = ex.buildProjectCandidatesForNode("local");
     assert.equal(filteredCands.some((c) => c.id === "outside-of-project" || c.id === "default-cli-project" || c.id === "p-temp"), false);
+    assert.equal(filteredCands.some((c) => c.id === "proj-gen" && c.name === "general"), true);
+    assert.equal(filteredCands.some((c) => c.key === "ws:/home/u/missing-dir"), false);
     assert.equal(filteredCands.filter((c) => c.cwd.startsWith("/home/u/code/app")).length, 1);
     ex.state.projects = prevProjsCand;
 
@@ -7574,5 +7762,517 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.equal(localStore.has("agyremote-custom-theme-vars"), false);
   } finally {
     for (const id of timers) clearTimeout(id);
+  }
+});
+
+test("public/app.js Option A New Chat composer project picker exposes all SQL projects, persists last choice with Linux-first default, and supports folderless creation", async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const usageJs = fs.readFileSync(path.join(ROOT_DIR, "public/usage_ui.js"), "utf8");
+  const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
+  const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
+  const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+
+  function wireParent(parent, nodes, refNode = null) {
+    let idx = refNode ? parent.childNodes.indexOf(refNode) : parent.childNodes.length;
+    if (idx < 0) idx = parent.childNodes.length;
+    const flat = [];
+    for (const n of nodes) {
+      if (!n) continue;
+      if (n.nodeType === 11) {
+        flat.push(...(n.childNodes || []));
+        n.childNodes = [];
+      } else {
+        flat.push(n);
+      }
+    }
+    for (const n of flat) {
+      if (n.parentNode) n.remove();
+      n.parentNode = parent;
+    }
+    parent.childNodes.splice(idx, 0, ...flat);
+    parent.children = parent.childNodes.filter((c) => c.nodeType === 1);
+    parent.childElementCount = parent.childNodes.length;
+    return flat[0] || null;
+  }
+
+  function makeNodeBase() {
+    return {
+      parentNode: null,
+      childNodes: [],
+      get firstChild() { return this.childNodes[0] || null; },
+      get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; },
+      remove() {
+        if (!this.parentNode) return;
+        const arr = this.parentNode.childNodes;
+        const i = arr.indexOf(this);
+        if (i >= 0) arr.splice(i, 1);
+        this.parentNode = null;
+      },
+      contains(target) {
+        if (!target) return false;
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      },
+    };
+  }
+
+  function makeText(s, parent = null) {
+    return Object.assign(makeNodeBase(), { nodeType: 3, data: String(s ?? ""), parentNode: parent });
+  }
+
+  function bootDraftTab({ localStore, pcOnline = true, zeroActivity = false } = {}) {
+    const classesMap = new WeakMap();
+    const makeEl = (tagName = "DIV", id = "") => {
+      const classes = new Set();
+      const listeners = {};
+      const attrs = {};
+      let popoverOpen = false;
+      const el = Object.assign(makeNodeBase(), {
+        nodeType: 1,
+        tagName: String(tagName || "DIV").toUpperCase(),
+        id,
+        dataset: {},
+        style: { setProperty() {}, removeProperty() {}, getPropertyValue() { return ""; } },
+        hidden: false,
+        disabled: false,
+        value: "",
+        placeholder: "",
+        title: "",
+        contentEditable: "false",
+        classList: {
+          add(...n) { n.forEach((x) => classes.add(x)); },
+          remove(...n) { n.forEach((x) => classes.delete(x)); },
+          toggle(x, f) { if (f === undefined) { if (classes.has(x)) classes.delete(x); else classes.add(x); } else if (f) classes.add(x); else classes.delete(x); },
+          contains(x) { return classes.has(x); },
+        },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return Object.hasOwn(attrs, k) ? attrs[k] : null; },
+        removeAttribute(k) { delete attrs[k]; },
+        addEventListener(t, fn) { (listeners[t] ||= []).push(fn); },
+        removeEventListener(t, fn) {
+          if (listeners[t]) listeners[t] = listeners[t].filter((x) => x !== fn);
+        },
+        dispatchEvent(ev) {
+          const eventObj = { target: el, preventDefault() {}, stopPropagation() {}, ...ev };
+          for (const fn of listeners[ev.type] || []) fn(eventObj);
+        },
+        querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+        querySelectorAll(sel) {
+          const out = [];
+          const wantClass = sel.startsWith(".") ? sel.slice(1) : null;
+          const walk = (n) => {
+            for (const c of n.childNodes || []) {
+              if (c.nodeType !== 1) continue;
+              if (wantClass ? c.classList.contains(wantClass) : c.tagName.toLowerCase() === sel.toLowerCase()) out.push(c);
+              walk(c);
+            }
+          };
+          walk(el);
+          return out;
+        },
+        closest(sel) {
+          let cur = el;
+          const wantClass = sel.startsWith(".") ? sel.slice(1) : null;
+          while (cur && cur.nodeType === 1) {
+            if (wantClass ? cur.classList.contains(wantClass) : cur.tagName.toLowerCase() === sel.toLowerCase()) return cur;
+            cur = cur.parentNode;
+          }
+          return null;
+        },
+        append(...nodes) { wireParent(el, nodes); },
+        appendChild(c) { wireParent(el, [c]); return c; },
+        replaceChildren(...nodes) { el.childNodes = []; wireParent(el, nodes); },
+        focus() {},
+        scrollTo() {},
+        getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
+        matches(sel) { return sel === ":popover-open" ? popoverOpen : false; },
+        showPopover() { popoverOpen = true; },
+        hidePopover() { popoverOpen = false; },
+        showModal() { el.open = true; },
+        close() { el.open = false; },
+      });
+      classesMap.set(el, classes);
+      Object.defineProperties(el, {
+        className: {
+          get() { return [...classes].join(" "); },
+          set(v) { classes.clear(); String(v || "").split(/\s+/).filter(Boolean).forEach((x) => classes.add(x)); },
+        },
+        textContent: {
+          get() { return (el.childNodes || []).map((c) => (c.nodeType === 3 ? c.data : c.textContent)).join(""); },
+          set(v) { el.childNodes = v ? [makeText(String(v), el)] : []; },
+        },
+      });
+      return el;
+    };
+
+    const elCache = new Map();
+    const getEl = (id) => {
+      if (!htmlIds.has(id)) return null;
+      if (!elCache.has(id)) elCache.set(id, makeEl("DIV", id));
+      return elCache.get(id);
+    };
+    const draftMenu = getEl("draft-project-menu");
+    const draftMenuBox = getEl("draft-project-menu-container");
+    draftMenuBox.dataset.menuKind = "draft-project";
+    draftMenuBox.append(
+      getEl("draft-project-device-chips"),
+      getEl("draft-project-list"),
+      getEl("draft-project-new-folder-btn"),
+    );
+    draftMenu.appendChild(draftMenuBox);
+    draftMenu.querySelector = (sel) => (sel === "[data-menu-kind]" ? draftMenuBox : draftMenu.querySelectorAll(sel)[0] || null);
+
+    const fetchLog = [];
+    const timers = [];
+    const sessionStore = new Map();
+    const bootProjects = [
+      { id: "proj-loc-alpha", key: "proj-loc-alpha", name: "alpha", cwd: "/home/u/Projects/alpha", cwdExists: true, workspacePaths: ["/home/u/Projects/alpha"], count: zeroActivity ? 0 : 1 },
+      { id: "proj-agy", key: "proj-agy", name: "agyremote", cwd: "/home/u/Projects/agyremote", cwdExists: true, workspacePaths: ["/home/u/Projects/agyremote"], count: zeroActivity ? 0 : 3 },
+      { id: "proj-gen", key: "proj-gen", name: "general", cwd: "", cwdExists: false, workspacePaths: [], count: zeroActivity ? 0 : 1 },
+      { id: "", key: "ws:/tmp/scrap-tmp", name: "scrap-tmp", cwd: "/tmp/scrap-tmp", cwdExists: false, isTemp: true, workspacePaths: ["/tmp/scrap-tmp"], count: 1 },
+      { id: "node:pc:pc-beampilot", key: "node:pc:pc-beampilot", nodeId: "pc", nodeLabel: "PC", nodeOnline: pcOnline, name: "beampilot", cwd: "C:\\Users\\ryanj\\Projects\\beampilot", cwdExists: true, workspacePaths: ["C:\\Users\\ryanj\\Projects\\beampilot"], count: zeroActivity ? 0 : 2 },
+      { id: "node:pc:pc-swarm", key: "node:pc:pc-swarm", nodeId: "pc", nodeLabel: "PC", nodeOnline: pcOnline, name: "swarm/swarm_board", cwd: "", cwdExists: false, workspacePaths: [], count: zeroActivity ? 0 : 1 },
+    ];
+    const bootSessions = zeroActivity
+      ? []
+      : [
+          { sessionId: "s-pc-latest", nodeId: "pc", nodeLabel: "PC", nodeOnline: pcOnline, offline: !pcOnline, cwd: "C:\\Users\\ryanj\\Projects\\beampilot", projectId: "pc-beampilot", projectKey: "node:pc:pc-beampilot", projectName: "beampilot", title: "PC work", updatedAt: "2026-12-08T10:30:00Z" },
+          { sessionId: "s-loc-agy", cwd: "/home/u/Projects/agyremote", projectId: "proj-agy", projectKey: "proj-agy", projectName: "agyremote", title: "Linux agy", updatedAt: "2026-12-08T10:00:00Z" },
+          { sessionId: "s-loc-alpha", cwd: "/home/u/Projects/alpha", projectId: "proj-loc-alpha", projectKey: "proj-loc-alpha", projectName: "alpha", title: "Linux alpha", updatedAt: "2026-12-08T09:00:00Z" },
+        ];
+
+    const win = {
+      navigator: { clipboard: { async writeText() {} } },
+      document: {
+        hidden: false,
+        documentElement: makeEl("HTML", "html"),
+        body: makeEl("BODY", "body"),
+        fonts: { ready: Promise.resolve() },
+        getElementById: (id) => getEl(id),
+        querySelector: () => makeEl(),
+        querySelectorAll: () => [],
+        createElement: (tag) => makeEl(tag),
+        createElementNS: (_ns, tag) => makeEl(tag),
+        createTextNode: (t) => makeText(t),
+        createDocumentFragment: () => Object.assign(makeEl("#FRAG"), { nodeType: 11 }),
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      location: { protocol: "http:", host: "127.0.0.1:5003", pathname: "/", search: "", hash: "", origin: "http://127.0.0.1:5003", replace() {} },
+      history: { replaceState() {} },
+      innerWidth: 1280,
+      innerHeight: 800,
+      sessionStorage: {
+        getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
+        setItem: (k, v) => sessionStore.set(k, String(v)),
+        removeItem: (k) => sessionStore.delete(k),
+      },
+      localStorage: {
+        getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+        setItem: (k, v) => localStore.set(k, String(v)),
+        removeItem: (k) => localStore.delete(k),
+      },
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      CSS: { supports: () => true, escape: (s) => String(s) },
+      HTMLElement: { prototype: {} },
+      HTMLButtonElement: { prototype: {} },
+      ResizeObserver: class { observe() {} disconnect() {} },
+      WebSocket: class { static OPEN = 1; constructor() { this.readyState = 1; } addEventListener() {} send() {} close() {} },
+      requestAnimationFrame: (fn) => { const id = setTimeout(fn, 0); timers.push(id); return id; },
+      cancelAnimationFrame: (id) => clearTimeout(id),
+      setTimeout: (fn, ms) => { if (ms > 100) return 0; const id = setTimeout(fn, ms); timers.push(id); return id; },
+      clearTimeout: (id) => clearTimeout(id),
+      setInterval: () => 1,
+      clearInterval() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {},
+      getComputedStyle: () => ({ display: "block" }),
+      fetch: async (url, init = {}) => {
+        const clean = String(url).split("?")[0];
+        const method = String(init?.method || "GET").toUpperCase();
+        const body = typeof init?.body === "string" && init.body ? JSON.parse(init.body) : null;
+        fetchLog.push({ method, url: clean, body });
+        if (clean === "/api/bootstrap") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({
+              version: "0.4.5",
+              acp: { connected: true, version: "1.5.25", name: "Mock ACP" },
+              providers: { agy: { enabled: true, connected: true }, opencode: { enabled: true, connected: true } },
+              sessions: bootSessions,
+              workspaces: [],
+              projects: bootProjects,
+              skillCommands: [],
+              localNodeLabel: "Linux",
+              nodes: [
+                {
+                  id: "pc",
+                  label: "PC",
+                  online: pcOnline,
+                  platform: "win32",
+                  providers: { agy: { enabled: true, connected: true }, opencode: { enabled: false, connected: false } },
+                  machineConfig: { opencodeEnabled: false, opencodeDetected: false, defaultCwd: "C:\\Users\\ryanj\\Projects" },
+                },
+              ],
+              nodeDefaults: {
+                local: { label: "Linux", online: true, platform: "linux", defaultParentDir: "~/Projects", pathSep: "/" },
+                pc: { label: "PC", online: pcOnline, platform: "win32", defaultParentDir: "C:\\Users\\ryanj\\Projects", pathSep: "\\" },
+              },
+              settings: { defaultCwd: "/home/u/Projects/agyremote", allowlist: [], opencodeEnabled: true, opencodeDetected: true },
+              usingDefaultPassword: false,
+              bindAddr: "127.0.0.1:5003",
+            }),
+          };
+        }
+        if (clean === "/api/sessions" && method === "POST") {
+          const isGen = body?.projectId === "proj-gen";
+          return {
+            ok: true,
+            status: 201,
+            text: async () => JSON.stringify({
+              sessionId: isGen ? "s-gen-created" : "s-other-created",
+              cwd: body?.cwd || "",
+              projectId: isGen ? "proj-gen" : "proj-agy",
+              projectName: isGen ? "general" : "agyremote",
+              projectKey: isGen ? "proj-gen" : "proj-agy",
+              projectCwd: isGen ? "" : (body?.cwd || ""),
+              projectWorkspacePaths: [],
+              title: "New conversation",
+              messages: [],
+              acpAttached: true,
+            }),
+          };
+        }
+        if (clean === "/api/projects" && method === "GET") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({
+              projects: bootProjects.filter((p) => p.id).map((p) => ({
+                id: p.id,
+                name: p.name,
+                primaryCwd: p.cwd || "",
+                workspacePaths: p.workspacePaths || [],
+              })),
+            }),
+          };
+        }
+        if (clean === "/api/projects" && method === "POST") {
+          const isFolderless = body?.mode === "folderless";
+          const createdProj = {
+            id: isFolderless ? "proj-folderless-created" : "proj-created",
+            nodeId: body?.nodeId || "local",
+            name: body?.name || "Unnamed",
+            primaryCwd: isFolderless ? "" : body?.path || "",
+            workspacePaths: isFolderless || !body?.path ? [] : [body.path],
+          };
+          return {
+            ok: true,
+            status: 201,
+            text: async () => JSON.stringify({ ok: true, created: true, project: createdProj, workspacePath: createdProj.primaryCwd }),
+          };
+        }
+        const patchMetaMatch = /^\/api\/sessions\/([^/]+)\/meta$/.exec(clean);
+        if (patchMetaMatch && method === "PATCH") {
+          const sidMeta = decodeURIComponent(patchMetaMatch[1]);
+          const targetProj = bootProjects.find((p) => p.id === body?.projectId) || null;
+          const sRow = bootSessions.find((s) => s.sessionId === sidMeta);
+          if (sRow && targetProj) {
+            sRow.projectId = targetProj.id;
+            sRow.projectName = targetProj.name;
+            sRow.projectKey = targetProj.key;
+            sRow.projectCwd = targetProj.cwd || "";
+            sRow.projectWorkspacePaths = [...(targetProj.workspacePaths || [])];
+          }
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ ok: true, sessionId: sidMeta, meta: { projectOverrideId: targetProj?.id || null } }),
+          };
+        }
+        if (/\/history$/.test(clean)) {
+          const histSid = clean.split("/")[3];
+          const sRow = bootSessions.find((s) => s.sessionId === histSid);
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({
+              hasDiskHistory: true,
+              source: "disk",
+              sessionId: histSid,
+              cwd: sRow?.cwd || "",
+              projectId: sRow?.projectId || "",
+              projectName: sRow?.projectName || "",
+              projectKey: sRow?.projectKey || "",
+              projectCwd: sRow?.projectCwd || "",
+              projectWorkspacePaths: sRow?.projectWorkspacePaths || [],
+              messages: [],
+              acpAttached: true,
+            }),
+          };
+        }
+        if (/\/prompt$/.test(clean)) {
+          return { ok: true, status: 202, text: async () => JSON.stringify({ ok: true }) };
+        }
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, files: [], isGitRepo: false }) };
+      },
+    };
+    win.window = win;
+    win.globalThis = win;
+    win.console = console;
+    win.AbortController = AbortController;
+    win.URL = URL;
+    win.URLSearchParams = URLSearchParams;
+    win.structuredClone = structuredClone;
+    win.TextDecoder = TextDecoder;
+
+    vm.runInNewContext(usageJs, win, { filename: "public/usage_ui.js" });
+    vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
+    vm.runInNewContext(
+      js +
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), openNewChatDraft, handleMenuSelection, selectDraftProject, sendPromptText, syncComposerControls, buildDraftProjectOptions, resolveDefaultDraftProject, readLastDraftProject, setComposerMarkdown, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, selectSession };",
+      win,
+      { filename: "public/app.js" },
+    );
+    return { win, timers, getEl, fetchLog };
+  }
+
+  const sharedLocal = new Map();
+  const cleanups = [];
+  try {
+    // 1 + 2: First-time New Chat picks Linux even when PC has newer activity; all SQL projects appear (including folderless) and /tmp scraps stay excluded
+    const tab1 = bootDraftTab({ localStore: sharedLocal, pcOnline: true });
+    cleanups.push(tab1.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    const ex1 = tab1.win.__testExports;
+    tab1.fetchLog.length = 0;
+
+    ex1.openNewChatDraft();
+    assert.equal(ex1.state.draftNewChat, true);
+    assert.equal(ex1.state.draftProject?.nodeId, "local");
+    assert.equal(ex1.state.draftProject?.name, "agyremote");
+    assert.equal(tab1.getEl("draft-project-trigger-label").textContent, "agyremote");
+    assert.equal(tab1.fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"), false);
+
+    const listNames = tab1.getEl("draft-project-list").querySelectorAll(".menu-item-title").map((el) => el.textContent);
+    assert.equal(listNames.includes("agyremote"), true);
+    assert.equal(listNames.includes("general"), true);
+    assert.equal(listNames.includes("beampilot"), true);
+    assert.equal(listNames.includes("swarm/swarm_board"), true);
+    assert.equal(listNames.includes("scrap-tmp"), false);
+
+    // Zero-activity Linux SQL list prefers matching defaultCwd ("agyremote" over "alpha")
+    const zeroTab = bootDraftTab({ localStore: new Map(), pcOnline: true, zeroActivity: true });
+    cleanups.push(zeroTab.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    zeroTab.win.__testExports.openNewChatDraft();
+    assert.equal(zeroTab.win.__testExports.state.draftProject?.name, "agyremote");
+
+    // 3: Selecting PC · swarm/swarm_board persists to localStorage and returns after reload (unless PC is offline -> falls back to Linux)
+    const swarmOpt = tab1.getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.textContent.includes("swarm/swarm_board"));
+    assert.ok(swarmOpt);
+    await ex1.handleMenuSelection(tab1.getEl("draft-project-menu"), swarmOpt);
+    assert.equal(ex1.state.draftProject?.name, "swarm/swarm_board");
+    assert.equal(ex1.state.draftProject?.nodeId, "pc");
+    assert.equal(tab1.getEl("draft-project-trigger-label").textContent, "swarm/swarm_board · PC");
+    assert.equal(ex1.readLastDraftProject()?.key, "node:pc:pc-swarm");
+    assert.equal(tab1.fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"), false);
+
+    const tabReloadOnline = bootDraftTab({ localStore: sharedLocal, pcOnline: true });
+    cleanups.push(tabReloadOnline.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    tabReloadOnline.win.__testExports.openNewChatDraft();
+    assert.equal(tabReloadOnline.win.__testExports.state.draftProject?.key, "node:pc:pc-swarm");
+
+    const tabReloadOffline = bootDraftTab({ localStore: sharedLocal, pcOnline: false });
+    cleanups.push(tabReloadOffline.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    tabReloadOffline.win.__testExports.openNewChatDraft();
+    assert.equal(tabReloadOffline.win.__testExports.state.draftProject?.nodeId, "local");
+    assert.equal(tabReloadOffline.win.__testExports.state.draftProject?.name, "agyremote");
+
+    // 5: Custom path entry under PC chip adapts placeholder to backslash and creates custom draft
+    const pcChip = tab1.getEl("draft-project-device-chips").querySelectorAll(".model-chip-btn").find((b) => b.dataset?.deviceFilter === "pc");
+    assert.ok(pcChip);
+    pcChip.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.ok(tab1.getEl("draft-project-search").placeholder.includes("C:\\"));
+    tab1.getEl("draft-project-search").value = "C:\\Users\\ryanj\\Projects\\custom";
+    tab1.getEl("draft-project-search").dispatchEvent({ type: "input" });
+    const customOpt = tab1.getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.dataset?.customPath === "1");
+    assert.ok(customOpt);
+    await ex1.handleMenuSelection(tab1.getEl("draft-project-menu"), customOpt);
+    assert.equal(ex1.state.draftProject?.cwd, "C:\\Users\\ryanj\\Projects\\custom");
+    assert.equal(ex1.state.draftProject?.nodeId, "pc");
+
+    // 6: OpenCode host gating in popover resets draftProvider to agy when PC chip clicked
+    tab1.getEl("draft-project-search").value = "";
+    tab1.getEl("draft-project-search").dispatchEvent({ type: "input" });
+    ex1.state.draftDeviceFilter = "all";
+    ex1.state.draftProvider = "opencode";
+    ex1.syncComposerControls();
+    const pcOptOc = tab1.getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.textContent.includes("beampilot"));
+    assert.equal(pcOptOc?.disabled, true);
+    assert.match(pcOptOc?.textContent || "", /No OpenCode/);
+    const pcChipOc = tab1.getEl("draft-project-device-chips").querySelectorAll(".model-chip-btn").find((b) => b.dataset?.deviceFilter === "pc");
+    pcChipOc.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(ex1.state.draftProvider, "agy");
+
+    // 4: Sending a prompt on folderless SQL project ("general") sends projectId without cwd
+    tab1.getEl("draft-project-device-chips").querySelectorAll(".model-chip-btn").find((b) => b.dataset?.deviceFilter === "all").dispatchEvent({ type: "click", stopPropagation() {} });
+    const genOpt = tab1.getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.textContent.includes("general"));
+    assert.ok(genOpt);
+    await ex1.handleMenuSelection(tab1.getEl("draft-project-menu"), genOpt);
+    tab1.fetchLog.length = 0;
+    await ex1.sendPromptText("hello folderless general");
+    await new Promise((r) => setTimeout(r, 25));
+    const genCreate = tab1.fetchLog.find((r) => r.method === "POST" && r.url === "/api/sessions");
+    assert.ok(genCreate);
+    assert.deepEqual(genCreate.body, { additionalDirectories: [], projectId: "proj-gen" });
+
+    // 7: resolveOrRegisterProjectId resolves folderless entries without id (SQL match & mode:"folderless" fallback)
+    const matchedFlId = await ex1.resolveOrRegisterProjectId({ id: "", key: "general", name: "general", cwd: "", nodeId: "local" });
+    assert.equal(matchedFlId, "proj-gen");
+    const createdFlId = await ex1.resolveOrRegisterProjectId({ id: "", key: "name:Scratchpad", name: "Scratchpad", cwd: "", nodeId: "local" });
+    assert.equal(createdFlId, "proj-folderless-created");
+    const flCreateReq = tab1.fetchLog.find((r) => r.method === "POST" && r.url === "/api/projects");
+    assert.deepEqual(flCreateReq?.body, { mode: "folderless", name: "Scratchpad", nodeId: "local" });
+
+    // 8: openMoveChatProjectDialog moves active repo chat to folderless general & refreshes topbar/cache/envCache
+    await ex1.selectSession("s-loc-agy", "/home/u/Projects/agyremote");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(ex1.state.activeChatId, "s-loc-agy");
+    const prevEnvKey = ex1.getCurrentEnvKey();
+    const staleSentinel = { environment: [["Project", "agyremote"]] };
+    ex1.state.envCache.set(prevEnvKey, staleSentinel);
+    tab1.fetchLog.length = 0;
+
+    await ex1.openMoveChatProjectDialog(ex1.state.activeSession);
+    const moveListBtns = tab1.getEl("move-chat-project-list").querySelectorAll(".dialog-list-btn");
+    const genMoveBtn = moveListBtns.find((b) => b.dataset?.value === "proj-gen");
+    assert.ok(genMoveBtn);
+    assert.match(genMoveBtn.textContent, /No folder/);
+    genMoveBtn.dispatchEvent({ type: "click" });
+    await tab1.getEl("move-chat-project-form").onsubmit({ preventDefault() {} });
+
+    const movePatch = tab1.fetchLog.find((r) => r.method === "PATCH" && r.url === "/api/sessions/s-loc-agy/meta");
+    assert.deepEqual(movePatch?.body, { projectId: "proj-gen", nodeId: "local" });
+    assert.equal(ex1.state.activeSession.projectId, "proj-gen");
+    assert.equal(ex1.state.activeSession.projectName, "general");
+    assert.equal(ex1.state.activeSession.projectCwd, "");
+    assert.equal(ex1.state.activeSession.cwd, "/home/u/Projects/agyremote");
+    assert.equal(ex1.state.loadedCache.get("s-loc-agy")?.projectId, "proj-gen");
+    assert.equal(tab1.getEl("active-chat-cwd").textContent, "general");
+    assert.notEqual(ex1.state.envCache.get(prevEnvKey), staleSentinel);
+    assert.equal(tab1.fetchLog.some((r) => r.url === "/api/workspace/environment"), true);
+  } finally {
+    for (const ts of cleanups) {
+      for (const id of ts) clearTimeout(id);
+    }
   }
 });

@@ -465,6 +465,69 @@
                   </div>
                 </div>
 
+                <!-- Draft New Chat Project Dropdown -->
+                <div id="draft-project-dropdown-wrap" class="dropdown-wrap" hidden>
+                  <button
+                    id="draft-project-trigger"
+                    class="composer-pill-btn draft-project-trigger"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    commandfor="draft-project-menu"
+                    command="toggle-popover"
+                  >
+                    <svg class="draft-project-trigger-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+                    </svg>
+                    <span id="draft-project-trigger-label" class="truncate">Choose project</span>
+                    <svg class="chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m6 9 6 6 6-6"/>
+                    </svg>
+                  </button>
+                  <div id="draft-project-menu" class="menu-popover menu-up draft-project-popover" popover="auto">
+                    <div id="draft-project-menu-container" data-menu-kind="draft-project">
+                      <div class="draft-project-picker-header">
+                        <input
+                          id="draft-project-search"
+                          type="search"
+                          class="model-picker-search draft-project-search"
+                          autocomplete="off"
+                          spellcheck="false"
+                          aria-label="Search projects or enter folder path"
+                          placeholder="Search projects or enter a path..."
+                        >
+                        <div
+                          id="draft-project-device-chips"
+                          class="model-picker-chips draft-project-device-chips"
+                          role="group"
+                          aria-label="Filter projects by device"
+                          hidden
+                        ></div>
+                      </div>
+                      <div
+                        id="draft-project-list"
+                        class="model-picker-list draft-project-picker-list"
+                        focusgroup="menu nomemory"
+                        role="menu"
+                        aria-labelledby="draft-project-trigger"
+                      ></div>
+                      <div class="draft-project-picker-footer">
+                        <button
+                          id="draft-project-new-folder-btn"
+                          type="button"
+                          class="draft-project-footer-btn"
+                          data-action="new-folder"
+                        >
+                          <svg class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+                          </svg>
+                          <span>Add or create folder...</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <!-- Backend Provider Dropdown -->
                 <div id="provider-dropdown-wrap" class="dropdown-wrap" hidden>
                   <button

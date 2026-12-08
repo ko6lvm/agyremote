@@ -41,7 +41,7 @@ import { NodeRegistry } from "./lib/node_registry.js";
 import { formatNodeScopedId, parseNodeScopedId } from "./lib/node_tunnel.js";
 import { installSpokeAutostart, uninstallSpokeAutostart } from "./lib/autostart.js";
 import { runPairCli, runSpokeCli } from "./lib/spoke_agent.js";
-import { AntigravityProjectStore, isGenericSessionTitle, isWithinDir } from "./lib/projects.js";
+import { AntigravityProjectStore, isGenericSessionTitle, isWithinDir, pathLookupKey } from "./lib/projects.js";
 import { createDefaultProviderRegistry } from "./lib/provider_registry.js";
 import { StateStore } from "./lib/state_store.js";
 import {
@@ -395,6 +395,54 @@ export function createAppServer(opts = {}) {
     return q ? `${urlObj.pathname}?${q}` : urlObj.pathname;
   }
 
+  function getLocalHomeDir() {
+    return opts.homeDir ? path.resolve(opts.homeDir) : os.homedir();
+  }
+
+  function isFolderlessSqlProject(proj) {
+    return Boolean(
+      proj &&
+        !proj.primaryCwd &&
+        !(Array.isArray(proj.workspacePaths) && proj.workspacePaths.length),
+    );
+  }
+
+  function resolveSqlProjectForNode(
+    rawPid,
+    nodeId = "local",
+    { allowInactive = false, refreshLocal = true } = {},
+  ) {
+    if (!stateStore) return null;
+    const clean = typeof rawPid === "string" ? rawPid.trim() : "";
+    if (!clean) return null;
+    const effNodeId = nodeId || "local";
+    if (refreshLocal && effNodeId === "local") {
+      try {
+        projectStore.refresh();
+      } catch {
+        // Ignore transient scan error
+      }
+    }
+    let resolvedId =
+      stateStore.resolveCanonicalProjectId(clean, { nodeId: effNodeId }) ||
+      stateStore.resolveProjectForLookup({
+        nodeId: effNodeId,
+        projectId: clean,
+        projectKey: clean,
+      })?.project?.id ||
+      "";
+    if (!resolvedId) {
+      const direct = stateStore.getProject(clean);
+      if (direct && direct.nodeId === effNodeId) {
+        resolvedId = direct.id;
+      }
+    }
+    const proj = resolvedId ? stateStore.getProject(resolvedId) : null;
+    if (!proj || proj.nodeId !== effNodeId) return null;
+    if (!allowInactive && (proj.hidden || proj.mergedIntoId)) return null;
+    return proj;
+  }
+
   function enrichSingleRemoteSession(nodeId, node, obj) {
     if (!obj || typeof obj !== "object") return obj;
     const sid = obj.sessionId ? String(obj.sessionId) : "";
@@ -412,22 +460,37 @@ export function createAppServer(opts = {}) {
     out.projectKey = String(rawKey).startsWith(`node:${nodeId}:`)
       ? String(rawKey)
       : formatNodeScopedId(nodeId, rawKey);
-    if (meta?.projectOverrideId && stateStore) {
-      const resolvedPid =
-        stateStore.resolveCanonicalProjectId(meta.projectOverrideId, { nodeId }) || meta.projectOverrideId;
-      const proj = stateStore.getProject(resolvedPid);
-      if (proj && !proj.hidden && !proj.mergedIntoId) {
+    const ovProjId =
+      meta?.projectOverrideId || (sid && stateStore?.getChatOverride?.(sid)?.projectOverrideId) || "";
+    if (ovProjId && stateStore) {
+      const proj = resolveSqlProjectForNode(ovProjId, nodeId, { refreshLocal: false });
+      if (proj) {
         const spokePrefix = `node:${nodeId}:`;
         const displayId =
-          proj.nodeId === nodeId && proj.externalId && proj.id === `${spokePrefix}${proj.externalId}`
+          proj.externalId && proj.id === `${spokePrefix}${proj.externalId}`
             ? proj.externalId
             : proj.id;
+        const projWsPaths =
+          Array.isArray(proj.workspacePaths) && proj.workspacePaths.length
+            ? [...proj.workspacePaths]
+            : proj.primaryCwd
+              ? [proj.primaryCwd]
+              : [];
+        const projCwd = proj.primaryCwd || projWsPaths[0] || "";
+        const spokeHome = nodeRegistry?.getNodeHomeDir?.(nodeId) || "";
+        if (
+          !projCwd &&
+          projWsPaths.length === 0 &&
+          spokeHome &&
+          out.cwd &&
+          pathLookupKey(out.cwd, node?.platform) === pathLookupKey(spokeHome, node?.platform)
+        ) {
+          out.cwd = "";
+        }
         out.projectId = displayId;
         out.projectName = proj.name;
-        out.projectCwd = proj.primaryCwd || proj.workspacePaths?.[0] || out.projectCwd || "";
-        out.projectWorkspacePaths = proj.workspacePaths?.length
-          ? [...proj.workspacePaths]
-          : out.projectWorkspacePaths || [];
+        out.projectCwd = projCwd;
+        out.projectWorkspacePaths = projWsPaths;
         const rawProjKey = displayId.startsWith(spokePrefix)
           ? displayId.slice(spokePrefix.length)
           : displayId;
@@ -560,10 +623,11 @@ export function createAppServer(opts = {}) {
 
   function resolveSessionProject(session, _visited = null) {
     const sid = session?.sessionId ? String(session.sessionId) : "";
-    if (sid && stateStore?.getChatOverride?.(sid)?.projectOverrideId) {
+    const ovId = sid ? stateStore?.getChatOverride?.(sid)?.projectOverrideId || "" : "";
+    const forkRec = sid ? threadStore.getFork(sid) : null;
+    if (ovId && (!forkRec || ovId !== (forkRec.projectId || ""))) {
       return projectStore.resolveForSession(session);
     }
-    const forkRec = sid ? threadStore.getFork(sid) : null;
     if (forkRec && (!_visited || !_visited.has(sid))) {
       const visited = _visited || new Set();
       visited.add(sid);
@@ -585,11 +649,12 @@ export function createAppServer(opts = {}) {
           : [...(forkRec.projectWorkspacePaths || [])];
         const projectCwd = wsPaths[0] || (liveProj ? "" : forkRec.projectCwd || "");
         const cwd = wsPaths.length === 0 && !projectCwd ? "" : forkRec.cwd || projectCwd || "";
+        const canonicalId = liveProj?.id || forkRec.projectId;
         return {
           cwd,
-          projectId: forkRec.projectId,
+          projectId: canonicalId,
           projectName: liveProj?.name || forkRec.projectName || "",
-          projectKey: forkRec.projectId,
+          projectKey: canonicalId,
           projectCwd,
           projectWorkspacePaths: wsPaths,
         };
@@ -2056,45 +2121,48 @@ export function createAppServer(opts = {}) {
         const sessionId = decodeURIComponent(sessMetaMatch[1]);
         const body = await readJsonBody(req);
         const patch = { ...(body && typeof body === "object" ? body : {}) };
-        if (Object.hasOwn(patch, "projectId")) {
+        const hasProjectPatch = Object.hasOwn(patch, "projectId");
+        const reqNodeId =
+          resolveTargetNodeId(req, urlObj, {
+            sessionId,
+            explicitNodeId: typeof patch.nodeId === "string" ? patch.nodeId : null,
+          }) || "local";
+        if (hasProjectPatch) {
           const rawPid = patch.projectId;
           if (rawPid === null || rawPid === "") {
             patch.projectId = null;
           } else {
             const targetPid = String(rawPid).trim();
-            const reqNodeId =
-              resolveTargetNodeId(req, urlObj, {
-                sessionId,
-                explicitNodeId: typeof patch.nodeId === "string" ? patch.nodeId : null,
-              }) || "local";
-            const resolved = stateStore
-              ? stateStore.getProject(targetPid)?.id ||
-                stateStore.resolveCanonicalProjectId(targetPid, { nodeId: reqNodeId }) ||
-                stateStore.resolveProjectForLookup({
-                  nodeId: reqNodeId,
-                  projectId: targetPid,
-                  projectKey: targetPid,
-                })?.project?.id ||
-                ""
-              : targetPid;
-            const proj = stateStore && resolved ? stateStore.getProject(resolved) : null;
-            if (!stateStore || !proj || proj.hidden || proj.mergedIntoId) {
+            const proj = resolveSqlProjectForNode(targetPid, reqNodeId);
+            if (!stateStore || !proj) {
               sendJson(res, 400, { error: `Unknown or inactive project: ${targetPid}` });
               return;
             }
             patch.projectId = proj.id;
+            patch.nodeId = reqNodeId;
           }
         }
         const meta = chatMetaStore.update(sessionId, patch);
+        if (hasProjectPatch && !chatMetaStore.stateStore && stateStore) {
+          stateStore.updateChatOverride(sessionId, {
+            projectId: patch.projectId,
+            nodeId: reqNodeId,
+          });
+        }
         if (meta.customTitle) {
           registry.setSessionLocalTitle(sessionId, meta.customTitle);
         }
         for (const client of acpClients) {
           if (!client.ws.closed) {
-            client.ws.sendJson({ type: "session_meta_updated", sessionId, meta });
+            client.ws.sendJson({
+              type: "session_meta_updated",
+              sessionId,
+              meta,
+              ...(hasProjectPatch ? { projectUpdated: true } : {}),
+            });
           }
         }
-        if (Object.hasOwn(patch, "projectId")) {
+        if (hasProjectPatch) {
           broadcastProjectsUpdated();
         }
         sendJson(res, 200, { ok: true, sessionId, meta });
@@ -2104,9 +2172,24 @@ export function createAppServer(opts = {}) {
       if (method === "POST" && pathname === "/api/sessions") {
         const body = await readJsonBody(req);
         const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+        const requestedProjectId =
+          typeof body.projectId === "string" ? body.projectId.trim() : "";
+        const effNodeId = targetNodeId || "local";
+        let validSqlProj = null;
+        if (stateStore && requestedProjectId) {
+          validSqlProj = resolveSqlProjectForNode(requestedProjectId, effNodeId);
+          if (!validSqlProj) {
+            sendJson(res, 400, { error: `Unknown or inactive project: ${requestedProjectId}` });
+            return;
+          }
+        }
         if (targetNodeId) {
           const forwardBody = { ...body };
           delete forwardBody.nodeId;
+          delete forwardBody.projectId;
+          if (!forwardBody.cwd && validSqlProj) {
+            forwardBody.cwd = validSqlProj.primaryCwd || "~";
+          }
           const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
             method: "POST",
             path: "/api/sessions",
@@ -2114,7 +2197,41 @@ export function createAppServer(opts = {}) {
           });
           if (forwarded.status < 400 && forwarded.data?.sessionId) {
             nodeRegistry.registerSessionIds(targetNodeId, [forwarded.data.sessionId]);
-            sendJson(res, forwarded.status, enrichRemoteSessionPayload(targetNodeId, forwarded.data));
+            let outData = enrichRemoteSessionPayload(targetNodeId, forwarded.data);
+            if (validSqlProj) {
+              const spokePrefix = `node:${targetNodeId}:`;
+              const rawKey =
+                validSqlProj.externalId && validSqlProj.id === `${spokePrefix}${validSqlProj.externalId}`
+                  ? validSqlProj.externalId
+                  : validSqlProj.id.startsWith(spokePrefix)
+                    ? validSqlProj.id.slice(spokePrefix.length)
+                    : validSqlProj.id;
+              const expectedKey = formatNodeScopedId(targetNodeId, rawKey);
+              if (
+                isFolderlessSqlProject(validSqlProj) ||
+                validSqlProj.source === "manual" ||
+                outData?.projectKey !== expectedKey
+              ) {
+                chatMetaStore.update(forwarded.data.sessionId, {
+                  projectId: validSqlProj.id,
+                  nodeId: targetNodeId,
+                });
+                if (!chatMetaStore.stateStore && stateStore) {
+                  stateStore.updateChatOverride(forwarded.data.sessionId, {
+                    projectId: validSqlProj.id,
+                    nodeId: targetNodeId,
+                  });
+                }
+                outData = enrichRemoteSessionPayload(targetNodeId, forwarded.data);
+                broadcastProjectsUpdated();
+              }
+              if (isFolderlessSqlProject(validSqlProj) && !body.cwd) {
+                outData.cwd = "";
+                outData.projectCwd = "";
+                outData.projectWorkspacePaths = [];
+              }
+            }
+            sendJson(res, forwarded.status, outData);
           } else {
             sendJson(res, forwarded.status, forwarded.data);
           }
@@ -2123,7 +2240,14 @@ export function createAppServer(opts = {}) {
         const provider = typeof body.provider === "string" && body.provider.trim()
           ? body.provider.trim()
           : "agy";
-        const rawCwd = typeof body.cwd === "string" && body.cwd.trim() ? expandHome(body.cwd) : undefined;
+        let rawCwd = typeof body.cwd === "string" && body.cwd.trim() ? expandHome(body.cwd) : undefined;
+        if (validSqlProj) {
+          if (!rawCwd && validSqlProj.primaryCwd && fs.existsSync(validSqlProj.primaryCwd)) {
+            rawCwd = validSqlProj.primaryCwd;
+          } else if (!rawCwd || !fs.existsSync(rawCwd)) {
+            rawCwd = getLocalHomeDir();
+          }
+        }
         const rawExtraDirs = Array.isArray(body.additionalDirectories)
           ? body.additionalDirectories
               .filter((d) => typeof d === "string" && d.trim())
@@ -2140,6 +2264,23 @@ export function createAppServer(opts = {}) {
         });
         if (provider === "opencode" && typeof body.model === "string" && body.model.trim()) {
           recordOpenCodeModelSelection(body.model);
+        }
+        if (validSqlProj) {
+          const resolvedMeta = applyChatMetaToSession(session);
+          if (
+            isFolderlessSqlProject(validSqlProj) ||
+            validSqlProj.source === "manual" ||
+            resolvedMeta?.projectId !== validSqlProj.id
+          ) {
+            chatMetaStore.update(session.sessionId, { projectId: validSqlProj.id, nodeId: "local" });
+            if (!chatMetaStore.stateStore && stateStore) {
+              stateStore.updateChatOverride(session.sessionId, {
+                projectId: validSqlProj.id,
+                nodeId: "local",
+              });
+            }
+            broadcastProjectsUpdated();
+          }
         }
         sendJson(res, 201, applyChatMetaToSession(session));
         return;
@@ -2583,10 +2724,29 @@ export function createAppServer(opts = {}) {
         }
         const target = threadStore.resolveTarget(reqSessionId, null);
         const sessionId = target.activeSessionId;
+        const resolveActionCwd = (explicitCwd, targetObj, provider = "agy") => {
+          const cleanExplicit =
+            typeof explicitCwd === "string" && explicitCwd.trim() ? expandHome(explicitCwd) : "";
+          if (cleanExplicit) return cleanExplicit;
+          if (targetObj.thread?.cwd) return targetObj.thread.cwd;
+          const proj = resolveSessionProject({
+            sessionId: targetObj.threadId,
+            cwd: "",
+            provider: targetObj.thread ? targetObj.thread.segments[0]?.provider || "agy" : provider,
+          });
+          if (proj.cwd) return proj.cwd;
+          if (
+            proj.projectKey === "__unassigned__" ||
+            (Boolean(proj.projectId) && !proj.projectCwd && !(proj.projectWorkspacePaths?.length))
+          ) {
+            return getLocalHomeDir();
+          }
+          return undefined;
+        };
         if (action === "resume") {
           const body = await readJsonBody(req);
           const resolvedProv = target.activeProvider || body.provider || registry.resolveProviderId(sessionId, null);
-          const resumeCwd = body.cwd || target.thread?.cwd;
+          const resumeCwd = resolveActionCwd(body.cwd, target, resolvedProv);
           if (resolvedProv !== "agy" && !registry.getLoadedSession(sessionId, resolvedProv)) {
             await registry.loadSession({
               sessionId,
@@ -2611,9 +2771,10 @@ export function createAppServer(opts = {}) {
         if (action === "load") {
           const body = await readJsonBody(req);
           const resolvedProv = target.activeProvider || body.provider || null;
+          const loadCwd = resolveActionCwd(body.cwd, target, resolvedProv || "agy");
           const session = await registry.loadSession({
             sessionId,
-            cwd: body.cwd || target.thread?.cwd,
+            cwd: loadCwd,
             force: Boolean(body.force),
             limit: Number(body.limit || DEFAULT_PAGE_LIMIT),
             provider: resolvedProv,
@@ -2635,7 +2796,7 @@ export function createAppServer(opts = {}) {
           if (resolvedProv !== "agy" && !registry.getLoadedSession(sessionId, resolvedProv)) {
             await registry.loadSession({
               sessionId,
-              cwd: body.cwd || target.thread?.cwd,
+              cwd: resolveActionCwd(body.cwd, target, resolvedProv),
               limit: MAX_PAGE_LIMIT,
               provider: resolvedProv,
             });
@@ -2669,10 +2830,11 @@ export function createAppServer(opts = {}) {
         }
         if (action === "proceed") {
           const body = await readJsonBody(req);
+          const proceedProv = target.activeProvider || body.provider || null;
           const result = await registry.proceedWithExecutor(
             sessionId,
-            { cwd: body.cwd || target.thread?.cwd },
-            target.activeProvider || body.provider || null,
+            { cwd: resolveActionCwd(body.cwd, target, proceedProv || "agy") },
+            proceedProv,
           );
           sendJson(res, 202, result);
           return;
@@ -3012,14 +3174,29 @@ export function createAppServer(opts = {}) {
             : Array.isArray(loadedSrc?.additionalDirectories)
               ? loadedSrc.additionalDirectories
               : [];
+          const spawnForkCwd = isFolderlessParent ? getLocalHomeDir() : forkCwd || undefined;
+          const forkSqlProj =
+            isFolderlessParent && proj.projectId
+              ? resolveSqlProjectForNode(proj.projectId, "local", { refreshLocal: false })
+              : null;
+          const forkMetaPatch = {
+            title: forkTitle,
+            ...(forkSqlProj ? { projectId: forkSqlProj.id, nodeId: "local" } : {}),
+          };
 
           if (!existingThread && registry.canProviderFork(sourceProv)) {
             const forked = await registry.forkSession({
               sessionId,
-              cwd: forkCwd || undefined,
+              cwd: spawnForkCwd,
               provider: sourceProv,
             });
-            chatMetaStore.update(forked.sessionId, { title: forkTitle });
+            chatMetaStore.update(forked.sessionId, forkMetaPatch);
+            if (!chatMetaStore.stateStore && stateStore && forkSqlProj) {
+              stateStore.updateChatOverride(forked.sessionId, {
+                projectId: forkSqlProj.id,
+                nodeId: "local",
+              });
+            }
             registry.setSessionLocalTitle(forked.sessionId, forkTitle, sourceProv);
             const effSrcTitle = rawSrcTitle || forked.title || "Conversation";
             const savedForkCwd = isFolderlessParent ? "" : forkCwd || forked.cwd || "";
@@ -3136,14 +3313,20 @@ export function createAppServer(opts = {}) {
 
           const created = await registry.createSession({
             provider: sourceProv,
-            cwd: forkCwd || undefined,
+            cwd: spawnForkCwd,
             additionalDirectories: extraDirs,
             modelState: sourceModelState,
             model: sourceOpenCodeModel,
             effort: sourceOpenCodeEffort,
             mode: sourceOpenCodeMode,
           });
-          chatMetaStore.update(created.sessionId, { title: forkTitle });
+          chatMetaStore.update(created.sessionId, forkMetaPatch);
+          if (!chatMetaStore.stateStore && stateStore && forkSqlProj) {
+            stateStore.updateChatOverride(created.sessionId, {
+              projectId: forkSqlProj.id,
+              nodeId: "local",
+            });
+          }
           registry.setSessionLocalTitle(created.sessionId, forkTitle, sourceProv);
           threadStore.saveFork({
             sessionId: created.sessionId,
@@ -3752,12 +3935,38 @@ export function createAppServer(opts = {}) {
           return;
         }
         const body = await readJsonBody(req);
-        const mode = body.mode === "create" ? "create" : "existing";
+        const mode =
+          body.mode === "create" ? "create" : body.mode === "folderless" ? "folderless" : "existing";
         const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId }) || "local";
         const nodeLabel =
           targetNodeId === "local"
             ? nodeRegistry?.getLocalLabel?.() || opts.localLabel || os.hostname()
             : nodeRegistry?.getNode?.(targetNodeId)?.label || targetNodeId;
+
+        if (mode === "folderless") {
+          const cleanName = typeof body.name === "string" ? body.name.trim() : "";
+          if (!cleanName) {
+            sendJson(res, 400, { error: "Project name is required" });
+            return;
+          }
+          const reg = stateStore.registerProject({
+            nodeId: targetNodeId,
+            nodeLabel,
+            name: cleanName,
+            workspacePaths: [],
+            source: "manual",
+            allowExisting: true,
+          });
+          broadcastProjectsUpdated();
+          sendJson(res, reg.created ? 201 : 200, {
+            ok: true,
+            project: reg.project,
+            created: reg.created,
+            restored: reg.restored,
+            workspacePath: "",
+          });
+          return;
+        }
 
         let folderPath = "";
         if (mode === "create") {
@@ -3862,6 +4071,11 @@ export function createAppServer(opts = {}) {
           sendJson(res, 404, { error: "Not Found" });
           return;
         }
+        try {
+          projectStore.refresh();
+        } catch {
+          // Ignore transient scan error
+        }
         const body = await readJsonBody(req);
         const rawSources = Array.isArray(body.sourceIds) ? body.sourceIds : [];
         const rawTarget = typeof body.targetId === "string" ? body.targetId.trim() : "";
@@ -3869,18 +4083,21 @@ export function createAppServer(opts = {}) {
         const resolveSqlProjectId = (rawId, hintNodeId = null) => {
           const clean = String(rawId || "").trim();
           if (!clean) return "";
-          const direct = stateStore.getProject(clean);
-          if (direct) return direct.id;
-          const byNode = hintNodeId ? stateStore.resolveCanonicalProjectId(clean, { nodeId: hintNodeId }) : "";
+          const hint = hintNodeId || null;
+          const byNode = hint ? stateStore.resolveCanonicalProjectId(clean, { nodeId: hint }) : "";
           if (byNode && stateStore.getProject(byNode)) return byNode;
           const localCanon = stateStore.resolveCanonicalProjectId(clean, { nodeId: "local" });
           if (localCanon && stateStore.getProject(localCanon)) return localCanon;
+          const anyCanon = stateStore.resolveCanonicalProjectId(clean);
+          if (anyCanon && stateStore.getProject(anyCanon)) return anyCanon;
           const lookup = stateStore.resolveProjectForLookup({
-            nodeId: hintNodeId || "local",
+            nodeId: hint || "local",
             projectId: clean,
             projectKey: clean,
           });
           if (lookup?.project?.id) return lookup.project.id;
+          const direct = stateStore.getProject(clean);
+          if (direct) return direct.id;
           return clean;
         };
 
@@ -3929,12 +4146,23 @@ export function createAppServer(opts = {}) {
           sendJson(res, 404, { error: "Not Found" });
           return;
         }
+        try {
+          projectStore.refresh();
+        } catch {
+          // Ignore transient scan error
+        }
         const rawPid = decodeURIComponent(projectItemMatch[1]);
         const targetNodeHint = resolveTargetNodeId(req, urlObj) || "local";
         const resolvedId =
-          stateStore.getProject(rawPid)?.id ||
           stateStore.resolveCanonicalProjectId(rawPid, { nodeId: targetNodeHint }) ||
           stateStore.resolveCanonicalProjectId(rawPid, { nodeId: "local" }) ||
+          stateStore.resolveCanonicalProjectId(rawPid) ||
+          stateStore.resolveProjectForLookup({
+            nodeId: targetNodeHint,
+            projectId: rawPid,
+            projectKey: rawPid,
+          })?.project?.id ||
+          stateStore.getProject(rawPid)?.id ||
           rawPid;
         const proj = stateStore.getProject(resolvedId);
         if (!proj) {
@@ -4186,6 +4414,36 @@ export function createAppServer(opts = {}) {
                 config: extractUsageQuotaConfig(currentConfig),
               });
               if (hubUsage) out.usageSummary = hubUsage;
+              const ovId =
+                chatMetaStore.get(reqSessionId)?.projectOverrideId ||
+                stateStore?.getChatOverride?.(reqSessionId)?.projectOverrideId ||
+                "";
+              const ovProj = ovId
+                ? resolveSqlProjectForNode(ovId, targetNodeId, { refreshLocal: false })
+                : null;
+              if (ovProj) {
+                const envRows = Array.isArray(out.environment) ? [...out.environment] : [];
+                const projIdx = envRows.findIndex((r) => Array.isArray(r) && r[0] === "Project");
+                if (projIdx >= 0) {
+                  envRows[projIdx] = ["Project", ovProj.name];
+                } else {
+                  const runtimeIdx = envRows.findIndex((r) => Array.isArray(r) && r[0] === "Runtime");
+                  envRows.splice(runtimeIdx >= 0 ? runtimeIdx + 1 : 0, 0, ["Project", ovProj.name]);
+                }
+                if (isFolderlessSqlProject(ovProj)) {
+                  const wsIdx = envRows.findIndex((r) => Array.isArray(r) && r[0] === "Workspace");
+                  const spokeHome = nodeRegistry?.getNodeHomeDir?.(targetNodeId) || "";
+                  if (
+                    wsIdx >= 0 &&
+                    spokeHome &&
+                    pathLookupKey(urlObj.searchParams.get("cwd") || "", node?.platform) ===
+                      pathLookupKey(spokeHome, node?.platform)
+                  ) {
+                    envRows[wsIdx] = ["Workspace", "None"];
+                  }
+                }
+                out.environment = envRows;
+              }
             }
             sendJson(res, forwarded.status, out, {}, req);
           } else {
@@ -5119,6 +5377,7 @@ export function createAppServer(opts = {}) {
       projects,
       workspaces,
       defaultParentDir,
+      homeDir: getLocalHomeDir(),
       pathSep: path.sep,
       skillCommands,
       loadedSessions: [...loadedSet],

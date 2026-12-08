@@ -340,6 +340,43 @@ test("StateStore read-cache invalidates across writes/rollback, returns retired 
     const committed = reopened.getCommittedTranscriptCids();
     assert.equal(committed.has("cid-ret-1"), true);
 
+    // Prefix-stripped & node-scoped canonical lookups + folderless deduplication
+    const fl1 = reopened.registerProject({
+      nodeId: "local",
+      name: "General",
+      workspacePaths: [],
+      source: "manual",
+    });
+    assert.equal(fl1.created, true);
+    const flDup = reopened.registerProject({
+      nodeId: "local",
+      name: "general",
+      workspacePaths: [],
+      source: "manual",
+    });
+    assert.equal(flDup.created, false);
+    assert.equal(flDup.project.id, fl1.project.id);
+    assert.equal(reopened.resolveCanonicalProjectId(`id:${fl1.project.id}`, { nodeId: "local" }), fl1.project.id);
+    assert.equal(reopened.resolveProjectForLookup({ nodeId: "local", projectKey: `id:${fl1.project.id}` })?.project?.id, fl1.project.id);
+    const keepWsLookup = reopened.resolveProjectForLookup({
+      nodeId: "local",
+      projectKey: "ws:/tmp/keep-app",
+    });
+    assert.equal(keepWsLookup?.project?.id, keepId);
+
+    const pcSwarm = reopened.registerProject({
+      id: "node:pc:swarm-ext",
+      nodeId: "pc",
+      nodeLabel: "PC",
+      name: "swarm/swarm_board",
+      workspacePaths: [],
+      source: "antigravity",
+    }).project;
+    assert.equal(
+      reopened.resolveCanonicalProjectId("node:pc:id:node:pc:swarm-ext", { nodeId: "pc" }),
+      pcSwarm.id,
+    );
+
     reopened.close();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

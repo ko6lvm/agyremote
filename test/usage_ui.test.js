@@ -517,6 +517,7 @@ test("AgyUsage renderBurnHistogram renders SVG bars, interactive readout, and ac
 
     const svg = fig.querySelector("svg");
     assert.ok(svg);
+    assert.ok(fig.querySelectorAll("rect").some((r) => r.getAttribute("fill") === "var(--claude)"));
     const chartWrap = fig.querySelector(".usage-histogram-chart-wrap");
     assert.ok(chartWrap);
     assert.equal(chartWrap.getAttribute("role"), "region");
@@ -1803,9 +1804,46 @@ test("AgyUsage renders Gemini and Claude brand icons in step labels and Models t
     });
 
     await controller.activate();
-    // Switch to Models & Rates tab and verify Gemini/Claude brand icons appear for single-tier rows
-    env.byClass["usage-tab-btn"][0].dispatchEvent({ type: "keydown", key: "ArrowRight" });
+    // Overview Per-Chat row renders both Gemini and Claude brand icons when both providers were used
     const contentEl = env.elementsById.get("usage-tab-content");
+    const chatBrandWrap = contentEl.querySelector(".usage-chat-brand-icons");
+    assert.ok(chatBrandWrap);
+    const chatIcons = chatBrandWrap.querySelectorAll(".model-brand-icon");
+    assert.equal(chatIcons.filter((n) => n.classList.contains("is-gemini")).length, 1);
+    assert.equal(chatIcons.filter((n) => n.classList.contains("is-claude")).length, 1);
+    assert.deepEqual(
+      Array.from(
+        env.AgyUsage.getChatModelBrands({
+          models: ["gemini-4-neon-high", "gemini-4-hydrogen", "claude-opus-5-5-high", "gpt-oss-120b"],
+          model_breakdown: [],
+        }),
+      ),
+      ["gemini", "claude"],
+    );
+    assert.deepEqual(
+      Array.from(
+        env.AgyUsage.getChatModelBrands({
+          models: ["gemini-4-neon-high"],
+          model_breakdown: [{ model: "claude-sonnet-5-5-high" }, { model: "gpt-oss-120b" }],
+        }),
+      ),
+      ["gemini", "claude"],
+    );
+    assert.deepEqual(Array.from(env.AgyUsage.getChatModelBrands({ models: ["gpt-oss-120b"] })), []);
+
+    // renderModelLabel keeps effort inside .model-label-text inside .model-label-wrap for crisp alignment
+    const lblHost = env.win.document.createElement("span");
+    lblHost.appendChild(env.AgyUsage.renderModelLabel(env.win.document, "claude-sonnet-4-6-high", null, true));
+    assert.ok(lblHost.querySelector(".model-label-wrap"));
+    assert.ok(lblHost.querySelector(".model-label-text"));
+    assert.equal(lblHost.querySelector(".usage-model-effort")?.textContent, " · high");
+    assert.equal(lblHost.textContent, "claude-sonnet-4-6 · high (checkpoint)");
+
+    // Switch to Models & Rates tab and verify Gemini/Claude brand icons and .is-claude pool badge
+    env.byClass["usage-tab-btn"][0].dispatchEvent({ type: "keydown", key: "ArrowRight" });
+    const claudePoolBadges = contentEl.querySelectorAll(".usage-badge").filter((n) => n.classList.contains("is-claude"));
+    assert.ok(claudePoolBadges.length >= 1);
+    assert.equal(contentEl.querySelectorAll(".usage-badge").some((n) => n.classList.contains("is-amber")), false);
     const tableIcons = contentEl.querySelectorAll(".model-brand-icon");
     assert.equal(tableIcons.filter((n) => n.classList.contains("is-gemini")).length, 1);
     assert.equal(tableIcons.filter((n) => n.classList.contains("is-claude")).length, 1);

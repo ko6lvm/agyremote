@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { AuthStore, COOKIE_NAME } from "../lib/auth.js";
 import { ChatMetaStore } from "../lib/chat_meta.js";
+import { NodeRegistry } from "../lib/node_registry.js";
 import { StateStore } from "../lib/state_store.js";
 import {
   AntigravityProjectStore,
@@ -962,6 +963,368 @@ test("AntigravityProjectStore never substitutes git child of homeDir and filters
     const listed = store.listProjects([{ sessionId: "s-home-cwd", cwd: homeDir, updatedAt: "2026-12-01T10:00:00Z" }]);
     assert.equal(listed.some((p) => p.id === "outside-of-project"), false);
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("POST /api/sessions supports folderless SQL projectId in homeDir without leaking defaultCwd", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-proj-folderless-"));
+  let app = null;
+  try {
+    const homeDir = path.join(tmp, "home");
+    const cfgDir = path.join(tmp, "cfg");
+    const projectsDir = path.join(tmp, "config", "projects");
+    const geminiRoot = path.join(tmp, "antigravity-cli");
+    const defaultCwd = path.join(tmp, "Projects", "agyremote");
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.mkdirSync(cfgDir, { recursive: true });
+    fs.mkdirSync(defaultCwd, { recursive: true });
+
+    writeProjectJson(projectsDir, "proj-agy.json", {
+      id: "proj-agy",
+      name: "agyremote",
+      projectResources: { resources: [{ folderUri: pathToFileURL(defaultCwd).href }] },
+    });
+    writeProjectJson(projectsDir, "proj-gen.json", {
+      id: "proj-gen",
+      name: "general",
+      projectResources: {},
+    });
+    createSyntheticSummaryDb(geminiRoot, []);
+
+    const auth = new AuthStore({ configDir: cfgDir, envPassword: "secret" });
+    const { token } = auth.createSession({ ip: "127.0.0.1", userAgent: "node-test" });
+    const createCalls = [];
+    const createdById = new Map();
+
+    const fakeAcp = new EventEmitter();
+    fakeAcp.getStatus = () => ({ connected: true, version: "1.5.25", name: "Mock ACP" });
+    fakeAcp.listSessions = async () => [...createdById.values()];
+    fakeAcp.createSession = async ({ cwd }) => {
+      createCalls.push({ cwd });
+      const sess = {
+        sessionId: "s-gen-new",
+        cwd,
+        title: "New conversation",
+        updatedAt: "2026-12-08T10:00:00Z",
+      };
+      createdById.set(sess.sessionId, sess);
+      return sess;
+    };
+    const resumeCalls = [];
+    const forkCalls = [];
+    fakeAcp.resumeSession = async ({ sessionId, cwd }) => {
+      resumeCalls.push({ sessionId, cwd });
+      return { sessionId, cwd, title: "Resumed" };
+    };
+    fakeAcp.agentCapabilities = { sessionCapabilities: { fork: {} } };
+    fakeAcp.forkSession = async ({ sessionId, cwd }) => {
+      forkCalls.push({ sessionId, cwd });
+      const forked = {
+        sessionId: `${sessionId}-fork`,
+        cwd,
+        title: "Fork (general)",
+        updatedAt: "2026-12-08T10:05:00Z",
+      };
+      createdById.set(forked.sessionId, forked);
+      return forked;
+    };
+    fakeAcp.getSessionPage = () => null;
+    fakeAcp.getLoadedSession = () => null;
+    fakeAcp.syncTranscriptFromDiskPage = () => false;
+    fakeAcp.setSessionLocalTitle = () => true;
+    fakeAcp.chatModelStore = { resolve: () => ({ kind: "single", model: "gemini-4-neon", effort: "high", userMode: "default" }) };
+    fakeAcp.shutdown = async () => {};
+
+    const fakeWatcher = new EventEmitter();
+    fakeWatcher.subscribe = () => {};
+    fakeWatcher.unsubscribe = () => {};
+    fakeWatcher.closeAll = () => {};
+
+    app = createAppServer({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir,
+      configDir: cfgDir,
+      geminiRoot,
+      projectsDir,
+      auth,
+      acpBridge: fakeAcp,
+      transcriptWatcher: fakeWatcher,
+      terminalManager: { shutdownAll() {} },
+      defaultConfigOverrides: { defaultCwd },
+    });
+
+    await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+    const headers = {
+      "Content-Type": "application/json",
+      Origin: base,
+      Cookie: `${COOKIE_NAME}=${token}`,
+    };
+
+    const createRes = await fetch(`${base}/api/sessions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ projectId: "proj-gen", additionalDirectories: [] }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    assert.equal(createCalls.length, 1);
+    assert.equal(createCalls[0].cwd, path.resolve(homeDir));
+    assert.notEqual(createCalls[0].cwd, defaultCwd);
+    assert.equal(created.cwd, "");
+    assert.equal(created.projectId, "proj-gen");
+    assert.equal(created.projectName, "general");
+    assert.equal(created.projectKey, "proj-gen");
+    assert.equal(created.projectCwd, "");
+    assert.deepEqual(created.projectWorkspacePaths, []);
+
+    const envGenRes = await fetch(
+      `${base}/api/workspace/environment?sessionId=s-gen-new&cwd=`,
+      { headers },
+    );
+    assert.equal(envGenRes.status, 200);
+    const envGen = await envGenRes.json();
+    assert.deepEqual(envGen.environment.find((r) => r[0] === "Project"), ["Project", "general"]);
+    assert.deepEqual(envGen.environment.find((r) => r[0] === "Workspace"), ["Workspace", "None"]);
+
+    // Even after Antigravity writes conversation_summaries.db with default-cli-project + homeDir URI, s-gen-new stays in general without ~ cwd leakage
+    const sumDb = new DatabaseSync(path.join(geminiRoot, "conversation_summaries.db"));
+    sumDb
+      .prepare(
+        "INSERT INTO conversation_summaries (conversation_id, title, parent_conversation_id, agent_name, workspace_uris, project_id) VALUES (?, ?, '', '', ?, ?)",
+      )
+      .run("s-gen-new", "Gen DB Title", JSON.stringify([pathToFileURL(homeDir).href]), "default-cli-project");
+    sumDb.close();
+    const bumpDb = new Date(Date.now() + 2000);
+    fs.utimesSync(path.join(geminiRoot, "conversation_summaries.db"), bumpDb, bumpDb);
+
+    const sessRes = await fetch(`${base}/api/sessions`, { headers });
+    assert.equal(sessRes.status, 200);
+    const sessJson = await sessRes.json();
+    const fetched = sessJson.sessions.find((s) => s.sessionId === "s-gen-new");
+    assert.ok(fetched);
+    assert.equal(fetched.cwd, "");
+    assert.equal(fetched.projectId, "proj-gen");
+    assert.equal(fetched.projectName, "general");
+    assert.equal(fetched.projectKey, "proj-gen");
+    assert.equal(fetched.projectCwd, "");
+    assert.deepEqual(fetched.projectWorkspacePaths, []);
+    assert.ok(
+      sessJson.projects.some(
+        (p) => p.id === "proj-gen" && p.name === "general" && p.cwd === "" && typeof p.updatedAt === "string",
+      ),
+    );
+
+    // Resume and fork on folderless chat pass homeDir (never defaultCwd) and pin fork in general
+    const resGen = await fetch(`${base}/api/sessions/s-gen-new/resume`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ cwd: "" }),
+    });
+    assert.equal(resGen.status, 200);
+    assert.equal(resumeCalls.at(-1).cwd, path.resolve(homeDir));
+
+    const forkGenRes = await fetch(`${base}/api/sessions/s-gen-new/fork`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ cwd: "" }),
+    });
+    assert.equal(forkGenRes.status, 201);
+    const forkGen = await forkGenRes.json();
+    assert.equal(forkCalls.at(-1).cwd, path.resolve(homeDir));
+    assert.equal(forkGen.cwd, "");
+    assert.equal(forkGen.projectId, "proj-gen");
+    assert.equal(forkGen.projectName, "general");
+    assert.equal(forkGen.projectCwd, "");
+
+    // Unknown/inactive projectId returns 400 rather than silently creating in defaultCwd
+    const badCreateRes = await fetch(`${base}/api/sessions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ projectId: "does-not-exist" }),
+    });
+    assert.equal(badCreateRes.status, 400);
+
+    // Create + deduplicate a folderless manual project via POST /api/projects { mode: "folderless" }
+    const flProjRes = await fetch(`${base}/api/projects`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ mode: "folderless", name: "Ops Notes" }),
+    });
+    assert.equal(flProjRes.status, 201);
+    const flProjJson = await flProjRes.json();
+    assert.equal(flProjJson.project.primaryCwd, "");
+    const flDupRes = await fetch(`${base}/api/projects`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ mode: "folderless", name: "ops notes" }),
+    });
+    assert.equal(flDupRes.status, 200);
+    assert.equal(flDupRes.json ? (await flDupRes.json()).project.id : "", flProjJson.project.id);
+
+    // Moving a repo chat into general preserves repo cwd while keeping general folderless
+    createdById.set("s-repo-1", {
+      sessionId: "s-repo-1",
+      cwd: defaultCwd,
+      title: "Repo Chat",
+      updatedAt: "2026-12-08T10:02:00Z",
+    });
+    const moveToGen = await fetch(`${base}/api/sessions/s-repo-1/meta`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ projectId: "proj-gen" }),
+    });
+    assert.equal(moveToGen.status, 200);
+    const afterMoveJson = await (await fetch(`${base}/api/sessions`, { headers })).json();
+    const movedRepo = afterMoveJson.sessions.find((s) => s.sessionId === "s-repo-1");
+    assert.equal(movedRepo.projectId, "proj-gen");
+    assert.equal(movedRepo.projectName, "general");
+    assert.equal(movedRepo.cwd, defaultCwd);
+    assert.equal(movedRepo.projectCwd, "");
+    assert.deepEqual(movedRepo.projectWorkspacePaths, []);
+    const genCatalogAfterMove = afterMoveJson.projects.find((p) => p.id === "proj-gen");
+    assert.equal(genCatalogAfterMove.cwd, "");
+    assert.deepEqual(genCatalogAfterMove.workspacePaths, []);
+
+    // Moving via a merged source project ID resolves canonical target, and projectId: null restores default grouping
+    app.stateStore.mergeProjects({ sourceIds: [flProjJson.project.id], targetId: "proj-gen" });
+    const moveViaMerged = await fetch(`${base}/api/sessions/s-repo-1/meta`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ projectId: flProjJson.project.id }),
+    });
+    assert.equal(moveViaMerged.status, 200);
+    assert.equal((await moveViaMerged.json()).meta.projectOverrideId, "proj-gen");
+
+    const resetMove = await fetch(`${base}/api/sessions/s-repo-1/meta`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ projectId: null }),
+    });
+    assert.equal(resetMove.status, 200);
+    const afterResetJson = await (await fetch(`${base}/api/sessions`, { headers })).json();
+    const resetRepo = afterResetJson.sessions.find((s) => s.sessionId === "s-repo-1");
+    assert.equal(resetRepo.projectId, "proj-agy");
+    assert.equal(resetRepo.projectName, "agyremote");
+  } finally {
+    if (app) await app.shutdown();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("NodeRegistry.listRemoteInventory emits SQL projects including folderless entries when !inv and isolates folderless sessions", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-proj-remote-sql-"));
+  let stateStore = null;
+  let nodeRegistry = null;
+  let chatMetaStore = null;
+  try {
+    stateStore = new StateStore({ configDir: tmp });
+    chatMetaStore = new ChatMetaStore({ configDir: tmp, stateStore });
+    nodeRegistry = new NodeRegistry({ configDir: tmp, stateStore });
+    const pairedCode = nodeRegistry.createPairCode({ label: "PC" });
+    nodeRegistry.redeemPairCode({
+      code: pairedCode.code,
+      label: "PC",
+      platform: "win32",
+      arch: "x64",
+      hostname: "win-pc",
+      appVersion: "0.4.6",
+    });
+
+    stateStore.syncExternalProjects(pairedCode.nodeId, "PC", [
+      { id: "pc-proj-1", name: "beampilot", workspacePaths: ["C:\\Users\\ryanj\\Projects\\beampilot"] },
+      { id: "pc-proj-folderless", name: "swarm/swarm_board", workspacePaths: [] },
+    ]);
+
+    const inv = nodeRegistry.listRemoteInventory({ chatMetaStore });
+    const pcFolder = inv.projects.find((p) => p.name === "beampilot");
+    const pcFolderless = inv.projects.find((p) => p.name === "swarm/swarm_board");
+    assert.ok(pcFolder);
+    assert.equal(pcFolder.nodeId, pairedCode.nodeId);
+    assert.equal(pcFolder.cwd, "C:\\Users\\ryanj\\Projects\\beampilot");
+    assert.equal(pcFolder.cwdExists, true);
+    assert.ok(pcFolderless);
+    assert.equal(pcFolderless.nodeId, pairedCode.nodeId);
+    assert.equal(pcFolderless.cwd, "");
+    assert.equal(pcFolderless.cwdExists, false);
+    assert.equal(pcFolderless.key, `node:${pairedCode.nodeId}:pc-proj-folderless`);
+
+    // Simulate live remote inventory with a session in spoke homeDir assigned to folderless swarm/swarm_board, and another repo session moved to it
+    nodeRegistry._setNodeInventory(pairedCode.nodeId, {
+      homeDir: "C:\\Users\\ryanj",
+      defaultParentDir: "~\\Projects",
+      pathSep: "\\",
+      projects: [
+        { id: "pc-proj-1", key: "pc-proj-1", name: "beampilot", cwd: "C:\\Users\\ryanj\\Projects\\beampilot", workspacePaths: ["C:\\Users\\ryanj\\Projects\\beampilot"] },
+        { id: "pc-proj-folderless", key: "pc-proj-folderless", name: "swarm/swarm_board", cwd: "", cwdExists: false, workspacePaths: [] },
+      ],
+      sessions: [
+        {
+          sessionId: "pc-sess-home-fl",
+          cwd: "c:\\users\\ryanj",
+          projectId: "pc-proj-folderless",
+          projectKey: "pc-proj-folderless",
+          projectName: "swarm/swarm_board",
+          projectCwd: "C:\\Users\\ryanj",
+          projectWorkspacePaths: ["C:\\Users\\ryanj"],
+          title: "Folderless remote",
+          updatedAt: "2026-12-08T10:10:00Z",
+        },
+        {
+          sessionId: "pc-sess-moved-repo",
+          cwd: "C:\\Users\\ryanj\\Projects\\beampilot",
+          projectId: "pc-proj-1",
+          projectKey: "pc-proj-1",
+          projectName: "beampilot",
+          projectCwd: "C:\\Users\\ryanj\\Projects\\beampilot",
+          projectWorkspacePaths: ["C:\\Users\\ryanj\\Projects\\beampilot"],
+          title: "Repo moved to folderless",
+          updatedAt: "2026-12-08T10:05:00Z",
+        },
+      ],
+      workspaces: [],
+      skillCommands: [],
+      loadedSessions: [],
+    });
+    chatMetaStore.update("pc-sess-moved-repo", {
+      projectId: "node:" + pairedCode.nodeId + ":pc-proj-folderless",
+      nodeId: pairedCode.nodeId,
+    });
+    nodeRegistry.saveTranscriptCache(pairedCode.nodeId, "pc-sess-moved-repo", {
+      sessionId: "pc-sess-moved-repo",
+      cwd: "C:\\Users\\ryanj\\Projects\\beampilot",
+      projectId: "pc-proj-1",
+      projectCwd: "C:\\Users\\ryanj\\Projects\\beampilot",
+      projectWorkspacePaths: ["C:\\Users\\ryanj\\Projects\\beampilot"],
+      messages: [],
+    });
+
+    const liveInv = nodeRegistry.listRemoteInventory({ chatMetaStore });
+    const flRemote = liveInv.sessions.find((s) => s.sessionId === "pc-sess-home-fl");
+    assert.equal(flRemote.cwd, "");
+    assert.equal(flRemote.projectCwd, "");
+    assert.deepEqual(flRemote.projectWorkspacePaths, []);
+
+    const movedRemote = liveInv.sessions.find((s) => s.sessionId === "pc-sess-moved-repo");
+    assert.equal(movedRemote.cwd, "C:\\Users\\ryanj\\Projects\\beampilot");
+    assert.equal(movedRemote.projectId, "pc-proj-folderless");
+    assert.equal(movedRemote.projectName, "swarm/swarm_board");
+    assert.equal(movedRemote.projectCwd, "");
+    assert.deepEqual(movedRemote.projectWorkspacePaths, []);
+
+    const cachedMoved = nodeRegistry.getCachedTranscript(pairedCode.nodeId, "pc-sess-moved-repo", {
+      chatMetaStore,
+    });
+    assert.equal(cachedMoved.projectId, "pc-proj-folderless");
+    assert.equal(cachedMoved.projectName, "swarm/swarm_board");
+    assert.equal(cachedMoved.projectCwd, "");
+    assert.deepEqual(cachedMoved.projectWorkspacePaths, []);
+  } finally {
+    nodeRegistry?.closeAll?.();
+    stateStore?.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

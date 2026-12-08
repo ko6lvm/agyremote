@@ -363,8 +363,7 @@
     return null;
   }
 
-  function createModelBrandIcon(doc, rawModel, fallbackType = "") {
-    const brand = getModelBrand(rawModel, fallbackType);
+  function createModelBrandIconByBrand(doc, brand) {
     if (!brand) return null;
     const svg = svgEl(doc, "svg", {
       class: `model-brand-icon is-${brand}`,
@@ -373,6 +372,24 @@
     });
     svg.appendChild(svgEl(doc, "use", { href: `#brand-${brand}` }));
     return svg;
+  }
+
+  function createModelBrandIcon(doc, rawModel, fallbackType = "") {
+    return createModelBrandIconByBrand(doc, getModelBrand(rawModel, fallbackType));
+  }
+
+  function getChatModelBrands(row, baseModels = []) {
+    const found = new Set();
+    const candidates = [
+      ...(Array.isArray(baseModels) ? baseModels : []),
+      ...(Array.isArray(row?.models) ? row.models : []),
+      ...(Array.isArray(row?.model_breakdown) ? row.model_breakdown.map((m) => m?.model) : []),
+    ];
+    for (const raw of candidates) {
+      const brand = getModelBrand(raw);
+      if (brand) found.add(brand);
+    }
+    return ["gemini", "claude", "agyremote"].filter((b) => found.has(b));
   }
 
   function createIcon(doc, name, size = 14) {
@@ -413,7 +430,7 @@
 
   function poolBadge(doc, pool) {
     const label = pool === "gemini" ? "Gemini" : pool === "claude" ? "Claude" : "Untagged";
-    return badge(doc, label, pool === "gemini" ? "green" : pool === "claude" ? "amber" : "muted");
+    return badge(doc, label, pool === "gemini" ? "green" : pool === "claude" ? "claude" : "muted");
   }
 
   function renderModelLabel(doc, rawModel, fallbackType, checkpoint = false) {
@@ -425,19 +442,18 @@
     const { baseModel, effort } = splitModelEffort(rawModel);
     const brandIcon = createModelBrandIcon(doc, baseModel || rawModel, fallbackType);
     const labelText = baseModel || rawModel;
-    if (brandIcon) {
-      const wrap = el(doc, "span", "model-label-wrap");
-      wrap.append(brandIcon, el(doc, "span", "model-label-text", labelText));
-      frag.appendChild(wrap);
-    } else {
-      frag.appendChild(doc.createTextNode(labelText));
-    }
+    const wrap = el(doc, "span", "model-label-wrap");
+    if (brandIcon) wrap.appendChild(brandIcon);
+    const textSpan = el(doc, "span", "model-label-text");
+    textSpan.appendChild(doc.createTextNode(labelText));
     if (effort) {
-      frag.appendChild(el(doc, "span", "usage-model-effort", ` · ${effort}`));
+      textSpan.appendChild(el(doc, "span", "usage-model-effort", ` · ${effort}`));
     }
     if (checkpoint) {
-      frag.appendChild(el(doc, "span", "usage-model-effort", " (checkpoint)"));
+      textSpan.appendChild(el(doc, "span", "usage-model-effort", " (checkpoint)"));
     }
+    wrap.appendChild(textSpan);
+    frag.appendChild(wrap);
     return frag;
   }
 
@@ -827,7 +843,7 @@
               width: barW,
               height: hh,
               rx: Math.min(4, hh / 2, barW / 2),
-              fill: "var(--amber)",
+              fill: "var(--claude)",
             }),
           );
         }
@@ -2345,13 +2361,13 @@
         };
 
         if (row.is_monitor_bucket) {
-          metaLine.appendChild(el(doc, "span", "", "Unattributed safety monitors"));
+          metaLine.appendChild(el(doc, "span", "usage-chat-meta-tag", "Unattributed safety monitors"));
         } else if (row.is_collapsed_project) {
           if (isTitleGroup) {
             appendProjectChip();
-            metaLine.appendChild(el(doc, "span", "", "collapsed group"));
+            metaLine.appendChild(el(doc, "span", "usage-chat-meta-tag", "collapsed group"));
           } else {
-            metaLine.appendChild(el(doc, "span", "", "collapsed project"));
+            metaLine.appendChild(el(doc, "span", "usage-chat-meta-tag", "collapsed project"));
           }
         } else {
           appendProjectChip();
@@ -2359,7 +2375,7 @@
             metaLine.appendChild(badge(doc, row.node_label, "muted"));
           }
           if (row.agent_name) {
-            metaLine.appendChild(el(doc, "span", "", `agent:${row.agent_name}`));
+            metaLine.appendChild(el(doc, "span", "usage-chat-meta-tag", `agent:${row.agent_name}`));
           }
         }
 
@@ -2370,8 +2386,17 @@
               ? baseModels.join(", ")
               : `${baseModels.slice(0, 2).join(", ")} +${baseModels.length - 2}`;
           const modelsWrap = el(doc, "span", "usage-chat-models-wrap");
-          const brandIcon = createModelBrandIcon(doc, baseModels[0]);
-          if (brandIcon) modelsWrap.appendChild(brandIcon);
+          const brands = getChatModelBrands(row, baseModels);
+          if (brands.length > 0) {
+            const iconsWrap = el(doc, "span", "usage-chat-brand-icons");
+            for (const brand of brands) {
+              const icon = createModelBrandIconByBrand(doc, brand);
+              if (icon) iconsWrap.appendChild(icon);
+            }
+            if (iconsWrap.childNodes.length > 0) {
+              modelsWrap.appendChild(iconsWrap);
+            }
+          }
           const modelSpan = el(doc, "span", "truncate usage-chat-models-hint", modelText);
           if (row.models?.length > 0) modelSpan.title = row.models.join(", ");
           modelsWrap.appendChild(modelSpan);
@@ -2444,7 +2469,7 @@
             childTr.hidden = true;
             const childModelTd = el(doc, "td", "usage-child-model-cell");
             const childModelWrap = el(doc, "div", "usage-child-model-wrap");
-            const labelSpan = el(doc, "span", "");
+            const labelSpan = el(doc, "span", "usage-child-model-label");
             labelSpan.appendChild(renderModelLabel(doc, m.model));
             labelSpan.title = m.model;
             childModelWrap.append(labelSpan, poolBadge(doc, m.pool));
@@ -2566,7 +2591,7 @@
             const spacer = el(doc, "span", "usage-disclosure-spacer");
             spacer.setAttribute("aria-hidden", "true");
             const modelCol = el(doc, "div", "usage-chat-content");
-            const titleDiv = el(doc, "div", "is-strong");
+            const titleDiv = el(doc, "div", "usage-chat-title-row is-strong");
             const brandIcon = createModelBrandIcon(doc, grp.baseModel, grp.pool);
             if (brandIcon) {
               const wrap = el(doc, "span", "model-label-wrap");
@@ -3314,7 +3339,7 @@
         const stepTd = el(doc, "td", "is-num tabular usage-muted-cell", stepRange);
 
         const modelTd = el(doc, "td", "");
-        const modelWrap = el(doc, "div", "usage-chat-cell-wrap");
+        const modelWrap = el(doc, "div", "usage-chat-cell-wrap is-inline");
         const toggleBtn = el(doc, "button", "icon-btn icon-btn-xs usage-disclosure-btn");
         toggleBtn.type = "button";
         toggleBtn.setAttribute("aria-expanded", "false");
@@ -4095,6 +4120,7 @@
     bucketQuerySince,
     resolveActiveLiveBucketId,
     getModelBrand,
+    getChatModelBrands,
     renderModelLabel,
     setUsageChildRowsExpanded,
     renderBurnHistogram,
