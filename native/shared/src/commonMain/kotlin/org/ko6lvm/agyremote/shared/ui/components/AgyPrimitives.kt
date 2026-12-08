@@ -1,20 +1,30 @@
 package org.ko6lvm.agyremote.shared.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -31,8 +41,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -42,9 +54,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,21 +105,107 @@ fun AgyRotatingChevron(
     )
 }
 
+private val AgyStandardEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+/**
+ * Shared view transition matching `.view-enter` / `@keyframes view-rise-in` in public/styles.css
+ * (170ms cubic-bezier(.2, 0, 0, 1), 5dp vertical rise, ExitTransition.None to avoid double-composing).
+ */
+fun agyViewTransitionSpec(
+    density: Density,
+    skipAnimation: Boolean = false,
+): ContentTransform {
+    if (skipAnimation) {
+        return ContentTransform(
+            targetContentEnter = EnterTransition.None,
+            initialContentExit = ExitTransition.None,
+            sizeTransform = null,
+        )
+    }
+    val offsetPx = with(density) { 5.dp.roundToPx() }
+    val enter = fadeIn(tween(durationMillis = 170, easing = AgyStandardEasing)) +
+        slideInVertically(tween(durationMillis = 170, easing = AgyStandardEasing)) { offsetPx }
+    return ContentTransform(
+        targetContentEnter = enter,
+        initialContentExit = ExitTransition.None,
+        sizeTransform = null,
+    )
+}
+
+/**
+ * Entrance-animated modal/dialog inner container matching `.ui-dialog.settings-dialog[open]`
+ * (`130ms` ease-out fade + `4dp` vertical slide + `0.985f -> 1f` scale).
+ */
+@Composable
+fun AnimatedDialogContent(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val visibleState = remember { MutableTransitionState(false) }
+    LaunchedEffect(Unit) {
+        visibleState.targetState = true
+    }
+    val density = LocalDensity.current
+    val slideOffsetPx = with(density) { 4.dp.roundToPx() }
+    AnimatedVisibility(
+        visibleState = visibleState,
+        modifier = modifier,
+        enter = fadeIn(tween(durationMillis = 130, easing = EaseOut)) +
+            slideInVertically(tween(durationMillis = 130, easing = EaseOut)) { slideOffsetPx } +
+            scaleIn(
+                initialScale = 0.985f,
+                animationSpec = tween(durationMillis = 130, easing = EaseOut),
+            ),
+        exit = ExitTransition.None,
+    ) {
+        content()
+    }
+}
+
 @Composable
 fun Modifier.pressSqueeze(
     interactionSource: MutableInteractionSource,
     pressedScale: Float = 0.97f,
     enabled: Boolean = true,
 ): Modifier {
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) pressedScale else 1f,
-        animationSpec = tween(durationMillis = 110),
-        label = "pressSqueeze",
-    )
+    val scale = remember(interactionSource) { Animatable(1f) }
+    val currentPressedScale by rememberUpdatedState(pressedScale)
+    val currentEnabled by rememberUpdatedState(enabled)
+
+    LaunchedEffect(interactionSource) {
+        interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> {
+                    if (currentEnabled) {
+                        scale.animateTo(
+                            targetValue = currentPressedScale,
+                            animationSpec = tween(durationMillis = 75, easing = FastOutSlowInEasing),
+                        )
+                    }
+                }
+                is PressInteraction.Release, is PressInteraction.Cancel -> {
+                    scale.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing),
+                    )
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(enabled) {
+        if (!enabled && scale.value != 1f && !scale.isRunning) {
+            scale.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing),
+            )
+        }
+    }
+
     return this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+        val s = scale.value
+        scaleX = s
+        scaleY = s
     }
 }
 
@@ -413,7 +513,7 @@ fun AgyFlatInput(
 }
 
 /**
- * 3-option segmented control matching `.sidebar-provider-filter` in public/styles.css.
+ * Segmented control matching `.sidebar-provider-filter` and compact pill tab groups in public/styles.css.
  */
 @Composable
 fun <T> AgySegmentedControl(
@@ -421,12 +521,13 @@ fun <T> AgySegmentedControl(
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    fillWidth: Boolean = true,
     isOptionEnabled: (T) -> Boolean = { true },
 ) {
     val palette = LocalAgyPalette.current
     Row(
         modifier = modifier
-            .fillMaxWidth()
+            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
             .clip(RoundedCornerShape(9.dp))
             .background(palette.bgInput)
             .border(1.dp, palette.borderSubtle, RoundedCornerShape(9.dp))
@@ -438,7 +539,7 @@ fun <T> AgySegmentedControl(
             val optEnabled = isOptionEnabled(item)
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .then(if (fillWidth) Modifier.weight(1f) else Modifier)
                     .clip(RoundedCornerShape(7.dp))
                     .background(if (active) palette.bgSurface else Color.Transparent)
                     .then(
@@ -447,7 +548,7 @@ fun <T> AgySegmentedControl(
                     )
                     .alpha(if (optEnabled) 1f else 0.42f)
                     .clickable(enabled = optEnabled) { onSelect(item) }
-                    .padding(vertical = 5.dp, horizontal = 4.dp),
+                    .padding(vertical = 5.dp, horizontal = if (fillWidth) 4.dp else 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -576,24 +677,28 @@ fun AgyFooterButton(
     active: Boolean = false,
 ) {
     val palette = LocalAgyPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val borderColor = if (active) palette.border else palette.borderSubtle
     Row(
         modifier = modifier
+            .pressSqueeze(interactionSource = interactionSource, pressedScale = 0.97f)
             .clip(RoundedCornerShape(8.dp))
             .background(if (active) palette.bgSurface else Color.Transparent)
-            .then(
-                if (active) Modifier.border(1.dp, palette.border, RoundedCornerShape(8.dp))
-                else Modifier,
+            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick,
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 7.dp),
+            .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = if (active) palette.textPrimary else palette.textSecondary,
-            modifier = Modifier.size(15.dp),
+            modifier = Modifier.size(14.dp),
         )
         Text(
             text = label,
