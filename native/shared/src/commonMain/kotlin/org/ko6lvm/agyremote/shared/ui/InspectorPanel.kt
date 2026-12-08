@@ -62,6 +62,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -114,6 +115,7 @@ fun InspectorPanel(
     onRefreshEnvironment: () -> Unit,
     onSyncQuota: () -> Unit,
     onOpenStepTimeline: () -> Unit,
+    onOpenUsage: () -> Unit = {},
     onRefreshChanges: () -> Unit,
     onRefreshFileTree: (String) -> Unit,
     onOpenFile: (String, String) -> Unit,
@@ -225,6 +227,7 @@ fun InspectorPanel(
                     state = state,
                     onRefresh = onRefreshEnvironment,
                     onSyncQuota = onSyncQuota,
+                    onOpenUsage = onOpenUsage,
                     onOpenStepTimeline = onOpenStepTimeline,
                     onOpenArtifact = { path, src ->
                         onSelectTab(InspectorTab.Files)
@@ -265,11 +268,22 @@ fun InspectorPanel(
     }
 }
 
+private fun inferModelBrandForInspector(modelName: String): String? {
+    val m = modelName.lowercase()
+    return when {
+        "orchestrator" in m || "custom" in m && "agy" in m -> "agyremote"
+        "claude" in m || "opus" in m || "sonnet" in m || "haiku" in m -> "claude"
+        "gemini" in m || "flash" in m -> "gemini"
+        else -> null
+    }
+}
+
 @Composable
 private fun EnvironmentTabView(
     state: AgyAppState,
     onRefresh: () -> Unit,
     onSyncQuota: () -> Unit,
+    onOpenUsage: () -> Unit,
     onOpenStepTimeline: () -> Unit,
     onOpenArtifact: (String, String) -> Unit,
 ) {
@@ -278,6 +292,7 @@ private fun EnvironmentTabView(
     val insp = state.inspector
     val env = insp.environment
     val quota = insp.quota
+    val tnumStyle = remember { TextStyle(fontFeatureSettings = "tnum") }
 
     Column(
         modifier = Modifier
@@ -291,7 +306,45 @@ private fun EnvironmentTabView(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Environment", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Environment", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                val showHostBadge = state.nodes.isNotEmpty() || env?.nodeOnline == false || state.activeOffline
+                if (showHostBadge) {
+                    val hostLabel = env?.nodeLabel?.takeIf { it.isNotBlank() }
+                        ?: state.activeSession?.nodeLabel?.takeIf { it.isNotBlank() }
+                        ?: state.localNodeLabel
+                    val online = (env?.nodeOnline ?: true) && !state.activeOffline
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (online) palette.bgSurface else palette.usageTintAmber,
+                        border = BorderStroke(1.dp, if (online) palette.borderSubtle else palette.amber),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (online) palette.green else palette.amber),
+                            )
+                            Text(
+                                text = if (online) hostLabel else "$hostLabel · offline",
+                                fontSize = 10.5.sp,
+                                color = if (online) palette.textSecondary else palette.amber,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
             AgyIconButton(
                 icon = AgyIcons.Refresh,
                 contentDescription = "Refresh environment",
@@ -311,20 +364,31 @@ private fun EnvironmentTabView(
                 Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     env.environment.forEach { pair ->
                         if (pair.size >= 2) {
+                            val isModelRow = pair[0].equals("Model", ignoreCase = true)
+                            val brand = if (isModelRow) inferModelBrandForInspector(pair[1]) else null
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(pair[0], fontSize = 12.sp, color = palette.textMuted)
                                 Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = pair[1],
-                                    fontSize = 12.sp,
-                                    fontFamily = fonts.mono,
-                                    color = palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    if (brand != null) {
+                                        ModelBrandIcon(brand = brand, modifier = Modifier.size(12.dp))
+                                    }
+                                    Text(
+                                        text = pair[1],
+                                        fontSize = 12.sp,
+                                        fontFamily = fonts.mono,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
@@ -488,12 +552,19 @@ private fun EnvironmentTabView(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Quota buckets", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-            AgySurfaceButton(
-                text = if (insp.syncingQuota) "Syncing..." else "Sync /quota",
-                icon = AgyIcons.Refresh,
-                enabled = !insp.syncingQuota,
-                onClick = onSyncQuota,
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                AgySurfaceButton(
+                    text = "Usage",
+                    icon = AgyIcons.BarChart,
+                    onClick = onOpenUsage,
+                )
+                AgySurfaceButton(
+                    text = if (insp.syncingQuota) "Syncing..." else "Sync /quota",
+                    icon = AgyIcons.Refresh,
+                    enabled = !insp.syncingQuota,
+                    onClick = onSyncQuota,
+                )
+            }
         }
 
         if (quota != null && quota.buckets.isNotEmpty()) {
@@ -505,18 +576,31 @@ private fun EnvironmentTabView(
             ) {
                 Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     quota.buckets.forEach { b ->
+                        val usedPct = (100 - b.remainingPct).coerceIn(0, 100)
+                        val barColor = when {
+                            b.windowExpired -> palette.textMuted
+                            usedPct >= 85 -> palette.red
+                            usedPct >= 70 -> palette.amber
+                            else -> palette.green
+                        }
+                        val pctLabel = when {
+                            b.windowExpired -> "$usedPct% used · Rolled over"
+                            !b.windowActive -> "$usedPct% used · Not started"
+                            else -> "$usedPct% used"
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(b.label, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                                 Text(
-                                    text = "${b.remainingPct}% left",
+                                    text = pctLabel,
                                     fontSize = 11.5.sp,
                                     fontFamily = fonts.mono,
-                                    color = when {
-                                        b.remainingPct <= 15 -> palette.red
-                                        b.remainingPct <= 35 -> palette.amber
-                                        else -> palette.green
-                                    },
+                                    style = tnumStyle,
+                                    color = barColor,
                                 )
                             }
                             Box(
@@ -528,14 +612,23 @@ private fun EnvironmentTabView(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth((b.remainingPct.coerceIn(0, 100)) / 100f)
+                                        .fillMaxWidth((usedPct / 100f).coerceIn(0f, 1f))
                                         .fillMaxHeight()
-                                        .background(if (b.remainingPct <= 15) palette.red else palette.green),
+                                        .background(barColor),
                                 )
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(b.burnLabel, fontSize = 11.sp, color = palette.textMuted)
-                                Text(b.resetLabel, fontSize = 11.sp, color = palette.textMuted)
+                                Text(
+                                    text = when {
+                                        b.windowExpired -> "Sync /quota to refresh"
+                                        !b.windowActive -> "Idle"
+                                        else -> b.burnLabel
+                                    },
+                                    fontSize = 11.sp,
+                                    style = tnumStyle,
+                                    color = if (b.windowExpired) palette.amber else palette.textMuted,
+                                )
+                                Text(b.resetLabel, fontSize = 11.sp, style = tnumStyle, color = palette.textMuted)
                             }
                         }
                     }
@@ -722,14 +815,15 @@ private fun FilesTabView(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (openFile.external || openFile.source == "external") {
+                    if (openFile.external || openFile.source != "workspace") {
+                        val badgeLabel = if (openFile.external || openFile.source == "external") "External" else "Artifact"
                         Surface(
                             shape = RoundedCornerShape(5.dp),
                             color = palette.usageTintAmber,
                             border = BorderStroke(1.dp, palette.borderSubtle),
                         ) {
                             Text(
-                                text = "External",
+                                text = badgeLabel,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium,
                                 fontFamily = fonts.mono,
@@ -738,6 +832,21 @@ private fun FilesTabView(
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                             )
                         }
+                    }
+                }
+                if (openFile.external || openFile.source != "workspace") {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = palette.bgSurface,
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onCloseFile),
+                    ) {
+                        Text(
+                            text = "Back to workspace",
+                            fontSize = 10.5.sp,
+                            color = palette.textSecondary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                        )
                     }
                 }
                 if (openFile.kind == "markdown" && !openFile.binary) {
@@ -813,12 +922,25 @@ private fun FilesTabView(
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val cwdDisplay = state.contractPath(state.activeSession?.cwd.orEmpty())
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Files", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Files", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                if (cwdDisplay.isNotBlank()) {
+                    Text(
+                        text = cwdDisplay,
+                        fontSize = 11.sp,
+                        fontFamily = fonts.mono,
+                        color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             AgyIconButton(icon = AgyIcons.Refresh, contentDescription = "Refresh files", size = 28.dp, iconSize = 14.dp, onClick = { onRefreshFolder("") })
         }
         if (insp.rootTree.isEmpty()) {
@@ -828,6 +950,9 @@ private fun FilesTabView(
                 color = palette.textMuted,
             )
         } else {
+            val orderedRootTree = remember(insp.rootTree) {
+                insp.rootTree.sortedBy { if (it.source == "artifacts") 1 else 0 }
+            }
             LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 fun flattenNodes(nodes: List<FileTreeNode>, depth: Int): List<Pair<FileTreeNode, Int>> {
                     val out = mutableListOf<Pair<FileTreeNode, Int>>()
@@ -841,7 +966,7 @@ private fun FilesTabView(
                     return out
                 }
 
-                val flat = flattenNodes(insp.rootTree, 0)
+                val flat = flattenNodes(orderedRootTree, 0)
                 items(flat, key = { "${it.first.source}:${it.first.path}" }) { (node, depth) ->
                     Row(
                         modifier = Modifier
@@ -1001,6 +1126,17 @@ private fun SwarmTabView(
         if (insp.loadingSwarm && swarm == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = palette.accent)
+            }
+            return@Column
+        }
+
+        if (swarm?.offline == true) {
+            Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.TopCenter) {
+                Text(
+                    text = "Device is offline — Swarm board unavailable while disconnected.",
+                    fontSize = 12.5.sp,
+                    color = palette.amber,
+                )
             }
             return@Column
         }
@@ -2033,11 +2169,45 @@ private fun TerminalTabView(
                 WsConnectionState.Disconnected -> palette.red
             }
             Box(Modifier.size(7.dp).clip(CircleShape).background(statusColor))
+            if (state.nodes.isNotEmpty()) {
+                val activeNodeLabel = state.activeSession?.let { s ->
+                    if (s.resolvedNodeId == "local") state.localNodeLabel else (s.nodeLabel ?: s.resolvedNodeId)
+                } ?: state.localNodeLabel
+                Surface(
+                    color = palette.bgSurface,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                ) {
+                    Text(
+                        text = activeNodeLabel,
+                        fontSize = 10.5.sp,
+                        color = palette.textSecondary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (insp.terminalBackend.isNotBlank()) {
+                Surface(
+                    color = palette.bgSurface,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                ) {
+                    Text(
+                        text = insp.terminalBackend,
+                        fontSize = 10.5.sp,
+                        fontFamily = fonts.mono,
+                        color = palette.textMuted,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
             Text(
-                text = insp.terminalCwd.substringAfterLast('/').ifBlank { "Shell" },
+                text = state.contractPath(insp.terminalCwd).ifBlank { "Shell" },
                 fontSize = 12.sp,
                 fontFamily = fonts.mono,
                 color = palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(4.dp))
             TermActionChip("Ctrl+C") { onSignal("SIGINT") }
@@ -2052,23 +2222,52 @@ private fun TerminalTabView(
             border = BorderStroke(1.dp, palette.border),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-            SelectionContainer {
+            val blockedCode = insp.terminalBlockedCode
+            if (blockedCode != null) {
+                val blockedMsg = when (blockedCode) {
+                    4403 -> "Terminal disabled on this device (--no-terminal)."
+                    4503 -> "Device is offline — terminal will reconnect when it comes back online."
+                    4429 -> "Maximum concurrent terminals reached (8). Close another terminal and retry."
+                    4504 -> "Timed out opening remote terminal."
+                    else -> insp.terminalStatusMessage ?: "Terminal unavailable (code $blockedCode)."
+                }
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
-                        .padding(10.dp),
+                    modifier = Modifier.fillMaxSize().padding(20.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Column {
-                        lines.forEachIndexed { rIdx, rowCells ->
-                            val isCursorRow = !terminalBuffer.isAltScreen && rIdx == terminalBuffer.row && terminalBuffer.cursorVisible
-                            Text(
-                                text = renderTerminalRow(rowCells, if (isCursorRow) terminalBuffer.col else -1),
-                                fontSize = 11.5.sp,
-                                fontFamily = fonts.mono,
-                                lineHeight = 16.sp,
-                            )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = blockedMsg,
+                            fontSize = 12.5.sp,
+                            color = palette.textMuted,
+                        )
+                        if (blockedCode != 4403) {
+                            AgySurfaceButton(text = "Retry", icon = AgyIcons.Refresh, onClick = onRestart)
+                        }
+                    }
+                }
+            } else {
+                SelectionContainer {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState())
+                            .padding(10.dp),
+                    ) {
+                        Column {
+                            lines.forEachIndexed { rIdx, rowCells ->
+                                val isCursorRow = !terminalBuffer.isAltScreen && rIdx == terminalBuffer.row && terminalBuffer.cursorVisible
+                                Text(
+                                    text = renderTerminalRow(rowCells, if (isCursorRow) terminalBuffer.col else -1),
+                                    fontSize = 11.5.sp,
+                                    fontFamily = fonts.mono,
+                                    lineHeight = 16.sp,
+                                )
+                            }
                         }
                     }
                 }

@@ -1183,4 +1183,94 @@ class AgyAppStoreTest {
             storeScope.cancel()
         }
     }
+
+    @Test
+    fun phase4_usageSafetyMonitorsCalibrationAndRetiredProjects() = runBlocking {
+        val storage = MemoryStorage().apply {
+            saved = PersistedHostState(baseUrl = "https://agy.ko6lvm.org", token = "tok", sid = "sid1", expiresAt = 0L)
+        }
+        var lastUsageDevice: String? = null
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val engine = MockEngine { req ->
+                when (req.url.encodedPath) {
+                    "/api/bootstrap" -> respond(
+                        content = """{"version":"0.4.4","localNodeLabel":"Hub","nodes":[{"nodeId":"win-1","label":"Win Rig","online":true,"appVersion":"0.4.4"}],"projects":[{"id":"p-live","name":"Live","cwd":"/home/u/live"}],"sessions":[{"sessionId":"s1","title":"Hub chat","cwd":"/home/u/live","provider":"agy","busy":false}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/usage/overview" -> respond(
+                        content = """{"windows":{"24h":{"since":"24h","calls":7,"chats_total":2,"total_cost_usd":1.25,"total_cost_excl_cache_usd":0.95}}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/usage" -> {
+                        lastUsageDevice = req.url.parameters["device"]
+                        respond(
+                            content = """{"summary":{"chats_total":2,"calls":7,"total_tokens":12000,"cache_hit_ratio":0.6,"gemini_cost_usd":0.8,"claude_cost_usd":0.45,"total_cost_usd":1.25,"monitor_calls":3,"monitor_s2_calls":2,"monitor_s3_calls":1,"monitor_s3_triggered":1,"monitor_cost_usd":0.045,"monitor_s2_cost_usd":0.005,"monitor_s3_cost_usd":0.040,"monitor_tokens":900,"auto_switch_count":1,"auto_switch_penalty_usd":0.02},"nodes":[{"node_id":"local","label":"Hub","online":true,"cost_usd":0.80,"calls":5},{"node_id":"win-1","label":"Win Rig","online":true,"cost_usd":0.45,"calls":2}],"models":[{"model":"gemini-4-neon-high","base_model":"gemini-4-neon","effort":"high","pool":"gemini","calls":5,"total_tokens":9000,"cost_usd":0.8}],"chats":[{"cid":"c1","title":"Main Feature","project_name":"Live","calls_in_window":5,"total_tokens":9000,"gemini_cost":0.8,"claude_cost":0.0,"total_cost":0.8,"models":["gemini-4-neon"],"monitor_calls":2,"auto_switch_count":1,"subagent_count":1,"subagents":[{"cid":"c1-sub","agent_name":"researcher","calls_in_window":2,"total_tokens":1500,"total_cost":0.12}]}],"buckets":[{"index":0,"label":"12:00","gemini_cost":0.8,"claude_cost":0.45,"monitor_cost":0.045,"calls":7}],"rate_cards":[{"id":"gemini-4-neon","name":"Gemini 4 Neon","pool":"gemini","input":1.25,"cache_read":0.125,"output":5.0}]}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                    "/api/quota" -> respond(
+                        content = """{"available":true,"calibrationPartial":true,"staleNodes":[{"node_id":"win-1","label":"Win Rig"}],"buckets":[{"id":"g5h","label":"Gemini 5h","pool":"gemini","window":"5h","remainingPct":65,"windowActive":true,"windowExpired":false,"burnLabel":"$0.80 burned","monitorCalls":2},{"id":"cwk","label":"Claude Weekly","pool":"claude","window":"weekly","remainingPct":100,"windowActive":false,"windowExpired":true}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/usage/config" -> respond(
+                        content = """{"gemini_5h_cap_usd":20.0,"gemini_weekly_cap_usd":80.0,"pricing_mode":"auto","collapsed_projects":["old-sandbox"]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/projects" -> respond(
+                        content = """{"projects":[{"id":"p-live","name":"Live","hidden":false},{"id":"p-retired","name":"Retired App","hidden":true,"deletedOnDiskAt":"2026-12-01T00:00:00Z"},{"id":"p-merged","name":"Merged Old","hidden":true,"mergedIntoId":"p-live"}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    else -> respond(
+                        content = """{"error":"unexpected ${req.url.encodedPath}"}""",
+                        status = HttpStatusCode.NotFound,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+            }
+            val http = HttpClient(engine) { install(ContentNegotiation) { json(AgyJson) } }
+            val store = AgyAppStore(
+                storage = storage,
+                scope = storeScope,
+                apiFactory = { url, token, headers -> AgyApiClient(url, token, headers, httpClient = http) },
+                socketClient = AcpSocketClient(storeScope, httpClient = http),
+                terminalSocketClient = TerminalSocketClient(storeScope, httpClient = http),
+                notifier = RecordingNotifier(),
+                keepAlive = RecordingKeepAlive(),
+            )
+            awaitUntil { store.state.value.authenticated }
+
+            store.openView(AppView.Usage)
+            awaitUntil { store.state.value.usageUi.usage != null && store.state.value.usageUi.quota != null }
+            val uUi = store.state.value.usageUi
+            val usageData = uUi.usage!!
+            val quotaData = uUi.quota!!
+            assertEquals(3, usageData.summary.monitorCalls)
+            assertEquals(1, usageData.summary.monitorS3Triggered)
+            assertEquals(0.045, usageData.summary.monitorCostUsd)
+            assertEquals(1, usageData.chats.single().subagents.size)
+            assertEquals("researcher", usageData.chats.single().subagents.single().agentName)
+            assertTrue(quotaData.calibrationPartial)
+            assertTrue(quotaData.buckets[1].windowExpired)
+            assertEquals(listOf("old-sandbox"), uUi.config?.collapsedProjects)
+
+            store.setUsageDevice("win-1")
+            awaitUntil { lastUsageDevice == "win-1" }
+
+            store.setUsageAutoRefresh(true)
+            assertTrue(store.state.value.usageUi.autoRefreshEnabled)
+
+            store.refreshRetiredProjects()
+            awaitUntil { store.state.value.usageUi.retiredProjects.isNotEmpty() }
+            assertEquals(listOf("p-retired"), store.state.value.usageUi.retiredProjects.map { it.id })
+        } finally {
+            storeScope.cancel()
+        }
+    }
 }

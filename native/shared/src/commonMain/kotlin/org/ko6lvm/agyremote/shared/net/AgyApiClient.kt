@@ -58,6 +58,8 @@ import org.ko6lvm.agyremote.shared.model.PasswordRotateRequest
 import org.ko6lvm.agyremote.shared.model.PasswordRotateResponse
 import org.ko6lvm.agyremote.shared.model.PendingSwitchPayload
 import org.ko6lvm.agyremote.shared.model.PermissionDecisionRequest
+import org.ko6lvm.agyremote.shared.model.ProjectInfo
+import org.ko6lvm.agyremote.shared.model.ProjectsListResponse
 import org.ko6lvm.agyremote.shared.model.PromptAttachment
 import org.ko6lvm.agyremote.shared.model.PromptRequest
 import org.ko6lvm.agyremote.shared.model.ProviderCatalogResponse
@@ -724,6 +726,14 @@ class AgyApiClient(
     }
 
     // --- Projects & Storage Management ---
+
+    suspend fun listProjects(includeHidden: Boolean = false): List<ProjectInfo> {
+        val resp = httpClient.get("$baseUrl/api/projects") {
+            applyCommonHeaders(authenticated = true)
+            if (includeHidden) parameter("includeHidden", "1")
+        }
+        return decodeOrThrow<ProjectsListResponse>(resp).projects
+    }
 
     suspend fun browseFs(path: String = "", nodeId: String? = null): FsBrowseResponse {
         val resp = httpClient.get("$baseUrl/api/fs/browse") {

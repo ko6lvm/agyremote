@@ -213,6 +213,8 @@ data class UsageUiState(
     val loading: Boolean = false,
     val loadingDetail: Boolean = false,
     val syncingQuota: Boolean = false,
+    val autoRefreshEnabled: Boolean = false,
+    val retiredProjects: List<ProjectInfo> = emptyList(),
     val statusNotice: String? = null,
 )
 
@@ -1029,6 +1031,10 @@ class AgyAppStore(
                 )
             }.onSuccess {
                 refreshSessions()
+                if (_state.value.activeView == AppView.Usage) {
+                    refreshRetiredProjects()
+                    refreshUsageDashboard()
+                }
             }.onFailure { err ->
                 _state.update { it.copy(errorMessage = err.message ?: "Failed to merge projects") }
             }
@@ -1045,6 +1051,10 @@ class AgyAppStore(
                 )
             }.onSuccess {
                 refreshSessions()
+                if (_state.value.activeView == AppView.Usage) {
+                    refreshRetiredProjects()
+                    refreshUsageDashboard()
+                }
             }.onFailure { err ->
                 _state.update { it.copy(errorMessage = err.message ?: "Failed to remove project") }
             }
@@ -1154,6 +1164,23 @@ class AgyAppStore(
         _state.update { it.copy(usageUi = it.usageUi.copy(includeCache = !it.usageUi.includeCache)) }
     }
 
+    fun setUsageAutoRefresh(enabled: Boolean) {
+        _state.update { it.copy(usageUi = it.usageUi.copy(autoRefreshEnabled = enabled)) }
+    }
+
+    fun refreshRetiredProjects() {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.listProjects(includeHidden = true) }
+                .onSuccess { list ->
+                    val retired = list.filter { p ->
+                        (p.hidden || !p.deletedOnDiskAt.isNullOrBlank()) && p.mergedIntoId.isNullOrBlank()
+                    }
+                    _state.update { it.copy(usageUi = it.usageUi.copy(retiredProjects = retired)) }
+                }
+        }
+    }
+
     fun openUsageChatDetail(cid: String) {
         val currentApi = api ?: return
         val u = _state.value.usageUi
@@ -1230,6 +1257,7 @@ class AgyAppStore(
                 .onSuccess {
                     refreshUsageDashboard()
                     refreshStorageStats()
+                    refreshRetiredProjects()
                     _state.update {
                         it.copy(usageUi = it.usageUi.copy(statusNotice = "Deleted history purged"))
                     }
@@ -2152,6 +2180,10 @@ class AgyAppStore(
                 )
             }.onSuccess {
                 refreshSessions()
+                if (_state.value.activeView == AppView.Usage) {
+                    refreshRetiredProjects()
+                    refreshUsageDashboard()
+                }
             }.onFailure { err ->
                 _state.update { it.copy(errorMessage = err.message ?: "Failed to move chat") }
             }

@@ -47,6 +47,8 @@ data class ProjectInfo(
     val nodeLabel: String? = null,
     val nodeOnline: Boolean = true,
     val hidden: Boolean = false,
+    val mergedIntoId: String? = null,
+    val deletedOnDiskAt: String? = null,
 )
 
 @Serializable

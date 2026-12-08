@@ -711,6 +711,7 @@ private fun WorkspaceShell(
                         onRefreshEnvironment = store::refreshEnvironment,
                         onSyncQuota = { store.refreshQuota(sync = true) },
                         onOpenStepTimeline = store::openStepTimelineForActiveSession,
+                        onOpenUsage = { store.openView(AppView.Usage) },
                         onRefreshChanges = store::refreshChanges,
                         onRefreshFileTree = store::refreshFileTree,
                         onOpenFile = store::openWorkspaceFile,
@@ -1055,15 +1056,25 @@ private fun MainCenterArea(
                 onBackToChat = { store.openView(AppView.Chat) },
                 onRefresh = { sync -> store.refreshUsageDashboard(forceQuotaSync = sync) },
                 onSelectWindow = store::setUsageWindow,
+                onSelectDevice = store::setUsageDevice,
                 onSelectPool = store::setUsagePool,
                 onSelectProject = store::setUsageProject,
                 onSelectGroup = store::setUsageGroup,
                 onSelectSort = store::setUsageSort,
                 onSearchChange = store::setUsageSearch,
                 onToggleIncludeCache = store::toggleUsageIncludeCache,
+                onToggleAutoRefresh = store::setUsageAutoRefresh,
                 onOpenChatDetail = store::openUsageChatDetail,
                 onCloseChatDetail = store::closeUsageChatDetail,
                 onSaveCalibration = store::saveUsageCalibration,
+                onRefreshRetiredProjects = store::refreshRetiredProjects,
+                onMergeRetiredProject = { src, tgt -> store.mergeProjects(listOf(src), tgt) },
+                onPurgeDeletedProject = { pid -> store.purgeDeletedUsageHistory(projectId = pid) },
+                onSnapshotUsage = store::snapshotUsageLedger,
+                onJumpToChat = { cid ->
+                    store.openView(AppView.Chat)
+                    store.selectSession(cid)
+                },
                 onExport = store::exportUsageToClipboard,
             )
         }

@@ -54,8 +54,13 @@ data class UsageSummary(
     @SerialName("monitor_calls") val monitorCalls: Int = 0,
     @SerialName("monitor_s2_calls") val monitorS2Calls: Int = 0,
     @SerialName("monitor_s3_calls") val monitorS3Calls: Int = 0,
+    @SerialName("monitor_s3_triggered") val monitorS3Triggered: Int = 0,
     @SerialName("monitor_cost_usd") val monitorCostUsd: Double = 0.0,
+    @SerialName("monitor_s2_cost_usd") val monitorS2CostUsd: Double = 0.0,
+    @SerialName("monitor_s3_cost_usd") val monitorS3CostUsd: Double = 0.0,
     @SerialName("monitor_tokens") val monitorTokens: Long = 0L,
+    @SerialName("auto_switch_count") val autoSwitchCount: Int = 0,
+    @SerialName("auto_switch_penalty_usd") val autoSwitchPenaltyUsd: Double = 0.0,
 )
 
 @Serializable
@@ -106,6 +111,28 @@ data class UsageModelRow(
     @SerialName("output_tokens") val outputTokens: Long = 0L,
     @SerialName("total_tokens") val totalTokens: Long = 0L,
     @SerialName("cost_usd") val costUsd: Double = 0.0,
+    @SerialName("is_monitor") val isMonitor: Boolean = false,
+)
+
+@Serializable
+data class UsageSubagentRow(
+    val cid: String = "",
+    @SerialName("agent_name") val agentName: String = "",
+    val title: String = "",
+    @SerialName("calls_in_window") val callsInWindow: Int = 0,
+    @SerialName("input_tokens") val inputTokens: Long = 0L,
+    @SerialName("cache_read_tokens") val cacheReadTokens: Long = 0L,
+    @SerialName("output_tokens") val outputTokens: Long = 0L,
+    @SerialName("total_tokens") val totalTokens: Long = 0L,
+    @SerialName("gemini_cost") val geminiCost: Double = 0.0,
+    @SerialName("claude_cost") val claudeCost: Double = 0.0,
+    @SerialName("total_cost") val totalCost: Double = 0.0,
+    val models: List<String> = emptyList(),
+    @SerialName("monitor_calls") val monitorCalls: Int = 0,
+    @SerialName("monitor_cost_usd") val monitorCostUsd: Double = 0.0,
+    @SerialName("deleted_on_disk") val deletedOnDisk: Boolean = false,
+    @SerialName("node_id") val nodeId: String? = null,
+    @SerialName("node_label") val nodeLabel: String? = null,
 )
 
 @Serializable
@@ -126,17 +153,30 @@ data class UsageChatRow(
     @SerialName("claude_cost") val claudeCost: Double = 0.0,
     @SerialName("total_cost") val totalCost: Double = 0.0,
     @SerialName("subagent_count") val subagentCount: Int = 0,
+    val subagents: List<UsageSubagentRow> = emptyList(),
     val models: List<String> = emptyList(),
+    @SerialName("model_breakdown") val modelBreakdown: List<UsageModelRow> = emptyList(),
     @SerialName("node_id") val nodeId: String? = null,
     @SerialName("node_label") val nodeLabel: String? = null,
     @SerialName("deleted_on_disk") val deletedOnDisk: Boolean = false,
     @SerialName("is_monitor_bucket") val isMonitorBucket: Boolean = false,
     @SerialName("is_collapsed_project") val isCollapsedProject: Boolean = false,
     @SerialName("monitor_calls") val monitorCalls: Int = 0,
+    @SerialName("monitor_s2_calls") val monitorS2Calls: Int = 0,
+    @SerialName("monitor_s3_calls") val monitorS3Calls: Int = 0,
+    @SerialName("monitor_tokens") val monitorTokens: Long = 0L,
     @SerialName("monitor_cost_usd") val monitorCostUsd: Double = 0.0,
     @SerialName("switch_count") val switchCount: Int = 0,
+    @SerialName("switch_penalty_usd") val switchPenaltyUsd: Double = 0.0,
     @SerialName("auto_switch_count") val autoSwitchCount: Int = 0,
+    @SerialName("auto_switch_penalty_usd") val autoSwitchPenaltyUsd: Double = 0.0,
     @SerialName("rewind_count") val rewindCount: Int = 0,
+    @SerialName("rewind_penalty_usd") val rewindPenaltyUsd: Double = 0.0,
+)
+
+@Serializable
+data class ProjectsListResponse(
+    val projects: List<ProjectInfo> = emptyList(),
 )
 
 @Serializable
@@ -155,6 +195,7 @@ data class UsageQuotaConfig(
     @SerialName("gemini_weekly_cap_usd") val geminiWeeklyCapUsd: Double = 50.0,
     @SerialName("claude_weekly_cap_usd") val claudeWeeklyCapUsd: Double? = null,
     @SerialName("pricing_mode") val pricingMode: String = "auto",
+    @SerialName("collapsed_projects") val collapsedProjects: List<String> = emptyList(),
 )
 
 @Serializable

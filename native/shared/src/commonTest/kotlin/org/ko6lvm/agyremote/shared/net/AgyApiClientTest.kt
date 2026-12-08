@@ -384,6 +384,13 @@ class AgyApiClientTest {
                         """{"currentPath":"C:\\Users\\ryan","displayPath":"~","parentPath":"C:\\Users","dirs":[{"name":"Projects","path":"C:\\Users\\ryan\\Projects","label":"~/Projects","hasGit":true}]}""",
                     )
                 }
+                req.url.encodedPath == "/api/projects" && req.method == HttpMethod.Get -> {
+                    assertEquals("1", req.url.parameters["includeHidden"])
+                    Pair(
+                        HttpStatusCode.OK,
+                        """{"projects":[{"id":"p-old","name":"Old Proj","hidden":true,"deletedOnDiskAt":"2026-12-01T00:00:00Z"}]}""",
+                    )
+                }
                 req.url.encodedPath == "/api/projects" && req.method == HttpMethod.Post -> Pair(HttpStatusCode.Created, """{"ok":true}""")
                 req.url.encodedPath == "/api/projects/p1" && req.method == HttpMethod.Patch -> Pair(HttpStatusCode.OK, """{"ok":true}""")
                 req.url.encodedPath == "/api/projects/merge" -> Pair(HttpStatusCode.OK, """{"ok":true}""")
@@ -431,6 +438,11 @@ class AgyApiClientTest {
         client.restartNodeAcp("win-1")
         client.triggerNodeUpdate("win-1")
         client.syncCustomizationsNow("win-1")
+
+        val projects = client.listProjects(includeHidden = true)
+        assertEquals("p-old", projects.single().id)
+        assertTrue(projects.single().hidden)
+        assertEquals("2026-12-01T00:00:00Z", projects.single().deletedOnDiskAt)
 
         val browse = client.browseFs(path = "C:\\Users\\ryan", nodeId = "win-1")
         assertEquals("Projects", browse.dirs.first().name)
