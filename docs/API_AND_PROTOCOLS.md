@@ -1,0 +1,92 @@
+# AgyRemote HTTP & WebSocket API Reference
+
+Reference for all HTTP endpoints and WebSocket protocols implemented in [server.js](../server.js). Unless noted otherwise, endpoints require authentication via `agyremote_session` cookie or `Authorization: Bearer <token>`, and mutating `/api/*` requests enforce CSRF `Origin` checks. Multi-node responses/routing require `X-AgyRemote-MultiNode: 1` (or `?nodes=1` on bootstrap/sessions/workspaces/WS upgrades).
+
+---
+
+## 1. HTTP Endpoints
+
+### Auth, Sessions & Multi-Node Devices
+
+| Endpoint | Auth | Behavior |
+| --- | --- | --- |
+| `GET /api/health` | Unauth | Liveness, ACP status, `server: { version, startedAt, pid }` |
+| `GET /login`, `POST /api/login`, `POST /api/logout` | Unauth / Cookie | Login page & auth; `{ password, returnToken: true, deviceName }` returns 30-day Bearer `{ ok, usingDefaultPassword, token, sid, expiresAt, authType: "bearer" }` without setting a cookie |
+| `POST /api/auth/refresh` | Cookie / Bearer | Extends active cookie (`7d`) or Bearer (`30d`) session and returns refreshed token/cookie |
+| `GET /api/auth/sessions`, `DELETE /api/auth/sessions/:sid` | Cookie / Bearer | List or revoke active sessions (closes both `acpClients` and `terminalClients` with `4401`) |
+| `POST /api/auth/password` | Cookie / Bearer | Rotates `scrypt` hash + `hmacSecret`, revokes other `/ws/acp` + `/ws/terminal` sockets (`4401`), refreshes caller session |
+| `POST /api/nodes/pair` | Unauth (rate-limited) | Redeems single-use `10 min` pairing code via `nodeRateLimiter` → revocable `AgyNode` `<nodeId>.<secret>` credential; emits `node_status` `{ paired: true }` |
+| `GET /api/nodes` | Auth | Returns `localNodeLabel` + paired spoke summaries (`hasInventory`, `sessionCount`, `capabilities`, `gitSha`, `updateStatus`, `customizationsStatus`, sanitized read-only `machineConfig`, online state) |
+| `POST /api/nodes/pair-code` | Auth | Generates single-use `10 min` pairing code |
+| `POST /api/nodes/sync-customizations` | Auth | Triggers manual Hub → Spoke `customizations_sync` (`lane1`) bundle push across unlocked spokes |
+| `PATCH /api/nodes/:nodeId` | Auth | Updates node `label` or pushes `machineConfig` (`403` when spoke sets `--lock-machine-config`) |
+| `POST /api/nodes/:nodeId/rotate` | Auth | Rotates spoke secret, closing `/ws/node` with `4401` |
+| `DELETE /api/nodes/:nodeId[?preserveUsage=1]` | Auth | Revokes spoke (`4401` close + stream abort); `?preserveUsage=1` promotes spoke usage history to Hub SQLite via `promoteSpokeUsageToHub()` |
+| `POST /api/nodes/:nodeId/update` | Auth | Hub-triggered `node_update_check` on `--auto-update` unlocked spokes |
+| `POST /api/nodes/:nodeId/acp/restart` | Auth | Sends `node_acp_restart` to target spoke (`deferIfBusy: true` / `force`) |
+| `POST /api/acp/restart` | Auth | Triggers idle-safe (`deferIfBusy: true`, or `force: true`) restart of `agy`, `opencode`, or `all` local Hub bridges |
+
+### Bootstrap, Providers, Chat Lifecycle, Fork, Queue & Approvals
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/bootstrap` | Version, `server: { version, startedAt, pid }`, bind address, `acp`, `providers`, cached `providerCatalogs`, auth status, public settings (`opencodeDetected`), workspaces, projects, `skillCommands`, merged `sessions` (sorted desc via `compareSessionsByUpdatedAtDesc()`), plus remote `sessions`/`projects`/`workspaces`/`localNodeLabel`/`nodes`/`nodeDefaults`/`skillCommandsByNode` with `X-AgyRemote-MultiNode: 1` or `?nodes=1` |
+| `GET /api/providers/:id/catalog[?nodeId=]` | Returns cached or freshly probed `configOptions` & `capabilities` (`agy models` / temporary probe cleanup; forwards to spoke on `nodeId`) |
+| `GET /api/sessions` | Refreshes merged `{ sessions, projects }` across providers + collapsed `ThreadStore` roots (and spokes when `X-AgyRemote-MultiNode: 1` / `?nodes=1`) |
+| `POST /api/sessions` | Creates ACP session (`provider`, `cwd`, optional strict SQL `projectId` → `400` if unknown/hidden/wrong-node, `additionalDirectories`, `model`, `effort`, `mode`, `modelState`, or forwarded to `body.nodeId`). Spawns folderless SQL projects in `homeDir` (`"~"` on spokes) without leaking `~`/`defaultCwd`, persists `projectOverrideId`, broadcasts `projects_updated`, and records OpenCode recents |
+| `DELETE /api/sessions/:id[?nodeId=]` | Deletes single-provider session when `sessionCapabilities.delete` is supported (`opencode`), forwards to spoke + cache cleanup, rejects mixed stitched threads (`400`), prunes `ChatMetaStore` / `ThreadStore` (`deleteFork()`) |
+| `PATCH /api/sessions/:id/meta[?nodeId=]` | Updates `customTitle`, `archived`, and/or explicit `projectId` (`null` clears; validated via `resolveSqlProjectForNode()`, preserves real `cwd` on moved chats) in Hub `ChatMetaStore`/`StateStore` (works offline) and broadcasts `session_meta_updated` + `projects_updated` |
+| `POST /api/sessions/:id/handoff/preview` | Builds `compact` / `balanced` / `deep` cross-backend handoff brief + token/cost estimates (`503` if target provider disabled on host) |
+| `GET /api/sessions/:id/history` | Resolves segment & `proj.cwd` (`resolveSessionProject()`), adds `durationMs`/`turnMetrics`, prepends `fork:*` + `fork_banner` (`prependForkHistoryIfAny()`), interleaves `provider_switch` banners (`segmentPrefix`); forwards online spoke or serves `offline_cache` (`hasMore: false`, `offline: true`) |
+| `GET /api/sessions/:id/swarm` | Returns parsed swarm roster, counts, and messages (spoke-forwarded or offline fallback) |
+| `POST /api/sessions/:id/{resume,load,config,model-state,proceed,prompt,cancel,close,fork}` | Provider/node-routed control (`503` `{ offline: true, nodeId }` when spoke offline; `resolveActionCwd()` spawns folderless/unassigned in `homeDir`/`"~"`; `proceed` switches orchestrator phase; `prompt` accepts `16 MiB` JSON incl. `<= 6 MiB` `attachments`, `pendingSwitch` with `503` guard & `segmentPrefix`, lazy `<agyremote_handoff>` consumption; `fork` runs native `session/fork` or synthetic seeded fork preserving parent project metadata & SQL pinning) |
+| `POST /api/sessions/:id/queue/:itemId/send`, `DELETE /api/sessions/:id/queue[:itemId]` | Send-now, remove item, or clear busy queue (spoke-forwarded) |
+| `POST /api/permissions/:requestId`, `POST /api/questions/:requestId` | Dispatches approvals/elicitations across providers or via `node:<nodeId>:<innerId>` + `?nodeId=` / `body.nodeId` fallback |
+
+### Projects, Directory Browsing, Storage & Inspector Workspaces
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET\|POST /api/projects`, `POST /api/projects/merge`, `PATCH\|DELETE /api/projects/:id` | SQLite explicit project CRUD (`mode: "existing"` / `"create"` / `"folderless"` with folderless name dedup, rename, live same-device or retired cross-device merge, non-destructive hide + optional ledger-checked cleanup) + broadcasts `projects_updated` |
+| `GET /api/fs/browse[?path=&nodeId=]` | Home-contained directory listing (excluding `~/.gemini`, flagging `hasGit`) locally or on spoke |
+| `GET /api/storage/stats[?nodeId=]`, `POST /api/storage/cleanup`, `POST /api/storage/compact` | Disk footprint stats, symlink-safe / ledger-verified cleanup preview & run (Hub verifies `getUsageManifest()` before forwarding live spoke cleanup), and `agy conversations compact` |
+| `GET /api/workspaces`, `POST /api/workspaces` | Lists SQL-registered & active workspaces (no `~/Projects` auto-scan, `/tmp` excluded), creates directory on disk, registers in `StateStore`, broadcasts `projects_updated` |
+| `GET /api/workspace/environment` | Runtime, `Server`, `Project`, `Workspace` (`None` if folderless/unassigned), `Forked from`, `Git branch`, `Sandbox`/`Session cost`, `Tier`, `Permissions`, context breakdown, `loaded` rules/MCPs/skills/plugins/artifacts, `skillCommands`, all-turn `usageSummary`; remote requests enrich Hub `projectOverrideId` |
+| `GET /api/workspace/changes` | Git branch, summary, per-file diffs (empty `{ isGitRepo: false, noWorkspace: true, files: [] }` for empty `?cwd=`) |
+| `GET /api/workspace/tree` | Depth-limited workspace tree + `.system_generated` session artifacts (`kind: "image"` on images; artifacts-only when empty `?cwd=`) |
+| `GET /api/workspace/file` | Reads workspace file, `brainDir` artifact, or authenticated external file (`source: "external"`, `external: true`, contracted path); raster images return `binary: true`, `.svg` UTF-8 text; relative workspace paths return `404` when `?cwd=` empty |
+| `GET /api/workspace/raw` | Serves raw images (`IMAGE_MIME_BY_EXT`, `MAX_RAW_IMAGE_BYTES = 20 MiB`, `415`/`413`/`403`, `Cache-Control: no-store`, `nosniff`, and `Content-Security-Policy: default-src 'none'; sandbox` on SVGs); default/Markdown loads strictly contained, `source=external` explicitly tagged |
+
+### Usage Analytics, Live Quota & Settings
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/quota?refresh=0\|1`, `POST /api/quota/sync` | Cached/passive `statusline_quota.json` + spoke slots + `agy usage --json` (`/quota` fallback), calibrated via `queryWindowSummary()` at `device = "all"` (`calibrationPartial`, `staleNodes`, `.raw` buckets) |
+| `GET /api/usage/overview[?group=&device=]` | Rolling windows (`30m`, `1h`, `5h`, `24h`, `7d`) pre-filtered by `device` (`all \| local \| <nodeId>`) |
+| `GET /api/usage[?since=&until=&group=&pool=&device=&project=&q=&sort=&dir=]` | Window KPIs, per-chat rows, model breakdown, burn histogram, `nodes` sync/spend, projects, rate cards |
+| `GET /api/usage/chats/:cid[?device=]` | Window vs all-time chat drill-down & newest-first step timeline (`<= 400` steps) |
+| `GET /api/usage/export?format=csv\|json&device=...` | Formula-safe RFC-4180 CSV or full JSON report |
+| `GET\|PUT\|POST /api/usage/config` | Read/update `pricing_mode`, fallback caps, `collapsed_projects`, `collapsed_nicknames` in `config.json` |
+| `POST /api/usage/snapshot`, `DELETE /api/usage/ledger` | Commit scanned transcripts/logs to `state.sqlite`, or (`confirm: true`) purge deleted-on-disk ledger rows (never live chats) |
+| `GET\|PUT /api/settings`, `POST /api/settings/reset` | Read/update/reset AgyRemote settings, optional `syncCliSettingsFile()` when `cliToolPermission` is set (`deferIfBusy: true` ACP reload), broadcast `SHARED_SETTINGS_KEYS` (`settings_sync`) to unlocked spokes |
+
+---
+
+## 2. WebSocket Protocols
+
+### `/ws/acp[?nodes=1]`
+
+- **Auth**: Cookie (`agyremote_session`), `Authorization: Bearer <token>`, or internal `X-Spoke-Internal` (spoke adds `subscribe_add`/`subscribe_remove`). `closeClientsForSession()` closes with `4401` on revocation/rotation.
+- **Client → Server**: `{ type: "subscribe", sessionId, cwd, provider, nodeId }`, `{ type: "subscribe_add" | "subscribe_remove", ... }` (spoke internal), `{ type: "cancel", sessionId, provider, nodeId }`, `{ type: "permission", requestId, optionId, cancelled }`.
+- **Server → Client**: `acp_status` (`status`, `providers`, `providerCatalogs`, `server: { version, startedAt, pid }`), `node_status` (`capabilities`, independent of `acp_status`), `inventory_updated`, `projects_updated`, `customizations_sync_status`, `session_update` (`swarmTool: true`, `segmentPrefix`), `turn_done`, `turn_error`, `turn_cancelling`, `queue_updated`, `permission_request`, `permission_resolved`, `permission_auto_approved`, `question_request`, `question_resolved`, `session_detached`, `session_deleted`, `thread_switched`, `thread_updated`, `disk_update` (resolved project metadata, `durationMs`, `segmentPrefix`), `swarm_update` (root `threadId`), `session_meta_updated` (`projectUpdated`, `busyStartedAt`).
+
+### `/ws/terminal?cwd=...&cols=...&rows=...[&nodes=1&nodeId=...]`
+
+- **Client → Server**: `input`, `resize`, `signal`, `clear`, `restart`.
+- **Server → Client**: `ready` (`cwd`, `cols`, `rows`, `scrollback`, `exited`, `exitCode`, `backend`), `output` (UTF-8), `exit`, `error` (`{ code, error }`).
+- **Close Codes**: `4401` (auth/session revoked), `4403` (`--no-terminal` or spoke `< 0.3.33` lacks `terminalMux`), `4404` (unknown `nodeId`), `4429` (`MAX_TERMINALS = 8` exceeded), `4500` (startup/runtime failure), `4502` (tunnel replaced), `4503` (spoke offline), `4504` (`10_000 ms` `term_open` timeout). Reason strings truncated to `<= 123` UTF-8 bytes in `lib/ws.js`/`lib/ws_client.js`.
+
+### `/ws/node` (Hub ↔ Spoke Tunnel)
+
+- Authenticated strictly with `Authorization: AgyNode <nodeId>.<secret>` **before** user `auth.verifyRequest()`.
+- Carries JSON control/events + 5-byte binary chunks over 3-lane `PriorityWsSender` (`node_hello`, `hub_welcome`, `node_status_update`, `node_update_check`, `node_acp_restart`, `customizations_sync`, `inventory_update`, `transcript_cache_push`, `node_event`, `node_subscribe`, `settings_sync`, `machine_config_update`, `term_*` + `TUNNEL_BIN_TERM_OUT = 3`, `http_req_*`/`http_res_*`/`http_abort` + binary chunks, `usage_sync`, `quota_push`). Full protocol invariants in [FEDERATION.md](FEDERATION.md).
