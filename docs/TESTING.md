@@ -1,6 +1,6 @@
 # AgyRemote Test Catalog & Verification Commands
 
-Complete test inventory across Root Node/Web (**31** files, **181** cases as of `v0.4.7`), Kotlin Multiplatform (**16** suites, **83** `@Test` cases as of `v0.5.0`), and Electron Desktop (**1** file, **6** cases as of `v0.5.0`).
+Complete test inventory across Root Node/Web (**31** files, **181** cases as of `v0.4.7`), Kotlin Multiplatform (**16** suites, **83** `@Test` cases as of `v0.5.0`), and Electron Desktop (**1** file, **7** cases as of `v0.5.0`).
 
 > [!IMPORTANT]
 > Run `npm test` and Gradle `:shared:desktopTest` **sequentially** (never concurrently on low-RAM hosts) so Gradle JVM workers do not starve timing-sensitive Node integration tests.
@@ -20,7 +20,7 @@ npm test
 # 3. CSS restraint audit on public/styles.css
 ! grep -rnE "color-mix\(|--[a-z0-9-]+-soft\b|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter|transition:[^;]*allow-discrete|\.plan-mode-banner\.is-enter" public/styles.css
 
-# 4. Electron desktop wrapper syntax, unit tests (6 tests), & CSS restraint audit
+# 4. Electron desktop wrapper syntax, unit tests (7 tests), & CSS restraint audit
 cd desktop && npm run check && npm test && cd ..
 ! grep -nE "color-mix\(|--[a-z0-9-]+-soft|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter" desktop/src/styles.css
 
@@ -44,7 +44,7 @@ cd native && ./gradlew -PenableAndroid=true :androidApp:assembleDebug :androidAp
 | [test/chat_meta.test.js](../test/chat_meta.test.js) | 3 | Custom titles, archives, project ID overrides/resets, `/api/bootstrap` & `PATCH /api/sessions/:id/meta`, `StateStore` delegation |
 | [test/customizations_sync.test.js](../test/customizations_sync.test.js) | 5 | Hub bundle snapshot, `.md` cross-OS path rewriting, symlink/traversal rejection, spoke backup (`GEMINI.md.pre-sync.bak`) & manifest deletes |
 | [test/event_normalizer.test.js](../test/event_normalizer.test.js) | 9 | ACP/OpenCode event normalization, Patience/Myers/LCS 5000-line multi-hunk diffs, `args.Edits` multi-edit + `rawOutput` stat fallback, `plan_mode` & `ask_question` blocks, `reconcileDiskSyncedBlocks()` rebinding & late ACP claiming |
-| [test/frontend_syntax.test.js](../test/frontend_syntax.test.js) | 6 | Per-file syntax, CSS restraint regexes, HTML ID boot contract, VM mock-DOM SPA checks (Option A composer project picker, Move/Merge folderless pickers, WAAPI `.ctx-consumers` & Changes transitions, major-title Plan banners, Accent/Bg presets & custom hex vars/color-scheme, Command Palette, desktop physics, Swarm Graph/Playback) |
+| [test/frontend_syntax.test.js](../test/frontend_syntax.test.js) | 6 | Per-file syntax, CSS restraint regexes, HTML ID boot contract, VM mock-DOM SPA checks (Option A composer project picker, Move/Merge folderless pickers, WAAPI `.ctx-consumers` & Changes transitions, major-title Plan banners, Accent/Bg presets & custom hex vars/color-scheme, Command Palette, desktop physics, Electron macOS integrated titlebar CSS & `login.html` drag bar, Swarm Graph/Playback) |
 | [test/handoff.test.js](../test/handoff.test.js) | 4 | Compact/balanced/deep briefs, fork briefs, `<agyremote_handoff>` wrap/strip, OpenCode `$0.00` estimates |
 | [test/math_renderer.test.js](../test/math_renderer.test.js) | 4 | Delimiter scanning, currency/shell false-positive rejection, mid-stream unclosed blocks, MathML Core DOM + depth/node budget fallback |
 | [test/model_state.test.js](../test/model_state.test.js) | 4 | Model/effort/mode canonicalization, `"turbo"` → `"accept-edits"`, CLI `settings.json` resolution, `parseAgyModelsOutput()` |
@@ -72,7 +72,7 @@ cd native && ./gradlew -PenableAndroid=true :androidApp:assembleDebug :androidAp
 
 ---
 
-## 3. Kotlin Multiplatform (`16` Suites, `83` Tests) & Electron (`1` File, `6` Tests)
+## 3. Kotlin Multiplatform (`16` Suites, `83` Tests) & Electron (`1` File, `7` Tests)
 
 | Suite | Tests | Coverage |
 | --- | --- | --- |
@@ -92,4 +92,4 @@ cd native && ./gradlew -PenableAndroid=true :androidApp:assembleDebug :androidAp
 | [SwarmGraphTest.kt](../native/shared/src/commonTest/kotlin/org/ko6lvm/agyremote/shared/ui/SwarmGraphTest.kt) | 4 | Layout determinism, `@mention`/`@all` filtering, playback scrubber, fence-safe previews |
 | [ThemePaletteTest.kt](../native/shared/src/commonTest/kotlin/org/ko6lvm/agyremote/shared/ui/ThemePaletteTest.kt) | 4 | `normalizeHexColor()`, `contrastingOnColor()`, `resolveEffectiveDarkTheme()`, `resolveAgyPalette()`, `AgyAppStore` appearance persistence/reset |
 | [UsageUiPolishTest.kt](../native/shared/src/commonTest/kotlin/org/ko6lvm/agyremote/shared/ui/UsageUiPolishTest.kt) | 4 | Preset windows, 5 pools (`Untagged`), project dropdown dedup, `buildUsageApiPath()` |
-| [desktop/test/config.test.js](../desktop/test/config.test.js) | 6 | `normalizeServerUrl()`, `parseCustomHeaders()` safety, `isMatchingServerOrigin()`, `clampWindowBounds()`, Linux `basic_text` detection, `0600` `ProfileStore` |
+| [desktop/test/config.test.js](../desktop/test/config.test.js) | 7 | `normalizeServerUrl()`, `parseCustomHeaders()` safety, `isMatchingServerOrigin()`, `clampWindowBounds()`, `getWindowFrameOptions()` & `MAC_TRAFFIC_LIGHT_POSITION`, Linux `basic_text` detection, `0600` `ProfileStore` |

@@ -6779,6 +6779,15 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
   assert.equal(/font-weight:\s*(600|700)\b/i.test(stylesCss), false);
   assert.equal(/\bblur\(/i.test(stylesCss), false);
 
+  // Electron macOS integrated titlebar rules & login drag strip
+  assert.equal(stylesCss.includes(':root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"])'), true);
+  assert.equal(stylesCss.includes("-webkit-app-region: drag"), true);
+  assert.equal(stylesCss.includes("-webkit-app-region: no-drag"), true);
+  assert.match(stylesCss, /body\.sidebar-collapsed\s+\.topbar[\s\S]*?padding-inline-start:\s*84px;/);
+  const loginHtml = fs.readFileSync(path.join(ROOT_DIR, "public/login.html"), "utf8");
+  assert.equal(loginHtml.includes('data-desktop-titlebar="macos-inset"'), true);
+  assert.equal(loginHtml.includes("-webkit-app-region: drag"), true);
+
   function wireParent(parent, nodes, refNode = null) {
     let idx = refNode ? parent.childNodes.indexOf(refNode) : parent.childNodes.length;
     if (idx < 0) idx = parent.childNodes.length;

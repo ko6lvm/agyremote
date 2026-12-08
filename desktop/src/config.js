@@ -23,6 +23,24 @@ const DEFAULT_WINDOW_BOUNDS = Object.freeze({
   minHeight: 480,
 });
 
+const MAC_TRAFFIC_LIGHT_POSITION = Object.freeze({ x: 16, y: 19 });
+
+/**
+ * Returns BrowserWindow title-bar configuration for the given platform.
+ */
+function getWindowFrameOptions(platform = process.platform) {
+  if (platform === "darwin") {
+    return {
+      titleBarStyle: "hidden",
+      trafficLightPosition: {
+        x: MAC_TRAFFIC_LIGHT_POSITION.x,
+        y: MAC_TRAFFIC_LIGHT_POSITION.y,
+      },
+    };
+  }
+  return { titleBarStyle: "default" };
+}
+
 function isLocalHostname(hostPart) {
   const lower = String(hostPart || "").toLowerCase();
   return (
@@ -525,10 +543,12 @@ class ProfileStore {
 
 module.exports = {
   DEFAULT_WINDOW_BOUNDS,
+  MAC_TRAFFIC_LIGHT_POSITION,
   UNSAFE_HEADER_NAMES,
   clampWindowBounds,
   formatHeadersText,
   getSafeStorageStatus,
+  getWindowFrameOptions,
   isMatchingServerOrigin,
   normalizeServerUrl,
   parseCustomHeaders,

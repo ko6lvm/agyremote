@@ -16,6 +16,7 @@ const {
 const {
   clampWindowBounds,
   formatHeadersText,
+  getWindowFrameOptions,
   isMatchingServerOrigin,
   normalizeServerUrl,
   parseCustomHeaders,
@@ -315,6 +316,7 @@ function createMainWindow() {
       : screen.getPrimaryDisplay();
 
   const bounds = clampWindowBounds(saved, display?.workArea);
+  const frameOptions = getWindowFrameOptions(process.platform);
 
   const winOptions = {
     title: "AgyRemote",
@@ -323,7 +325,7 @@ function createMainWindow() {
     minWidth: 640,
     minHeight: 480,
     show: false,
-    titleBarStyle: "default",
+    ...frameOptions,
     backgroundColor: getStartupBackgroundColor(),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -344,6 +346,32 @@ function createMainWindow() {
   }
 
   mainWindow = new BrowserWindow(winOptions);
+
+  if (process.platform === "darwin") {
+    const syncFullscreenState = (flag) => {
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send("agy:fullscreen-changed", Boolean(flag));
+      }
+    };
+    const syncTrafficLights = () => {
+      if (
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        frameOptions.trafficLightPosition &&
+        typeof mainWindow.setWindowButtonPosition === "function"
+      ) {
+        mainWindow.setWindowButtonPosition(frameOptions.trafficLightPosition);
+      }
+    };
+    mainWindow.on("enter-full-screen", () => syncFullscreenState(true));
+    mainWindow.on("leave-full-screen", () => {
+      syncFullscreenState(false);
+      syncTrafficLights();
+    });
+    mainWindow.on("restore", () => syncTrafficLights());
+    mainWindow.webContents.on("dom-ready", () => syncFullscreenState(mainWindow.isFullScreen()));
+    mainWindow.webContents.on("did-finish-load", () => syncFullscreenState(mainWindow.isFullScreen()));
+  }
 
   mainWindow.once("ready-to-show", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;

@@ -410,3 +410,17 @@ kbd {
   color: var(--text-secondary);
   word-break: break-word;
 }
+
+:root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) .page-shell {
+  padding-top: 52px;
+}
+
+:root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) body::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 44px;
+  background: var(--bg-canvas);
+  -webkit-app-region: drag;
+  z-index: 20;
+}

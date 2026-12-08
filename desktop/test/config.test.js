@@ -7,10 +7,12 @@ const os = require("node:os");
 const path = require("node:path");
 
 const {
+  MAC_TRAFFIC_LIGHT_POSITION,
   ProfileStore,
   clampWindowBounds,
   formatHeadersText,
   getSafeStorageStatus,
+  getWindowFrameOptions,
   isMatchingServerOrigin,
   normalizeServerUrl,
   parseCustomHeaders,
@@ -198,5 +200,18 @@ test("ProfileStore persists encrypted and plaintext fallback profiles atomically
     assert.deepEqual(fallbackDisk.profiles[0].headersPlain, [{ name: "X-Proxy-Token", value: "tok" }]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("getWindowFrameOptions configures hidden inset traffic lights on macOS and default elsewhere", () => {
+  const macFrame = getWindowFrameOptions("darwin");
+  assert.equal(macFrame.titleBarStyle, "hidden");
+  assert.deepEqual(macFrame.trafficLightPosition, { x: 16, y: 19 });
+  assert.notEqual(macFrame.trafficLightPosition, MAC_TRAFFIC_LIGHT_POSITION);
+
+  for (const platform of ["win32", "linux"]) {
+    const otherFrame = getWindowFrameOptions(platform);
+    assert.deepEqual(otherFrame, { titleBarStyle: "default" });
+    assert.equal(otherFrame.trafficLightPosition, undefined);
   }
 });
