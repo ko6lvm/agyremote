@@ -76,7 +76,7 @@ systemctl --user restart agyremote.service
 
 ### E. Mandatory Documentation Sync & Git Rules
 
-- Whenever changing code, update the matching `docs/*.md` files before finishing (verify symbols, routes, links, and test counts against disk), keeping [README.md](README.md) **empty (`0` bytes)**, keeping this `AGENTS.md` **under `18 KiB`**, and keeping each `docs/*.md` **under `38 KiB`** (use `../` relative links from `docs/*.md` to root code files).
+- **Document Every Change Fully Before Finishing (Non-Negotiable)**: **After every change** (features, bugfixes, refactors, security, config, tests, or UI/native updates), **fully document all modifications** in the matching `docs/*.md` files before replying or committing — including new/changed files, symbols, HTTP/WS endpoints, CLI flags, env vars, config/storage fields, UI controls/tokens, hard invariants, Web↔Native parity deltas, and verified test counts checked directly against disk/test output. Update this `AGENTS.md`'s Knowledge Board index, file map, invariants, and test totals whenever affected, while keeping [README.md](README.md) **empty (`0` bytes)**, `AGENTS.md` **under `18 KiB`**, and each `docs/*.md` **under `38 KiB`** (always use `../` relative links from `docs/*.md` to repo-root code files, with zero broken links).
 - **Git Commits**: Preserve author/signing config, include `Co-Authored-By:` per user rules, and append `[skip ci]` when neither `native/` nor `desktop/` builds need CI. For spoke/shared-backend changes (`spoke_agent.js`, `node_tunnel.js`, `node_registry.js`, spoke `server.js`, cross-OS `lib/*`), stage, commit, and `git push` automatically unless the user explicitly asks not to push.
 
 ---
