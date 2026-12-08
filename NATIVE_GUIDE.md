@@ -17,7 +17,8 @@ Read [AGENTS.md](AGENTS.md) alongside this guide for repository-wide constraints
   3. [native/shared/src/androidMain/kotlin/org/ko6lvm/agyremote/shared/Platform.android.kt](native/shared/src/androidMain/kotlin/org/ko6lvm/agyremote/shared/Platform.android.kt): update `AgyRemote-Android/<version>` in `platformUserAgent()`
   4. [native/shared/src/desktopMain/kotlin/org/ko6lvm/agyremote/shared/Platform.desktop.kt](native/shared/src/desktopMain/kotlin/org/ko6lvm/agyremote/shared/Platform.desktop.kt): update `AgyRemote-Desktop/<version>` in `platformUserAgent()`
 - **CI & Firebase App Distribution ([.github/workflows/native.yml](.github/workflows/native.yml))**:
-  - Triggers on `push` / `pull_request` to `main` and `beta` (plus `workflow_dispatch`) with 3 jobs: `node-backend-and-web`, `native-desktop-and-tests`, and `native-android`.
+  - Triggers on `push` / `pull_request` to `main` and `beta` (plus `workflow_dispatch`) with 5 jobs: `node-backend-and-web`, `native-desktop-and-tests`, `native-desktop-windows`, `native-desktop-macos`, and `native-android`.
+  - Desktop packaging builds self-contained `jpackage` bundles with a bundled JRE (no external Java installation required): `ubuntu-latest` builds `.deb` + `AgyRemote-0.5.0-linux-x64-portable.tar.gz` (`agyremote-desktop-linux`), `windows-latest` builds `.msi` + `AgyRemote-0.5.0-windows-x64-portable.zip` (`agyremote-desktop-windows`, using WiX v3 for JDK 21), and `macos-latest` builds `AgyRemote-0.5.0-macos-arm64.dmg` (`agyremote-desktop-macos`).
   - `native-android` installs Android API `36` (`build-tools;36.0.0`), builds Debug APK/AAB, decodes optional release signing secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) to build signed Release APK/AAB, uploads artifacts, and distributes the signed Release APK (falling back to Debug) to **Firebase App Distribution** (group `main-beta` via `FIREBASE_GROUPS`, credentials via `FIREBASE_SERVICE_ACCOUNT_KEY` + `FIREBASE_APP_ID`).
   - Keep `native/` commits scoped cleanly if unrelated uncommitted root/web edits exist in the working tree; verify pushed CI runs with `gh run watch <run-id> --exit-status`.
 
@@ -33,8 +34,8 @@ Read [AGENTS.md](AGENTS.md) alongside this guide for repository-wide constraints
 | [native/gradle/libs.versions.toml](native/gradle/libs.versions.toml) | Centralized versions (`Kotlin 2.4.21`, `CMP 1.11.1`, `Ktor 3.6.2`, `AGP 8.13.2`, `minSdk 26`, `targetSdk 35`, `compileSdk 36`) |
 | [native/shared/build.gradle.kts](native/shared/build.gradle.kts) | Shared KMP library (`jvm("desktop")` + optional `androidTarget` with `androidx.activity.compose`), `compose.resources` (`org.ko6lvm.agyremote.shared.resources`), bundled Google Sans `.ttf` fonts, and 11 `commonTest` suites |
 | [native/androidApp/build.gradle.kts](native/androidApp/build.gradle.kts) | Android app shell (`applicationId = "org.ko6lvm.agyremote"`, `minSdk 26`, `targetSdk 35`, `compileSdk 36`, optional env-driven `release` signing config) |
-| [native/desktopApp/build.gradle.kts](native/desktopApp/build.gradle.kts) | Compose Desktop JVM 17 shell (`Dmg`/`Msi`/`Deb` + `desktopJar`, entry `org.ko6lvm.agyremote.desktop.MainKt`) |
-| [.github/workflows/native.yml](.github/workflows/native.yml) | 3-job CI workflow + signed Firebase App Distribution upload |
+| [native/desktopApp/build.gradle.kts](native/desktopApp/build.gradle.kts) | Compose Desktop JVM 17 shell (`jpackage` `Dmg`/`Msi`/`Deb` + `createDistributable` bundled-JRE portable apps, entry `org.ko6lvm.agyremote.desktop.MainKt`) |
+| [.github/workflows/native.yml](.github/workflows/native.yml) | 5-job CI workflow (Node tests, Linux `.deb`/portable, Windows `.msi`/portable, macOS `.dmg`, Android APK/AAB + Firebase App Distribution) |
 
 ### Shared Core (`native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/`)
 
@@ -83,8 +84,8 @@ Read [AGENTS.md](AGENTS.md) alongside this guide for repository-wide constraints
 
 ### Desktop Shell (`native/desktopApp/` & `native/shared/src/desktopMain/`)
 
-- [Main.kt](native/desktopApp/src/desktopMain/kotlin/org/ko6lvm/agyremote/desktop/Main.kt): Single-window Compose Desktop app persisting `WindowGeometry` under `~/.config/agyremote-native/` with debounced saves and custom `AgyBrandIconPainter` window icon (matching the hollowed-out 4-point sparkle).
-- [Platform.desktop.kt](native/shared/src/desktopMain/kotlin/org/ko6lvm/agyremote/shared/Platform.desktop.kt): Ktor `CIO` (`requestTimeout = 120_000L`), atomic `0600` XDG persistence (`host_state.json`, `preferences.json`), AWT multi-file `FileDialog` attachment picker (`MAX_ATTACHMENT_BYTES = 6 MiB`), `decodeImageBytes()` (Skia `Image`), and OS notifications (`notify-send` / `osascript`).
+- [Main.kt](native/desktopApp/src/desktopMain/kotlin/org/ko6lvm/agyremote/desktop/Main.kt): Single-window Compose Desktop app persisting `WindowGeometry` under `~/.config/agyremote-native/` with debounced saves and custom `AgyBrandIconPainter` window icon (matching the hollowed-out 4-point sparkle and `native/desktopApp/icons/`).
+- [Platform.desktop.kt](native/shared/src/desktopMain/kotlin/org/ko6lvm/agyremote/shared/Platform.desktop.kt): Ktor `CIO` (`requestTimeout = 120_000L`), cross-platform atomic `0600` XDG persistence (`Files.move(..., REPLACE_EXISTING)` so Windows overwrites succeed instead of failing on `File.renameTo`), AWT multi-file `FileDialog` attachment picker (`MAX_ATTACHMENT_BYTES = 6 MiB`), `decodeImageBytes()` (Skia `Image`), `linux`-guarded `xdg-open` fallback, and OS notifications (`notify-send` / `osascript`).
 
 ---
 
@@ -145,6 +146,11 @@ Native Android & Desktop (`v0.5.0`, `versionCode 16`, [AndroidManifest.xml](nati
 - **Explicit KMP Android `res.srcDirs`**: Both [native/androidApp/build.gradle.kts](native/androidApp/build.gradle.kts#L36) and [native/shared/build.gradle.kts](native/shared/build.gradle.kts#L85) must explicitly declare `sourceSets.getByName("main").res.srcDirs("src/androidMain/res")` or Android resources in `src/androidMain/res` won't be packaged.
 - **Compose `Color.Transparent` Import**: If `Color` isn't imported in a UI file (e.g. `BlockRenderers.kt`), qualify `androidx.compose.ui.graphics.Color.Transparent` (or add the import) and compile `:desktopApp:compileKotlinDesktop` to verify.
 - **Ktor `MockEngine` Async Timing in `AgyAppStoreTest`**: Never use `StandardTestDispatcher` + `advanceUntilIdle()` for tests invoking Ktor `MockEngine` — `advanceUntilIdle()` returns before `MockEngine` resumes on `Dispatchers.Default`. Use `runBlocking` + `CoroutineScope(SupervisorJob() + Dispatchers.Default)` + `awaitUntil { ... }`, cancelling the scope in `finally`.
+- **Desktop `jpackage` & Bundling Pitfalls**:
+  - `:desktopApp:desktopJar` only emits a thin library JAR with `:desktopApp` classes (no `Main-Class` or dependencies). Always package standalone apps with `:desktopApp:createDistributable`, `:desktopApp:packageDeb`, `:desktopApp:packageMsi`, or `:desktopApp:packageDmg`.
+  - JDK 21 `jpackage` on macOS rejects `CFBundleVersion` / `--app-version` starting with `0.`, so keep `macPackageVersion` `>= 1.0.0` (while `packageBuildVersion` carries the numeric build code `"16"`).
+  - Include `jdk.crypto.ec` in `nativeDistributions.modules(...)` so bundled-JRE Desktop apps handle HTTPS/TLS and `wss://` certificates cleanly.
+  - JDK 21 `jpackage` on Windows requires **WiX Toolset v3** (`candle.exe` / `light.exe`); CI (`native-desktop-windows`) installs `wix314-binaries.zip` into `RUNNER_TEMP` when preinstalled WiX v3 is absent.
 - **GitHub Actions CI (`.github/workflows/native.yml`)**:
   - Never reference `${{ secrets.* }}` inside a step-level `if:` expression (workflow parse error) — pass secrets via `env:` and check `[ -z "$VAR" ]` inside `run:`.
   - Never assign a bash variable named `GROUPS` — bash treats `GROUPS` as a readonly array of Unix GIDs and silently ignores assignments even under `set -euo pipefail`. Always use `TARGET_GROUPS`.
@@ -173,8 +179,8 @@ Native Android & Desktop (`v0.5.0`, `versionCode 16`, [AndroidManifest.xml](nati
 ### Verification Commands
 
 ```bash
-# 1. Shared KMP unit tests + Desktop compile & runnable JAR (no Android SDK needed)
-cd native && ./gradlew -PenableAndroid=false :shared:desktopTest --rerun-tasks :desktopApp:compileKotlinDesktop :desktopApp:desktopJar
+# 1. Shared KMP unit tests + Desktop bundled-JRE .deb & portable app (no Android SDK needed; on Windows/macOS use :desktopApp:packageMsi or :desktopApp:packageDmg)
+cd native && ./gradlew -PenableAndroid=false :shared:desktopTest --rerun-tasks :desktopApp:packageDeb :desktopApp:createDistributable
 
 # 2. Android Debug APK & Bundle (requires JDK 21 + Android SDK API 36)
 cd native && ./gradlew -PenableAndroid=true :androidApp:assembleDebug :androidApp:bundleDebug

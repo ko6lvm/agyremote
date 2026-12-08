@@ -27,7 +27,7 @@ jobs:
           fi
 
   native-desktop-and-tests:
-    name: Native KMP Tests & Desktop Build
+    name: Native KMP Tests & Linux Desktop Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,14 +36,97 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Run shared KMP tests & compile Desktop app
+      - name: Run shared KMP tests & package Linux Desktop
         working-directory: native
-        run: ./gradlew -PenableAndroid=false :shared:desktopTest :desktopApp:compileKotlinDesktop :desktopApp:desktopJar --stacktrace
-      - name: Upload Desktop JAR
+        run: ./gradlew -PenableAndroid=false :shared:desktopTest :desktopApp:packageDeb :desktopApp:createDistributable --stacktrace
+      - name: Archive Linux portable bundle
+        run: tar -czf native/desktopApp/build/compose/binaries/main/AgyRemote-0.5.0-linux-x64-portable.tar.gz -C native/desktopApp/build/compose/binaries/main/app AgyRemote
+      - name: Upload Linux Desktop Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: agyremote-desktop-jar
-          path: native/desktopApp/build/libs/*.jar
+          name: agyremote-desktop-linux
+          path: |
+            native/desktopApp/build/compose/binaries/main/deb/*.deb
+            native/desktopApp/build/compose/binaries/main/AgyRemote-0.5.0-linux-x64-portable.tar.gz
+
+  native-desktop-windows:
+    name: Native Windows MSI & Portable Build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Ensure WiX Toolset v3 for jpackage
+        shell: pwsh
+        run: |
+          $wixBin = $null
+          $cmd = Get-Command candle.exe -ErrorAction SilentlyContinue
+          if ($cmd) {
+            $wixBin = Split-Path -Parent $cmd.Source
+          }
+          if (-not $wixBin) {
+            $installed = Get-ChildItem "C:\Program Files (x86)\WiX Toolset v3.*\bin\candle.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($installed) {
+              $wixBin = $installed.DirectoryName
+            }
+          }
+          if ($wixBin) {
+            Write-Host "Using preinstalled WiX at $wixBin"
+            $wixBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } else {
+            $zipPath = Join-Path $env:RUNNER_TEMP "wix3.zip"
+            $wixDir = Join-Path $env:RUNNER_TEMP "wix3"
+            Invoke-WebRequest -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" -OutFile $zipPath
+            Expand-Archive -Path $zipPath -DestinationPath $wixDir -Force
+            if (-not (Test-Path (Join-Path $wixDir "candle.exe")) -or -not (Test-Path (Join-Path $wixDir "light.exe"))) {
+              throw "WiX candle.exe/light.exe not found after extracting wix314-binaries.zip"
+            }
+            $wixDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            Write-Host "Installed WiX v3 binaries at $wixDir"
+          }
+      - name: Build Windows MSI & Portable App
+        shell: pwsh
+        working-directory: native
+        run: |
+          .\gradlew.bat -PenableAndroid=false :desktopApp:packageMsi :desktopApp:createDistributable --stacktrace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path "desktopApp\build\compose\binaries\main\app\AgyRemote" -DestinationPath "desktopApp\build\compose\binaries\main\AgyRemote-0.5.0-windows-x64-portable.zip" -Force
+      - name: Upload Windows Desktop Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agyremote-desktop-windows
+          path: |
+            native/desktopApp/build/compose/binaries/main/msi/*.msi
+            native/desktopApp/build/compose/binaries/main/AgyRemote-0.5.0-windows-x64-portable.zip
+
+  native-desktop-macos:
+    name: Native macOS DMG Build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build macOS DMG
+        working-directory: native
+        run: |
+          ./gradlew -PenableAndroid=false :desktopApp:packageDmg --stacktrace
+          DMG_PATH="$(find desktopApp/build/compose/binaries/main/dmg -maxdepth 1 -name '*.dmg' | head -n 1)"
+          if [ -z "$DMG_PATH" ] || [ ! -f "$DMG_PATH" ]; then
+            echo "No DMG found" >&2
+            exit 1
+          fi
+          cp "$DMG_PATH" desktopApp/build/compose/binaries/main/AgyRemote-0.5.0-macos-arm64.dmg
+      - name: Upload macOS Desktop Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agyremote-desktop-macos
+          path: native/desktopApp/build/compose/binaries/main/AgyRemote-0.5.0-macos-arm64.dmg
 
   native-android:
     name: Native Android APK & AAB Build

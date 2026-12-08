@@ -21,6 +21,7 @@ import java.awt.datatransfer.StringSelection
 import java.io.File
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.concurrent.thread
 
@@ -58,7 +59,20 @@ private fun atomicWriteSecretFile(target: File, content: String) {
     runCatching {
         Files.setPosixFilePermissions(tmp.toPath(), PosixFilePermissions.fromString("rw-------"))
     }
-    tmp.renameTo(target)
+    try {
+        Files.move(
+            tmp.toPath(),
+            target.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+            StandardCopyOption.ATOMIC_MOVE,
+        )
+    } catch (_: Exception) {
+        Files.move(
+            tmp.toPath(),
+            target.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+        )
+    }
 }
 
 private class DesktopHostStateStorage : HostStateStorage {
@@ -109,8 +123,10 @@ actual fun openExternalUrl(url: String) {
         }
     }
     // Linux fallback
-    runCatching {
-        ProcessBuilder("xdg-open", url).start()
+    if ((System.getProperty("os.name") ?: "").lowercase().contains("linux")) {
+        runCatching {
+            ProcessBuilder("xdg-open", url).start()
+        }
     }
 }
 
