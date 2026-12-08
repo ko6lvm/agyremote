@@ -21,6 +21,7 @@
   "build": {
     "appId": "org.ko6lvm.agyremote",
     "productName": "AgyRemote",
+    "publish": null,
     "directories": {
       "output": "dist",
       "buildResources": "assets"
