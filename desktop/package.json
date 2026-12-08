@@ -93,8 +93,7 @@
     },
     "deb": {
       "packageName": "agyremote-desktop",
-      "maintainer": "AgyRemote <ai@ko6lvm.org>",
-      "homepage": "https://github.com/ko6lvm/agyremote"
+      "maintainer": "AgyRemote <ai@ko6lvm.org>"
     },
     "appImage": {
       "artifactName": "AgyRemote-${version}-linux-${arch}.${ext}"
