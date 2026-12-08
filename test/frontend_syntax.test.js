@@ -2301,10 +2301,12 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(pmKids[1].classList.contains("plan-mode-banner"), true);
     assert.equal(pmKids[1].classList.contains("is-exit"), true);
     assert.equal(pmKids[1].querySelectorAll(".plan-mode-title")[0].textContent, "Entered execution mode");
-    assert.equal(pmKids[1].querySelectorAll(".plan-mode-sub")[0].textContent, "Exited plan mode");
+    assert.equal(pmKids[1].querySelectorAll(".plan-mode-sub").length, 0);
     assert.equal(pmKids[2].classList.contains("activity-group"), true);
     assert.equal(pmKids[3].classList.contains("plan-mode-banner"), true);
     assert.equal(pmKids[3].classList.contains("is-enter"), true);
+    assert.equal(pmKids[3].querySelectorAll(".plan-mode-title")[0].textContent, "Entered plan mode");
+    assert.equal(pmKids[3].querySelectorAll(".plan-mode-sub").length, 0);
 
     assert.equal(pmKids[1].querySelectorAll(".plan-mode-body").length, 0);
     pmKids[1].open = true;
@@ -7041,7 +7043,7 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
     vm.runInNewContext(
       js +
-        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, sendPromptText, setView, openSettingsView, closeSettingsModal, showToast, applySidebarWidth, clampInspectorWidth, scoreFuzzyMatch, scheduleSessionPrefetch, cancelScheduledSessionPrefetch, saveScrollPositionForSession, restoreScrollPositionForSession, getOrderedVisibleSidebarSessions, refreshEnvironment, renderEnvironmentPane, reconcileCachedSession, switchInspectorTab, RECONCILE_FRESH_MS };",
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, sendPromptText, setView, openSettingsView, closeSettingsModal, showToast, applySidebarWidth, clampInspectorWidth, scoreFuzzyMatch, scheduleSessionPrefetch, cancelScheduledSessionPrefetch, saveScrollPositionForSession, restoreScrollPositionForSession, getOrderedVisibleSidebarSessions, refreshEnvironment, renderEnvironmentPane, reconcileCachedSession, switchInspectorTab, normalizeHexColor, getContrastingFg, computeCustomAccentVars, computeCustomBgVars, applyAppearanceColors, RECONCILE_FRESH_MS };",
       win,
       { filename: "public/app.js" },
     );
@@ -7539,6 +7541,37 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.equal(navBtns63[1].getAttribute("aria-current"), "page");
     assert.equal(settingsPanels[1].panelEl.hidden, false);
     assert.equal(settingsPanels[0].panelEl.hidden, true);
+
+    // 12. Accent color & Background color appearance presets + custom hex derivation
+    assert.equal(ex.normalizeHexColor("#3a7bd5"), "#3A7BD5");
+    assert.equal(ex.normalizeHexColor("  c96442 "), "#C96442");
+    assert.equal(ex.normalizeHexColor("bad"), null);
+    assert.equal(ex.getContrastingFg("#2B6CB0"), "#ffffff");
+    assert.equal(ex.getContrastingFg("#E6E4DE"), "#1a1917");
+
+    ex.applyAppearanceColors({ accentPreset: "blue", accentCustom: "", bgPreset: "slate", bgCustom: "" });
+    assert.equal(docEl.dataset.accent, "blue");
+    assert.equal(docEl.dataset.bgTheme, "slate");
+    assert.equal(localStore.get("agyremote-accent-preset"), "blue");
+    assert.equal(localStore.get("agyremote-bg-preset"), "slate");
+
+    ex.applyAppearanceColors({ accentCustom: "#E6E4DE", bgCustom: "#05070A" });
+    assert.equal(docEl.dataset.accent, undefined);
+    assert.equal(docEl.dataset.bgTheme, undefined);
+    assert.equal(docEl.style.getPropertyValue("--accent"), "#E6E4DE");
+    assert.equal(docEl.style.getPropertyValue("--accent-fg"), "#1a1917");
+    assert.equal(docEl.style.getPropertyValue("--bg-canvas"), "#05070A");
+    assert.equal(docEl.style.getPropertyValue("color-scheme"), "dark");
+    assert.equal(localStore.get("agyremote-custom-color-scheme"), "dark");
+    assert.ok(localStore.has("agyremote-custom-theme-vars"));
+
+    ex.applyAppearanceColors({ accentPreset: "default", accentCustom: "", bgPreset: "default", bgCustom: "" });
+    assert.equal(docEl.dataset.accent, undefined);
+    assert.equal(docEl.dataset.bgTheme, undefined);
+    assert.equal(docEl.style.getPropertyValue("--accent"), "");
+    assert.equal(docEl.style.getPropertyValue("--bg-canvas"), "");
+    assert.equal(localStore.has("agyremote-custom-color-scheme"), false);
+    assert.equal(localStore.has("agyremote-custom-theme-vars"), false);
   } finally {
     for (const id of timers) clearTimeout(id);
   }

@@ -2441,7 +2441,7 @@ private fun ExtraKeyChip(label: String, active: Boolean = false, onClick: () -> 
             text = label,
             fontSize = 12.sp,
             fontFamily = fonts.mono,
-            color = if (active) Color.White else palette.textPrimary,
+            color = if (active) palette.onAccent else palette.textPrimary,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         )
     }

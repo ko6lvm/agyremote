@@ -343,6 +343,10 @@ const state = {
   authSessions: [],
   settings: {
     theme: "system",
+    accentPreset: "default",
+    accentCustom: "",
+    bgPreset: "default",
+    bgCustom: "",
     verbosity: "low",
     defaultCwd: "",
     density: "comfortable",
@@ -1570,6 +1574,318 @@ function getStoredTheme() {
   }
 }
 
+const ACCENT_PRESET_COLORS = Object.freeze({
+  default: { light: "#c96442", dark: "#d97757" },
+  blue: { light: "#2b6cb0", dark: "#63a4f5" },
+  emerald: { light: "#2c7a4b", dark: "#5bb981" },
+  violet: { light: "#6d4eb3", dark: "#a78bfa" },
+  rose: { light: "#be3e5b", dark: "#e8758e" },
+  amber: { light: "#a66418", dark: "#e2a84b" },
+  mono: { light: "#2f2e2b", dark: "#e6e4de" },
+});
+
+const BG_PRESET_COLORS = Object.freeze({
+  default: { light: "#faf9f5", dark: "#191918" },
+  neutral: { light: "#ffffff", dark: "#0b0b0c" },
+  slate: { light: "#f6f8fb", dark: "#12161e" },
+  sepia: { light: "#f5efe4", dark: "#1b1714" },
+});
+
+const CUSTOM_THEME_VAR_KEYS = [
+  "--accent",
+  "--accent-hover",
+  "--accent-fg",
+  "--selection-bg",
+  "--bg-canvas",
+  "--bg-sidebar",
+  "--bg-surface",
+  "--bg-surface-hover",
+  "--bg-user-bubble",
+  "--bg-code",
+  "--bg-popover",
+  "--bg-input",
+  "--border",
+  "--border-subtle",
+  "--border-strong",
+  "--text-primary",
+  "--text-secondary",
+  "--text-muted",
+  "--scrollbar-thumb",
+  "--scrollbar-thumb-hover",
+];
+
+function normalizeHexColor(raw) {
+  const cleaned = String(raw || "").trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return null;
+  return `#${cleaned.toUpperCase()}`;
+}
+
+function parseHexRgb(hex) {
+  const norm = normalizeHexColor(hex);
+  if (!norm) return null;
+  const n = parseInt(norm.slice(1), 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
+function relativeLuminance(r, g, b) {
+  const lin = (v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function getContrastingFg(hex) {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return "#ffffff";
+  return relativeLuminance(rgb.r, rgb.g, rgb.b) > 0.17913 ? "#1a1917" : "#ffffff";
+}
+
+function mixHexColors(hexA, hexB, ratio) {
+  const a = parseHexRgb(hexA);
+  const b = parseHexRgb(hexB);
+  if (!a || !b) return normalizeHexColor(hexA) || "#000000";
+  const t = Math.max(0, Math.min(1, Number(ratio) || 0));
+  const ch = (x, y) => Math.round(x + (y - x) * t).toString(16).padStart(2, "0").toUpperCase();
+  return `#${ch(a.r, b.r)}${ch(a.g, b.g)}${ch(a.b, b.b)}`;
+}
+
+function computeCustomAccentVars(hex, isDark, canvasHex = "") {
+  const norm = normalizeHexColor(hex);
+  if (!norm) return {};
+  const baseCanvas = normalizeHexColor(canvasHex) || (isDark ? "#191918" : "#FAF9F5");
+  return {
+    "--accent": norm,
+    "--accent-hover": isDark ? mixHexColors(norm, "#FFFFFF", 0.14) : mixHexColors(norm, "#000000", 0.14),
+    "--accent-fg": getContrastingFg(norm),
+    "--selection-bg": mixHexColors(baseCanvas, norm, isDark ? 0.34 : 0.22),
+  };
+}
+
+function computeCustomBgVars(hex) {
+  const norm = normalizeHexColor(hex);
+  if (!norm) return null;
+  const rgb = parseHexRgb(norm);
+  const lum = relativeLuminance(rgb.r, rgb.g, rgb.b);
+  const isDark = lum < 0.25;
+  const vars = isDark
+    ? {
+        "--bg-canvas": norm,
+        "--bg-sidebar": lum < 0.006 ? mixHexColors(norm, "#FFFFFF", 0.03) : mixHexColors(norm, "#000000", 0.22),
+        "--bg-surface": mixHexColors(norm, "#FFFFFF", 0.065),
+        "--bg-surface-hover": mixHexColors(norm, "#FFFFFF", 0.11),
+        "--bg-user-bubble": mixHexColors(norm, "#FFFFFF", 0.095),
+        "--bg-code": mixHexColors(norm, "#000000", 0.22),
+        "--bg-popover": mixHexColors(norm, "#FFFFFF", 0.085),
+        "--bg-input": mixHexColors(norm, "#FFFFFF", 0.03),
+        "--border": mixHexColors(norm, "#FFFFFF", 0.14),
+        "--border-subtle": mixHexColors(norm, "#FFFFFF", 0.09),
+        "--border-strong": mixHexColors(norm, "#FFFFFF", 0.23),
+        "--text-primary": "#ECEAE4",
+        "--text-secondary": "#A6A39B",
+        "--text-muted": "#7D7A72",
+        "--scrollbar-thumb": mixHexColors(norm, "#FFFFFF", 0.28),
+        "--scrollbar-thumb-hover": mixHexColors(norm, "#FFFFFF", 0.42),
+      }
+    : {
+        "--bg-canvas": norm,
+        "--bg-sidebar": mixHexColors(norm, "#000000", 0.045),
+        "--bg-surface": mixHexColors(norm, "#FFFFFF", 0.65),
+        "--bg-surface-hover": mixHexColors(norm, "#000000", 0.05),
+        "--bg-user-bubble": mixHexColors(norm, "#000000", 0.06),
+        "--bg-code": mixHexColors(norm, "#000000", 0.035),
+        "--bg-popover": mixHexColors(norm, "#FFFFFF", 0.78),
+        "--bg-input": mixHexColors(norm, "#000000", 0.02),
+        "--border": mixHexColors(norm, "#000000", 0.11),
+        "--border-subtle": mixHexColors(norm, "#000000", 0.065),
+        "--border-strong": mixHexColors(norm, "#000000", 0.2),
+        "--text-primary": "#1A1917",
+        "--text-secondary": "#5B5850",
+        "--text-muted": "#827E74",
+        "--scrollbar-thumb": mixHexColors(norm, "#000000", 0.34),
+        "--scrollbar-thumb-hover": mixHexColors(norm, "#000000", 0.5),
+      };
+  return { isDark, vars };
+}
+
+function isEffectiveDarkAppearance() {
+  const sysDark = Boolean(window.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
+  const bgCustom = normalizeHexColor(state.settings.bgCustom);
+  if (bgCustom) {
+    const rgb = parseHexRgb(bgCustom);
+    if (rgb) return relativeLuminance(rgb.r, rgb.g, rgb.b) < 0.25;
+  }
+  return state.settings.theme === "dark" || (state.settings.theme === "system" && sysDark);
+}
+
+function readStoredAppearanceColors() {
+  try {
+    const rawAccent = localStorage.getItem("agyremote-accent-preset") || "default";
+    const accentPreset = Object.prototype.hasOwnProperty.call(ACCENT_PRESET_COLORS, rawAccent)
+      ? rawAccent
+      : "default";
+    const accentCustom = normalizeHexColor(localStorage.getItem("agyremote-accent-custom")) || "";
+    const rawBg = localStorage.getItem("agyremote-bg-preset") || "default";
+    const bgPreset = Object.prototype.hasOwnProperty.call(BG_PRESET_COLORS, rawBg) ? rawBg : "default";
+    const bgCustom = normalizeHexColor(localStorage.getItem("agyremote-bg-custom")) || "";
+    return { accentPreset, accentCustom, bgPreset, bgCustom };
+  } catch {
+    return { accentPreset: "default", accentCustom: "", bgPreset: "default", bgCustom: "" };
+  }
+}
+
+function syncAppearanceColorUI() {
+  const s = state.settings;
+  const isDark = isEffectiveDarkAppearance();
+  const modeKey = isDark ? "dark" : "light";
+
+  for (const btn of Array.from(document.querySelectorAll(".appearance-swatch-btn"))) {
+    const ap = btn.dataset?.accentPreset;
+    if (ap) {
+      btn.setAttribute("aria-checked", String(!s.accentCustom && ap === s.accentPreset));
+    }
+    const bp = btn.dataset?.bgPreset;
+    if (bp) {
+      btn.setAttribute("aria-checked", String(!s.bgCustom && bp === s.bgPreset));
+    }
+  }
+
+  const activeAccentHex =
+    normalizeHexColor(s.accentCustom) ||
+    normalizeHexColor(ACCENT_PRESET_COLORS[s.accentPreset]?.[modeKey] || ACCENT_PRESET_COLORS.default[modeKey]);
+  const accentPicker = document.getElementById("set-accent-custom-picker");
+  const accentHexInput = document.getElementById("set-accent-custom-hex");
+  const accentResetBtn = document.getElementById("btn-accent-reset");
+  if (accentPicker && activeAccentHex) accentPicker.value = activeAccentHex.toLowerCase();
+  if (accentHexInput) {
+    accentHexInput.placeholder = (ACCENT_PRESET_COLORS[s.accentPreset]?.[modeKey] || "#d97757").toLowerCase();
+    if (document.activeElement !== accentHexInput) {
+      accentHexInput.value = s.accentCustom ? s.accentCustom.toLowerCase() : "";
+    }
+  }
+  if (accentResetBtn) {
+    accentResetBtn.hidden = !s.accentCustom && s.accentPreset === "default";
+  }
+
+  const activeBgHex =
+    normalizeHexColor(s.bgCustom) ||
+    normalizeHexColor(BG_PRESET_COLORS[s.bgPreset]?.[modeKey] || BG_PRESET_COLORS.default[modeKey]);
+  const bgPicker = document.getElementById("set-bg-custom-picker");
+  const bgHexInput = document.getElementById("set-bg-custom-hex");
+  const bgResetBtn = document.getElementById("btn-bg-reset");
+  if (bgPicker && activeBgHex) bgPicker.value = activeBgHex.toLowerCase();
+  if (bgHexInput) {
+    bgHexInput.placeholder = (BG_PRESET_COLORS[s.bgPreset]?.[modeKey] || "#191918").toLowerCase();
+    if (document.activeElement !== bgHexInput) {
+      bgHexInput.value = s.bgCustom ? s.bgCustom.toLowerCase() : "";
+    }
+  }
+  if (bgResetBtn) {
+    bgResetBtn.hidden = !s.bgCustom && s.bgPreset === "default";
+  }
+}
+
+function applyAppearanceColors(partial = {}, { persist = true } = {}) {
+  const s = state.settings;
+  if (Object.prototype.hasOwnProperty.call(partial, "accentPreset")) {
+    s.accentPreset = Object.prototype.hasOwnProperty.call(ACCENT_PRESET_COLORS, partial.accentPreset)
+      ? partial.accentPreset
+      : "default";
+    if (!Object.prototype.hasOwnProperty.call(partial, "accentCustom")) {
+      s.accentCustom = "";
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(partial, "accentCustom")) {
+    const norm = normalizeHexColor(partial.accentCustom);
+    s.accentCustom = norm || "";
+  }
+  if (Object.prototype.hasOwnProperty.call(partial, "bgPreset")) {
+    s.bgPreset = Object.prototype.hasOwnProperty.call(BG_PRESET_COLORS, partial.bgPreset)
+      ? partial.bgPreset
+      : "default";
+    if (!Object.prototype.hasOwnProperty.call(partial, "bgCustom")) {
+      s.bgCustom = "";
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(partial, "bgCustom")) {
+    const norm = normalizeHexColor(partial.bgCustom);
+    s.bgCustom = norm || "";
+  }
+
+  const docEl = document.documentElement;
+  if (docEl?.dataset) {
+    if (!s.accentCustom && s.accentPreset !== "default") {
+      docEl.dataset.accent = s.accentPreset;
+    } else {
+      delete docEl.dataset.accent;
+    }
+    if (!s.bgCustom && s.bgPreset !== "default") {
+      docEl.dataset.bgTheme = s.bgPreset;
+    } else {
+      delete docEl.dataset.bgTheme;
+    }
+  }
+
+  for (const key of CUSTOM_THEME_VAR_KEYS) {
+    docEl?.style?.removeProperty?.(key);
+  }
+  docEl?.style?.removeProperty?.("color-scheme");
+
+  const customVars = {};
+  const sysDark = Boolean(window.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
+  let effectiveDark = s.theme === "dark" || (s.theme === "system" && sysDark);
+  let canvasHex =
+    BG_PRESET_COLORS[s.bgPreset]?.[effectiveDark ? "dark" : "light"] ||
+    (effectiveDark ? "#191918" : "#FAF9F5");
+
+  if (s.bgCustom) {
+    const bgDerived = computeCustomBgVars(s.bgCustom);
+    if (bgDerived) {
+      Object.assign(customVars, bgDerived.vars);
+      effectiveDark = bgDerived.isDark;
+      canvasHex = s.bgCustom;
+      docEl?.style?.setProperty?.("color-scheme", bgDerived.isDark ? "dark" : "light");
+    }
+  }
+
+  if (s.accentCustom) {
+    Object.assign(customVars, computeCustomAccentVars(s.accentCustom, effectiveDark, canvasHex));
+  } else if (s.bgCustom) {
+    // Keep selection background harmonious over custom canvas when using an accent preset
+    const baseAccent =
+      ACCENT_PRESET_COLORS[s.accentPreset]?.[effectiveDark ? "dark" : "light"] ||
+      (effectiveDark ? "#d97757" : "#c96442");
+    customVars["--selection-bg"] = mixHexColors(canvasHex, baseAccent, effectiveDark ? 0.34 : 0.22);
+  }
+
+  for (const [k, v] of Object.entries(customVars)) {
+    docEl?.style?.setProperty?.(k, v);
+  }
+
+  if (persist) {
+    try {
+      localStorage.setItem("agyremote-accent-preset", s.accentPreset);
+      if (s.accentCustom) localStorage.setItem("agyremote-accent-custom", s.accentCustom);
+      else localStorage.removeItem("agyremote-accent-custom");
+      localStorage.setItem("agyremote-bg-preset", s.bgPreset);
+      if (s.bgCustom) localStorage.setItem("agyremote-bg-custom", s.bgCustom);
+      else localStorage.removeItem("agyremote-bg-custom");
+      if (Object.keys(customVars).length) {
+        localStorage.setItem("agyremote-custom-theme-vars", JSON.stringify(customVars));
+      } else {
+        localStorage.removeItem("agyremote-custom-theme-vars");
+      }
+      if (s.bgCustom) {
+        localStorage.setItem("agyremote-custom-color-scheme", effectiveDark ? "dark" : "light");
+      } else {
+        localStorage.removeItem("agyremote-custom-color-scheme");
+      }
+    } catch {}
+  }
+
+  syncAppearanceColorUI();
+}
+
 function applyTheme(theme) {
   const meta = document.querySelector('meta[name="color-scheme"]');
   try {
@@ -1585,6 +1901,7 @@ function applyTheme(theme) {
   }
   state.settings.theme = theme;
   syncThemeControlUI();
+  applyAppearanceColors({}, { persist: true });
 }
 
 function syncThemeControlUI() {
@@ -1681,11 +1998,24 @@ window.addEventListener("storage", (e) => {
     const meta = document.querySelector('meta[name="color-scheme"]');
     if (meta) meta.content = state.settings.theme === "system" ? "light dark" : state.settings.theme;
     syncThemeControlUI();
+    applyAppearanceColors({}, { persist: false });
+  } else if (
+    e.key === "agyremote-accent-preset" ||
+    e.key === "agyremote-accent-custom" ||
+    e.key === "agyremote-bg-preset" ||
+    e.key === "agyremote-bg-custom"
+  ) {
+    applyAppearanceColors(readStoredAppearanceColors(), { persist: false });
   } else if (e.key === "agyremote-verbosity") {
     state.settings.verbosity = getStoredVerbosity();
     syncVerbosityControlUI();
     renderMessages({ preserveScroll: true });
   }
+});
+
+window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => {
+  syncThemeControlUI();
+  applyAppearanceColors({}, { persist: true });
 });
 
 // Responsive sidebar/inspector drawers
@@ -6985,8 +7315,11 @@ function getPlanModeBlockInfo(blk) {
       toolCallId: blk.toolCallId || "",
     };
   }
-  if (blk.type === "tool" && PLAN_MODE_TOOL_RE.test(String(blk.name || "").trim())) {
-    const isEnter = /enter/i.test(String(blk.name || ""));
+  if (
+    blk.type === "tool" &&
+    (PLAN_MODE_TOOL_RE.test(String(blk.name || "").trim()) || PLAN_MODE_TOOL_RE.test(String(blk.title || "").trim()))
+  ) {
+    const isEnter = /enter/i.test(`${blk.name || ""} ${blk.title || ""}`);
     return {
       action: isEnter ? "enter" : "exit",
       status: blk.status || "done",
@@ -7251,15 +7584,7 @@ function renderPlanModeBlock(blk, { detailKey = "" } = {}) {
     title.textContent = info.status === "pending" ? "Entering plan mode..." : "Entered plan mode";
   }
 
-  const sub = document.createElement("span");
-  sub.className = "plan-mode-sub";
-  if (info.action === "exit") {
-    sub.textContent = info.status === "pending" ? "Exiting plan mode" : "Exited plan mode";
-  } else {
-    sub.textContent = info.status === "pending" ? "Switching to planner" : "Switched to planner";
-  }
-
-  left.append(dot, title, sub);
+  left.append(dot, title);
   head.appendChild(left);
 
   if (hasBody) {
@@ -22379,6 +22704,72 @@ document.querySelectorAll(".seg-btn[data-theme]").forEach((btn) => {
   });
 });
 
+for (const btn of Array.from(document.querySelectorAll(".appearance-swatch-btn"))) {
+  if (btn.dataset?.accentPreset) {
+    btn.addEventListener("click", () => {
+      applyAppearanceColors({ accentPreset: btn.dataset.accentPreset, accentCustom: "" });
+    });
+  } else if (btn.dataset?.bgPreset) {
+    btn.addEventListener("click", () => {
+      applyAppearanceColors({ bgPreset: btn.dataset.bgPreset, bgCustom: "" });
+    });
+  }
+}
+
+document.getElementById("set-accent-custom-picker")?.addEventListener("input", (e) => {
+  applyAppearanceColors({ accentCustom: e.target.value });
+});
+
+document.getElementById("set-accent-custom-hex")?.addEventListener("input", (e) => {
+  const norm = normalizeHexColor(e.target.value);
+  if (norm) applyAppearanceColors({ accentCustom: norm });
+});
+
+document.getElementById("set-accent-custom-hex")?.addEventListener("change", (e) => {
+  const raw = String(e.target.value || "").trim();
+  if (!raw) {
+    applyAppearanceColors({ accentCustom: "" });
+    return;
+  }
+  const norm = normalizeHexColor(raw);
+  if (norm) {
+    applyAppearanceColors({ accentCustom: norm });
+  } else {
+    syncAppearanceColorUI();
+  }
+});
+
+document.getElementById("btn-accent-reset")?.addEventListener("click", () => {
+  applyAppearanceColors({ accentPreset: "default", accentCustom: "" });
+});
+
+document.getElementById("set-bg-custom-picker")?.addEventListener("input", (e) => {
+  applyAppearanceColors({ bgCustom: e.target.value });
+});
+
+document.getElementById("set-bg-custom-hex")?.addEventListener("input", (e) => {
+  const norm = normalizeHexColor(e.target.value);
+  if (norm) applyAppearanceColors({ bgCustom: norm });
+});
+
+document.getElementById("set-bg-custom-hex")?.addEventListener("change", (e) => {
+  const raw = String(e.target.value || "").trim();
+  if (!raw) {
+    applyAppearanceColors({ bgCustom: "" });
+    return;
+  }
+  const norm = normalizeHexColor(raw);
+  if (norm) {
+    applyAppearanceColors({ bgCustom: norm });
+  } else {
+    syncAppearanceColorUI();
+  }
+});
+
+document.getElementById("btn-bg-reset")?.addEventListener("click", () => {
+  applyAppearanceColors({ bgPreset: "default", bgCustom: "" });
+});
+
 document.querySelectorAll(".seg-btn[data-verbosity]").forEach((btn) => {
   btn.addEventListener("click", () => {
     settingsUserEdited = true;
@@ -24119,6 +24510,10 @@ document.getElementById("btn-settings-reset").addEventListener("click", async ()
   settingsOpenEpoch++;
   try {
     const reset = await apiFetch("/api/settings/reset", { method: "POST" });
+    applyAppearanceColors(
+      { accentPreset: "default", accentCustom: "", bgPreset: "default", bgCustom: "" },
+      { persist: true },
+    );
     applyTheme("system");
     applyVerbosity("low", { rerender: false });
     applySettingsPayload(reset);
@@ -24288,6 +24683,7 @@ async function initApp() {
   setupSidebarResize();
   setupInspectorResize();
   syncThemeControlUI();
+  applyAppearanceColors(readStoredAppearanceColors(), { persist: false });
   syncVerbosityControlUI();
   updateBackdrop();
 

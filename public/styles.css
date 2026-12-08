@@ -21,6 +21,7 @@
 
   --accent: light-dark(#c96442, #d97757);
   --accent-hover: light-dark(#b45333, #e48667);
+  --accent-fg: light-dark(#ffffff, #ffffff);
 
   --green: light-dark(#2c7a4b, #6bc48c);
   --amber: light-dark(#a66418, #e6b35a);
@@ -58,6 +59,101 @@
 
 :root:has(> head > meta[name="color-scheme"][content="light"]) {
   color-scheme: light;
+}
+
+/* Accent color presets */
+:root[data-accent="blue"] {
+  --accent: light-dark(#2b6cb0, #63a4f5);
+  --accent-hover: light-dark(#235a94, #7bb4f8);
+  --accent-fg: light-dark(#ffffff, #1a1917);
+  --selection-bg: light-dark(#d4e4f7, #213956);
+}
+
+:root[data-accent="emerald"] {
+  --accent: light-dark(#2c7a4b, #5bb981);
+  --accent-hover: light-dark(#23643d, #72c895);
+  --accent-fg: light-dark(#ffffff, #1a1917);
+  --selection-bg: light-dark(#d3ebdc, #1f3b2a);
+}
+
+:root[data-accent="violet"] {
+  --accent: light-dark(#6d4eb3, #a78bfa);
+  --accent-hover: light-dark(#5b3e9c, #b9a2fc);
+  --accent-fg: light-dark(#ffffff, #1a1917);
+  --selection-bg: light-dark(#e2d9f5, #352b52);
+}
+
+:root[data-accent="rose"] {
+  --accent: light-dark(#be3e5b, #e8758e);
+  --accent-hover: light-dark(#a3314b, #f08ea3);
+  --accent-fg: light-dark(#ffffff, #1a1917);
+  --selection-bg: light-dark(#f5d6dd, #4d2430);
+}
+
+:root[data-accent="amber"] {
+  --accent: light-dark(#a66418, #e2a84b);
+  --accent-hover: light-dark(#8c5312, #ebb866);
+  --accent-fg: light-dark(#ffffff, #1a1917);
+  --selection-bg: light-dark(#f3e2ca, #47361c);
+}
+
+:root[data-accent="mono"] {
+  --accent: light-dark(#2f2e2b, #e6e4de);
+  --accent-hover: light-dark(#1a1917, #f5f3ee);
+  --accent-fg: light-dark(#ffffff, #1a1917);
+  --selection-bg: light-dark(#dddad2, #403e3a);
+}
+
+/* Background tone presets */
+:root[data-bg-theme="neutral"] {
+  --bg-canvas: light-dark(#ffffff, #0b0b0c);
+  --bg-sidebar: light-dark(#f5f5f5, #050506);
+  --bg-surface: light-dark(#ffffff, #151517);
+  --bg-surface-hover: light-dark(#efefef, #1f1f22);
+  --bg-user-bubble: light-dark(#ebebeb, #1c1c1f);
+  --bg-code: light-dark(#f4f4f4, #050506);
+  --bg-popover: light-dark(#ffffff, #18181b);
+  --bg-input: light-dark(#f7f7f7, #101012);
+  --border: light-dark(#e2e2e2, #28282b);
+  --border-subtle: light-dark(#ececec, #1d1d20);
+  --border-strong: light-dark(#cccccc, #3b3b40);
+  --text-primary: light-dark(#161616, #f0f0f2);
+  --text-secondary: light-dark(#5c5c5c, #a0a0a8);
+  --text-muted: light-dark(#858585, #73737c);
+}
+
+:root[data-bg-theme="slate"] {
+  --bg-canvas: light-dark(#f6f8fb, #12161e);
+  --bg-sidebar: light-dark(#edf1f7, #0d1017);
+  --bg-surface: light-dark(#ffffff, #1b212c);
+  --bg-surface-hover: light-dark(#e8edf5, #242b38);
+  --bg-user-bubble: light-dark(#e4eaf3, #212835);
+  --bg-code: light-dark(#eef2f8, #0d1017);
+  --bg-popover: light-dark(#ffffff, #1e2532);
+  --bg-input: light-dark(#f1f4f9, #151a24);
+  --border: light-dark(#d8e0eb, #2c3545);
+  --border-subtle: light-dark(#e4eaf2, #222a37);
+  --border-strong: light-dark(#becad9, #3e4a60);
+  --text-primary: light-dark(#171c26, #e8edf5);
+  --text-secondary: light-dark(#556070, #9aa5b8);
+  --text-muted: light-dark(#7c8798, #6f7b90);
+}
+
+:root[data-bg-theme="sepia"] {
+  --bg-canvas: light-dark(#f5efe4, #1b1714);
+  --bg-sidebar: light-dark(#ece3d3, #14110f);
+  --bg-surface: light-dark(#fcf8f0, #26201b);
+  --bg-surface-hover: light-dark(#e8decb, #302822);
+  --bg-user-bubble: light-dark(#e6dbc6, #2d2620);
+  --bg-code: light-dark(#efe6d6, #14110f);
+  --bg-popover: light-dark(#fcf8f0, #2a231e);
+  --bg-input: light-dark(#f1e9da, #1f1a16);
+  --border: light-dark(#ddd1be, #3a312a);
+  --border-subtle: light-dark(#e8decb, #2d2620);
+  --border-strong: light-dark(#c7b89f, #4e433a);
+  --text-primary: light-dark(#211c16, #efe9e0);
+  --text-secondary: light-dark(#675d4f, #a99f93);
+  --text-muted: light-dark(#8b806f, #7d7368);
 }
 
 *, *::before, *::after {
@@ -240,7 +336,8 @@ textarea,
   .load-older-btn,
   .pane-rail-btn,
   .chat-row-menu-btn,
-  .dialog-list-btn
+  .dialog-list-btn,
+  .appearance-swatch-btn
 ) {
   transition:
     background-color 120ms ease,
@@ -287,7 +384,8 @@ textarea,
   .inspector-action-btn,
   .load-older-btn,
   .pane-rail-btn,
-  .chat-row-menu-btn
+  .chat-row-menu-btn,
+  .appearance-swatch-btn
 ):not(:disabled):active {
   scale: 0.97;
 }
@@ -336,7 +434,8 @@ textarea,
     .pane-rail-btn,
     .chat-row-menu-btn,
     .dialog-list-btn,
-    .draft-project-card
+    .draft-project-card,
+    .appearance-swatch-btn
   ):active {
     scale: 1;
   }
@@ -3362,7 +3461,7 @@ details.fork-banner > summary.fork-banner-head::-webkit-details-marker {
 .perm-btn.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
 }
 
 .perm-btn.primary:hover {
@@ -3724,7 +3823,7 @@ details.fork-banner > summary.fork-banner-head::-webkit-details-marker {
   border-radius: 10px;
   border: 0;
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
   display: grid;
   place-items: center;
   transition: background-color 120ms ease, opacity 120ms ease;
@@ -4902,7 +5001,7 @@ body.is-resizing-inspector .inspector-resizer::after {
 
 .term-viewport.is-focused .term-cursor {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
   box-shadow: none;
 }
 
@@ -5652,6 +5751,93 @@ body.is-resizing-inspector .inspector-resizer::after {
   white-space: nowrap;
 }
 
+.setting-row-palette {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 11px;
+}
+
+.appearance-palette-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.appearance-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.appearance-swatch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: default;
+}
+
+.appearance-swatch-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.appearance-swatch-btn[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.appearance-swatch-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  flex: none;
+  forced-color-adjust: none;
+}
+
+.appearance-swatch-dot-canvas {
+  border: 1px solid var(--border-strong);
+}
+
+.appearance-custom-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.appearance-custom-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.appearance-color-input {
+  width: 30px;
+  height: 30px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  cursor: default;
+  flex: none;
+}
+
+.appearance-hex-input {
+  width: 106px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 5px 9px;
+}
+
 .setting-block {
   display: flex;
   flex-direction: column;
@@ -5956,7 +6142,7 @@ body.is-resizing-inspector .inspector-resizer::after {
   border-radius: 9px;
   border: 0;
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
   font-size: 13px;
   font-weight: 500;
 }
@@ -6207,6 +6393,9 @@ body.is-resizing-inspector .inspector-resizer::after {
     flex-direction: column;
     align-items: flex-start;
   }
+  .setting-row-palette {
+    align-items: stretch;
+  }
   .device-hub-card,
   .device-sync-row {
     align-items: stretch;
@@ -6255,7 +6444,7 @@ body.is-resizing-inspector .inspector-resizer::after {
 
 .send-btn.is-queue {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
 }
 
 .send-btn.is-queue:hover {
@@ -6785,7 +6974,7 @@ body.is-resizing-inspector .inspector-resizer::after {
 .queued-msg-btn.is-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
 }
 
 .queued-msg-btn.is-primary:hover {
@@ -6831,7 +7020,7 @@ body.is-resizing-inspector .inspector-resizer::after {
   border-radius: 8px;
   border: 1px solid var(--accent);
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
   font-size: 12.5px;
   font-weight: 500;
   cursor: default;

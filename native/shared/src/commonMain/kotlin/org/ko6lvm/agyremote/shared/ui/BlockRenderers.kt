@@ -101,8 +101,14 @@ data class ActivityRunSummary(
     val delTotal: Int = 0,
 )
 
+private val PLAN_MODE_TOOL_RE = Regex("^(?:exit|enter)[\\s_-]*plan[\\s_-]*mode$", RegexOption.IGNORE_CASE)
+
+internal fun isPlanModeBlock(block: NormalizedBlock): Boolean =
+    block.type == "plan_mode" ||
+        (block.type == "tool" && (PLAN_MODE_TOOL_RE.matches(block.name.trim()) || PLAN_MODE_TOOL_RE.matches(block.title.trim())))
+
 fun isActivityBlock(block: NormalizedBlock): Boolean {
-    if (block.type == "tool" && (block.name == "exit_plan_mode" || block.name == "enter_plan_mode")) {
+    if (isPlanModeBlock(block)) {
         return false
     }
     return block.type in setOf("thinking", "reads", "commands", "edit", "subagents", "tool")
@@ -432,7 +438,7 @@ fun resolvePlanModeBannerCopy(
     } else {
         PlanModeBannerCopy(
             title = if (isPending) "Entering execution mode..." else "Entered execution mode",
-            caption = "Exited plan mode",
+            caption = "",
         )
     }
 }
@@ -941,10 +947,7 @@ fun NormalizedBlockView(
     val notifyExpand: (Float?) -> Unit = { topY ->
         if (onExpandWithTop != null) onExpandWithTop(topY) else onExpand()
     }
-    val effectiveType = if (
-        block.type == "tool" &&
-        (block.name == "exit_plan_mode" || block.name == "enter_plan_mode")
-    ) {
+    val effectiveType = if (isPlanModeBlock(block)) {
         "plan_mode"
     } else {
         block.type
@@ -1258,9 +1261,11 @@ fun NormalizedBlockView(
         }
 
         "plan_mode" -> {
-            val isEnter = block.action == "enter" || block.name == "enter_plan_mode"
-            val copy = resolvePlanModeBannerCopy(isEnter, block.status, block.title)
-            val borderColor = when (block.status) {
+            val isEnter = block.action == "enter" ||
+                (block.action.isBlank() && "${block.name} ${block.title}".contains("enter", ignoreCase = true))
+            val fallbackTitle = if (block.type == "plan_mode" && !PLAN_MODE_TOOL_RE.matches(block.title.trim())) block.title else ""
+            val copy = resolvePlanModeBannerCopy(isEnter, block.status, fallbackTitle)
+            val accentColor = when (block.status) {
                 "pending", "in_progress" -> palette.amber
                 "failed", "error" -> palette.red
                 else -> palette.green
@@ -1269,11 +1274,23 @@ fun NormalizedBlockView(
             var headerTopInRoot by remember(stableKey) { mutableStateOf<Float?>(null) }
             Surface(
                 color = palette.bgSurface,
-                shape = RoundedCornerShape(11.dp),
-                border = BorderStroke(1.dp, borderColor),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, palette.border),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            drawRect(
+                                color = accentColor,
+                                topLeft = Offset.Zero,
+                                size = Size(3.dp.toPx(), size.height),
+                            )
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1290,16 +1307,16 @@ fun NormalizedBlockView(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(borderColor))
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(accentColor))
                             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Text(
                                     text = copy.title,
-                                    fontSize = 13.5.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = borderColor,
+                                    color = palette.textPrimary,
                                 )
                                 if (copy.caption.isNotEmpty()) {
                                     Text(
@@ -1313,8 +1330,8 @@ fun NormalizedBlockView(
                         if (block.body.isNotBlank()) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = if (expanded) "Hide plan" else "View plan",
-                                    fontSize = 11.5.sp,
+                                    text = if (isEnter) "Handoff" else "Plan",
+                                    fontSize = 12.sp,
                                     color = palette.textMuted,
                                 )
                                 AgyRotatingChevron(expanded = expanded)
@@ -2148,7 +2165,7 @@ fun QuestionElicitationBanner(
                                 text = if (answered && !active) "Q${idx + 1} ✓" else "Q${idx + 1}",
                                 fontSize = 11.5.sp,
                                 fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                                color = if (active) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
+                                color = if (active) palette.onAccent else palette.textPrimary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             )
                         }
@@ -2203,7 +2220,7 @@ fun QuestionElicitationBanner(
                                         Text(
                                             text = opt.displayLabel,
                                             fontSize = 12.5.sp,
-                                            color = if (selected) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
+                                            color = if (selected) palette.onAccent else palette.textPrimary,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                         )
                                     }
@@ -2239,7 +2256,7 @@ fun QuestionElicitationBanner(
                                         Text(
                                             text = label,
                                             fontSize = 12.5.sp,
-                                            color = if (selected) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
+                                            color = if (selected) palette.onAccent else palette.textPrimary,
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                                         )
                                     }

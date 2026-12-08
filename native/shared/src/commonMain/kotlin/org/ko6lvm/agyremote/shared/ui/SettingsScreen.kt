@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -79,10 +80,17 @@ import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
 import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
 import org.ko6lvm.agyremote.shared.ui.components.AnimatedDialogContent
 import org.ko6lvm.agyremote.shared.ui.components.agyViewTransitionSpec
+import org.ko6lvm.agyremote.shared.ui.theme.AccentPreset
+import org.ko6lvm.agyremote.shared.ui.theme.BackgroundPreset
 import org.ko6lvm.agyremote.shared.ui.theme.DensityMode
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
 import org.ko6lvm.agyremote.shared.ui.theme.ThemeMode
+import org.ko6lvm.agyremote.shared.ui.theme.accentSwatchColor
+import org.ko6lvm.agyremote.shared.ui.theme.backgroundSwatchColor
+import org.ko6lvm.agyremote.shared.ui.theme.normalizeHexColor
+import org.ko6lvm.agyremote.shared.ui.theme.parseHexColor
+import org.ko6lvm.agyremote.shared.ui.theme.resolveEffectiveDarkTheme
 
 private fun settingsTabIcon(tab: SettingsTab): ImageVector = when (tab) {
     SettingsTab.General -> AgyIcons.Settings
@@ -105,6 +113,10 @@ fun SettingsScreen(
     onClose: () -> Unit,
     onSelectTab: (SettingsTab) -> Unit,
     onSetTheme: (ThemeMode) -> Unit,
+    onSetAccentPreset: (AccentPreset) -> Unit = {},
+    onSetCustomAccentHex: (String) -> Unit = {},
+    onSetBackgroundPreset: (BackgroundPreset) -> Unit = {},
+    onSetCustomBackgroundHex: (String) -> Unit = {},
     onSetDensity: (DensityMode) -> Unit,
     onSetVerbosity: (String) -> Unit,
     onSetExpandThinking: (Boolean) -> Unit,
@@ -415,12 +427,129 @@ fun SettingsScreen(
                                     when (tab) {
                                 SettingsTab.General -> {
                                     SettingsSectionCard(title = "Appearance & Output") {
+                                        val systemDark = isSystemInDarkTheme()
+                                        val previewDark = resolveEffectiveDarkTheme(
+                                            themeMode = state.themeMode,
+                                            systemDark = systemDark,
+                                            customBackgroundHex = state.customBackgroundHex,
+                                        )
+                                        var accentHexDraft by remember(state.customAccentHex) {
+                                            mutableStateOf(state.customAccentHex)
+                                        }
+                                        var bgHexDraft by remember(state.customBackgroundHex) {
+                                            mutableStateOf(state.customBackgroundHex)
+                                        }
+
                                         SettingFieldLabel("Appearance", "Switch between System, Light, and Dark palettes.")
                                         AgySegmentedControl(
                                             options = ThemeMode.entries.map { it to it.label },
                                             selected = state.themeMode,
                                             onSelect = onSetTheme,
                                         )
+
+                                        SettingFieldLabel("Accent color", "Highlight color for buttons, active states, and badges.")
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            AccentPreset.entries.forEach { preset ->
+                                                val selected = state.customAccentHex.isBlank() && state.accentPreset == preset
+                                                PaletteSwatchChip(
+                                                    label = preset.label,
+                                                    swatchColor = accentSwatchColor(preset, previewDark),
+                                                    selected = selected,
+                                                    drawBorderOnDot = false,
+                                                    onClick = { onSetAccentPreset(preset) },
+                                                )
+                                            }
+                                        }
+                                        val validAccentDraft = normalizeHexColor(accentHexDraft)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .clip(CircleShape)
+                                                    .background(parseHexColor(accentHexDraft) ?: palette.accent)
+                                                    .border(1.dp, palette.borderStrong, CircleShape),
+                                            )
+                                            AgyFlatInput(
+                                                value = accentHexDraft,
+                                                onValueChange = { accentHexDraft = it.take(7) },
+                                                placeholder = if (previewDark) "#D97757" else "#C96442",
+                                                mono = true,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            AgySurfaceButton(
+                                                text = "Apply",
+                                                enabled = validAccentDraft != null,
+                                                onClick = { validAccentDraft?.let(onSetCustomAccentHex) },
+                                            )
+                                            if (state.customAccentHex.isNotBlank() || state.accentPreset != AccentPreset.Default) {
+                                                AgySurfaceButton(
+                                                    text = "Reset",
+                                                    onClick = {
+                                                        accentHexDraft = ""
+                                                        onSetAccentPreset(AccentPreset.Default)
+                                                    },
+                                                )
+                                            }
+                                        }
+
+                                        SettingFieldLabel("Background", "Canvas, sidebar, and surface palette tone.")
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            BackgroundPreset.entries.forEach { preset ->
+                                                val selected = state.customBackgroundHex.isBlank() && state.backgroundPreset == preset
+                                                PaletteSwatchChip(
+                                                    label = preset.label,
+                                                    swatchColor = backgroundSwatchColor(preset, previewDark),
+                                                    selected = selected,
+                                                    drawBorderOnDot = true,
+                                                    onClick = { onSetBackgroundPreset(preset) },
+                                                )
+                                            }
+                                        }
+                                        val validBgDraft = normalizeHexColor(bgHexDraft)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .clip(CircleShape)
+                                                    .background(parseHexColor(bgHexDraft) ?: palette.bgCanvas)
+                                                    .border(1.dp, palette.borderStrong, CircleShape),
+                                            )
+                                            AgyFlatInput(
+                                                value = bgHexDraft,
+                                                onValueChange = { bgHexDraft = it.take(7) },
+                                                placeholder = if (previewDark) "#191918" else "#FAF9F5",
+                                                mono = true,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            AgySurfaceButton(
+                                                text = "Apply",
+                                                enabled = validBgDraft != null,
+                                                onClick = { validBgDraft?.let(onSetCustomBackgroundHex) },
+                                            )
+                                            if (state.customBackgroundHex.isNotBlank() || state.backgroundPreset != BackgroundPreset.Default) {
+                                                AgySurfaceButton(
+                                                    text = "Reset",
+                                                    onClick = {
+                                                        bgHexDraft = ""
+                                                        onSetBackgroundPreset(BackgroundPreset.Default)
+                                                    },
+                                                )
+                                            }
+                                        }
 
                                         SettingFieldLabel("Prose density", "Adjust spacing between messages and code blocks.")
                                         AgySegmentedControl(
@@ -1878,14 +2007,51 @@ private fun SettingsChoiceChip(
                 ModelBrandIcon(
                     brand = leadingBrand,
                     modifier = Modifier.size(12.dp),
-                    tintOverride = if (selected) Color.White else null,
+                    tintOverride = if (selected) palette.onAccent else null,
                 )
             }
             Text(
                 text = label,
                 fontSize = 12.sp,
                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                color = if (selected) Color.White else palette.textPrimary,
+                color = if (selected) palette.onAccent else palette.textPrimary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PaletteSwatchChip(
+    label: String,
+    swatchColor: Color,
+    selected: Boolean,
+    drawBorderOnDot: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = LocalAgyPalette.current
+    Surface(
+        color = if (selected) palette.bgSurface else palette.bgInput,
+        shape = RoundedCornerShape(9.dp),
+        border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
+        modifier = Modifier.clip(RoundedCornerShape(9.dp)).clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(swatchColor)
+                    .then(if (drawBorderOnDot) Modifier.border(1.dp, palette.borderStrong, CircleShape) else Modifier),
+            )
+            Text(
+                text = label,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (selected) palette.textPrimary else palette.textSecondary,
             )
         }
     }
@@ -1942,7 +2108,7 @@ private fun ToggleRow(
             modifier = Modifier.size(22.dp),
         ) {
             if (checked) {
-                Icon(AgyIcons.Check, null, tint = Color.White, modifier = Modifier.padding(3.dp))
+                Icon(AgyIcons.Check, null, tint = if (warning) Color.White else palette.onAccent, modifier = Modifier.padding(3.dp))
             }
         }
     }

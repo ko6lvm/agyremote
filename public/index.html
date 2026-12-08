@@ -6,8 +6,26 @@
   <meta name="color-scheme" content="light dark">
   <script>
     try {
+      var docEl = document.documentElement;
       document.querySelector('meta[name="color-scheme"]').content =
         localStorage.getItem("color-scheme") ?? "light dark";
+      var ap = localStorage.getItem("agyremote-accent-preset");
+      if (ap && ap !== "default" && !localStorage.getItem("agyremote-accent-custom")) docEl.dataset.accent = ap;
+      var bp = localStorage.getItem("agyremote-bg-preset");
+      if (bp && bp !== "default" && !localStorage.getItem("agyremote-bg-custom")) docEl.dataset.bgTheme = bp;
+      var rawVars = localStorage.getItem("agyremote-custom-theme-vars");
+      if (rawVars) {
+        var parsedVars = JSON.parse(rawVars);
+        if (parsedVars && typeof parsedVars === "object") {
+          for (var k in parsedVars) {
+            if (/^--[a-z0-9-]+$/.test(k) && typeof parsedVars[k] === "string") {
+              docEl.style.setProperty(k, parsedVars[k]);
+            }
+          }
+        }
+      }
+      var cs = localStorage.getItem("agyremote-custom-color-scheme");
+      if (cs === "light" || cs === "dark") docEl.style.colorScheme = cs;
     } catch {}
   </script>
   <title>AgyRemote — Antigravity Web UI</title>
@@ -1134,6 +1152,73 @@
                 <button type="button" class="seg-btn" role="radio" aria-checked="true" data-theme="system" id="theme-system-btn">System</button>
                 <button type="button" class="seg-btn" role="radio" aria-checked="false" data-theme="light">Light</button>
                 <button type="button" class="seg-btn" role="radio" aria-checked="false" data-theme="dark">Dark</button>
+              </div>
+            </div>
+
+            <div class="setting-row setting-row-palette">
+              <div class="setting-info">
+                <span class="setting-label">Accent color</span>
+                <span class="setting-desc">Highlight color for buttons, active states, and badges (saved on this device).</span>
+              </div>
+              <div class="appearance-palette-controls">
+                <div class="appearance-swatches" role="radiogroup" aria-label="Accent color presets">
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="true" data-accent-preset="default">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#c96442, #d97757)" aria-hidden="true"></span>Terracotta
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="blue">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#2b6cb0, #63a4f5)" aria-hidden="true"></span>Cobalt
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="emerald">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#2c7a4b, #5bb981)" aria-hidden="true"></span>Sage
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="violet">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#6d4eb3, #a78bfa)" aria-hidden="true"></span>Iris
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="rose">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#be3e5b, #e8758e)" aria-hidden="true"></span>Rose
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="amber">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#a66418, #e2a84b)" aria-hidden="true"></span>Ochre
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="mono">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#2f2e2b, #e6e4de)" aria-hidden="true"></span>Monochrome
+                  </button>
+                </div>
+                <div class="appearance-custom-row">
+                  <label class="appearance-custom-label" for="set-accent-custom-hex">Custom</label>
+                  <input id="set-accent-custom-picker" type="color" class="appearance-color-input" value="#d97757" aria-label="Custom accent color picker">
+                  <input id="set-accent-custom-hex" type="text" class="ui-input appearance-hex-input" maxlength="7" placeholder="#d97757" spellcheck="false" autocomplete="off" aria-label="Custom accent hex color">
+                  <button id="btn-accent-reset" type="button" class="secondary-btn" hidden>Reset</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-row setting-row-palette">
+              <div class="setting-info">
+                <span class="setting-label">Background</span>
+                <span class="setting-desc">Canvas, sidebar, and surface palette tone (saved on this device).</span>
+              </div>
+              <div class="appearance-palette-controls">
+                <div class="appearance-swatches" role="radiogroup" aria-label="Background tone presets">
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="true" data-bg-preset="default">
+                    <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#faf9f5, #191918)" aria-hidden="true"></span>Warm
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-bg-preset="neutral">
+                    <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#ffffff, #0b0b0c)" aria-hidden="true"></span>Pure
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-bg-preset="slate">
+                    <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#f6f8fb, #12161e)" aria-hidden="true"></span>Slate
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-bg-preset="sepia">
+                    <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#f5efe4, #1b1714)" aria-hidden="true"></span>Sepia
+                  </button>
+                </div>
+                <div class="appearance-custom-row">
+                  <label class="appearance-custom-label" for="set-bg-custom-hex">Custom</label>
+                  <input id="set-bg-custom-picker" type="color" class="appearance-color-input" value="#191918" aria-label="Custom background color picker">
+                  <input id="set-bg-custom-hex" type="text" class="ui-input appearance-hex-input" maxlength="7" placeholder="#191918" spellcheck="false" autocomplete="off" aria-label="Custom background hex color">
+                  <button id="btn-bg-reset" type="button" class="secondary-btn" hidden>Reset</button>
+                </div>
               </div>
             </div>
 

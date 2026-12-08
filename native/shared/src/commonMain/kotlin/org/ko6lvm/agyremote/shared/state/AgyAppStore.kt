@@ -100,8 +100,11 @@ import org.ko6lvm.agyremote.shared.net.AgyJson
 import org.ko6lvm.agyremote.shared.net.TerminalSocketClient
 import org.ko6lvm.agyremote.shared.net.WsConnectionState
 import org.ko6lvm.agyremote.shared.terminal.TerminalBuffer
+import org.ko6lvm.agyremote.shared.ui.theme.AccentPreset
+import org.ko6lvm.agyremote.shared.ui.theme.BackgroundPreset
 import org.ko6lvm.agyremote.shared.ui.theme.DensityMode
 import org.ko6lvm.agyremote.shared.ui.theme.ThemeMode
+import org.ko6lvm.agyremote.shared.ui.theme.normalizeHexColor
 
 const val MAX_ATTACH_FILE_BYTES = 6 * 1024 * 1024
 
@@ -255,6 +258,10 @@ data class AgyAppState(
     val connecting: Boolean = false,
     val activeView: AppView = AppView.Chat,
     val themeMode: ThemeMode = ThemeMode.System,
+    val accentPreset: AccentPreset = AccentPreset.Default,
+    val customAccentHex: String = "",
+    val backgroundPreset: BackgroundPreset = BackgroundPreset.Default,
+    val customBackgroundHex: String = "",
     val densityMode: DensityMode = DensityMode.Comfortable,
     val verbosity: String = "low",
     val expandThinking: Boolean = false,
@@ -626,6 +633,10 @@ class AgyAppStore(
                 biometricLockEnabled = prefs.biometricLockEnabled,
                 backgroundKeepAliveEnabled = prefs.backgroundKeepAliveEnabled,
                 themeMode = ThemeMode.fromId(prefs.themeMode),
+                accentPreset = AccentPreset.fromId(prefs.accentPreset),
+                customAccentHex = normalizeHexColor(prefs.customAccentHex).orEmpty(),
+                backgroundPreset = BackgroundPreset.fromId(prefs.backgroundPreset),
+                customBackgroundHex = normalizeHexColor(prefs.customBackgroundHex).orEmpty(),
                 densityMode = DensityMode.fromId(prefs.densityMode),
                 verbosity = prefs.verbosity.takeIf { v -> v in setOf("low", "normal", "verbose") } ?: "low",
                 expandThinking = prefs.expandThinking,
@@ -835,6 +846,10 @@ class AgyAppStore(
                 biometricLockEnabled = st.biometricLockEnabled,
                 backgroundKeepAliveEnabled = st.backgroundKeepAliveEnabled,
                 themeMode = st.themeMode.id,
+                accentPreset = st.accentPreset.id,
+                customAccentHex = st.customAccentHex,
+                backgroundPreset = st.backgroundPreset.id,
+                customBackgroundHex = st.customBackgroundHex,
                 densityMode = st.densityMode.id,
                 verbosity = st.verbosity,
                 expandThinking = st.expandThinking,
@@ -847,6 +862,38 @@ class AgyAppStore(
 
     fun setThemeMode(mode: ThemeMode) {
         _state.update { it.copy(themeMode = mode) }
+        persistPreferences()
+    }
+
+    fun setAccentPreset(preset: AccentPreset) {
+        _state.update { it.copy(accentPreset = preset, customAccentHex = "") }
+        persistPreferences()
+    }
+
+    fun setCustomAccentHex(rawHex: String) {
+        if (rawHex.isBlank()) {
+            _state.update { it.copy(customAccentHex = "") }
+            persistPreferences()
+            return
+        }
+        val norm = normalizeHexColor(rawHex) ?: return
+        _state.update { it.copy(customAccentHex = norm) }
+        persistPreferences()
+    }
+
+    fun setBackgroundPreset(preset: BackgroundPreset) {
+        _state.update { it.copy(backgroundPreset = preset, customBackgroundHex = "") }
+        persistPreferences()
+    }
+
+    fun setCustomBackgroundHex(rawHex: String) {
+        if (rawHex.isBlank()) {
+            _state.update { it.copy(customBackgroundHex = "") }
+            persistPreferences()
+            return
+        }
+        val norm = normalizeHexColor(rawHex) ?: return
+        _state.update { it.copy(customBackgroundHex = norm) }
         persistPreferences()
     }
 
@@ -1397,6 +1444,10 @@ class AgyAppStore(
                 .onSuccess { updated ->
                     _state.update {
                         it.copy(
+                            accentPreset = AccentPreset.Default,
+                            customAccentHex = "",
+                            backgroundPreset = BackgroundPreset.Default,
+                            customBackgroundHex = "",
                             serverSettings = updated,
                             settingsUi = it.settingsUi.copy(
                                 settings = updated,
@@ -1405,6 +1456,7 @@ class AgyAppStore(
                             ),
                         )
                     }
+                    persistPreferences()
                 }
                 .onFailure { err ->
                     _state.update {

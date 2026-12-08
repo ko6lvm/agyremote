@@ -129,12 +129,15 @@ import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
 import org.ko6lvm.agyremote.shared.ui.components.AnimatedDialogContent
 import org.ko6lvm.agyremote.shared.ui.components.agyViewTransitionSpec
 import org.ko6lvm.agyremote.shared.ui.components.pressSqueeze
+import org.ko6lvm.agyremote.shared.ui.theme.AccentPreset
 import org.ko6lvm.agyremote.shared.ui.theme.AgyTheme
+import org.ko6lvm.agyremote.shared.ui.theme.BackgroundPreset
 import org.ko6lvm.agyremote.shared.ui.theme.DensityMode
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyDensity
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
 import org.ko6lvm.agyremote.shared.ui.theme.ThemeMode
+import org.ko6lvm.agyremote.shared.ui.theme.resolveEffectiveDarkTheme
 
 @Composable
 fun AgyRemoteApp(
@@ -143,15 +146,22 @@ fun AgyRemoteApp(
 ) {
     val state by store.state.collectAsState()
     val systemDark = isSystemInDarkTheme()
-    val isDark = when (state.themeMode) {
-        ThemeMode.System -> systemDark
-        ThemeMode.Light -> false
-        ThemeMode.Dark -> true
-    }
+    val isDark = resolveEffectiveDarkTheme(
+        themeMode = state.themeMode,
+        systemDark = systemDark,
+        customBackgroundHex = state.customBackgroundHex,
+    )
     LaunchedEffect(isDark) {
         onDarkThemeChanged(isDark)
     }
-    AgyTheme(themeMode = state.themeMode, densityMode = state.densityMode) {
+    AgyTheme(
+        themeMode = state.themeMode,
+        densityMode = state.densityMode,
+        accentPreset = state.accentPreset,
+        customAccentHex = state.customAccentHex,
+        backgroundPreset = state.backgroundPreset,
+        customBackgroundHex = state.customBackgroundHex,
+    ) {
         val biometricHelper = remember { createBiometricAuthHelper() }
         val searchFocusRequester = remember { FocusRequester() }
         var showNewChatDialog by remember { mutableStateOf(false) }
@@ -797,10 +807,10 @@ private fun ConnectScreen(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
-                                color = Color.White,
+                                color = palette.onAccent,
                             )
                         } else {
-                            Text("Sign in", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                            Text("Sign in", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.onAccent)
                         }
                     }
                 }
@@ -1504,6 +1514,10 @@ private fun AgySettingsContent(
         onClose = onClose,
         onSelectTab = store::setSettingsTab,
         onSetTheme = store::setThemeMode,
+        onSetAccentPreset = store::setAccentPreset,
+        onSetCustomAccentHex = store::setCustomAccentHex,
+        onSetBackgroundPreset = store::setBackgroundPreset,
+        onSetCustomBackgroundHex = store::setCustomBackgroundHex,
         onSetDensity = store::setDensityMode,
         onSetVerbosity = store::setVerbosity,
         onSetExpandThinking = store::setExpandThinking,

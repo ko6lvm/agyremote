@@ -281,7 +281,7 @@ fun AgySurfaceButton(
         else -> palette.border
     }
     val fg = when {
-        accentFill -> Color.White
+        accentFill -> palette.onAccent
         dangerOutline -> palette.red
         else -> palette.textPrimary
     }
@@ -595,7 +595,7 @@ fun AgySendButton(
         Icon(
             imageVector = AgyIcons.ArrowUp,
             contentDescription = if (isQueue) "Queue message" else "Send message",
-            tint = if (isQueue) palette.bgSurface else Color.White,
+            tint = if (isQueue) palette.bgSurface else palette.onAccent,
             modifier = Modifier.size(16.dp),
         )
     }

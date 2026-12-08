@@ -1430,14 +1430,14 @@ private fun ModelChoiceChip(
         ) {
             val resolvedIcon = leadingIcon ?: brandIconVector(leadingBrand)
             if (resolvedIcon != null) {
-                val iconTint = if (selected) Color.White else (brandIconColor(leadingBrand) ?: palette.textSecondary)
+                val iconTint = if (selected) palette.onAccent else (brandIconColor(leadingBrand) ?: palette.textSecondary)
                 Icon(resolvedIcon, null, tint = iconTint, modifier = Modifier.size(12.dp))
             }
             Text(
                 text = label,
                 fontSize = 12.sp,
                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                color = if (selected) Color.White else palette.textPrimary,
+                color = if (selected) palette.onAccent else palette.textPrimary,
             )
         }
     }
@@ -1455,7 +1455,7 @@ private fun EffortChip(label: String, selected: Boolean, onClick: () -> Unit) {
         Text(
             text = label,
             fontSize = 12.sp,
-            color = if (selected) androidx.compose.ui.graphics.Color.White else palette.textPrimary,
+            color = if (selected) palette.onAccent else palette.textPrimary,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
         )
     }
@@ -2186,7 +2186,7 @@ fun AddProjectDialog(
                             modifier = Modifier.size(18.dp),
                         ) {
                             if (initGit) {
-                                Icon(AgyIcons.Check, null, tint = Color.White, modifier = Modifier.padding(2.dp))
+                                Icon(AgyIcons.Check, null, tint = palette.onAccent, modifier = Modifier.padding(2.dp))
                             }
                         }
                         Text("Initialize Git repository", fontSize = 13.sp, color = palette.textPrimary)
@@ -2531,7 +2531,7 @@ private fun DialogCheckboxRow(
             modifier = Modifier.size(18.dp),
         ) {
             if (checked) {
-                Icon(AgyIcons.Check, null, tint = Color.White, modifier = Modifier.padding(2.dp))
+                Icon(AgyIcons.Check, null, tint = if (warning) Color.White else palette.onAccent, modifier = Modifier.padding(2.dp))
             }
         }
         Text(

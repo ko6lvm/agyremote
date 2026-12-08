@@ -246,10 +246,28 @@ class BlockGroupingTest {
 
         val exitPending = resolvePlanModeBannerCopy(isEnter = false, status = "pending", fallbackTitle = "")
         assertEquals("Entering execution mode...", exitPending.title)
-        assertEquals("Exited plan mode", exitPending.caption)
+        assertEquals("", exitPending.caption)
 
         val exitCompleted = resolvePlanModeBannerCopy(isEnter = false, status = "completed", fallbackTitle = "Ignored")
         assertEquals("Entered execution mode", exitCompleted.title)
-        assertEquals("Exited plan mode", exitCompleted.caption)
+        assertEquals("", exitCompleted.caption)
+    }
+
+    @Test
+    fun detectsEnterAndExitPlanModeToolBlocksWithMixedCasingAndSpaces() {
+        val enterSpaced = NormalizedBlock(type = "tool", name = "Enter Plan Mode", status = "done")
+        val enterByTitle = NormalizedBlock(type = "tool", name = "tool", title = "Enter Plan Mode", status = "done")
+        val exitHyphen = NormalizedBlock(type = "tool", name = "exit-plan-mode", status = "done")
+        val regularTool = NormalizedBlock(type = "tool", name = "read_file", status = "done")
+
+        assertTrue(isPlanModeBlock(enterSpaced))
+        assertTrue(isPlanModeBlock(enterByTitle))
+        assertTrue(isPlanModeBlock(exitHyphen))
+        assertFalse(isPlanModeBlock(regularTool))
+
+        assertFalse(isActivityBlock(enterSpaced))
+        assertFalse(isActivityBlock(enterByTitle))
+        assertFalse(isActivityBlock(exitHyphen))
+        assertTrue(isActivityBlock(regularTool))
     }
 }
