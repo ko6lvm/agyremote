@@ -40,7 +40,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,13 +80,10 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import org.ko6lvm.agyremote.shared.BrowserBackController
-import org.ko6lvm.agyremote.shared.PlatformBrowserView
 import org.ko6lvm.agyremote.shared.copyToClipboard
 import org.ko6lvm.agyremote.shared.model.FileTreeNode
 import org.ko6lvm.agyremote.shared.model.GitChangedFile
 import org.ko6lvm.agyremote.shared.net.WsConnectionState
-import org.ko6lvm.agyremote.shared.openExternalUrl
 import org.ko6lvm.agyremote.shared.state.AgyAppState
 import org.ko6lvm.agyremote.shared.state.InspectorTab
 import org.ko6lvm.agyremote.shared.terminal.TERM_FLAG_BOLD
@@ -129,10 +125,6 @@ fun InspectorPanel(
     onTerminalSignal: (String) -> Unit,
     onTerminalClear: () -> Unit,
     onTerminalRestart: () -> Unit,
-    onRefreshListeners: () -> Unit,
-    onSelectBrowserPort: (Int) -> Unit,
-    onSetBrowserPath: (String) -> Unit,
-    browserBackController: BrowserBackController? = null,
     openFileModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
@@ -172,10 +164,9 @@ fun InspectorPanel(
                     val icon = when (tab) {
                         InspectorTab.Environment -> AgyIcons.Cpu
                         InspectorTab.Changes -> AgyIcons.GitBranch
-                        InspectorTab.Files -> AgyIcons.Folder
                         InspectorTab.Swarm -> AgyIcons.Users
                         InspectorTab.Terminal -> AgyIcons.Terminal
-                        InspectorTab.Browser -> AgyIcons.Globe
+                        InspectorTab.Files -> AgyIcons.Folder
                     }
                     val label = when {
                         tab == InspectorTab.Changes && changesCount > 0 -> "${tab.label} $changesCount"
@@ -268,14 +259,6 @@ fun InspectorPanel(
                     onSignal = onTerminalSignal,
                     onClear = onTerminalClear,
                     onRestart = onTerminalRestart,
-                )
-
-                InspectorTab.Browser -> BrowserTabView(
-                    state = state,
-                    onRefreshListeners = onRefreshListeners,
-                    onSelectPort = onSelectBrowserPort,
-                    onSetPath = onSetBrowserPath,
-                    browserBackController = browserBackController,
                 )
             }
         }
@@ -2247,133 +2230,6 @@ private fun renderTerminalRow(rowCells: Array<TermCell>, cursorCol: Int): Annota
                 },
             )
             withStyle(style) { append(cell.ch) }
-        }
-    }
-}
-
-@Composable
-private fun BrowserTabView(
-    state: AgyAppState,
-    onRefreshListeners: () -> Unit,
-    onSelectPort: (Int) -> Unit,
-    onSetPath: (String) -> Unit,
-    browserBackController: BrowserBackController? = null,
-) {
-    val palette = LocalAgyPalette.current
-    val insp = state.inspector
-    var customPortText by remember { mutableStateOf("") }
-    var pathDraft by remember(insp.browserPath) { mutableStateOf(insp.browserPath) }
-    var reloadNonce by remember { mutableStateOf(0) }
-    val selectedPort = insp.selectedBrowserPort
-    val proxyUrl = selectedPort?.let { port ->
-        val cleanPath = insp.browserPath.ifBlank { "/" }.let { if (it.startsWith("/")) it else "/$it" }
-        val base = "${state.baseUrl}/api/proxy/$port$cleanPath"
-        if (reloadNonce > 0) {
-            val sep = if ('?' in base) "&" else "?"
-            "$base${sep}_r=$reloadNonce"
-        } else {
-            base
-        }
-    }
-
-    Column(modifier = Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Localhost Browser", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-            AgyIconButton(icon = AgyIcons.Refresh, contentDescription = "Scan ports", size = 28.dp, iconSize = 14.dp, onClick = onRefreshListeners)
-        }
-
-        if (insp.browserListeners.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                insp.browserListeners.forEach { listener ->
-                    val active = listener.port == selectedPort
-                    Surface(
-                        color = if (active) palette.accent else palette.bgSurface,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onSelectPort(listener.port) },
-                    ) {
-                        Text(
-                            text = listener.label,
-                            fontSize = 11.5.sp,
-                            color = if (active) Color.White else palette.textPrimary,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            AgyFlatInput(
-                value = customPortText,
-                onValueChange = { customPortText = it.filter { ch -> ch.isDigit() } },
-                placeholder = "Port",
-                mono = true,
-                modifier = Modifier.width(86.dp),
-            )
-            AgyFlatInput(
-                value = pathDraft,
-                onValueChange = { pathDraft = it },
-                placeholder = "/path",
-                mono = true,
-                modifier = Modifier.weight(1f),
-            )
-            AgySurfaceButton(
-                text = "Go",
-                onClick = {
-                    customPortText.toIntOrNull()?.takeIf { it in 1..65535 }?.let { onSelectPort(it) }
-                    onSetPath(pathDraft)
-                },
-            )
-            if (proxyUrl != null) {
-                AgyIconButton(
-                    icon = AgyIcons.Refresh,
-                    contentDescription = "Reload preview",
-                    bordered = true,
-                    size = 34.dp,
-                    iconSize = 14.dp,
-                    onClick = { reloadNonce += 1 },
-                )
-                AgyIconButton(
-                    icon = AgyIcons.ExternalLink,
-                    contentDescription = "Open externally",
-                    bordered = true,
-                    size = 34.dp,
-                    iconSize = 14.dp,
-                    onClick = { openExternalUrl(proxyUrl) },
-                )
-            }
-        }
-
-        if (proxyUrl != null) {
-            key(selectedPort) {
-                PlatformBrowserView(
-                    url = proxyUrl,
-                    bearerToken = state.bearerToken,
-                    extraHeaders = state.extraHeaders,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    backController = browserBackController,
-                )
-            }
-        } else {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = if (insp.browserListeners.isEmpty()) "No local dev servers detected. Enter a port above." else "Select a port to preview.",
-                    fontSize = 12.5.sp,
-                    color = palette.textMuted,
-                )
-            }
         }
     }
 }

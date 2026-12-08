@@ -44,13 +44,15 @@ class AcpSocketClient(
 
     private var connectionJob: Job? = null
     private var activeSession: DefaultClientWebSocketSession? = null
+
     private var desiredSessionId: String? = null
     private var desiredCwd: String = ""
     private var desiredProvider: String? = null
+    private var desiredNodeId: String? = null
 
     fun connect(baseUrl: String, bearerToken: String, extraHeaders: Map<String, String> = emptyMap()) {
         disconnect()
-        val wsUrl = UrlNormalizer.toWebSocketUrl(baseUrl, "/ws/acp")
+        val wsUrl = UrlNormalizer.toWebSocketUrl(baseUrl, "/ws/acp?nodes=1")
         connectionJob = scope.launch {
             var backoffMs = 1000L
             while (isActive) {
@@ -69,7 +71,9 @@ class AcpSocketClient(
                         activeSession = this
                         _connectionState.value = WsConnectionState.Connected
                         backoffMs = 1000L
-                        desiredSessionId?.let { sendSubscribeLocked(this, it, desiredCwd, desiredProvider) }
+                        desiredSessionId?.let {
+                            sendSubscribeLocked(this, it, desiredCwd, desiredProvider, desiredNodeId)
+                        }
 
                         for (frame in incoming) {
                             if (frame is Frame.Text) {
@@ -93,13 +97,36 @@ class AcpSocketClient(
         }
     }
 
-    fun subscribe(sessionId: String?, cwd: String = "", provider: String? = null) {
+    fun subscribe(
+        sessionId: String?,
+        cwd: String = "",
+        provider: String? = null,
+        nodeId: String? = null,
+    ) {
         desiredSessionId = sessionId
         desiredCwd = cwd
         desiredProvider = provider
+        desiredNodeId = nodeId?.takeIf { it.isNotBlank() && it != "local" }
         val ws = activeSession ?: return
         scope.launch {
-            runCatching { sendSubscribeLocked(ws, sessionId, cwd, provider) }
+            runCatching { sendSubscribeLocked(ws, sessionId, cwd, provider, desiredNodeId) }
+        }
+    }
+
+    fun sendCancel(
+        sessionId: String,
+        provider: String? = null,
+        nodeId: String? = null,
+    ) {
+        val ws = activeSession ?: return
+        scope.launch {
+            val payload = buildJsonObject {
+                put("type", "cancel")
+                put("sessionId", sessionId)
+                if (!provider.isNullOrBlank()) put("provider", provider)
+                if (!nodeId.isNullOrBlank() && nodeId != "local") put("nodeId", nodeId)
+            }
+            runCatching { ws.send(Frame.Text(payload.toString())) }
         }
     }
 
@@ -108,12 +135,14 @@ class AcpSocketClient(
         sessionId: String?,
         cwd: String,
         provider: String?,
+        nodeId: String? = null,
     ) {
         val payload = buildJsonObject {
             put("type", "subscribe")
             if (sessionId != null) put("sessionId", sessionId)
             put("cwd", cwd)
             if (provider != null) put("provider", provider)
+            if (!nodeId.isNullOrBlank() && nodeId != "local") put("nodeId", nodeId)
         }
         ws.send(Frame.Text(payload.toString()))
     }

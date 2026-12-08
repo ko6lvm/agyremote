@@ -12,7 +12,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.ko6lvm.agyremote.shared.BackgroundKeepAliveController
 import org.ko6lvm.agyremote.shared.HostStateStorage
 import org.ko6lvm.agyremote.shared.NativeNotificationEvent
@@ -29,16 +35,25 @@ import org.ko6lvm.agyremote.shared.markdown.MarkdownParser
 import org.ko6lvm.agyremote.shared.model.AcpStatus
 import org.ko6lvm.agyremote.shared.model.AgyModelCatalog
 import org.ko6lvm.agyremote.shared.model.AuthSessionInfo
-import org.ko6lvm.agyremote.shared.model.BrowserListener
 import org.ko6lvm.agyremote.shared.model.ConfigOption
+import org.ko6lvm.agyremote.shared.model.CreatePairCodeRequest
+import org.ko6lvm.agyremote.shared.model.CreateProjectRequest
+import org.ko6lvm.agyremote.shared.model.CustomizationsSummary
+import org.ko6lvm.agyremote.shared.model.DeleteProjectRequest
 import org.ko6lvm.agyremote.shared.model.EnvironmentResponse
 import org.ko6lvm.agyremote.shared.model.FileTreeNode
+import org.ko6lvm.agyremote.shared.model.FsBrowseResponse
 import org.ko6lvm.agyremote.shared.model.GitChangesResponse
 import org.ko6lvm.agyremote.shared.model.HandoffPreviewRequest
 import org.ko6lvm.agyremote.shared.model.HandoffPreviewResponse
 import org.ko6lvm.agyremote.shared.model.LiveChecklist
+import org.ko6lvm.agyremote.shared.model.MergeProjectsRequest
 import org.ko6lvm.agyremote.shared.model.ModelState
+import org.ko6lvm.agyremote.shared.model.NodeDefaultInfo
+import org.ko6lvm.agyremote.shared.model.NodeProviderStatus
 import org.ko6lvm.agyremote.shared.model.OrchestratorState
+import org.ko6lvm.agyremote.shared.model.PairCodeResponse
+import org.ko6lvm.agyremote.shared.model.PairedNode
 import org.ko6lvm.agyremote.shared.model.PendingPermission
 import org.ko6lvm.agyremote.shared.model.PendingQuestion
 import org.ko6lvm.agyremote.shared.model.PendingSwitchPayload
@@ -53,13 +68,16 @@ import org.ko6lvm.agyremote.shared.model.QueuedMessage
 import org.ko6lvm.agyremote.shared.model.QuotaResponse
 import org.ko6lvm.agyremote.shared.model.ServerInfo
 import org.ko6lvm.agyremote.shared.model.ServerSettings
-import org.ko6lvm.agyremote.shared.model.TurnMetrics
-import org.ko6lvm.agyremote.shared.model.isGenericSessionTitle
 import org.ko6lvm.agyremote.shared.model.SessionHistoryResponse
 import org.ko6lvm.agyremote.shared.model.SessionSummary
 import org.ko6lvm.agyremote.shared.model.SlashCommandItem
+import org.ko6lvm.agyremote.shared.model.StorageCleanupRequest
+import org.ko6lvm.agyremote.shared.model.StorageCompactRequest
+import org.ko6lvm.agyremote.shared.model.StorageStatsResponse
 import org.ko6lvm.agyremote.shared.model.SwarmStateResponse
 import org.ko6lvm.agyremote.shared.model.TurnMessage
+import org.ko6lvm.agyremote.shared.model.TurnMetrics
+import org.ko6lvm.agyremote.shared.model.UpdateNodeRequest
 import org.ko6lvm.agyremote.shared.model.UrlNormalizer
 import org.ko6lvm.agyremote.shared.model.UsageChatDetailResponse
 import org.ko6lvm.agyremote.shared.model.UsageOverviewResponse
@@ -69,6 +87,8 @@ import org.ko6lvm.agyremote.shared.model.UsageSnapshot
 import org.ko6lvm.agyremote.shared.model.WorkspaceEntry
 import org.ko6lvm.agyremote.shared.model.WorkspaceFileResponse
 import org.ko6lvm.agyremote.shared.model.WsEnvelope
+import org.ko6lvm.agyremote.shared.model.isGenericSessionTitle
+import org.ko6lvm.agyremote.shared.model.isSpokeBelowM2
 import org.ko6lvm.agyremote.shared.net.AcpSocketClient
 import org.ko6lvm.agyremote.shared.net.AgyApiClient
 import org.ko6lvm.agyremote.shared.net.AgyApiException
@@ -79,6 +99,17 @@ import org.ko6lvm.agyremote.shared.terminal.TerminalBuffer
 import org.ko6lvm.agyremote.shared.ui.theme.DensityMode
 import org.ko6lvm.agyremote.shared.ui.theme.ThemeMode
 
+const val MAX_ATTACH_FILE_BYTES = 6 * 1024 * 1024
+
+internal fun extractNodeIdFromScopedId(id: String?): String? {
+    val raw = id?.trim() ?: return null
+    if (!raw.startsWith("node:")) return null
+    val rest = raw.removePrefix("node:")
+    val colonIdx = rest.indexOf(':')
+    if (colonIdx <= 0) return null
+    return rest.substring(0, colonIdx).takeIf { it.isNotBlank() && it != "local" }
+}
+
 enum class AppView { Chat, Usage, Settings }
 
 enum class ProviderFilter { All, Agy, OpenCode }
@@ -86,11 +117,15 @@ enum class ProviderFilter { All, Agy, OpenCode }
 enum class InspectorTab(val label: String) {
     Environment("Environment"),
     Changes("Changes"),
-    Files("Files"),
     Swarm("Swarm"),
     Terminal("Terminal"),
-    Browser("Browser"),
+    Files("Files"),
 }
+
+data class ComposerDraft(
+    val text: String = "",
+    val attachments: List<PromptAttachment> = emptyList(),
+)
 
 data class StagedHandoffState(
     val targetProvider: String,
@@ -128,13 +163,13 @@ data class InspectorState(
     val swarmSubView: String = "board",
     val terminalWsState: WsConnectionState = WsConnectionState.Disconnected,
     val terminalCwd: String = "",
+    val terminalBackend: String = "",
+    val terminalStatusMessage: String? = null,
+    val terminalBlockedCode: Int? = null,
+    val terminalCacheKey: String = "",
     val terminalExited: Boolean = false,
     val terminalExitCode: Int? = null,
     val terminalRevision: Long = 0L,
-    val browserListeners: List<BrowserListener> = emptyList(),
-    val loadingListeners: Boolean = false,
-    val selectedBrowserPort: Int? = null,
-    val browserPath: String = "/",
 ) {
     fun clearedForSessionSwitch(): InspectorState = copy(
         environment = null,
@@ -151,9 +186,11 @@ data class InspectorState(
 
 data class UsageUiState(
     val window: String = "24h",
+    val until: String? = null,
     val group: String = "grouped",
     val pool: String = "all",
     val project: String = "all",
+    val device: String = "all",
     val sortBy: String = "cost",
     val sortDir: String = "desc",
     val searchQuery: String = "",
@@ -174,11 +211,23 @@ data class ProjectSessionGroup(
     val label: String,
     val cwd: String,
     val sessions: List<SessionSummary>,
+    val projectId: String = "",
+    val nodeId: String? = null,
+    val nodeLabel: String? = null,
+    val nodeOnline: Boolean = true,
 )
 
 data class SettingsUiState(
     val settings: ServerSettings? = null,
     val authSessions: List<AuthSessionInfo> = emptyList(),
+    val nodes: List<PairedNode> = emptyList(),
+    val localNodeLabel: String = "This Device",
+    val customizationsSummary: CustomizationsSummary? = null,
+    val storageStats: StorageStatsResponse? = null,
+    val storageLoading: Boolean = false,
+    val storageResultMessage: String? = null,
+    val pairDialog: PairCodeResponse? = null,
+    val pairingInFlight: Boolean = false,
     val loading: Boolean = false,
     val saving: Boolean = false,
     val statusMessage: String? = null,
@@ -204,16 +253,26 @@ data class AgyAppState(
     val wsState: WsConnectionState = WsConnectionState.Disconnected,
     val serverInfo: ServerInfo? = null,
     val acpStatus: AcpStatus? = null,
+    val providersMap: Map<String, JsonElement> = emptyMap(),
+    val serverSettings: ServerSettings? = null,
+    val localNodeLabel: String = "This Device",
+    val nodes: List<PairedNode> = emptyList(),
+    val nodeDefaults: Map<String, NodeDefaultInfo> = emptyMap(),
+    val skillCommandsByNode: Map<String, List<SlashCommandItem>> = emptyMap(),
     val workspaces: List<WorkspaceEntry> = emptyList(),
     val projects: List<ProjectInfo> = emptyList(),
     val skillCommands: List<SlashCommandItem> = emptyList(),
     val sessions: List<SessionSummary> = emptyList(),
+    val sidebarDeviceFilter: String = "all",
+    val draftNodeId: String = "local",
     val providerFilter: ProviderFilter = ProviderFilter.All,
     val projectFilterKey: String = "all",
     val sessionSearchQuery: String = "",
     val showArchived: Boolean = false,
     val unreadSessionIds: Set<String> = emptySet(),
     val activeSessionId: String? = null,
+    val activeHistorySource: String = "",
+    val activeOffline: Boolean = false,
     val activeMessages: List<TurnMessage> = emptyList(),
     val activeHasMore: Boolean = false,
     val activeNextBefore: Int? = null,
@@ -232,11 +291,16 @@ data class AgyAppState(
     val sendingPrompt: Boolean = false,
     val draftText: String = "",
     val pendingAttachments: List<PromptAttachment> = emptyList(),
+    val composerDrafts: Map<String, ComposerDraft> = emptyMap(),
+    val scrollPositions: Map<String, Pair<Int, Int>> = emptyMap(),
     val stagedHandoff: StagedHandoffState? = null,
     val providerCatalogs: Map<String, ProviderCatalogResponse> = emptyMap(),
+    val providerCatalogsByHost: Map<String, ProviderCatalogResponse> = emptyMap(),
     val pinnedOpenCodeModels: List<String> = emptyList(),
     val pendingPermissions: List<PendingPermission> = emptyList(),
     val pendingQuestions: List<PendingQuestion> = emptyList(),
+    val fsBrowse: FsBrowseResponse? = null,
+    val fsBrowseLoading: Boolean = false,
     val inspector: InspectorState = InspectorState(),
     val usageUi: UsageUiState = UsageUiState(),
     val settingsUi: SettingsUiState = SettingsUiState(),
@@ -248,7 +312,9 @@ data class AgyAppState(
         get() {
             val seen = mutableSetOf<String>()
             val out = mutableListOf<SlashCommandItem>()
-            for (cmd in activeAvailableCommands + skillCommands) {
+            val activeNid = activeSession?.resolvedNodeId ?: "local"
+            val nodeSkills = skillCommandsByNode[activeNid] ?: skillCommands
+            for (cmd in activeAvailableCommands + nodeSkills) {
                 val n = cmd.name.trim()
                 if (n.isNotEmpty() && seen.add(n.lowercase())) {
                     out.add(cmd.copy(name = if (n.startsWith("/")) n else "/$n"))
@@ -266,14 +332,73 @@ data class AgyAppState(
                     }
                 }
             }
+            if (seen.add("/fork")) {
+                out.add(SlashCommandItem(name = "/fork", desc = "Fork this conversation into a new chat"))
+            }
             return out
         }
+
+    fun isOpenCodeAvailableOnNode(nodeId: String? = "local"): Boolean {
+        val target = nodeId?.takeIf { it.isNotBlank() } ?: "local"
+        if (target == "all") {
+            if (isOpenCodeAvailableOnNode("local")) return true
+            return nodes.any { it.online && isOpenCodeAvailableOnNode(it.id) }
+        }
+        if (target == "local") {
+            val oc = providersMap["opencode"] as? JsonObject
+            val connected = oc?.get("connected")?.jsonPrimitive?.booleanOrNull == true
+            if (connected) return true
+            val detected = serverSettings?.opencodeDetected
+                ?: oc?.get("detected")?.jsonPrimitive?.booleanOrNull
+            val lastErr = oc?.get("lastError")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val missingErr = Regex("ENOENT|not found|not recognized|cannot find", RegexOption.IGNORE_CASE).containsMatchIn(lastErr)
+            if (detected == false || missingErr) return false
+            val enabled = (serverSettings?.opencodeEnabled == true) ||
+                (oc?.get("enabled")?.jsonPrimitive?.booleanOrNull == true)
+            return enabled
+        }
+        val node = nodes.firstOrNull { it.id == target } ?: return false
+        if (!node.online) return false
+        val oc = node.providers["opencode"]
+        if (oc?.connected == true) return true
+        val mc = node.machineConfig
+        val detected = mc?.opencodeDetected ?: oc?.detected
+        val lastErr = oc?.lastError.orEmpty()
+        val missingErr = Regex("ENOENT|not found|not recognized|cannot find", RegexOption.IGNORE_CASE).containsMatchIn(lastErr)
+        if (detected == false || missingErr) return false
+        return (oc?.enabled == true) || (mc?.opencodeEnabled == true)
+    }
+
+    fun effectiveProviderCatalog(
+        providerId: String,
+        nodeId: String? = activeSession?.resolvedNodeId,
+        cwd: String? = activeSession?.cwd,
+    ): ProviderCatalogResponse? {
+        val nid = nodeId?.takeIf { it.isNotBlank() } ?: "local"
+        val cleanCwd = cwd.orEmpty()
+        return providerCatalogsByHost["$nid:$providerId:$cleanCwd"]
+            ?: providerCatalogsByHost["$nid:$providerId:"]
+            ?: providerCatalogs[providerId]
+    }
+
+    fun contractPath(path: String, nodeId: String? = activeSession?.resolvedNodeId): String {
+        val raw = path.trim()
+        if (raw.isEmpty()) return ""
+        val nid = nodeId?.takeIf { it.isNotBlank() } ?: "local"
+        val hit = workspaces.firstOrNull { it.path == raw && (it.nodeId ?: "local") == nid }
+        if (hit != null && hit.label.isNotBlank()) return hit.label
+        return raw
+            .replace(Regex("^/home/[^/]+"), "~")
+            .replace(Regex("^/Users/[^/]+"), "~")
+            .replace(Regex("^[A-Za-z]:\\\\Users\\\\[^\\\\]+", RegexOption.IGNORE_CASE), "~")
+    }
 
     val filteredSessions: List<SessionSummary>
         get() {
             val q = sessionSearchQuery.trim().lowercase()
             return sessions.filter { s ->
                 (showArchived || !s.archived) &&
+                    (sidebarDeviceFilter == "all" || s.resolvedNodeId == sidebarDeviceFilter) &&
                     (projectFilterKey == "all" ||
                         s.projectKey == projectFilterKey ||
                         s.displayProject == projectFilterKey) &&
@@ -285,7 +410,8 @@ data class AgyAppState(
                     (q.isEmpty() ||
                         s.displayTitle.lowercase().contains(q) ||
                         s.displayProject.lowercase().contains(q) ||
-                        s.cwd.lowercase().contains(q))
+                        s.cwd.lowercase().contains(q) ||
+                        (s.nodeLabel?.lowercase()?.contains(q) == true))
             }
         }
 
@@ -300,17 +426,30 @@ data class AgyAppState(
                 val key = s.projectKey.ifBlank { s.cwd.ifBlank { "__unassigned__" } }
                 byKey.getOrPut(key) { mutableListOf() }.add(s)
             }
-            val labelCounts = byKey.values.groupingBy { it.first().displayProject }.eachCount()
+            val labelCounts = byKey.values.groupingBy { "${it.first().resolvedNodeId}:${it.first().displayProject}" }.eachCount()
             return byKey.map { (key, list) ->
                 val first = list.first()
                 val baseLabel = first.displayProject
-                val disambiguated = if ((labelCounts[baseLabel] ?: 0) > 1 && first.cwd.isNotBlank()) {
-                    val parent = first.cwd.substringBeforeLast('/', "").substringAfterLast('/')
+                val scopeKey = "${first.resolvedNodeId}:$baseLabel"
+                val disambiguated = if ((labelCounts[scopeKey] ?: 0) > 1 && first.cwd.isNotBlank()) {
+                    val norm = first.cwd.trimEnd('/', '\\')
+                    val parent = norm.substringBeforeLast('/', norm.substringBeforeLast('\\', ""))
+                        .substringAfterLast('/')
+                        .substringAfterLast('\\')
                     if (parent.isNotBlank()) "$baseLabel ($parent)" else baseLabel
                 } else {
                     baseLabel
                 }
-                ProjectSessionGroup(key = key, label = disambiguated, cwd = first.cwd, sessions = list)
+                ProjectSessionGroup(
+                    key = key,
+                    label = disambiguated,
+                    cwd = first.cwd,
+                    sessions = list,
+                    projectId = first.projectId,
+                    nodeId = first.nodeId,
+                    nodeLabel = first.nodeLabel,
+                    nodeOnline = first.nodeOnline,
+                )
             }
         }
 
@@ -322,6 +461,8 @@ data class AgyAppState(
 
     fun withClearedActiveSession(nextSessionId: String? = null): AgyAppState = copy(
         activeSessionId = nextSessionId,
+        activeHistorySource = "",
+        activeOffline = false,
         activeMessages = emptyList(),
         activeHasMore = false,
         activeNextBefore = null,
@@ -368,6 +509,91 @@ class AgyAppStore(
     private var pendingTailMessage: TurnMessage? = null
     private var hadConnectedWs: Boolean = false
     private val sessionWsSeq: MutableMap<String, Long> = mutableMapOf()
+    private val terminalLruKeys = ArrayDeque<String>()
+    private val terminalScrollbackCache = LinkedHashMap<String, String>()
+
+    fun contractPath(path: String, nodeId: String? = activeNodeId()): String =
+        _state.value.contractPath(path, nodeId)
+
+    private fun draftKeyForSession(sid: String?): String =
+        sid?.takeIf { it.isNotBlank() } ?: "__new__"
+
+    private fun saveComposerDraftToMap(
+        drafts: Map<String, ComposerDraft>,
+        key: String,
+        text: String,
+        attachments: List<PromptAttachment>,
+    ): Map<String, ComposerDraft> {
+        val next = LinkedHashMap(drafts)
+        if (text.isBlank() && attachments.isEmpty()) {
+            next.remove(key)
+        } else {
+            next.remove(key)
+            next[key] = ComposerDraft(text = text, attachments = attachments)
+            while (next.size > 20) {
+                val oldest = next.keys.firstOrNull() ?: break
+                next.remove(oldest)
+            }
+        }
+        return next
+    }
+
+    fun activeNodeId(): String? =
+        _state.value.activeSession?.nodeId?.takeIf { it.isNotBlank() && it != "local" }
+
+    private fun sessionNodeId(sessionId: String): String? =
+        _state.value.sessions.firstOrNull { it.sessionId == sessionId }
+            ?.nodeId?.takeIf { it.isNotBlank() && it != "local" }
+
+    internal fun sortSessionsByUpdatedAtDesc(list: List<SessionSummary>): List<SessionSummary> =
+        list.sortedByDescending { it.updatedAt }
+
+    private fun applyBootstrapIntoState(
+        base: AgyAppState,
+        boot: org.ko6lvm.agyremote.shared.model.BootstrapResponse,
+        clientBaseUrl: String,
+        token: String,
+        extraHeaders: Map<String, String>,
+    ): AgyAppState {
+        val sortedSessions = if (boot.nodes.isNotEmpty()) {
+            sortSessionsByUpdatedAtDesc(boot.sessions)
+        } else {
+            boot.sessions
+        }
+        val nextCatalogs = base.providerCatalogs + boot.providerCatalogs
+        val nextByHost = base.providerCatalogsByHost.toMutableMap()
+        boot.providerCatalogs.forEach { (pid, cat) ->
+            nextByHost["local:$pid:"] = cat
+        }
+        return base.copy(
+            authenticated = true,
+            connecting = false,
+            biometricLocked = false,
+            baseUrl = clientBaseUrl,
+            bearerToken = token,
+            extraHeaders = extraHeaders,
+            errorMessage = null,
+            serverInfo = boot.server,
+            acpStatus = boot.acp,
+            providersMap = boot.providers,
+            serverSettings = boot.settings ?: base.serverSettings,
+            localNodeLabel = boot.localNodeLabel?.takeIf { it.isNotBlank() } ?: base.localNodeLabel,
+            nodes = boot.nodes,
+            nodeDefaults = boot.nodeDefaults,
+            skillCommandsByNode = boot.skillCommandsByNode,
+            workspaces = boot.workspaces,
+            projects = boot.projects,
+            skillCommands = boot.skillCommands,
+            sessions = sortedSessions,
+            providerCatalogs = nextCatalogs,
+            providerCatalogsByHost = nextByHost,
+            settingsUi = base.settingsUi.copy(
+                settings = boot.settings ?: base.settingsUi.settings,
+                nodes = boot.nodes,
+                localNodeLabel = boot.localNodeLabel?.takeIf { it.isNotBlank() } ?: base.settingsUi.localNodeLabel,
+            ),
+        )
+    }
 
     init {
         val prefs = storage.loadPreferences()
@@ -509,20 +735,7 @@ class AgyAppStore(
                         (it.baseUrl.isNotBlank() && it.baseUrl != client.baseUrl) ||
                             (it.activeSessionId != null && boot.sessions.none { s -> s.sessionId == it.activeSessionId })
                     val base = if (switchingHostOrMissing) it.withClearedActiveSession(null) else it
-                    base.copy(
-                        authenticated = true,
-                        connecting = false,
-                        biometricLocked = false,
-                        baseUrl = client.baseUrl,
-                        bearerToken = activeSaved.token,
-                        extraHeaders = activeSaved.extraHeaders,
-                        serverInfo = boot.server,
-                        acpStatus = boot.acp,
-                        workspaces = boot.workspaces,
-                        projects = boot.projects,
-                        skillCommands = boot.skillCommands,
-                        sessions = boot.sessions,
-                    )
+                    applyBootstrapIntoState(base, boot, client.baseUrl, activeSaved.token, activeSaved.extraHeaders)
                 }
                 socketClient.connect(client.baseUrl, activeSaved.token, activeSaved.extraHeaders)
                 updateKeepAliveService()
@@ -628,17 +841,13 @@ class AgyAppStore(
         persistPreferences()
     }
 
-    fun setBrowserPath(path: String) {
-        val clean = path.trim().let { if (it.isEmpty()) "/" else if (it.startsWith("/")) it else "/$it" }
-        _state.update { it.copy(inspector = it.inspector.copy(browserPath = clean)) }
-    }
-
     fun attachWorkspaceFile(relPath: String, source: String = "workspace") {
         val currentApi = api ?: return
         val session = _state.value.activeSession ?: return
+        val nodeId = session.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         scope.launch {
             runCatching {
-                currentApi.getWorkspaceFile(session.cwd, session.sessionId, relPath, source)
+                currentApi.getWorkspaceFile(session.cwd, session.sessionId, relPath, source, nodeId = nodeId)
             }.onSuccess { file ->
                 if (file.binary) {
                     _state.update { it.copy(errorMessage = "Cannot attach binary file as text") }
@@ -647,7 +856,8 @@ class AgyAppStore(
                 val resolvedPath = if (file.source == "artifacts" || session.cwd.isBlank()) {
                     file.path
                 } else {
-                    "${session.cwd.trimEnd('/')}/${file.path.trimStart('/')}"
+                    val sep = if (session.cwd.contains('\\') && !session.cwd.contains('/')) '\\' else '/'
+                    "${session.cwd.trimEnd('/', '\\')}$sep${file.path.trimStart('/', '\\')}"
                 }
                 addAttachment(
                     PromptAttachment(
@@ -684,21 +894,124 @@ class AgyAppStore(
         }
     }
 
-    fun createWorkspaceFolder(parentDir: String, name: String, initGit: Boolean = true) {
+    fun createWorkspaceFolder(
+        parentDir: String,
+        name: String,
+        initGit: Boolean = true,
+        nodeId: String? = null,
+    ) {
         val currentApi = api ?: return
+        val targetNode = nodeId?.trim()?.takeIf { it.isNotEmpty() && it != "local" }
         scope.launch {
             runCatching {
-                currentApi.createWorkspace(parentDir = parentDir, name = name, initGit = initGit)
+                currentApi.createWorkspace(parentDir = parentDir, name = name, initGit = initGit, nodeId = targetNode)
             }.onSuccess { resp ->
+                val refreshed = runCatching { currentApi.listWorkspaces() }.getOrNull()
                 _state.update { st ->
                     st.copy(
-                        workspaces = if (resp.workspaces.isNotEmpty()) resp.workspaces else st.workspaces,
+                        workspaces = refreshed?.workspaces?.takeIf { it.isNotEmpty() }
+                            ?: if (resp.workspaces.isNotEmpty()) resp.workspaces else st.workspaces,
+                        nodeDefaults = refreshed?.nodeDefaults?.takeIf { it.isNotEmpty() } ?: st.nodeDefaults,
                         errorMessage = null,
                     )
                 }
                 refreshSessions()
             }.onFailure { err ->
                 _state.update { it.copy(errorMessage = err.message ?: "Failed to create folder") }
+            }
+        }
+    }
+
+    fun browseFs(path: String = "", nodeId: String? = null) {
+        val currentApi = api ?: return
+        _state.update { it.copy(fsBrowseLoading = true) }
+        scope.launch {
+            runCatching {
+                currentApi.browseFs(path = path, nodeId = nodeId)
+            }.onSuccess { res ->
+                _state.update { it.copy(fsBrowse = res, fsBrowseLoading = false) }
+            }.onFailure { err ->
+                _state.update { it.copy(fsBrowseLoading = false, errorMessage = err.message ?: "Failed to browse directories") }
+            }
+        }
+    }
+
+    fun createProject(req: CreateProjectRequest) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching {
+                try {
+                    currentApi.createProject(req)
+                } catch (err: AgyApiException) {
+                    // Fallback to /api/workspaces if connected to a server before v0.4.0
+                    if (err.statusCode == 404 && req.mode == "create" && !req.name.isNullOrBlank()) {
+                        currentApi.createWorkspace(
+                            parentDir = req.parentDir ?: "~/Projects",
+                            name = req.name,
+                            initGit = req.initGit,
+                            nodeId = req.nodeId,
+                        )
+                        buildJsonObject { put("ok", true) }
+                    } else {
+                        throw err
+                    }
+                }
+            }.onSuccess {
+                val refreshedWs = runCatching { currentApi.listWorkspaces() }.getOrNull()
+                _state.update { st ->
+                    st.copy(
+                        workspaces = refreshedWs?.workspaces?.takeIf { it.isNotEmpty() } ?: st.workspaces,
+                        nodeDefaults = refreshedWs?.nodeDefaults?.takeIf { it.isNotEmpty() } ?: st.nodeDefaults,
+                        errorMessage = null,
+                    )
+                }
+                refreshSessions()
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = err.message ?: "Failed to add project") }
+            }
+        }
+    }
+
+    fun renameProject(projectId: String, newName: String) {
+        val currentApi = api ?: return
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        scope.launch {
+            runCatching { currentApi.patchProject(projectId, clean) }
+                .onSuccess { refreshSessions() }
+                .onFailure { err ->
+                    _state.update { it.copy(errorMessage = err.message ?: "Failed to rename project") }
+                }
+        }
+    }
+
+    fun mergeProjects(sourceIds: List<String>, targetId: String, targetName: String? = null) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching {
+                currentApi.mergeProjects(
+                    MergeProjectsRequest(sourceIds = sourceIds, targetId = targetId, targetName = targetName),
+                )
+            }.onSuccess {
+                refreshSessions()
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = err.message ?: "Failed to merge projects") }
+            }
+        }
+    }
+
+    fun deleteProject(projectId: String, archiveChats: Boolean = true, cleanConversations: Boolean = false) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching {
+                currentApi.deleteProject(
+                    projectId,
+                    DeleteProjectRequest(archiveChats = archiveChats, cleanConversations = cleanConversations),
+                )
+            }.onSuccess {
+                refreshSessions()
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = err.message ?: "Failed to remove project") }
             }
         }
     }
@@ -719,7 +1032,7 @@ class AgyAppStore(
         }
         scope.launch {
             runCatching {
-                val overview = currentApi.getUsageOverview(group = u.group)
+                val overview = currentApi.getUsageOverview(group = u.group, device = u.device)
                 val usage = currentApi.getUsage(
                     since = u.window,
                     group = u.group,
@@ -728,6 +1041,8 @@ class AgyAppStore(
                     query = u.searchQuery,
                     sort = u.sortBy,
                     dir = u.sortDir,
+                    device = u.device,
+                    until = u.until,
                 )
                 val quota = runCatching {
                     if (forceQuotaSync) currentApi.syncQuota() else currentApi.getQuota(refresh = true)
@@ -761,8 +1076,13 @@ class AgyAppStore(
         }
     }
 
-    fun setUsageWindow(window: String) {
-        _state.update { it.copy(usageUi = it.usageUi.copy(window = window)) }
+    fun setUsageWindow(window: String, until: String? = null) {
+        _state.update { it.copy(usageUi = it.usageUi.copy(window = window, until = until)) }
+        refreshUsageDashboard()
+    }
+
+    fun setUsageDevice(device: String) {
+        _state.update { it.copy(usageUi = it.usageUi.copy(device = device.ifBlank { "all" })) }
         refreshUsageDashboard()
     }
 
@@ -805,7 +1125,14 @@ class AgyAppStore(
         _state.update { it.copy(usageUi = it.usageUi.copy(loadingDetail = true)) }
         scope.launch {
             runCatching {
-                currentApi.getUsageChatDetail(cid = cid, since = u.window, group = u.group, pool = u.pool)
+                currentApi.getUsageChatDetail(
+                    cid = cid,
+                    since = u.window,
+                    group = u.group,
+                    pool = u.pool,
+                    device = u.device,
+                    until = u.until,
+                )
             }.onSuccess { detail ->
                 _state.update { it.copy(usageUi = it.usageUi.copy(chatDetail = detail, loadingDetail = false)) }
             }.onFailure { err ->
@@ -843,6 +1170,43 @@ class AgyAppStore(
         }
     }
 
+    fun snapshotUsageLedger() {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.snapshotUsage() }
+                .onSuccess {
+                    refreshStorageStats()
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(storageResultMessage = "Usage snapshot saved to SQLite ledger"))
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(storageResultMessage = err.message ?: "Snapshot failed"))
+                    }
+                }
+        }
+    }
+
+    fun purgeDeletedUsageHistory(projectId: String? = null, cid: String? = null, nodeId: String? = null) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.purgeDeletedUsage(cid = cid, projectId = projectId, nodeId = nodeId) }
+                .onSuccess {
+                    refreshUsageDashboard()
+                    refreshStorageStats()
+                    _state.update {
+                        it.copy(usageUi = it.usageUi.copy(statusNotice = "Deleted history purged"))
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(usageUi = it.usageUi.copy(statusNotice = err.message ?: "Purge failed"))
+                    }
+                }
+        }
+    }
+
     fun exportUsageToClipboard(format: String) {
         val currentApi = api ?: return
         val u = _state.value.usageUi
@@ -855,6 +1219,8 @@ class AgyAppStore(
                     pool = u.pool,
                     project = u.project,
                     query = u.searchQuery,
+                    device = u.device,
+                    until = u.until,
                 )
             }.onSuccess { payload ->
                 copyToClipboard(payload)
@@ -878,10 +1244,23 @@ class AgyAppStore(
             runCatching {
                 val settings = currentApi.getSettings()
                 val sessions = runCatching { currentApi.listAuthSessions().sessions }.getOrDefault(emptyList())
-                Pair(settings, sessions)
-            }.onSuccess { (settings, sessions) ->
+                val nodesResp = runCatching { currentApi.listNodes() }.getOrNull()
+                Triple(settings, sessions, nodesResp)
+            }.onSuccess { (settings, sessions, nodesResp) ->
                 _state.update {
-                    it.copy(settingsUi = it.settingsUi.copy(settings = settings, authSessions = sessions, loading = false))
+                    it.copy(
+                        serverSettings = settings,
+                        nodes = nodesResp?.nodes ?: it.nodes,
+                        localNodeLabel = nodesResp?.localLabel?.takeIf { l -> l.isNotBlank() } ?: it.localNodeLabel,
+                        settingsUi = it.settingsUi.copy(
+                            settings = settings,
+                            authSessions = sessions,
+                            nodes = nodesResp?.nodes ?: it.settingsUi.nodes,
+                            localNodeLabel = nodesResp?.localLabel?.takeIf { l -> l.isNotBlank() } ?: it.settingsUi.localNodeLabel,
+                            customizationsSummary = nodesResp?.customizationsSummary ?: it.settingsUi.customizationsSummary,
+                            loading = false,
+                        ),
+                    )
                 }
             }.onFailure { err ->
                 _state.update {
@@ -891,7 +1270,7 @@ class AgyAppStore(
         }
     }
 
-    fun saveServerSettings(patch: JsonObject) {
+    fun saveServerSettings(patch: JsonObject, onSaved: (() -> Unit)? = null) {
         val currentApi = api ?: return
         _state.update { it.copy(settingsUi = it.settingsUi.copy(saving = true, statusMessage = null)) }
         scope.launch {
@@ -899,13 +1278,17 @@ class AgyAppStore(
                 .onSuccess { updated ->
                     _state.update {
                         it.copy(
+                            serverSettings = updated,
+                            localNodeLabel = updated.localNodeLabel.takeIf { l -> l.isNotBlank() } ?: it.localNodeLabel,
                             settingsUi = it.settingsUi.copy(
                                 settings = updated,
+                                localNodeLabel = updated.localNodeLabel.takeIf { l -> l.isNotBlank() } ?: it.settingsUi.localNodeLabel,
                                 saving = false,
                                 statusMessage = "Settings saved",
                             ),
                         )
                     }
+                    onSaved?.invoke()
                 }
                 .onFailure { err ->
                     _state.update {
@@ -928,6 +1311,7 @@ class AgyAppStore(
                 .onSuccess { updated ->
                     _state.update {
                         it.copy(
+                            serverSettings = updated,
                             settingsUi = it.settingsUi.copy(
                                 settings = updated,
                                 saving = false,
@@ -941,6 +1325,289 @@ class AgyAppStore(
                         it.copy(settingsUi = it.settingsUi.copy(saving = false, statusMessage = err.message))
                     }
                 }
+        }
+    }
+
+    fun restartLocalAcp(provider: String = "all", force: Boolean = false) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.restartLocalAcp(provider = provider, force = force) }
+                .onSuccess {
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = "ACP restart requested"))
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = err.message ?: "Restart failed"))
+                    }
+                }
+        }
+    }
+
+    fun refreshNodes() {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.listNodes() }
+                .onSuccess { resp ->
+                    _state.update {
+                        it.copy(
+                            nodes = resp.nodes,
+                            localNodeLabel = resp.localLabel.ifBlank { it.localNodeLabel },
+                            settingsUi = it.settingsUi.copy(
+                                nodes = resp.nodes,
+                                localNodeLabel = resp.localLabel.ifBlank { it.settingsUi.localNodeLabel },
+                                customizationsSummary = resp.customizationsSummary ?: it.settingsUi.customizationsSummary,
+                            ),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun createPairCode(label: String = "", nodeId: String = "") {
+        val currentApi = api ?: return
+        _state.update { it.copy(settingsUi = it.settingsUi.copy(pairingInFlight = true, pairDialog = null)) }
+        scope.launch {
+            runCatching { currentApi.createPairCode(CreatePairCodeRequest(label = label, nodeId = nodeId)) }
+                .onSuccess { resp ->
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(pairingInFlight = false, pairDialog = resp))
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            settingsUi = it.settingsUi.copy(
+                                pairingInFlight = false,
+                                statusMessage = err.message ?: "Failed to create pair code",
+                            ),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun clearPairDialog() {
+        _state.update { it.copy(settingsUi = it.settingsUi.copy(pairDialog = null)) }
+    }
+
+    fun renameNode(nodeId: String, label: String) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.updateNode(nodeId, UpdateNodeRequest(label = label.trim())) }
+                .onSuccess { refreshNodes() }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = err.message ?: "Rename failed"))
+                    }
+                }
+        }
+    }
+
+    fun updateNodeMachineConfig(nodeId: String, machineConfig: JsonObject) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.updateNode(nodeId, UpdateNodeRequest(machineConfig = machineConfig)) }
+                .onSuccess {
+                    refreshNodes()
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = "Device config saved"))
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = err.message ?: "Update failed"))
+                    }
+                }
+        }
+    }
+
+    fun rotateNodeToken(nodeId: String) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.rotateNodeToken(nodeId) }
+                .onSuccess {
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = "Node token rotated"))
+                    }
+                    refreshNodes()
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = err.message ?: "Rotate failed"))
+                    }
+                }
+        }
+    }
+
+    fun revokeNode(nodeId: String, preserveUsage: Boolean = false) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.revokeNode(nodeId, preserveUsage = preserveUsage) }
+                .onSuccess {
+                    terminalLruKeys.removeAll { it.startsWith("$nodeId:") }
+                    _state.update { st ->
+                        val activeRemoved = st.activeSession?.nodeId == nodeId
+                        val base = if (activeRemoved) st.withClearedActiveSession(null) else st
+                        base.copy(
+                            nodes = st.nodes.filterNot { it.id == nodeId },
+                            sessions = st.sessions.filterNot { it.nodeId == nodeId },
+                            projects = st.projects.filterNot { it.nodeId == nodeId },
+                            workspaces = st.workspaces.filterNot { it.nodeId == nodeId },
+                            sidebarDeviceFilter = if (st.sidebarDeviceFilter == nodeId) "all" else st.sidebarDeviceFilter,
+                            settingsUi = st.settingsUi.copy(
+                                nodes = st.settingsUi.nodes.filterNot { it.id == nodeId },
+                                statusMessage = "Device revoked",
+                            ),
+                        )
+                    }
+                    refreshSessions()
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = err.message ?: "Revoke failed"))
+                    }
+                }
+        }
+    }
+
+    fun restartNodeAcp(nodeId: String, provider: String = "all", force: Boolean = false) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.restartNodeAcp(nodeId, provider = provider, force = force) }
+                .onSuccess {
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = "Remote ACP restart requested"))
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = err.message ?: "Remote restart failed"))
+                    }
+                }
+        }
+    }
+
+    fun triggerNodeUpdate(nodeId: String, forceRestart: Boolean = false) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.triggerNodeUpdate(nodeId, forceRestart = forceRestart) }
+                .onSuccess {
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = "Update requested on spoke"))
+                    }
+                    refreshNodes()
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = err.message ?: "Update failed"))
+                    }
+                }
+        }
+    }
+
+    fun syncCustomizationsNow(nodeId: String? = null) {
+        val currentApi = api ?: return
+        scope.launch {
+            runCatching { currentApi.syncCustomizationsNow(nodeId = nodeId, force = true) }
+                .onSuccess {
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = "Global customizations sync sent"))
+                    }
+                    refreshNodes()
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(statusMessage = err.message ?: "Sync failed"))
+                    }
+                }
+        }
+    }
+
+    fun refreshStorageStats(nodeId: String? = null) {
+        val currentApi = api ?: return
+        _state.update { it.copy(settingsUi = it.settingsUi.copy(storageLoading = true)) }
+        scope.launch {
+            runCatching {
+                val raw = currentApi.getStorageStats(nodeId)
+                AgyJson.decodeFromJsonElement<StorageStatsResponse>(raw)
+            }.onSuccess { stats ->
+                _state.update {
+                    it.copy(
+                        settingsUi = it.settingsUi.copy(
+                            storageStats = stats,
+                            storageLoading = false,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        settingsUi = it.settingsUi.copy(
+                            storageLoading = false,
+                            storageResultMessage = if (err is AgyApiException && err.statusCode == 404) {
+                                "Storage retention requires restarting the backend server"
+                            } else {
+                                err.message ?: "Failed to inspect storage"
+                            },
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun runStorageCleanup(req: StorageCleanupRequest) {
+        val currentApi = api ?: return
+        _state.update { it.copy(settingsUi = it.settingsUi.copy(storageLoading = true, storageResultMessage = null)) }
+        scope.launch {
+            runCatching {
+                val raw = currentApi.runStorageCleanup(req)
+                AgyJson.decodeFromJsonElement<org.ko6lvm.agyremote.shared.model.StorageCleanupResponse>(raw)
+            }.onSuccess { res ->
+                val msg = if (res.dryRun) {
+                    "Preview: ${res.scratchCandidates.size} scratch dirs, ${res.agyCandidates.size + res.opencodeCandidates.size} idle chats eligible"
+                } else {
+                    "Cleaned ${res.removedScratch.size} scratch dirs, ${res.deletedAgy.size + res.deletedOpencode.size} chats"
+                }
+                _state.update {
+                    it.copy(settingsUi = it.settingsUi.copy(storageLoading = false, storageResultMessage = msg))
+                }
+                if (!res.dryRun) {
+                    refreshStorageStats(req.nodeId)
+                    refreshSessions()
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(settingsUi = it.settingsUi.copy(storageLoading = false, storageResultMessage = err.message ?: "Cleanup failed"))
+                }
+            }
+        }
+    }
+
+    fun compactStorage(req: StorageCompactRequest) {
+        val currentApi = api ?: return
+        _state.update { it.copy(settingsUi = it.settingsUi.copy(storageLoading = true, storageResultMessage = null)) }
+        scope.launch {
+            runCatching {
+                val raw = currentApi.compactStorage(req)
+                AgyJson.decodeFromJsonElement<org.ko6lvm.agyremote.shared.model.StorageCompactResponse>(raw)
+            }.onSuccess { res ->
+                val msg = if (res.dryRun) {
+                    "Compact preview complete"
+                } else {
+                    "Compaction complete"
+                }
+                _state.update {
+                    it.copy(settingsUi = it.settingsUi.copy(storageLoading = false, storageResultMessage = msg))
+                }
+                if (!res.dryRun) refreshStorageStats(req.nodeId)
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(settingsUi = it.settingsUi.copy(storageLoading = false, storageResultMessage = err.message ?: "Compaction failed"))
+                }
+            }
         }
     }
 
@@ -1023,21 +1690,8 @@ class AgyAppStore(
                 storage.save(persisted)
                 upsertSavedProfile(persisted)
                 _state.update {
-                    it.withClearedActiveSession(null).copy(
-                        authenticated = true,
-                        connecting = false,
-                        biometricLocked = false,
-                        baseUrl = client.baseUrl,
-                        bearerToken = loginResp.token,
-                        extraHeaders = extraHeaders,
-                        errorMessage = null,
-                        serverInfo = boot.server,
-                        acpStatus = boot.acp,
-                        workspaces = boot.workspaces,
-                        projects = boot.projects,
-                        skillCommands = boot.skillCommands,
-                        sessions = boot.sessions,
-                    )
+                    val base = it.withClearedActiveSession(null)
+                    applyBootstrapIntoState(base, boot, client.baseUrl, loginResp.token, extraHeaders)
                 }
                 socketClient.connect(client.baseUrl, loginResp.token, extraHeaders)
                 updateKeepAliveService()
@@ -1059,6 +1713,8 @@ class AgyAppStore(
             keepAlive.setActive(false, "")
             socketClient.disconnect()
             terminalSocketClient.disconnect()
+            terminalLruKeys.clear()
+            terminalScrollbackCache.clear()
             api?.logout()
             api?.close()
             api = null
@@ -1075,6 +1731,59 @@ class AgyAppStore(
                 )
             }
             persistPreferences()
+        }
+    }
+
+    fun setSidebarDeviceFilter(nodeId: String) {
+        val clean = nodeId.ifBlank { "all" }
+        _state.update { st ->
+            val nextProviderFilter = if (
+                st.providerFilter == ProviderFilter.OpenCode &&
+                !st.isOpenCodeAvailableOnNode(clean)
+            ) {
+                ProviderFilter.All
+            } else {
+                st.providerFilter
+            }
+            st.copy(sidebarDeviceFilter = clean, providerFilter = nextProviderFilter)
+        }
+    }
+
+    fun setDraftNodeId(nodeId: String) {
+        val clean = nodeId.ifBlank { "local" }
+        _state.update { it.copy(draftNodeId = clean) }
+        loadProviderCatalog("agy", cwd = "", nodeId = clean)
+        loadProviderCatalog("opencode", cwd = "", nodeId = clean)
+    }
+
+    fun saveScrollPosition(sessionId: String, firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
+        if (sessionId.isBlank()) return
+        _state.update { st ->
+            val next = LinkedHashMap(st.scrollPositions)
+            next.remove(sessionId)
+            next[sessionId] = firstVisibleItemIndex to firstVisibleItemScrollOffset
+            while (next.size > 50) {
+                val oldest = next.keys.firstOrNull() ?: break
+                next.remove(oldest)
+            }
+            st.copy(scrollPositions = next)
+        }
+    }
+
+    fun openNewChatDraft(nodeId: String? = null) {
+        cancelPendingTailPatch()
+        _state.update { st ->
+            val prevKey = draftKeyForSession(st.activeSessionId)
+            val nextDrafts = saveComposerDraftToMap(st.composerDrafts, prevKey, st.draftText, st.pendingAttachments)
+            val restored = nextDrafts["__new__"] ?: ComposerDraft()
+            val nextNode = nodeId?.takeIf { it.isNotBlank() } ?: st.draftNodeId
+            st.withClearedActiveSession(nextSessionId = null).copy(
+                draftNodeId = nextNode,
+                draftText = restored.text,
+                pendingAttachments = restored.attachments,
+                composerDrafts = nextDrafts,
+                errorMessage = null,
+            )
         }
     }
 
@@ -1095,11 +1804,27 @@ class AgyAppStore(
     }
 
     fun addAttachment(attachment: PromptAttachment) {
-        if (attachment.size > 10 * 1024 * 1024) {
-            _state.update { it.copy(errorMessage = "Attachment exceeds 10 MiB limit") }
+        if (attachment.size > MAX_ATTACH_FILE_BYTES) {
+            _state.update { it.copy(errorMessage = "Attachment exceeds 6 MiB limit") }
             return
         }
         _state.update { it.copy(pendingAttachments = it.pendingAttachments + attachment, errorMessage = null) }
+    }
+
+    fun addAttachments(attachments: List<PromptAttachment>) {
+        if (attachments.isEmpty()) return
+        val oversized = attachments.firstOrNull { it.size > MAX_ATTACH_FILE_BYTES }
+        val valid = attachments.filter { it.size <= MAX_ATTACH_FILE_BYTES }
+        _state.update { st ->
+            st.copy(
+                pendingAttachments = st.pendingAttachments + valid,
+                errorMessage = if (oversized != null) {
+                    "${oversized.name} exceeds 6 MiB limit"
+                } else {
+                    null
+                },
+            )
+        }
     }
 
     fun removeAttachment(index: Int) {
@@ -1115,45 +1840,82 @@ class AgyAppStore(
 
     fun selectSession(sessionId: String) {
         val currentApi = api ?: return
-        val session = _state.value.sessions.firstOrNull { it.sessionId == sessionId }
+        val stBefore = _state.value
+        val session = stBefore.sessions.firstOrNull { it.sessionId == sessionId }
+        val nodeId = session?.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         cancelPendingTailPatch()
-        _state.update {
-            it.withClearedActiveSession(nextSessionId = sessionId).copy(
-                unreadSessionIds = it.unreadSessionIds - sessionId,
+        _state.update { st ->
+            val prevKey = draftKeyForSession(st.activeSessionId)
+            val nextDrafts = if (st.activeSessionId == sessionId) {
+                st.composerDrafts
+            } else {
+                saveComposerDraftToMap(st.composerDrafts, prevKey, st.draftText, st.pendingAttachments)
+            }
+            val restored = if (st.activeSessionId == sessionId) {
+                ComposerDraft(st.draftText, st.pendingAttachments)
+            } else {
+                nextDrafts[sessionId] ?: ComposerDraft()
+            }
+            st.withClearedActiveSession(nextSessionId = sessionId).copy(
+                unreadSessionIds = st.unreadSessionIds - sessionId,
                 loadingHistory = true,
+                activeOffline = session?.nodeOnline == false,
+                activeHistorySource = if (session?.nodeOnline == false) "offline_cache" else "",
+                draftText = restored.text,
+                pendingAttachments = restored.attachments,
+                composerDrafts = nextDrafts,
                 errorMessage = null,
             )
         }
-        socketClient.subscribe(sessionId, session?.cwd.orEmpty(), session?.provider)
+        socketClient.subscribe(sessionId, session?.cwd.orEmpty(), session?.provider, nodeId = nodeId)
         scope.launch {
             runCatching {
-                val initial = currentApi.getHistory(sessionId = sessionId, provider = session?.provider, cwd = session?.cwd)
-                // Mirror web app.js:14212 — fallback to POST /load when no disk transcript exists
-                if (!initial.hasDiskHistory && initial.source == "missing" && initial.messages.isEmpty()) {
+                val initial = currentApi.getHistory(
+                    sessionId = sessionId,
+                    provider = session?.provider,
+                    cwd = session?.cwd,
+                    nodeId = nodeId,
+                )
+                // Mirror web app.js:14212 — fallback to POST /load when online & no disk transcript exists
+                if (!initial.offline &&
+                    initial.source != "offline_cache" &&
+                    !initial.hasDiskHistory &&
+                    initial.source == "missing" &&
+                    initial.messages.isEmpty()
+                ) {
                     runCatching {
-                        currentApi.loadSession(sessionId = sessionId, cwd = session?.cwd, provider = session?.provider)
+                        currentApi.loadSession(
+                            sessionId = sessionId,
+                            cwd = session?.cwd,
+                            provider = session?.provider,
+                            nodeId = nodeId,
+                        )
                     }.getOrElse { initial }
                 } else {
                     initial
                 }
             }.onSuccess { history ->
-                val resolvedAttached = history.acpAttached || history.source == "memory"
+                val isOfflineResult = history.offline || history.source == "offline_cache" || (session?.nodeOnline == false)
+                val resolvedAttached = !isOfflineResult && (history.acpAttached || history.source == "memory")
                 _state.update {
                     if (it.activeSessionId != sessionId) it
                     else {
                         val updatedSessions = it.sessions.map { s ->
                             if (s.sessionId == sessionId) {
                                 s.copy(
-                                    busy = history.busy,
-                                    busyStartedAt = if (history.busy) (history.busyStartedAt ?: s.busyStartedAt) else null,
+                                    busy = if (isOfflineResult) false else history.busy,
+                                    busyStartedAt = if (!isOfflineResult && history.busy) (history.busyStartedAt ?: s.busyStartedAt) else null,
                                     provider = history.provider.ifBlank { s.provider },
                                     activeSessionId = history.activeSessionId ?: s.activeSessionId,
                                     cwd = history.cwd.ifBlank { s.cwd },
+                                    nodeOnline = if (history.offline || history.source == "offline_cache") false else history.nodeOnline,
                                 )
                             } else s
                         }
                         it.copy(
                             sessions = updatedSessions,
+                            activeHistorySource = history.source,
+                            activeOffline = isOfflineResult,
                             activeMessages = history.messages,
                             activeHasMore = history.hasMore,
                             activeNextBefore = history.nextBefore ?: history.startIndex.takeIf { idx -> idx > 0 },
@@ -1178,9 +1940,15 @@ class AgyAppStore(
                     refreshActiveInspectorTab()
                 }
             }.onFailure { err ->
+                val offlineErr = (err as? AgyApiException)?.offline == true
                 _state.update {
                     if (it.activeSessionId != sessionId) it
-                    else it.copy(loadingHistory = false, errorMessage = err.message ?: "Failed to load history")
+                    else it.copy(
+                        loadingHistory = false,
+                        activeOffline = offlineErr || it.activeOffline,
+                        activeHistorySource = if (offlineErr) "offline_cache" else it.activeHistorySource,
+                        errorMessage = err.message ?: "Failed to load history",
+                    )
                 }
             }
         }
@@ -1191,8 +1959,9 @@ class AgyAppStore(
         val st = _state.value
         val sid = st.activeSessionId ?: return
         val before = st.activeNextBefore ?: return
-        if (st.loadingEarlier || !st.activeHasMore) return
+        if (st.loadingEarlier || !st.activeHasMore || st.activeOffline) return
         val session = st.activeSession
+        val nodeId = session?.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         _state.update { it.copy(loadingEarlier = true) }
         scope.launch {
             runCatching {
@@ -1202,6 +1971,7 @@ class AgyAppStore(
                     cwd = session?.cwd,
                     limit = 20,
                     before = before,
+                    nodeId = nodeId,
                 )
             }.onSuccess { older ->
                 _state.update { cur ->
@@ -1229,8 +1999,10 @@ class AgyAppStore(
         additionalDirectories: List<String> = emptyList(),
         model: String? = null,
         effort: String? = null,
+        nodeId: String? = null,
     ) {
         val currentApi = api ?: return
+        val targetNode = (nodeId ?: _state.value.draftNodeId).takeIf { it.isNotBlank() && it != "local" }
         scope.launch {
             runCatching {
                 currentApi.createSession(
@@ -1239,30 +2011,49 @@ class AgyAppStore(
                     additionalDirectories = additionalDirectories,
                     model = model,
                     effort = effort,
+                    nodeId = targetNode,
                 )
             }.onSuccess { created ->
                 refreshSessions()
                 cancelPendingTailPatch()
+                val createdNode = created.nodeId?.takeIf { it.isNotBlank() && it != "local" } ?: targetNode
+                val resolvedLabel = created.nodeLabel
+                    ?: createdNode?.let { nid -> _state.value.nodes.firstOrNull { it.id == nid }?.label }
                 val summary = SessionSummary(
                     sessionId = created.sessionId,
                     title = created.title.ifBlank { "New conversation" },
                     cwd = created.cwd,
                     provider = created.provider,
+                    projectId = created.projectId,
                     projectKey = created.projectKey,
-                    projectName = created.projectName.ifBlank { created.cwd.substringAfterLast('/').ifBlank { "Unassigned" } },
+                    projectName = created.projectName.ifBlank {
+                        created.cwd.substringAfterLast('/').substringAfterLast('\\').ifBlank { "Unassigned" }
+                    },
+                    nodeId = createdNode,
+                    nodeLabel = resolvedLabel,
+                    nodeOnline = created.nodeOnline,
+                    updatedAt = "9999-12-31T23:59:59.999Z",
                     canDelete = created.provider == "opencode",
                 )
                 _state.update { st ->
+                    val prevKey = draftKeyForSession(st.activeSessionId)
+                    val nextDrafts = saveComposerDraftToMap(st.composerDrafts, prevKey, st.draftText, st.pendingAttachments)
+                        .toMutableMap()
+                        .apply { remove("__new__") }
                     val merged = if (st.sessions.any { it.sessionId == summary.sessionId }) st.sessions else listOf(summary) + st.sessions
+                    val sorted = if (st.nodes.isNotEmpty() || createdNode != null) sortSessionsByUpdatedAtDesc(merged) else merged
                     st.withClearedActiveSession(nextSessionId = created.sessionId).copy(
-                        sessions = merged,
+                        sessions = sorted,
                         activeConfigOptions = created.configOptions,
                         activeModelState = created.modelState,
                         activeAcpAttached = true,
+                        draftText = "",
+                        pendingAttachments = emptyList(),
+                        composerDrafts = nextDrafts,
                         errorMessage = null,
                     )
                 }
-                socketClient.subscribe(created.sessionId, created.cwd, created.provider)
+                socketClient.subscribe(created.sessionId, created.cwd, created.provider, nodeId = createdNode)
                 if (_state.value.inspector.visible) {
                     refreshActiveInspectorTab()
                 }
@@ -1274,9 +2065,10 @@ class AgyAppStore(
 
     fun renameSession(sessionId: String, newTitle: String) {
         val currentApi = api ?: return
+        val nodeId = sessionNodeId(sessionId)
         scope.launch {
             runCatching {
-                currentApi.patchSessionMeta(sessionId = sessionId, title = newTitle.trim())
+                currentApi.patchSessionMeta(sessionId = sessionId, title = newTitle.trim(), nodeId = nodeId)
             }.onSuccess {
                 _state.update { st ->
                     st.copy(
@@ -1294,9 +2086,10 @@ class AgyAppStore(
 
     fun setSessionArchived(sessionId: String, archived: Boolean) {
         val currentApi = api ?: return
+        val nodeId = sessionNodeId(sessionId)
         scope.launch {
             runCatching {
-                currentApi.patchSessionMeta(sessionId = sessionId, archived = archived)
+                currentApi.patchSessionMeta(sessionId = sessionId, archived = archived, nodeId = nodeId)
             }.onSuccess {
                 _state.update { st ->
                     st.copy(
@@ -1311,11 +2104,103 @@ class AgyAppStore(
         }
     }
 
-    fun deleteSession(sessionId: String, provider: String?) {
+    fun moveSessionToProject(sessionId: String, projectId: String?) {
         val currentApi = api ?: return
+        val nodeId = sessionNodeId(sessionId)
         scope.launch {
             runCatching {
-                currentApi.deleteSession(sessionId = sessionId, provider = provider)
+                // Send "" (not null) to reset projectOverrideId because AgyJson omits nulls (explicitNulls = false)
+                currentApi.patchSessionMeta(
+                    sessionId = sessionId,
+                    projectId = projectId?.trim().orEmpty(),
+                    nodeId = nodeId,
+                )
+            }.onSuccess {
+                refreshSessions()
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = err.message ?: "Failed to move chat") }
+            }
+        }
+    }
+
+    fun forkSession(sessionId: String? = _state.value.activeSessionId, mode: String = "balanced") {
+        val currentApi = api ?: return
+        val sid = sessionId?.takeIf { it.isNotBlank() } ?: return
+        val stSnapshot = _state.value
+        val session = stSnapshot.sessions.firstOrNull { it.sessionId == sid }
+        if (session?.nodeOnline == false || (stSnapshot.activeSessionId == sid && stSnapshot.activeOffline)) {
+            _state.update { it.copy(errorMessage = "Device is offline — cannot fork cached conversation") }
+            return
+        }
+        if (session?.busy == true) {
+            _state.update { it.copy(errorMessage = "Wait for the current turn to finish before forking") }
+            return
+        }
+        val targetNode = session?.nodeId?.takeIf { it.isNotBlank() && it != "local" }
+        scope.launch {
+            runCatching {
+                currentApi.forkSession(
+                    sessionId = sid,
+                    cwd = session?.cwd?.takeIf { it.isNotBlank() },
+                    provider = session?.provider?.takeIf { it.isNotBlank() },
+                    nodeId = targetNode,
+                    mode = mode,
+                    sourceTitle = session?.displayTitle,
+                )
+            }.onSuccess { forked ->
+                val forkSid = forked.sessionId.ifBlank { return@onSuccess }
+                cancelPendingTailPatch()
+                val summary = SessionSummary(
+                    sessionId = forkSid,
+                    activeSessionId = forked.activeSessionId,
+                    title = forked.title.ifBlank { "Forked conversation" },
+                    cwd = forked.cwd,
+                    provider = forked.provider.ifBlank { session?.provider ?: "agy" },
+                    projectId = forked.projectId.ifBlank { session?.projectId.orEmpty() },
+                    projectKey = forked.projectKey.ifBlank { session?.projectKey.orEmpty() },
+                    projectName = forked.projectName.ifBlank { session?.projectName.orEmpty() },
+                    nodeId = forked.nodeId ?: targetNode,
+                    nodeLabel = forked.nodeLabel ?: session?.nodeLabel,
+                    nodeOnline = forked.nodeOnline,
+                    updatedAt = "9999-12-31T23:59:59.999Z",
+                    canDelete = forked.provider == "opencode",
+                )
+                _state.update { st ->
+                    val prevKey = draftKeyForSession(st.activeSessionId)
+                    val nextDrafts = saveComposerDraftToMap(st.composerDrafts, prevKey, st.draftText, st.pendingAttachments)
+                    val merged = if (st.sessions.any { it.sessionId == forkSid }) st.sessions else listOf(summary) + st.sessions
+                    val sorted = if (st.nodes.isNotEmpty() || targetNode != null) sortSessionsByUpdatedAtDesc(merged) else merged
+                    st.withClearedActiveSession(nextSessionId = forkSid).copy(
+                        sessions = sorted,
+                        activeHistorySource = forked.source,
+                        activeOffline = forked.offline,
+                        activeMessages = forked.messages,
+                        activeHasMore = forked.hasMore,
+                        activeNextBefore = forked.nextBefore ?: forked.startIndex.takeIf { it > 0 },
+                        activeConfigOptions = forked.configOptions,
+                        activeAvailableCommands = forked.availableCommands,
+                        activeModelState = forked.modelState,
+                        activeAcpAttached = forked.acpAttached || forked.source == "memory",
+                        draftText = "",
+                        pendingAttachments = emptyList(),
+                        composerDrafts = nextDrafts,
+                        errorMessage = null,
+                    )
+                }
+                socketClient.subscribe(forkSid, forked.cwd, forked.provider.ifBlank { session?.provider }, nodeId = targetNode)
+                refreshSessions()
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = err.message ?: "Failed to fork conversation") }
+            }
+        }
+    }
+
+    fun deleteSession(sessionId: String, provider: String?) {
+        val currentApi = api ?: return
+        val nodeId = sessionNodeId(sessionId)
+        scope.launch {
+            runCatching {
+                currentApi.deleteSession(sessionId = sessionId, provider = provider, nodeId = nodeId)
             }.onSuccess {
                 if (_state.value.activeSessionId == sessionId) {
                     cancelPendingTailPatch()
@@ -1324,7 +2209,10 @@ class AgyAppStore(
                     val nextSessions = st.sessions.filterNot { it.sessionId == sessionId }
                     val clearingActive = st.activeSessionId == sessionId
                     val base = if (clearingActive) st.withClearedActiveSession(nextSessionId = null) else st
-                    base.copy(sessions = nextSessions)
+                    base.copy(
+                        sessions = nextSessions,
+                        composerDrafts = st.composerDrafts - sessionId,
+                    )
                 }
             }.onFailure { err ->
                 _state.update { it.copy(errorMessage = err.message ?: "Delete failed") }
@@ -1361,22 +2249,48 @@ class AgyAppStore(
                     } else {
                         reconciledResp
                     }
-                    st.copy(sessions = merged, projects = resp.projects)
+                    val nextNodes = resp.nodes.ifEmpty { st.nodes }
+                    val nextLocalLabel = resp.localNodeLabel?.takeIf { it.isNotBlank() } ?: st.localNodeLabel
+                    val finalSessions = if (nextNodes.isNotEmpty()) sortSessionsByUpdatedAtDesc(merged) else merged
+                    st.copy(
+                        sessions = finalSessions,
+                        projects = resp.projects,
+                        nodes = nextNodes,
+                        localNodeLabel = nextLocalLabel,
+                        settingsUi = st.settingsUi.copy(
+                            nodes = nextNodes,
+                            localNodeLabel = nextLocalLabel,
+                        ),
+                    )
                 }
                 updateKeepAliveService()
             }
         }
     }
 
-    fun loadProviderCatalog(providerId: String) {
+    fun loadProviderCatalog(providerId: String, cwd: String? = null, nodeId: String? = null) {
         val currentApi = api ?: return
-        val cwd = _state.value.activeSession?.cwd.orEmpty()
+        val resolvedNode = (nodeId ?: activeNodeId() ?: "local").ifBlank { "local" }
+        val remoteNode = resolvedNode.takeIf { it != "local" }
+        val targetCwd = cwd ?: _state.value.activeSession?.cwd.orEmpty()
         scope.launch {
             runCatching {
-                currentApi.getProviderCatalog(providerId = providerId, cwd = cwd.takeIf { it.isNotBlank() })
+                currentApi.getProviderCatalog(
+                    providerId = providerId,
+                    cwd = targetCwd.takeIf { it.isNotBlank() },
+                    nodeId = remoteNode,
+                )
             }.onSuccess { catalog ->
                 _state.update { st ->
-                    st.copy(providerCatalogs = st.providerCatalogs + (providerId to catalog))
+                    val nextByHost = st.providerCatalogsByHost.toMutableMap()
+                    nextByHost["$resolvedNode:$providerId:$targetCwd"] = catalog
+                    if (targetCwd.isNotEmpty() || !nextByHost.containsKey("$resolvedNode:$providerId:")) {
+                        nextByHost["$resolvedNode:$providerId:"] = catalog
+                    }
+                    st.copy(
+                        providerCatalogs = if (resolvedNode == "local") st.providerCatalogs + (providerId to catalog) else st.providerCatalogs,
+                        providerCatalogsByHost = nextByHost,
+                    )
                 }
             }
         }
@@ -1396,15 +2310,17 @@ class AgyAppStore(
 
     fun setConfigOption(configId: String, value: String) {
         val currentApi = api ?: return
-        val sid = _state.value.activeSessionId ?: return
-        val session = _state.value.activeSession
+        val st = _state.value
+        val sid = st.activeSessionId ?: return
+        val session = st.activeSession
+        val nodeId = session?.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         // For Antigravity sessions, route model/effort/mode changes through POST /model-state
         // so unloaded sessions succeed from disk instead of hitting 404 on /config (matching app.js).
         if ((session?.provider ?: "agy") == "agy" &&
             (configId == "model" || configId == "thought_level" || configId == "effort" || configId == "mode")
         ) {
-            val cur = _state.value.activeModelState ?: ModelState()
-            val catModels = _state.value.providerCatalogs["agy"]?.models.orEmpty()
+            val cur = st.activeModelState ?: ModelState()
+            val catModels = st.effectiveProviderCatalog("agy", session?.resolvedNodeId, session?.cwd)?.models.orEmpty()
             val nextState = when (configId) {
                 "mode" -> cur.copy(userMode = value)
                 "model" -> when {
@@ -1452,11 +2368,11 @@ class AgyAppStore(
 
         scope.launch {
             runCatching {
-                currentApi.setConfigOption(sid, configId, value, session?.provider, session?.cwd)
+                currentApi.setConfigOption(sid, configId, value, session?.provider, session?.cwd, nodeId = nodeId)
             }.onSuccess {
-                _state.update { st ->
-                    st.copy(
-                        activeConfigOptions = st.activeConfigOptions.map { opt ->
+                _state.update { curSt ->
+                    curSt.copy(
+                        activeConfigOptions = curSt.activeConfigOptions.map { opt ->
                             if (opt.id == configId || opt.category == configId) opt.copy(currentValue = value) else opt
                         },
                     )
@@ -1471,9 +2387,10 @@ class AgyAppStore(
         val currentApi = api ?: return
         val sid = _state.value.activeSessionId ?: return
         val session = _state.value.activeSession
+        val nodeId = session?.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         scope.launch {
             runCatching {
-                currentApi.setModelState(sid, modelState, session?.provider)
+                currentApi.setModelState(sid, modelState, session?.provider, nodeId = nodeId)
             }.onSuccess { resp ->
                 _state.update { st ->
                     if (st.activeSessionId != sid) st
@@ -1493,12 +2410,14 @@ class AgyAppStore(
         val st = _state.value
         val sid = st.activeSessionId ?: return
         val session = st.activeSession ?: return
+        if (st.activeOffline || !session.nodeOnline) return
+        val nodeId = session.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         scope.launch {
             runCatching {
                 if (session.provider == "opencode") {
-                    currentApi.loadSession(sid, session.cwd, session.provider)
+                    currentApi.loadSession(sid, session.cwd, session.provider, nodeId = nodeId)
                 } else {
-                    currentApi.resumeSession(sid, session.cwd, session.provider)
+                    currentApi.resumeSession(sid, session.cwd, session.provider, nodeId = nodeId)
                 }
             }.onSuccess { history ->
                 applyReconciledHistory(sid, history)
@@ -1511,9 +2430,10 @@ class AgyAppStore(
         val st = _state.value
         val sid = st.activeSessionId ?: return
         val session = st.activeSession ?: return
+        val nodeId = session.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         scope.launch {
             runCatching {
-                currentApi.getHistory(sessionId = sid, provider = session.provider, cwd = session.cwd)
+                currentApi.getHistory(sessionId = sid, provider = session.provider, cwd = session.cwd, nodeId = nodeId)
             }.onSuccess { history ->
                 applyReconciledHistory(sid, history)
             }
@@ -1521,7 +2441,8 @@ class AgyAppStore(
     }
 
     private fun applyReconciledHistory(sid: String, history: SessionHistoryResponse) {
-        val resolvedAttached = history.acpAttached || history.source == "memory"
+        val isOfflineResult = history.offline || history.source == "offline_cache"
+        val resolvedAttached = !isOfflineResult && (history.acpAttached || history.source == "memory")
         _state.update { cur ->
             if (cur.activeSessionId != sid) cur
             else {
@@ -1544,16 +2465,19 @@ class AgyAppStore(
                         }
                         s.copy(
                             title = nextTitle,
-                            busy = history.busy,
-                            busyStartedAt = if (history.busy) (history.busyStartedAt ?: s.busyStartedAt) else null,
+                            busy = if (isOfflineResult) false else history.busy,
+                            busyStartedAt = if (!isOfflineResult && history.busy) (history.busyStartedAt ?: s.busyStartedAt) else null,
                             provider = history.provider.ifBlank { s.provider },
                             activeSessionId = history.activeSessionId ?: s.activeSessionId,
                             cwd = history.cwd.ifBlank { s.cwd },
+                            nodeOnline = if (isOfflineResult) false else history.nodeOnline,
                         )
                     } else s
                 }
                 cur.copy(
                     sessions = updatedSessions,
+                    activeHistorySource = history.source.ifBlank { cur.activeHistorySource },
+                    activeOffline = isOfflineResult || cur.sessions.firstOrNull { it.sessionId == sid }?.nodeOnline == false,
                     activeMessages = mergedMsgs,
                     activeConfigOptions = history.configOptions.ifEmpty { cur.activeConfigOptions },
                     activeAvailableCommands = history.availableCommands.ifEmpty { cur.activeAvailableCommands },
@@ -1580,9 +2504,10 @@ class AgyAppStore(
         val currentApi = api ?: return
         val sid = _state.value.activeSessionId ?: return
         val session = _state.value.activeSession
+        val nodeId = session?.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         scope.launch {
             runCatching {
-                currentApi.proceedWithExecutor(sid, session?.cwd, session?.provider)
+                currentApi.proceedWithExecutor(sid, session?.cwd, session?.provider, nodeId = nodeId)
             }.onSuccess {
                 _state.update { it.copy(awaitingProceed = false) }
             }.onFailure { err ->
@@ -1675,6 +2600,7 @@ class AgyAppStore(
         val sid = _state.value.activeSessionId ?: return
         val session = _state.value.activeSession ?: return
         val staged = _state.value.stagedHandoff ?: return
+        val nodeId = session.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         scope.launch {
             runCatching {
                 currentApi.handoffPreview(
@@ -1689,6 +2615,7 @@ class AgyAppStore(
                         cwd = staged.cwd.takeIf { it.isNotBlank() },
                         artifactNames = staged.artifactNames,
                     ),
+                    nodeId = nodeId,
                 )
             }.onSuccess { preview ->
                 _state.update { st ->
@@ -1727,11 +2654,27 @@ class AgyAppStore(
             return
         }
 
+        val forkCmd = Regex("^/fork(?:\\s+(light|balanced|deep|full))?\\s*$", RegexOption.IGNORE_CASE).matchEntire(trimmed)
+        if (forkCmd != null) {
+            val rawMode = forkCmd.groupValues[1].lowercase().ifBlank { "balanced" }
+            val mode = if (rawMode == "full") "deep" else rawMode
+            if (text == _state.value.draftText) {
+                _state.update { it.copy(draftText = "") }
+            }
+            forkSession(sessionId = _state.value.activeSessionId, mode = mode)
+            return
+        }
+
         val currentApi = api ?: return
         val stSnapshot = _state.value
         if (stSnapshot.sendingPrompt && !queueIfBusy) return
         val sid = stSnapshot.activeSessionId ?: return
         val session = stSnapshot.activeSession
+        if (stSnapshot.activeOffline || session?.nodeOnline == false) {
+            _state.update { it.copy(errorMessage = "Device is offline — read-only cached transcript") }
+            return
+        }
+        val nodeId = session?.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         val wasBusy = session?.busy == true
         val prevBusyStartedAt = session?.busyStartedAt
         val wasAttached = stSnapshot.activeAcpAttached
@@ -1787,6 +2730,7 @@ class AgyAppStore(
                 attachingSession = needsAttach,
                 draftText = "",
                 pendingAttachments = emptyList(),
+                composerDrafts = st.composerDrafts - sid,
                 stagedHandoff = null,
                 activeMessages = nextMsgs,
                 sessions = nextSessions,
@@ -1801,6 +2745,7 @@ class AgyAppStore(
                         sessionId = sid,
                         cwd = session?.cwd,
                         provider = session?.provider,
+                        nodeId = nodeId,
                     )
                     applyReconciledHistory(sid, resumed.copy(acpAttached = true))
                     if (optimisticMsg != null) {
@@ -1830,15 +2775,17 @@ class AgyAppStore(
                         attachments = attachments,
                         queueIfBusy = shouldQueue,
                         pendingSwitch = pendingSwitch,
+                        nodeId = nodeId,
                     )
                 } catch (err: AgyApiException) {
                     // Self-heal if server idle-evicted the session right before prompt arrived
-                    if (err.statusCode == 404 && pendingSwitch == null) {
+                    if (err.statusCode == 404 && pendingSwitch == null && !err.offline) {
                         _state.update { it.copy(attachingSession = true) }
                         val resumed = currentApi.resumeSession(
                             sessionId = sid,
                             cwd = session?.cwd,
                             provider = session?.provider,
+                            nodeId = nodeId,
                         )
                         applyReconciledHistory(sid, resumed.copy(acpAttached = true))
                         _state.update { it.copy(attachingSession = false) }
@@ -1850,6 +2797,7 @@ class AgyAppStore(
                             attachments = attachments,
                             queueIfBusy = shouldQueue,
                             pendingSwitch = null,
+                            nodeId = nodeId,
                         )
                     } else {
                         throw err
@@ -1891,7 +2839,7 @@ class AgyAppStore(
                         )
                     }
                     if (_state.value.activeSessionId == sid) {
-                        socketClient.subscribe(sid, nextCwd, nextProv)
+                        socketClient.subscribe(sid, nextCwd, nextProv, nodeId = nodeId)
                     }
                 } else if (parsed?.queued == true) {
                     _state.update { st ->
@@ -1944,23 +2892,46 @@ class AgyAppStore(
                 }
                 updateKeepAliveService()
             }.onFailure { err ->
-                val isNotLoaded = err is AgyApiException && err.statusCode == 404
+                val apiErr = err as? AgyApiException
+                val isNotLoaded = apiErr?.statusCode == 404
+                val isOfflineErr = apiErr?.offline == true
                 _state.update { st ->
-                    val rolledBackMsgs = if (optimisticMsg != null && st.activeSessionId == sid) {
+                    val isCurrent = st.activeSessionId == sid
+                    val rolledBackMsgs = if (optimisticMsg != null && isCurrent) {
                         st.activeMessages.filterNot { it.id == optimisticMsg.id }
                     } else {
                         st.activeMessages
                     }
+                    val restoredDraftText = if (isCurrent && st.draftText.isBlank()) trimmed else st.draftText
+                    val restoredAttachments = if (isCurrent && st.pendingAttachments.isEmpty()) attachments else st.pendingAttachments
+                    val nextDrafts = if (!isCurrent && (trimmed.isNotBlank() || attachments.isNotEmpty())) {
+                        val existing = st.composerDrafts[sid]
+                        if (existing == null || (existing.text.isBlank() && existing.attachments.isEmpty())) {
+                            saveComposerDraftToMap(st.composerDrafts, sid, trimmed, attachments)
+                        } else {
+                            st.composerDrafts
+                        }
+                    } else {
+                        st.composerDrafts
+                    }
                     st.copy(
                         sendingPrompt = false,
                         attachingSession = false,
-                        draftText = if (st.draftText.isBlank()) trimmed else st.draftText,
-                        pendingAttachments = if (st.pendingAttachments.isEmpty()) attachments else st.pendingAttachments,
-                        stagedHandoff = staged,
+                        draftText = restoredDraftText,
+                        pendingAttachments = restoredAttachments,
+                        composerDrafts = nextDrafts,
+                        stagedHandoff = if (isCurrent) staged else st.stagedHandoff,
                         activeMessages = rolledBackMsgs,
-                        activeAcpAttached = if (st.activeSessionId == sid && isNotLoaded) false else st.activeAcpAttached,
+                        activeAcpAttached = if (isCurrent && (isNotLoaded || isOfflineErr)) false else st.activeAcpAttached,
+                        activeOffline = if (isCurrent && isOfflineErr) true else st.activeOffline,
+                        activeHistorySource = if (isCurrent && isOfflineErr) "offline_cache" else st.activeHistorySource,
                         sessions = st.sessions.map { s ->
-                            if (s.sessionId == sid) s.copy(busy = wasBusy, busyStartedAt = prevBusyStartedAt) else s
+                            if (s.sessionId == sid) {
+                                s.copy(
+                                    busy = if (isOfflineErr) false else wasBusy,
+                                    busyStartedAt = if (isOfflineErr) null else prevBusyStartedAt,
+                                )
+                            } else s
                         },
                         errorMessage = err.message ?: "Prompt failed",
                     )
@@ -1973,8 +2944,9 @@ class AgyAppStore(
     fun cancelActiveTurn() {
         val currentApi = api ?: return
         val sid = _state.value.activeSessionId ?: return
+        val nodeId = activeNodeId()
         scope.launch {
-            runCatching { currentApi.cancelTurn(sid) }
+            runCatching { currentApi.cancelTurn(sid, nodeId = nodeId) }
                 .onFailure {
                     // Reconcile if cancel returns 404/409 so busy cannot remain stuck
                     reconcileActiveSession()
@@ -1985,30 +2957,45 @@ class AgyAppStore(
     fun sendQueuedNow(itemId: String) {
         val currentApi = api ?: return
         val sid = _state.value.activeSessionId ?: return
-        scope.launch { runCatching { currentApi.sendQueuedMessageNow(sid, itemId) } }
+        val nodeId = activeNodeId()
+        scope.launch { runCatching { currentApi.sendQueuedMessageNow(sid, itemId, nodeId = nodeId) } }
     }
 
     fun removeQueued(itemId: String) {
         val currentApi = api ?: return
         val sid = _state.value.activeSessionId ?: return
-        scope.launch { runCatching { currentApi.removeQueuedMessage(sid, itemId) } }
+        val nodeId = activeNodeId()
+        scope.launch { runCatching { currentApi.removeQueuedMessage(sid, itemId, nodeId = nodeId) } }
     }
 
     fun clearQueued() {
         val currentApi = api ?: return
         val sid = _state.value.activeSessionId ?: return
-        scope.launch { runCatching { currentApi.clearQueuedMessages(sid) } }
+        val nodeId = activeNodeId()
+        scope.launch { runCatching { currentApi.clearQueuedMessages(sid, nodeId = nodeId) } }
     }
 
     fun respondPermission(requestId: String, optionId: String?, cancelled: Boolean = false) {
         val currentApi = api ?: return
+        val permSid = _state.value.pendingPermissions.firstOrNull { it.requestId == requestId }?.sessionId
+        val nodeId = extractNodeIdFromScopedId(requestId) ?: permSid?.takeIf { it.isNotBlank() }?.let(::sessionNodeId)
         scope.launch {
             runCatching {
-                currentApi.respondPermission(requestId, optionId, cancelled)
+                currentApi.respondPermission(requestId, optionId, cancelled, nodeId = nodeId)
             }.onSuccess {
                 notifier.cancelNotification(requestId)
                 _state.update { st ->
-                    st.copy(pendingPermissions = st.pendingPermissions.filterNot { it.requestId == requestId })
+                    val removedBySid = st.pendingPermissions.filter { it.requestId == requestId }.groupingBy { it.sessionId }.eachCount()
+                    val nextSessions = if (removedBySid.isEmpty()) st.sessions else {
+                        st.sessions.map { s ->
+                            val dec = removedBySid[s.sessionId] ?: 0
+                            if (dec > 0) s.copy(pendingPermissionCount = (s.pendingPermissionCount - dec).coerceAtLeast(0)) else s
+                        }
+                    }
+                    st.copy(
+                        sessions = nextSessions,
+                        pendingPermissions = st.pendingPermissions.filterNot { it.requestId == requestId },
+                    )
                 }
             }
         }
@@ -2021,6 +3008,8 @@ class AgyAppStore(
         cancelled: Boolean = false,
     ) {
         val currentApi = api ?: return
+        val qSid = _state.value.pendingQuestions.firstOrNull { it.requestId == requestId }?.sessionId
+        val nodeId = extractNodeIdFromScopedId(requestId) ?: qSid?.takeIf { it.isNotBlank() }?.let(::sessionNodeId)
         scope.launch {
             runCatching {
                 currentApi.respondQuestion(
@@ -2029,11 +3018,22 @@ class AgyAppStore(
                     content = content,
                     answers = answers,
                     cancelled = cancelled,
+                    nodeId = nodeId,
                 )
             }.onSuccess {
                 notifier.cancelNotification(requestId)
                 _state.update { st ->
-                    st.copy(pendingQuestions = st.pendingQuestions.filterNot { it.requestId == requestId })
+                    val removedBySid = st.pendingQuestions.filter { it.requestId == requestId }.groupingBy { it.sessionId }.eachCount()
+                    val nextSessions = if (removedBySid.isEmpty()) st.sessions else {
+                        st.sessions.map { s ->
+                            val dec = removedBySid[s.sessionId] ?: 0
+                            if (dec > 0) s.copy(pendingQuestionCount = (s.pendingQuestionCount - dec).coerceAtLeast(0)) else s
+                        }
+                    }
+                    st.copy(
+                        sessions = nextSessions,
+                        pendingQuestions = st.pendingQuestions.filterNot { it.requestId == requestId },
+                    )
                 }
             }.onFailure { err ->
                 _state.update { it.copy(errorMessage = err.message ?: "Failed to submit answer") }
@@ -2095,7 +3095,6 @@ class AgyAppStore(
             InspectorTab.Files -> refreshFileTree("")
             InspectorTab.Swarm -> refreshSwarm()
             InspectorTab.Terminal -> connectTerminal()
-            InspectorTab.Browser -> refreshBrowserListeners()
         }
     }
 
@@ -2104,10 +3103,11 @@ class AgyAppStore(
         val session = _state.value.activeSession ?: return
         val targetSid = session.sessionId
         val targetCwd = session.cwd
+        val nodeId = session.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         _state.update { it.copy(inspector = it.inspector.copy(loadingEnvironment = true)) }
         scope.launch {
             runCatching {
-                currentApi.getEnvironment(targetSid, targetCwd, session.provider)
+                currentApi.getEnvironment(targetSid, targetCwd, session.provider, nodeId = nodeId)
             }.onSuccess { env ->
                 _state.update { st ->
                     if (st.activeSessionId != targetSid) st
@@ -2141,10 +3141,11 @@ class AgyAppStore(
         val session = _state.value.activeSession ?: return
         val targetSid = session.sessionId
         val targetCwd = session.cwd
+        val nodeId = session.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         _state.update { it.copy(inspector = it.inspector.copy(loadingChanges = true)) }
         scope.launch {
             runCatching {
-                currentApi.getChanges(targetCwd)
+                currentApi.getChanges(targetCwd, sessionId = targetSid, nodeId = nodeId)
             }.onSuccess { changes ->
                 _state.update { st ->
                     if (st.activeSessionId != targetSid) st
@@ -2164,12 +3165,13 @@ class AgyAppStore(
         val session = _state.value.activeSession ?: return
         val targetSid = session.sessionId
         val targetCwd = session.cwd
+        val nodeId = session.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         if (relPath.isEmpty()) {
             _state.update { it.copy(inspector = it.inspector.copy(loadingFiles = true)) }
         }
         scope.launch {
             runCatching {
-                currentApi.getFileTree(targetCwd, targetSid, relPath)
+                currentApi.getFileTree(targetCwd, targetSid, relPath, nodeId = nodeId)
             }.onSuccess { tree ->
                 _state.update { st ->
                     if (st.activeSessionId != targetSid) st
@@ -2203,11 +3205,12 @@ class AgyAppStore(
         val session = _state.value.activeSession ?: return
         val targetSid = session.sessionId
         val targetCwd = session.cwd
+        val nodeId = session.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         val highlightLines = MarkdownParser.parseFileLinkLines(relPath)
         _state.update { it.copy(inspector = it.inspector.copy(loadingOpenFile = true)) }
         scope.launch {
             runCatching {
-                currentApi.getWorkspaceFile(targetCwd, targetSid, relPath, source)
+                currentApi.getWorkspaceFile(targetCwd, targetSid, relPath, source, nodeId = nodeId)
             }.onSuccess { file ->
                 _state.update { st ->
                     if (st.activeSessionId != targetSid) st
@@ -2238,36 +3241,103 @@ class AgyAppStore(
         val currentApi = api ?: return
         val session = _state.value.activeSession ?: return
         val targetSid = session.sessionId
+        val nodeId = session.nodeId?.takeIf { it.isNotBlank() && it != "local" }
         _state.update { it.copy(inspector = it.inspector.copy(loadingSwarm = true)) }
         scope.launch {
             runCatching {
-                currentApi.getSwarm(targetSid, session.provider)
+                currentApi.getSwarm(targetSid, session.provider, nodeId = nodeId)
             }.onSuccess { swarm ->
                 _state.update { st ->
                     if (st.activeSessionId != targetSid) st
                     else st.copy(inspector = st.inspector.copy(swarm = swarm, loadingSwarm = false))
                 }
-            }.onFailure {
+            }.onFailure { err ->
+                val offlineErr = (err as? AgyApiException)?.offline == true
                 _state.update { st ->
                     if (st.activeSessionId != targetSid) st
-                    else st.copy(inspector = st.inspector.copy(loadingSwarm = false))
+                    else st.copy(
+                        inspector = st.inspector.copy(
+                            swarm = if (offlineErr) SwarmStateResponse(offline = true, nodeId = nodeId) else st.inspector.swarm,
+                            loadingSwarm = false,
+                        ),
+                    )
                 }
             }
         }
     }
 
-    fun connectTerminal() {
+    fun connectTerminal(forceReconnect: Boolean = false) {
         val st = _state.value
         if (!st.authenticated || st.baseUrl.isBlank() || st.bearerToken.isBlank()) return
-        val cwd = st.activeSession?.cwd?.takeIf { it.isNotBlank() }
-            ?: st.workspaces.firstOrNull()?.path.orEmpty()
+        val active = st.activeSession
+        val targetNode = active?.nodeId?.takeIf { it.isNotBlank() && it != "local" }
+        val targetNodeObj = targetNode?.let { nid -> st.nodes.firstOrNull { it.id == nid } }
+        if (targetNodeObj != null) {
+            if (!targetNodeObj.online) {
+                terminalSocketClient.disconnect()
+                _state.update {
+                    it.copy(
+                        inspector = it.inspector.copy(
+                            terminalBlockedCode = 4503,
+                            terminalStatusMessage = "${targetNodeObj.label.ifBlank { targetNode }} is offline",
+                        ),
+                    )
+                }
+                return
+            }
+            if (targetNodeObj.capabilities.noTerminal) {
+                terminalSocketClient.disconnect()
+                _state.update {
+                    it.copy(
+                        inspector = it.inspector.copy(
+                            terminalBlockedCode = 4403,
+                            terminalStatusMessage = "Terminal disabled on this device (--no-terminal)",
+                        ),
+                    )
+                }
+                return
+            }
+        }
+        val cwd = if (targetNode == null) {
+            active?.cwd?.takeIf { it.isNotBlank() }
+                ?: st.workspaces.firstOrNull { (it.nodeId ?: "local") == "local" }?.path.orEmpty()
+        } else {
+            // Never fall back to a local Hub workspace path when connecting to a spoke
+            active.cwd
+        }
+        val cacheKey = "${targetNode ?: "local"}:$cwd"
+        if (st.inspector.terminalCacheKey != cacheKey) {
+            terminalBuffer.reset()
+            val cached = terminalScrollbackCache[cacheKey]
+            if (!cached.isNullOrEmpty()) {
+                terminalBuffer.write(cached)
+            }
+        }
+        terminalLruKeys.remove(cacheKey)
+        terminalLruKeys.addLast(cacheKey)
+        while (terminalLruKeys.size > 6) {
+            val evicted = terminalLruKeys.removeFirst()
+            terminalScrollbackCache.remove(evicted)
+        }
+        _state.update {
+            it.copy(
+                inspector = it.inspector.copy(
+                    terminalCacheKey = cacheKey,
+                    terminalBlockedCode = null,
+                    terminalStatusMessage = null,
+                    terminalRevision = it.inspector.terminalRevision + 1,
+                ),
+            )
+        }
         terminalSocketClient.connect(
             baseUrl = st.baseUrl,
             bearerToken = st.bearerToken,
             cwd = cwd,
+            nodeId = targetNode,
             cols = terminalBuffer.cols,
             rows = terminalBuffer.rows,
             extraHeaders = st.extraHeaders,
+            forceReconnect = forceReconnect,
         )
     }
 
@@ -2281,25 +3351,32 @@ class AgyAppStore(
     fun sendTerminalSignal(sig: String = "SIGINT") = terminalSocketClient.sendSignal(sig)
     fun clearTerminal() {
         terminalBuffer.reset()
+        val activeKey = _state.value.inspector.terminalCacheKey
+        if (activeKey.isNotBlank()) terminalScrollbackCache.remove(activeKey)
         terminalSocketClient.sendClear()
         _state.update { it.copy(inspector = it.inspector.copy(terminalRevision = it.inspector.terminalRevision + 1)) }
     }
 
     fun restartTerminal() {
         terminalBuffer.reset()
+        val activeKey = _state.value.inspector.terminalCacheKey
+        if (activeKey.isNotBlank()) terminalScrollbackCache.remove(activeKey)
         terminalSocketClient.sendRestart()
         _state.update {
             it.copy(
                 inspector = it.inspector.copy(
                     terminalExited = false,
                     terminalExitCode = null,
+                    terminalBlockedCode = null,
+                    terminalStatusMessage = null,
                     terminalRevision = it.inspector.terminalRevision + 1,
                 ),
             )
         }
     }
 
-    private fun applyTerminalEvent(evt: org.ko6lvm.agyremote.shared.model.TerminalWsEvent) {
+    internal fun applyTerminalEvent(evt: org.ko6lvm.agyremote.shared.model.TerminalWsEvent) {
+        val activeKey = _state.value.inspector.terminalCacheKey
         when (evt.type) {
             "ready" -> {
                 terminalBuffer.reset()
@@ -2307,10 +3384,16 @@ class AgyAppStore(
                 if (evt.scrollback.isNotEmpty()) {
                     terminalBuffer.write(evt.scrollback)
                 }
+                if (activeKey.isNotBlank()) {
+                    terminalScrollbackCache[activeKey] = evt.scrollback.takeLast(128_000)
+                }
                 _state.update {
                     it.copy(
                         inspector = it.inspector.copy(
                             terminalCwd = evt.cwd,
+                            terminalBackend = evt.backend.orEmpty(),
+                            terminalBlockedCode = null,
+                            terminalStatusMessage = null,
                             terminalExited = evt.exited,
                             terminalExitCode = evt.exitCode,
                             terminalRevision = it.inspector.terminalRevision + 1,
@@ -2321,6 +3404,10 @@ class AgyAppStore(
             "output" -> {
                 if (evt.data.isNotEmpty()) {
                     terminalBuffer.write(evt.data)
+                    if (activeKey.isNotBlank()) {
+                        terminalScrollbackCache[activeKey] =
+                            (terminalScrollbackCache[activeKey].orEmpty() + evt.data).takeLast(128_000)
+                    }
                     _state.update {
                         it.copy(inspector = it.inspector.copy(terminalRevision = it.inspector.terminalRevision + 1))
                     }
@@ -2337,33 +3424,37 @@ class AgyAppStore(
                     )
                 }
             }
-        }
-    }
-
-    fun refreshBrowserListeners() {
-        val currentApi = api ?: return
-        _state.update { it.copy(inspector = it.inspector.copy(loadingListeners = true)) }
-        scope.launch {
-            runCatching { currentApi.getBrowserListeners() }.onSuccess { resp ->
-                _state.update { st ->
-                    val currentPort = st.inspector.selectedBrowserPort
-                    val nextPort = currentPort ?: resp.listeners.firstOrNull()?.port
-                    st.copy(
-                        inspector = st.inspector.copy(
-                            browserListeners = resp.listeners,
-                            selectedBrowserPort = nextPort,
-                            loadingListeners = false,
+            "error" -> {
+                _state.update {
+                    it.copy(
+                        inspector = it.inspector.copy(
+                            terminalStatusMessage = evt.error ?: evt.data.ifBlank { "Terminal error" },
+                            terminalRevision = it.inspector.terminalRevision + 1,
                         ),
                     )
                 }
-            }.onFailure {
-                _state.update { it.copy(inspector = it.inspector.copy(loadingListeners = false)) }
+            }
+            "closed" -> {
+                val msg = when (evt.code) {
+                    4401 -> evt.error ?: "Authentication expired — sign in again"
+                    4403 -> evt.error ?: "Terminal disabled or unsupported on this device (requires >= v0.3.33 without --no-terminal)"
+                    4404 -> evt.error ?: "Target device was not found"
+                    4429 -> evt.error ?: "Maximum terminal sessions reached on this device"
+                    4503 -> evt.error ?: "Target device is offline"
+                    4504 -> evt.error ?: "Timed out opening remote terminal"
+                    else -> evt.error ?: "Terminal connection closed (${evt.code ?: ""})"
+                }
+                _state.update {
+                    it.copy(
+                        inspector = it.inspector.copy(
+                            terminalBlockedCode = evt.code,
+                            terminalStatusMessage = msg,
+                            terminalRevision = it.inspector.terminalRevision + 1,
+                        ),
+                    )
+                }
             }
         }
-    }
-
-    fun selectBrowserPort(port: Int) {
-        _state.update { it.copy(inspector = it.inspector.copy(selectedBrowserPort = port)) }
     }
 
     // --- Coalesced WebSocket Event Dispatcher ---
@@ -2523,22 +3614,125 @@ class AgyAppStore(
                 val nextStatus = event.status ?: event.acp
                 val agyDisconnected = nextStatus != null && !nextStatus.connected
                 _state.update { st ->
-                    val activeIsAgy = (st.activeSession?.provider ?: "agy") == "agy"
+                    val activeIsLocalAgy = (st.activeSession?.provider ?: "agy") == "agy" &&
+                        (st.activeSession?.resolvedNodeId ?: "local") == "local"
+                    val incomingCatalogs = event.providerCatalogs.orEmpty()
+                    val nextCatalogs = if (incomingCatalogs.isEmpty()) st.providerCatalogs else st.providerCatalogs + incomingCatalogs
+                    val nextByHost = if (incomingCatalogs.isEmpty()) {
+                        st.providerCatalogsByHost
+                    } else {
+                        st.providerCatalogsByHost.toMutableMap().apply {
+                            incomingCatalogs.forEach { (pid, cat) -> put("local:$pid:", cat) }
+                        }
+                    }
+                    val nextProvidersMap = event.providers?.takeIf { it.isNotEmpty() } ?: st.providersMap
                     st.copy(
                         acpStatus = nextStatus ?: st.acpStatus,
                         serverInfo = event.server ?: st.serverInfo,
+                        providersMap = nextProvidersMap,
+                        providerCatalogs = nextCatalogs,
+                        providerCatalogsByHost = nextByHost,
                         sessions = if (agyDisconnected) {
                             st.sessions.map { s ->
-                                if (s.provider == "agy") s.copy(busy = false, busyStartedAt = null) else s
+                                if (s.provider == "agy" && s.resolvedNodeId == "local") {
+                                    s.copy(busy = false, busyStartedAt = null)
+                                } else s
                             }
                         } else st.sessions,
-                        activeAcpAttached = if (agyDisconnected && activeIsAgy) false else st.activeAcpAttached,
-                        pendingPermissions = if (agyDisconnected) emptyList() else st.pendingPermissions,
-                        pendingQuestions = if (agyDisconnected) emptyList() else st.pendingQuestions,
-                        queuedMessages = if (agyDisconnected && activeIsAgy) emptyList() else st.queuedMessages,
+                        activeAcpAttached = if (agyDisconnected && activeIsLocalAgy) false else st.activeAcpAttached,
+                        pendingPermissions = if (agyDisconnected) {
+                            st.pendingPermissions.filter { p -> extractNodeIdFromScopedId(p.requestId) != null }
+                        } else st.pendingPermissions,
+                        pendingQuestions = if (agyDisconnected) {
+                            st.pendingQuestions.filter { q -> extractNodeIdFromScopedId(q.requestId) != null }
+                        } else st.pendingQuestions,
+                        queuedMessages = if (agyDisconnected && activeIsLocalAgy) emptyList() else st.queuedMessages,
                     )
                 }
                 updateKeepAliveService()
+            }
+
+            "node_status" -> {
+                val nid = event.nodeId?.takeIf { it.isNotBlank() && it != "local" } ?: return
+                val nextOnline = event.online ?: false
+                val decodedProviders: Map<String, NodeProviderStatus>? = event.providers?.mapNotNull { (k, v) ->
+                    runCatching { k to AgyJson.decodeFromJsonElement<NodeProviderStatus>(v) }.getOrNull()
+                }?.toMap()
+                var shouldReconnectTerminal = false
+                var shouldRefreshPairedNodes = false
+                _state.update { st ->
+                    val existing = st.nodes.firstOrNull { it.id == nid }
+                    val wasOnline = existing?.online ?: false
+                    val mergedNode = (existing ?: org.ko6lvm.agyremote.shared.model.PairedNode(id = nid)).let { base ->
+                        base.copy(
+                            label = event.label?.takeIf { it.isNotBlank() } ?: base.label,
+                            online = nextOnline,
+                            platform = event.platform?.takeIf { it.isNotBlank() } ?: base.platform,
+                            appVersion = event.appVersion?.takeIf { it.isNotBlank() } ?: base.appVersion,
+                            gitSha = event.gitSha?.takeIf { it.isNotBlank() } ?: base.gitSha,
+                            hasInventory = event.hasInventory ?: base.hasInventory,
+                            sessionCount = event.sessionCount ?: base.sessionCount,
+                            capabilities = event.capabilities ?: base.capabilities,
+                            machineConfig = event.machineConfig ?: base.machineConfig,
+                            updateStatus = event.updateStatus ?: base.updateStatus,
+                            usageScan = event.usageScan ?: base.usageScan,
+                            providers = decodedProviders?.takeIf { it.isNotEmpty() } ?: base.providers,
+                        )
+                    }
+                    val nextNodes = if (existing != null) {
+                        st.nodes.map { if (it.id == nid) mergedNode else it }
+                    } else {
+                        st.nodes + mergedNode
+                    }
+                    val nextSessions = st.sessions.map { s ->
+                        if (s.resolvedNodeId == nid) {
+                            s.copy(
+                                nodeOnline = nextOnline,
+                                nodeLabel = mergedNode.label.ifBlank { s.nodeLabel },
+                                busy = if (!nextOnline) false else s.busy,
+                                busyStartedAt = if (!nextOnline) null else s.busyStartedAt,
+                            )
+                        } else s
+                    }
+                    val activeBelongsToNode = st.activeSession?.resolvedNodeId == nid
+                    if (!wasOnline &&
+                        nextOnline &&
+                        activeBelongsToNode &&
+                        st.inspector.visible &&
+                        st.inspector.activeTab == InspectorTab.Terminal &&
+                        st.inspector.terminalBlockedCode == 4503
+                    ) {
+                        shouldReconnectTerminal = true
+                    }
+                    if (st.settingsUi.pairDialog?.nodeId == nid && nextOnline) {
+                        shouldRefreshPairedNodes = true
+                    }
+                    st.copy(
+                        nodes = nextNodes,
+                        sessions = nextSessions,
+                        activeOffline = if (activeBelongsToNode) !nextOnline else st.activeOffline,
+                        settingsUi = st.settingsUi.copy(nodes = nextNodes),
+                    )
+                }
+                if (shouldReconnectTerminal) connectTerminal(forceReconnect = true)
+                if (shouldRefreshPairedNodes) refreshNodes()
+                updateKeepAliveService()
+            }
+
+            "inventory_updated", "projects_updated" -> {
+                refreshSessions()
+                if (_state.value.nodes.isNotEmpty() || _state.value.activeView == AppView.Settings) {
+                    refreshNodes()
+                }
+            }
+
+            "customizations_sync_status" -> {
+                if (event.customizationsSummary != null) {
+                    _state.update {
+                        it.copy(settingsUi = it.settingsUi.copy(customizationsSummary = event.customizationsSummary))
+                    }
+                }
+                refreshNodes()
             }
 
             "session_update" -> {
@@ -2649,10 +3843,12 @@ class AgyAppStore(
                 val banner = event.banner
                 var nextCwd = ""
                 var nextProvider: String? = event.provider
+                var targetNode: String? = null
                 _state.update { st ->
                     val nextSessions = st.sessions.map { s ->
                         if (s.sessionId == sid) {
                             nextCwd = s.cwd
+                            targetNode = s.nodeId?.takeIf { it.isNotBlank() && it != "local" }
                             val prov = event.provider?.takeIf { it.isNotBlank() } ?: s.provider
                             nextProvider = prov
                             s.copy(
@@ -2678,7 +3874,7 @@ class AgyAppStore(
                     )
                 }
                 if (sid == _state.value.activeSessionId) {
-                    socketClient.subscribe(sid, nextCwd, nextProvider)
+                    socketClient.subscribe(sid, nextCwd, nextProvider, nodeId = targetNode)
                 }
             }
 
@@ -2749,13 +3945,17 @@ class AgyAppStore(
                         sessions = st.sessions.map { s ->
                             if (s.sessionId == sid) {
                                 s.copy(
-                                    customTitle = meta.customTitle,
-                                    hasCustomTitle = !meta.customTitle.isNullOrBlank(),
+                                    customTitle = meta.customTitle ?: s.customTitle,
+                                    hasCustomTitle = meta.customTitle?.isNotBlank() ?: s.hasCustomTitle,
                                     archived = meta.archived ?: s.archived,
+                                    projectId = meta.projectOverrideId ?: s.projectId,
                                 )
                             } else s
                         },
                     )
+                }
+                if (meta.projectOverrideId != null) {
+                    refreshSessions()
                 }
             }
 
@@ -2862,14 +4062,21 @@ class AgyAppStore(
                 val reqId = event.requestId
                 val tcId = event.toolCallId
                 val sid = event.sessionId
-                _state.value.pendingPermissions
-                    .filter { p ->
-                        (reqId != null && p.requestId == reqId) ||
-                            (tcId != null && p.toolCallId == tcId && (sid == null || p.sessionId == sid))
-                    }
-                    .forEach { notifier.cancelNotification(it.requestId) }
+                val matching = _state.value.pendingPermissions.filter { p ->
+                    (reqId != null && p.requestId == reqId) ||
+                        (tcId != null && p.toolCallId == tcId && (sid == null || p.sessionId == sid))
+                }
+                matching.forEach { notifier.cancelNotification(it.requestId) }
+                val removedBySid = matching.groupingBy { it.sessionId }.eachCount()
                 _state.update { st ->
+                    val nextSessions = if (removedBySid.isEmpty()) st.sessions else {
+                        st.sessions.map { s ->
+                            val dec = removedBySid[s.sessionId] ?: 0
+                            if (dec > 0) s.copy(pendingPermissionCount = (s.pendingPermissionCount - dec).coerceAtLeast(0)) else s
+                        }
+                    }
                     st.copy(
+                        sessions = nextSessions,
                         pendingPermissions = st.pendingPermissions.filterNot { p ->
                             (reqId != null && p.requestId == reqId) ||
                                 (tcId != null && p.toolCallId == tcId && (sid == null || p.sessionId == sid))
@@ -2893,7 +4100,19 @@ class AgyAppStore(
                 } ?: return
                 _state.update { st ->
                     if (st.pendingPermissions.any { it.requestId == perm.requestId }) st
-                    else st.copy(pendingPermissions = st.pendingPermissions + perm)
+                    else {
+                        val nextSessions = if (perm.sessionId.isNotBlank()) {
+                            st.sessions.map { s ->
+                                if (s.sessionId == perm.sessionId || s.activeSessionId == perm.sessionId) {
+                                    s.copy(pendingPermissionCount = s.pendingPermissionCount + 1)
+                                } else s
+                            }
+                        } else st.sessions
+                        st.copy(
+                            sessions = nextSessions,
+                            pendingPermissions = st.pendingPermissions + perm,
+                        )
+                    }
                 }
                 notifier.notify(
                     NativeNotificationEvent.PermissionRequired(
@@ -2909,8 +4128,19 @@ class AgyAppStore(
             "permission_resolved" -> {
                 val reqId = event.requestId ?: return
                 notifier.cancelNotification(reqId)
+                val removed = _state.value.pendingPermissions.filter { it.requestId == reqId }
+                val removedBySid = removed.groupingBy { it.sessionId }.eachCount()
                 _state.update { st ->
-                    st.copy(pendingPermissions = st.pendingPermissions.filterNot { it.requestId == reqId })
+                    val nextSessions = if (removedBySid.isEmpty()) st.sessions else {
+                        st.sessions.map { s ->
+                            val dec = removedBySid[s.sessionId] ?: 0
+                            if (dec > 0) s.copy(pendingPermissionCount = (s.pendingPermissionCount - dec).coerceAtLeast(0)) else s
+                        }
+                    }
+                    st.copy(
+                        sessions = nextSessions,
+                        pendingPermissions = st.pendingPermissions.filterNot { it.requestId == reqId },
+                    )
                 }
             }
 
@@ -2921,7 +4151,19 @@ class AgyAppStore(
                 if (q.requestId.isBlank()) return
                 _state.update { st ->
                     if (st.pendingQuestions.any { it.requestId == q.requestId }) st
-                    else st.copy(pendingQuestions = st.pendingQuestions + q)
+                    else {
+                        val nextSessions = if (q.sessionId.isNotBlank()) {
+                            st.sessions.map { s ->
+                                if (s.sessionId == q.sessionId || s.activeSessionId == q.sessionId) {
+                                    s.copy(pendingQuestionCount = s.pendingQuestionCount + 1)
+                                } else s
+                            }
+                        } else st.sessions
+                        st.copy(
+                            sessions = nextSessions,
+                            pendingQuestions = st.pendingQuestions + q,
+                        )
+                    }
                 }
                 val promptPreview = q.questions.firstOrNull()?.displayPrompt ?: q.message.ifBlank { "Agent asked a question" }
                 notifier.notify(
@@ -2936,8 +4178,19 @@ class AgyAppStore(
             "question_resolved" -> {
                 val reqId = event.requestId ?: return
                 notifier.cancelNotification(reqId)
+                val removed = _state.value.pendingQuestions.filter { it.requestId == reqId }
+                val removedBySid = removed.groupingBy { it.sessionId }.eachCount()
                 _state.update { st ->
-                    st.copy(pendingQuestions = st.pendingQuestions.filterNot { it.requestId == reqId })
+                    val nextSessions = if (removedBySid.isEmpty()) st.sessions else {
+                        st.sessions.map { s ->
+                            val dec = removedBySid[s.sessionId] ?: 0
+                            if (dec > 0) s.copy(pendingQuestionCount = (s.pendingQuestionCount - dec).coerceAtLeast(0)) else s
+                        }
+                    }
+                    st.copy(
+                        sessions = nextSessions,
+                        pendingQuestions = st.pendingQuestions.filterNot { it.requestId == reqId },
+                    )
                 }
             }
 

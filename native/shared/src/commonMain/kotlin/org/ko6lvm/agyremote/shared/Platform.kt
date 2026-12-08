@@ -1,10 +1,6 @@
 package org.ko6lvm.agyremote.shared
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -121,38 +117,6 @@ enum class BackSwipeEdge {
 }
 
 /**
- * Compose-observable bridge connecting the embedded browser view's history stack
- * (`WebView.canGoBack()` / `goBack()` on Android) to the centralized back coordinator.
- */
-class BrowserBackController {
-    var canGoBack by mutableStateOf(false)
-        internal set
-
-    private var goBackAction: (() -> Unit)? = null
-
-    fun attach(canGoBackInitial: Boolean = false, onGoBack: () -> Unit) {
-        goBackAction = onGoBack
-        canGoBack = canGoBackInitial
-    }
-
-    fun updateCanGoBack(value: Boolean) {
-        canGoBack = value
-    }
-
-    fun detach() {
-        goBackAction = null
-        canGoBack = false
-    }
-
-    fun goBack(): Boolean {
-        if (!canGoBack) return false
-        val action = goBackAction ?: return false
-        action()
-        return true
-    }
-}
-
-/**
  * Cross-platform system Back button / predictive Back edge-swipe handler.
  * Backed by `androidx.activity.compose.PredictiveBackHandler` on Android (API 26–36,
  * supporting 3-button Back, gesture navigation, and Android 14+ predictive swipe progress)
@@ -164,13 +128,4 @@ expect fun PlatformPredictiveBackHandler(
     onProgress: (progress: Float, edge: BackSwipeEdge) -> Unit = { _, _ -> },
     onCancel: () -> Unit = {},
     onBack: () -> Unit,
-)
-
-@Composable
-expect fun PlatformBrowserView(
-    url: String,
-    bearerToken: String,
-    extraHeaders: Map<String, String>,
-    modifier: Modifier,
-    backController: BrowserBackController? = null,
 )

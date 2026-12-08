@@ -15,6 +15,7 @@ import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.readRawBytes
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
@@ -24,25 +25,37 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.ko6lvm.agyremote.shared.createPlatformHttpClient
 import org.ko6lvm.agyremote.shared.model.AuthSessionsResponse
 import org.ko6lvm.agyremote.shared.model.BootstrapResponse
-import org.ko6lvm.agyremote.shared.model.BrowserListenersResponse
+import org.ko6lvm.agyremote.shared.model.CreatePairCodeRequest
+import org.ko6lvm.agyremote.shared.model.CreateProjectRequest
 import org.ko6lvm.agyremote.shared.model.CreateSessionRequest
 import org.ko6lvm.agyremote.shared.model.CreateSessionResponse
+import org.ko6lvm.agyremote.shared.model.CreateWorkspaceRequest
+import org.ko6lvm.agyremote.shared.model.CreateWorkspaceResponse
+import org.ko6lvm.agyremote.shared.model.DeleteProjectRequest
 import org.ko6lvm.agyremote.shared.model.EnvironmentResponse
 import org.ko6lvm.agyremote.shared.model.FileTreeResponse
+import org.ko6lvm.agyremote.shared.model.FsBrowseResponse
 import org.ko6lvm.agyremote.shared.model.GitChangesResponse
 import org.ko6lvm.agyremote.shared.model.HandoffPreviewRequest
 import org.ko6lvm.agyremote.shared.model.HandoffPreviewResponse
 import org.ko6lvm.agyremote.shared.model.HealthResponse
 import org.ko6lvm.agyremote.shared.model.LoginRequest
 import org.ko6lvm.agyremote.shared.model.LoginResponse
+import org.ko6lvm.agyremote.shared.model.MergeProjectsRequest
 import org.ko6lvm.agyremote.shared.model.ModelState
 import org.ko6lvm.agyremote.shared.model.ModelStateUpdateResponse
+import org.ko6lvm.agyremote.shared.model.NodesListResponse
+import org.ko6lvm.agyremote.shared.model.PairCodeResponse
+import org.ko6lvm.agyremote.shared.model.PasswordRotateRequest
+import org.ko6lvm.agyremote.shared.model.PasswordRotateResponse
 import org.ko6lvm.agyremote.shared.model.PendingSwitchPayload
 import org.ko6lvm.agyremote.shared.model.PermissionDecisionRequest
 import org.ko6lvm.agyremote.shared.model.PromptAttachment
@@ -51,27 +64,29 @@ import org.ko6lvm.agyremote.shared.model.ProviderCatalogResponse
 import org.ko6lvm.agyremote.shared.model.QuestionDecisionRequest
 import org.ko6lvm.agyremote.shared.model.QuotaResponse
 import org.ko6lvm.agyremote.shared.model.RefreshResponse
+import org.ko6lvm.agyremote.shared.model.ServerSettings
 import org.ko6lvm.agyremote.shared.model.SessionHistoryResponse
 import org.ko6lvm.agyremote.shared.model.SessionMetaPatchRequest
 import org.ko6lvm.agyremote.shared.model.SessionsListResponse
 import org.ko6lvm.agyremote.shared.model.SetConfigOptionRequest
+import org.ko6lvm.agyremote.shared.model.StorageCleanupRequest
+import org.ko6lvm.agyremote.shared.model.StorageCompactRequest
 import org.ko6lvm.agyremote.shared.model.SwarmStateResponse
+import org.ko6lvm.agyremote.shared.model.UpdateNodeRequest
 import org.ko6lvm.agyremote.shared.model.UrlNormalizer
-import org.ko6lvm.agyremote.shared.model.CreateWorkspaceRequest
-import org.ko6lvm.agyremote.shared.model.CreateWorkspaceResponse
-import org.ko6lvm.agyremote.shared.model.PasswordRotateRequest
-import org.ko6lvm.agyremote.shared.model.PasswordRotateResponse
-import org.ko6lvm.agyremote.shared.model.ServerSettings
 import org.ko6lvm.agyremote.shared.model.UsageChatDetailResponse
 import org.ko6lvm.agyremote.shared.model.UsageOverviewResponse
 import org.ko6lvm.agyremote.shared.model.UsageQuotaConfig
 import org.ko6lvm.agyremote.shared.model.UsageResponse
 import org.ko6lvm.agyremote.shared.model.WorkspaceFileResponse
+import org.ko6lvm.agyremote.shared.model.WorkspacesResponse
 import org.ko6lvm.agyremote.shared.platformUserAgent
 
 class AgyApiException(
     val statusCode: Int,
     override val message: String,
+    val offline: Boolean = false,
+    val nodeId: String? = null,
 ) : Exception(message)
 
 val AgyJson: Json = Json {
@@ -99,8 +114,14 @@ class AgyApiClient(
         }
     }
 
-    private fun HttpRequestBuilder.applyCommonHeaders(authenticated: Boolean = true) {
+    private fun HttpRequestBuilder.applyCommonHeaders(
+        authenticated: Boolean = true,
+        multiNode: Boolean = true,
+    ) {
         header(HttpHeaders.UserAgent, platformUserAgent())
+        if (multiNode) {
+            header("X-AgyRemote-MultiNode", "1")
+        }
         for ((k, v) in extraHeaders) {
             if (k.isNotBlank() && v.isNotBlank()) header(k, v)
         }
@@ -109,15 +130,23 @@ class AgyApiClient(
         }
     }
 
+    private fun HttpRequestBuilder.applyNodeQuery(nodeId: String?) {
+        val clean = nodeId?.trim()?.takeIf { it.isNotEmpty() && it != "local" } ?: return
+        parameter("nodeId", clean)
+    }
+
     private suspend inline fun <reified T> decodeOrThrow(response: HttpResponse): T {
         if (!response.status.isSuccess()) {
             val raw = runCatching { response.bodyAsText() }.getOrDefault("")
-            val parsedMsg = runCatching {
-                AgyJson.decodeFromString<JsonObject>(raw)["error"]?.jsonPrimitive?.content
-            }.getOrNull()
+            val parsedObj = runCatching { AgyJson.decodeFromString<JsonObject>(raw) }.getOrNull()
+            val parsedMsg = parsedObj?.get("error")?.jsonPrimitive?.contentOrNull
+            val isOffline = parsedObj?.get("offline")?.jsonPrimitive?.booleanOrNull == true
+            val errNodeId = parsedObj?.get("nodeId")?.jsonPrimitive?.contentOrNull
             throw AgyApiException(
                 statusCode = response.status.value,
                 message = parsedMsg ?: "HTTP ${response.status.value}: ${response.status.description}",
+                offline = isOffline,
+                nodeId = errNodeId,
             )
         }
         return response.body()
@@ -199,6 +228,7 @@ class AgyApiClient(
         cwd: String? = null,
         limit: Int = 20,
         before: Int? = null,
+        nodeId: String? = null,
     ): SessionHistoryResponse {
         val resp = httpClient.get("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/history") {
             applyCommonHeaders(authenticated = true)
@@ -206,6 +236,7 @@ class AgyApiClient(
             if (!provider.isNullOrBlank()) parameter("provider", provider)
             if (cwd != null) parameter("cwd", cwd)
             if (before != null) parameter("before", before)
+            applyNodeQuery(nodeId)
         }
         return decodeOrThrow(resp)
     }
@@ -216,7 +247,9 @@ class AgyApiClient(
         additionalDirectories: List<String> = emptyList(),
         model: String? = null,
         effort: String? = null,
+        nodeId: String? = null,
     ): CreateSessionResponse {
+        val cleanNode = nodeId?.trim()?.takeIf { it.isNotEmpty() && it != "local" }
         val resp = httpClient.post("$baseUrl/api/sessions") {
             applyCommonHeaders(authenticated = true)
             contentType(ContentType.Application.Json)
@@ -227,6 +260,7 @@ class AgyApiClient(
                     additionalDirectories = additionalDirectories,
                     model = model,
                     effort = effort,
+                    nodeId = cleanNode,
                 ),
             )
         }
@@ -237,27 +271,70 @@ class AgyApiClient(
         sessionId: String,
         title: String? = null,
         archived: Boolean? = null,
+        projectId: String? = null,
+        nodeId: String? = null,
     ): JsonObject {
         val resp = httpClient.patch("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/meta") {
             applyCommonHeaders(authenticated = true)
             contentType(ContentType.Application.Json)
-            setBody(SessionMetaPatchRequest(title = title, archived = archived))
+            setBody(
+                SessionMetaPatchRequest(
+                    title = title,
+                    archived = archived,
+                    projectId = projectId,
+                    nodeId = nodeId?.trim()?.takeIf { it.isNotEmpty() },
+                ),
+            )
         }
         return decodeOrThrow(resp)
     }
 
-    suspend fun deleteSession(sessionId: String, provider: String? = null): JsonObject {
+    suspend fun deleteSession(
+        sessionId: String,
+        provider: String? = null,
+        nodeId: String? = null,
+    ): JsonObject {
         val resp = httpClient.delete("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}") {
             applyCommonHeaders(authenticated = true)
             if (!provider.isNullOrBlank()) parameter("provider", provider)
+            applyNodeQuery(nodeId)
         }
         return decodeOrThrow(resp)
     }
 
-    suspend fun getProviderCatalog(providerId: String, cwd: String? = null): ProviderCatalogResponse {
+    suspend fun forkSession(
+        sessionId: String,
+        cwd: String? = null,
+        provider: String? = null,
+        nodeId: String? = null,
+        mode: String = "balanced",
+        sourceTitle: String? = null,
+    ): SessionHistoryResponse {
+        val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/fork") {
+            applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    if (!cwd.isNullOrBlank()) put("cwd", cwd)
+                    if (!provider.isNullOrBlank()) put("provider", provider)
+                    if (mode.isNotBlank()) put("mode", mode)
+                    if (!sourceTitle.isNullOrBlank()) put("sourceTitle", sourceTitle)
+                },
+            )
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun getProviderCatalog(
+        providerId: String,
+        cwd: String? = null,
+        nodeId: String? = null,
+    ): ProviderCatalogResponse {
         val resp = httpClient.get("$baseUrl/api/providers/${providerId.encodeURLPathPart()}/catalog") {
             applyCommonHeaders(authenticated = true)
             if (!cwd.isNullOrBlank()) parameter("cwd", cwd)
+            applyNodeQuery(nodeId)
         }
         return decodeOrThrow(resp)
     }
@@ -268,9 +345,11 @@ class AgyApiClient(
         value: String,
         provider: String? = null,
         cwd: String? = null,
+        nodeId: String? = null,
     ): JsonObject {
         val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/config") {
             applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
             contentType(ContentType.Application.Json)
             setBody(SetConfigOptionRequest(configId = configId, value = value, provider = provider, cwd = cwd))
         }
@@ -282,9 +361,11 @@ class AgyApiClient(
         cwd: String? = null,
         provider: String? = null,
         limit: Int = 20,
+        nodeId: String? = null,
     ): SessionHistoryResponse {
         val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/resume") {
             applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
             contentType(ContentType.Application.Json)
             setBody(
                 buildJsonObject {
@@ -302,9 +383,11 @@ class AgyApiClient(
         cwd: String? = null,
         provider: String? = null,
         limit: Int = 20,
+        nodeId: String? = null,
     ): SessionHistoryResponse {
         val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/load") {
             applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
             contentType(ContentType.Application.Json)
             setBody(
                 buildJsonObject {
@@ -321,9 +404,11 @@ class AgyApiClient(
         sessionId: String,
         modelState: ModelState,
         provider: String? = null,
+        nodeId: String? = null,
     ): ModelStateUpdateResponse {
         val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/model-state") {
             applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
             contentType(ContentType.Application.Json)
             val payload = buildJsonObject {
                 put("kind", modelState.kind)
@@ -359,9 +444,15 @@ class AgyApiClient(
         return decodeOrThrow(resp)
     }
 
-    suspend fun proceedWithExecutor(sessionId: String, cwd: String? = null, provider: String? = null): JsonObject {
+    suspend fun proceedWithExecutor(
+        sessionId: String,
+        cwd: String? = null,
+        provider: String? = null,
+        nodeId: String? = null,
+    ): JsonObject {
         val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/proceed") {
             applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
             contentType(ContentType.Application.Json)
             setBody(buildJsonObject {
                 if (!cwd.isNullOrBlank()) put("cwd", cwd)
@@ -379,9 +470,11 @@ class AgyApiClient(
         attachments: List<PromptAttachment> = emptyList(),
         queueIfBusy: Boolean = false,
         pendingSwitch: PendingSwitchPayload? = null,
+        nodeId: String? = null,
     ): JsonObject {
         val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/prompt") {
             applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
             contentType(ContentType.Application.Json)
             setBody(
                 PromptRequest(
@@ -397,52 +490,68 @@ class AgyApiClient(
         return decodeOrThrow(resp)
     }
 
-    suspend fun handoffPreview(sessionId: String, req: HandoffPreviewRequest): HandoffPreviewResponse {
+    suspend fun handoffPreview(
+        sessionId: String,
+        req: HandoffPreviewRequest,
+        nodeId: String? = null,
+    ): HandoffPreviewResponse {
         val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/handoff/preview") {
             applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
             contentType(ContentType.Application.Json)
             setBody(req)
         }
         return decodeOrThrow(resp)
     }
 
-    suspend fun cancelTurn(sessionId: String) {
+    suspend fun cancelTurn(sessionId: String, nodeId: String? = null) {
         val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/cancel") {
             applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
         }
         decodeOrThrow<JsonObject>(resp)
     }
 
-    suspend fun sendQueuedMessageNow(sessionId: String, itemId: String) {
+    suspend fun sendQueuedMessageNow(sessionId: String, itemId: String, nodeId: String? = null) {
         val resp = httpClient.post(
             "$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/queue/${itemId.encodeURLPathPart()}/send",
         ) {
             applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
         }
         decodeOrThrow<JsonObject>(resp)
     }
 
-    suspend fun removeQueuedMessage(sessionId: String, itemId: String) {
+    suspend fun removeQueuedMessage(sessionId: String, itemId: String, nodeId: String? = null) {
         val resp = httpClient.delete(
             "$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/queue/${itemId.encodeURLPathPart()}",
         ) {
             applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
         }
         decodeOrThrow<JsonObject>(resp)
     }
 
-    suspend fun clearQueuedMessages(sessionId: String) {
+    suspend fun clearQueuedMessages(sessionId: String, nodeId: String? = null) {
         val resp = httpClient.delete("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/queue") {
             applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
         }
         decodeOrThrow<JsonObject>(resp)
     }
 
-    suspend fun respondPermission(requestId: String, optionId: String?, cancelled: Boolean = false) {
+    suspend fun respondPermission(
+        requestId: String,
+        optionId: String?,
+        cancelled: Boolean = false,
+        nodeId: String? = null,
+    ) {
+        val cleanNode = nodeId?.trim()?.takeIf { it.isNotEmpty() && it != "local" }
         val resp = httpClient.post("$baseUrl/api/permissions/${requestId.encodeURLPathPart()}") {
             applyCommonHeaders(authenticated = true)
+            applyNodeQuery(cleanNode)
             contentType(ContentType.Application.Json)
-            setBody(PermissionDecisionRequest(optionId = optionId, cancelled = cancelled))
+            setBody(PermissionDecisionRequest(optionId = optionId, cancelled = cancelled, nodeId = cleanNode))
         }
         decodeOrThrow<JsonObject>(resp)
     }
@@ -453,9 +562,12 @@ class AgyApiClient(
         content: Map<String, JsonElement>? = null,
         answers: List<String> = emptyList(),
         cancelled: Boolean = false,
+        nodeId: String? = null,
     ) {
+        val cleanNode = nodeId?.trim()?.takeIf { it.isNotEmpty() && it != "local" }
         val resp = httpClient.post("$baseUrl/api/questions/${requestId.encodeURLPathPart()}") {
             applyCommonHeaders(authenticated = true)
+            applyNodeQuery(cleanNode)
             contentType(ContentType.Application.Json)
             setBody(
                 QuestionDecisionRequest(
@@ -463,6 +575,7 @@ class AgyApiClient(
                     content = content,
                     answers = answers,
                     cancelled = cancelled,
+                    nodeId = cleanNode,
                 ),
             )
         }
@@ -475,6 +588,7 @@ class AgyApiClient(
         sessionId: String,
         cwd: String,
         provider: String? = null,
+        nodeId: String? = null,
     ): EnvironmentResponse {
         val resp = httpClient.get("$baseUrl/api/workspace/environment") {
             applyCommonHeaders(authenticated = true)
@@ -482,6 +596,7 @@ class AgyApiClient(
             // Always send cwd explicitly (even empty string) so Unassigned/folderless chats never fall back to defaultCwd
             parameter("cwd", cwd)
             if (!provider.isNullOrBlank()) parameter("provider", provider)
+            applyNodeQuery(nodeId)
         }
         return decodeOrThrow(resp)
     }
@@ -501,20 +616,28 @@ class AgyApiClient(
         return decodeOrThrow(resp)
     }
 
-    suspend fun getChanges(cwd: String): GitChangesResponse {
+    suspend fun getChanges(cwd: String, sessionId: String? = null, nodeId: String? = null): GitChangesResponse {
         val resp = httpClient.get("$baseUrl/api/workspace/changes") {
             applyCommonHeaders(authenticated = true)
             parameter("cwd", cwd)
+            if (!sessionId.isNullOrBlank()) parameter("sessionId", sessionId)
+            applyNodeQuery(nodeId)
         }
         return decodeOrThrow(resp)
     }
 
-    suspend fun getFileTree(cwd: String, sessionId: String, relPath: String = ""): FileTreeResponse {
+    suspend fun getFileTree(
+        cwd: String,
+        sessionId: String,
+        relPath: String = "",
+        nodeId: String? = null,
+    ): FileTreeResponse {
         val resp = httpClient.get("$baseUrl/api/workspace/tree") {
             applyCommonHeaders(authenticated = true)
             parameter("cwd", cwd)
             if (sessionId.isNotBlank()) parameter("sessionId", sessionId)
             if (relPath.isNotBlank()) parameter("path", relPath)
+            applyNodeQuery(nodeId)
         }
         return decodeOrThrow(resp)
     }
@@ -524,6 +647,7 @@ class AgyApiClient(
         sessionId: String,
         relPath: String,
         source: String = "workspace",
+        nodeId: String? = null,
     ): WorkspaceFileResponse {
         val resp = httpClient.get("$baseUrl/api/workspace/file") {
             applyCommonHeaders(authenticated = true)
@@ -531,40 +655,253 @@ class AgyApiClient(
             if (sessionId.isNotBlank()) parameter("sessionId", sessionId)
             parameter("path", relPath)
             parameter("source", source)
+            applyNodeQuery(nodeId)
         }
         return decodeOrThrow(resp)
     }
 
-    suspend fun getSwarm(sessionId: String, provider: String? = null): SwarmStateResponse {
+    suspend fun getWorkspaceRawBytes(
+        cwd: String,
+        sessionId: String?,
+        relPath: String,
+        source: String = "workspace",
+        nodeId: String? = null,
+    ): ByteArray {
+        val resp = httpClient.get("$baseUrl/api/workspace/raw") {
+            applyCommonHeaders(authenticated = true)
+            parameter("cwd", cwd)
+            if (!sessionId.isNullOrBlank()) parameter("sessionId", sessionId)
+            parameter("path", relPath)
+            parameter("source", source)
+            applyNodeQuery(nodeId)
+        }
+        if (!resp.status.isSuccess()) {
+            throw AgyApiException(resp.status.value, "Failed to load raw file (${resp.status.value})")
+        }
+        return resp.readRawBytes()
+    }
+
+    suspend fun getSwarm(
+        sessionId: String,
+        provider: String? = null,
+        nodeId: String? = null,
+    ): SwarmStateResponse {
         val resp = httpClient.get("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/swarm") {
             applyCommonHeaders(authenticated = true)
             if (!provider.isNullOrBlank()) parameter("provider", provider)
+            applyNodeQuery(nodeId)
         }
         return decodeOrThrow(resp)
     }
 
-    suspend fun getBrowserListeners(): BrowserListenersResponse {
-        val resp = httpClient.get("$baseUrl/api/browser/listeners") {
+    suspend fun listWorkspaces(): WorkspacesResponse {
+        val resp = httpClient.get("$baseUrl/api/workspaces") {
             applyCommonHeaders(authenticated = true)
         }
         return decodeOrThrow(resp)
     }
 
-    suspend fun createWorkspace(parentDir: String, name: String, initGit: Boolean = true): CreateWorkspaceResponse {
+    suspend fun createWorkspace(
+        parentDir: String,
+        name: String,
+        initGit: Boolean = true,
+        nodeId: String? = null,
+    ): CreateWorkspaceResponse {
+        val cleanNode = nodeId?.trim()?.takeIf { it.isNotEmpty() && it != "local" }
         val resp = httpClient.post("$baseUrl/api/workspaces") {
             applyCommonHeaders(authenticated = true)
             contentType(ContentType.Application.Json)
-            setBody(CreateWorkspaceRequest(parentDir = parentDir, name = name, initGit = initGit))
+            setBody(
+                CreateWorkspaceRequest(
+                    parentDir = parentDir,
+                    name = name,
+                    initGit = initGit,
+                    nodeId = cleanNode,
+                ),
+            )
+        }
+        return decodeOrThrow(resp)
+    }
+
+    // --- Projects & Storage Management ---
+
+    suspend fun browseFs(path: String = "", nodeId: String? = null): FsBrowseResponse {
+        val resp = httpClient.get("$baseUrl/api/fs/browse") {
+            applyCommonHeaders(authenticated = true)
+            if (path.isNotBlank()) parameter("path", path)
+            applyNodeQuery(nodeId)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun createProject(req: CreateProjectRequest): JsonObject {
+        val resp = httpClient.post("$baseUrl/api/projects") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun patchProject(projectId: String, name: String, nodeId: String? = null): JsonObject {
+        val resp = httpClient.patch("$baseUrl/api/projects/${projectId.encodeURLPathPart()}") {
+            applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
+            contentType(ContentType.Application.Json)
+            setBody(buildJsonObject { put("name", name) })
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun mergeProjects(req: MergeProjectsRequest): JsonObject {
+        val resp = httpClient.post("$baseUrl/api/projects/merge") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun deleteProject(
+        projectId: String,
+        req: DeleteProjectRequest = DeleteProjectRequest(),
+        nodeId: String? = null,
+    ): JsonObject {
+        val resp = httpClient.delete("$baseUrl/api/projects/${projectId.encodeURLPathPart()}") {
+            applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun getStorageStats(nodeId: String? = null): JsonObject {
+        val resp = httpClient.get("$baseUrl/api/storage/stats") {
+            applyCommonHeaders(authenticated = true)
+            applyNodeQuery(nodeId)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun runStorageCleanup(req: StorageCleanupRequest): JsonObject {
+        val resp = httpClient.post("$baseUrl/api/storage/cleanup") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun compactStorage(req: StorageCompactRequest): JsonObject {
+        val resp = httpClient.post("$baseUrl/api/storage/compact") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    // --- Hub / Spoke Node Management & ACP Restart ---
+
+    suspend fun restartLocalAcp(provider: String = "all", force: Boolean = false): JsonObject {
+        val resp = httpClient.post("$baseUrl/api/acp/restart") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    put("provider", provider)
+                    put("force", force)
+                },
+            )
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun listNodes(): NodesListResponse {
+        val resp = httpClient.get("$baseUrl/api/nodes") {
+            applyCommonHeaders(authenticated = true)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun createPairCode(req: CreatePairCodeRequest = CreatePairCodeRequest()): PairCodeResponse {
+        val resp = httpClient.post("$baseUrl/api/nodes/pair-code") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun updateNode(nodeId: String, req: UpdateNodeRequest): JsonObject {
+        val resp = httpClient.patch("$baseUrl/api/nodes/${nodeId.encodeURLPathPart()}") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun rotateNodeToken(nodeId: String): JsonObject {
+        val resp = httpClient.post("$baseUrl/api/nodes/${nodeId.encodeURLPathPart()}/rotate") {
+            applyCommonHeaders(authenticated = true)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun revokeNode(nodeId: String, preserveUsage: Boolean = false): JsonObject {
+        val resp = httpClient.delete("$baseUrl/api/nodes/${nodeId.encodeURLPathPart()}") {
+            applyCommonHeaders(authenticated = true)
+            if (preserveUsage) parameter("preserveUsage", "1")
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun restartNodeAcp(nodeId: String, provider: String = "all", force: Boolean = false): JsonObject {
+        val resp = httpClient.post("$baseUrl/api/nodes/${nodeId.encodeURLPathPart()}/acp/restart") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    put("provider", provider)
+                    put("force", force)
+                },
+            )
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun triggerNodeUpdate(nodeId: String, forceRestart: Boolean = false): JsonObject {
+        val resp = httpClient.post("$baseUrl/api/nodes/${nodeId.encodeURLPathPart()}/update") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(buildJsonObject { put("forceRestart", forceRestart) })
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun syncCustomizationsNow(nodeId: String? = null, force: Boolean = true): JsonObject {
+        val resp = httpClient.post("$baseUrl/api/nodes/sync-customizations") {
+            applyCommonHeaders(authenticated = true)
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    put("force", force)
+                    if (!nodeId.isNullOrBlank() && nodeId != "local") put("nodeId", nodeId)
+                },
+            )
         }
         return decodeOrThrow(resp)
     }
 
     // --- Phase 5: Usage & Quota Analytics + Settings APIs ---
 
-    suspend fun getUsageOverview(group: String = "grouped"): UsageOverviewResponse {
+    suspend fun getUsageOverview(group: String = "grouped", device: String = "all"): UsageOverviewResponse {
         val resp = httpClient.get("$baseUrl/api/usage/overview") {
             applyCommonHeaders(authenticated = true)
             parameter("group", group)
+            if (device.isNotBlank() && device != "all") parameter("device", device)
         }
         return decodeOrThrow(resp)
     }
@@ -577,13 +914,17 @@ class AgyApiClient(
         query: String = "",
         sort: String = "cost",
         dir: String = "desc",
+        device: String = "all",
+        until: String? = null,
     ): UsageResponse {
         val resp = httpClient.get("$baseUrl/api/usage") {
             applyCommonHeaders(authenticated = true)
             parameter("since", since)
+            if (!until.isNullOrBlank()) parameter("until", until)
             parameter("group", group)
             parameter("pool", pool)
             parameter("project", project)
+            if (device.isNotBlank() && device != "all") parameter("device", device)
             if (query.isNotBlank()) parameter("q", query)
             parameter("sort", sort)
             parameter("dir", dir)
@@ -596,12 +937,16 @@ class AgyApiClient(
         since: String = "24h",
         group: String = "grouped",
         pool: String = "all",
+        device: String = "all",
+        until: String? = null,
     ): UsageChatDetailResponse {
         val resp = httpClient.get("$baseUrl/api/usage/chats/${cid.encodeURLPathPart()}") {
             applyCommonHeaders(authenticated = true)
             parameter("since", since)
+            if (!until.isNullOrBlank()) parameter("until", until)
             parameter("group", group)
             parameter("pool", pool)
+            if (device.isNotBlank() && device != "all") parameter("device", device)
         }
         return decodeOrThrow(resp)
     }
@@ -613,20 +958,46 @@ class AgyApiClient(
         pool: String = "all",
         project: String = "all",
         query: String = "",
+        device: String = "all",
+        until: String? = null,
     ): String {
         val resp = httpClient.get("$baseUrl/api/usage/export") {
             applyCommonHeaders(authenticated = true)
             parameter("format", format)
             parameter("since", since)
+            if (!until.isNullOrBlank()) parameter("until", until)
             parameter("group", group)
             parameter("pool", pool)
             parameter("project", project)
+            if (device.isNotBlank() && device != "all") parameter("device", device)
             if (query.isNotBlank()) parameter("q", query)
         }
         if (!resp.status.isSuccess()) {
             throw AgyApiException(resp.status.value, "Export failed (${resp.status.value})")
         }
         return resp.bodyAsText()
+    }
+
+    suspend fun snapshotUsage(): JsonObject {
+        val resp = httpClient.post("$baseUrl/api/usage/snapshot") {
+            applyCommonHeaders(authenticated = true)
+        }
+        return decodeOrThrow(resp)
+    }
+
+    suspend fun purgeDeletedUsage(
+        cid: String? = null,
+        projectId: String? = null,
+        nodeId: String? = null,
+    ): JsonObject {
+        val resp = httpClient.delete("$baseUrl/api/usage/ledger") {
+            applyCommonHeaders(authenticated = true)
+            parameter("confirm", "1")
+            if (!cid.isNullOrBlank()) parameter("cid", cid)
+            if (!projectId.isNullOrBlank()) parameter("projectId", projectId)
+            if (!nodeId.isNullOrBlank() && nodeId != "all") parameter("nodeId", nodeId)
+        }
+        return decodeOrThrow(resp)
     }
 
     suspend fun getUsageConfig(): UsageQuotaConfig {

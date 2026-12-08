@@ -9,7 +9,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -19,24 +18,11 @@ import android.os.CancellationSignal
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import android.webkit.CookieManager
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import java.net.HttpURLConnection
-import java.net.URL
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.viewinterop.AndroidView
 import kotlin.coroutines.cancellation.CancellationException
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
@@ -423,148 +409,4 @@ actual fun PlatformPredictiveBackHandler(
             throw e
         }
     }
-}
-
-@Composable
-actual fun PlatformBrowserView(
-    url: String,
-    bearerToken: String,
-    extraHeaders: Map<String, String>,
-    modifier: Modifier,
-    backController: BrowserBackController?,
-) {
-    val currentBackController by rememberUpdatedState(backController)
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
-
-    DisposableEffect(backController, webViewRef) {
-        val view = webViewRef
-        if (backController != null && view != null) {
-            backController.attach(canGoBackInitial = view.canGoBack()) {
-                if (view.canGoBack()) {
-                    view.goBack()
-                }
-                backController.updateCanGoBack(view.canGoBack())
-            }
-        }
-        onDispose {
-            backController?.detach()
-        }
-    }
-
-    val authHeaders = buildMap {
-        putAll(extraHeaders)
-        if (bearerToken.isNotBlank()) put("Authorization", "Bearer $bearerToken")
-    }
-    val targetOrigin = runCatching {
-        val parsed = Uri.parse(url)
-        val scheme = parsed.scheme ?: "https"
-        val host = parsed.host ?: return@runCatching null
-        val portPart = if (parsed.port > 0) ":${parsed.port}" else ""
-        "$scheme://$host$portPart"
-    }.getOrNull()
-
-    fun syncSessionCookie(webView: WebView) {
-        if (bearerToken.isBlank() || targetOrigin.isNullOrBlank()) return
-        runCatching {
-            val cm = CookieManager.getInstance()
-            cm.setAcceptCookie(true)
-            cm.setAcceptThirdPartyCookies(webView, true)
-            val secureAttr = if (targetOrigin.startsWith("https://", ignoreCase = true)) "; Secure" else ""
-            // Matches lib/auth.js COOKIE_NAME = "agyremote_session" so subresources authenticate cleanly
-            cm.setCookie(targetOrigin, "agyremote_session=$bearerToken; Path=/; SameSite=Lax$secureAttr")
-            cm.flush()
-        }
-    }
-
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            WebView(ctx).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.useWideViewPort = true
-                settings.loadWithOverviewMode = true
-                syncSessionCookie(this)
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                        val target = request?.url?.toString() ?: return false
-                        view?.let { syncSessionCookie(it) }
-                        view?.loadUrl(target, authHeaders)
-                        return true
-                    }
-
-                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                        super.onPageStarted(view, url, favicon)
-                        currentBackController?.updateCanGoBack(view?.canGoBack() == true)
-                    }
-
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        currentBackController?.updateCanGoBack(view?.canGoBack() == true)
-                    }
-
-                    override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                        super.doUpdateVisitedHistory(view, url, isReload)
-                        currentBackController?.updateCanGoBack(view?.canGoBack() == true)
-                    }
-
-                    override fun shouldInterceptRequest(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                    ): WebResourceResponse? {
-                        // When custom proxy/extra headers are configured, attach them + Bearer auth to
-                        // same-origin GET subresources; otherwise CookieManager handles all subresources natively.
-                        if (extraHeaders.isEmpty() || request == null) return null
-                        if (!request.method.equals("GET", ignoreCase = true)) return null
-                        val reqUrl = request.url?.toString() ?: return null
-                        if (targetOrigin.isNullOrBlank() || !reqUrl.startsWith(targetOrigin, ignoreCase = true)) {
-                            return null
-                        }
-                        return runCatching {
-                            val conn = (URL(reqUrl).openConnection() as HttpURLConnection).apply {
-                                requestMethod = "GET"
-                                connectTimeout = 10_000
-                                readTimeout = 15_000
-                                instanceFollowRedirects = true
-                                request.requestHeaders?.forEach { (k, v) ->
-                                    if (!k.equals("Authorization", ignoreCase = true)) setRequestProperty(k, v)
-                                }
-                                authHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
-                                if (bearerToken.isNotBlank()) {
-                                    setRequestProperty("Cookie", "agyremote_session=$bearerToken")
-                                }
-                            }
-                            val statusCode = conn.responseCode
-                            val reason = conn.responseMessage?.takeIf { it.isNotBlank() } ?: "OK"
-                            val rawCt = conn.contentType ?: "application/octet-stream"
-                            val mimeType = rawCt.substringBefore(';').trim().ifBlank { "application/octet-stream" }
-                            val charset = rawCt.substringAfter("charset=", "").substringBefore(';').trim().ifBlank { "utf-8" }
-                            val respHeaders: Map<String, String> = buildMap {
-                                conn.headerFields.forEach { (k, v) ->
-                                    if (!k.isNullOrBlank() && v != null) {
-                                        put(k, v.joinToString(", "))
-                                    }
-                                }
-                            }
-                            val stream = if (statusCode in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-                            WebResourceResponse(mimeType, charset, statusCode, reason, respHeaders, stream)
-                        }.getOrNull()
-                    }
-                }
-                lastLoadedUrl = url
-                loadUrl(url, authHeaders)
-                webViewRef = this
-            }
-        },
-        update = { webView ->
-            webViewRef = webView
-            syncSessionCookie(webView)
-            if (lastLoadedUrl != url) {
-                lastLoadedUrl = url
-                webView.loadUrl(url, authHeaders)
-            }
-            currentBackController?.updateCanGoBack(webView.canGoBack())
-        },
-    )
 }

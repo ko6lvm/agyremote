@@ -21,16 +21,25 @@ import org.ko6lvm.agyremote.shared.BackgroundKeepAliveController
 import org.ko6lvm.agyremote.shared.HostStateStorage
 import org.ko6lvm.agyremote.shared.NativeNotificationEvent
 import org.ko6lvm.agyremote.shared.PlatformNotifier
+import org.ko6lvm.agyremote.shared.model.AcpStatus
 import org.ko6lvm.agyremote.shared.model.ChecklistStep
 import org.ko6lvm.agyremote.shared.model.LiveChecklist
+import org.ko6lvm.agyremote.shared.model.NodeCapabilities
 import org.ko6lvm.agyremote.shared.model.NormalizedBlock
 import org.ko6lvm.agyremote.shared.model.PermissionOption
 import org.ko6lvm.agyremote.shared.model.PersistedAppPreferences
 import org.ko6lvm.agyremote.shared.model.PersistedHostState
+import org.ko6lvm.agyremote.shared.model.ProjectInfo
+import org.ko6lvm.agyremote.shared.model.ProviderCatalogModel
+import org.ko6lvm.agyremote.shared.model.ProviderCatalogResponse
+import org.ko6lvm.agyremote.shared.model.SessionMetaUpdate
 import org.ko6lvm.agyremote.shared.model.SessionSummary
+import org.ko6lvm.agyremote.shared.model.TerminalWsEvent
 import org.ko6lvm.agyremote.shared.model.TurnMessage
 import org.ko6lvm.agyremote.shared.model.TurnMetrics
+import org.ko6lvm.agyremote.shared.model.WorkspaceEntry
 import org.ko6lvm.agyremote.shared.model.WsEnvelope
+import org.ko6lvm.agyremote.shared.model.buildNewChatChoices
 import org.ko6lvm.agyremote.shared.model.isGenericSessionTitle
 import org.ko6lvm.agyremote.shared.net.AcpSocketClient
 import org.ko6lvm.agyremote.shared.net.AgyApiClient
@@ -234,7 +243,7 @@ class AgyAppStoreTest {
         assertEquals("api (personal)", groups[1].label)
     }
 
-    private fun mockHttpClient(handler: (String, String) -> Pair<HttpStatusCode, String>): HttpClient {
+    private fun mockHttpClient(handler: suspend (String, String) -> Pair<HttpStatusCode, String>): HttpClient {
         val engine = MockEngine { req ->
             val (status, body) = handler(req.method.value, req.url.encodedPath)
             respond(
@@ -704,6 +713,189 @@ class AgyAppStoreTest {
                     store.state.value.inspector.swarm?.available == true
             }
             assertTrue(store.state.value.inspector.swarm?.available == true)
+        } finally {
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun phase1_buildNewChatChoicesDeduplicatesPerNodeAndPath() {
+        val projects = listOf(
+            ProjectInfo(key = "app", name = "app", cwd = "/home/ryan/app", cwdExists = true, nodeId = "local", nodeLabel = "Workstation"),
+            ProjectInfo(key = "app", name = "app", cwd = "/home/ryan/app", cwdExists = true, nodeId = "linux-2", nodeLabel = "Laptop"),
+        )
+        val workspaces = listOf(
+            WorkspaceEntry(path = "/home/ryan/app", label = "~/app", nodeId = "local"),
+            WorkspaceEntry(path = "/home/ryan/app", label = "~/app", nodeId = "linux-2"),
+            WorkspaceEntry(path = "/home/ryan/extra", label = "~/extra", nodeId = "linux-2"),
+        )
+        val choices = buildNewChatChoices(projects, workspaces)
+        assertEquals(3, choices.size)
+        assertTrue(choices.any { it.nodeId == "local" && it.cwd == "/home/ryan/app" })
+        assertTrue(choices.any { it.nodeId == "linux-2" && it.cwd == "/home/ryan/app" })
+        assertTrue(choices.any { it.nodeId == "linux-2" && it.cwd == "/home/ryan/extra" })
+    }
+
+    @Test
+    fun phase1_wsNodeStatusPermissionAutoApproveAndAcpIsolation() {
+        val scope = TestScope(StandardTestDispatcher())
+        val notifier = RecordingNotifier()
+        val store = AgyAppStore(
+            storage = MemoryStorage(),
+            scope = scope,
+            socketClient = AcpSocketClient(scope),
+            terminalSocketClient = TerminalSocketClient(scope),
+            notifier = notifier,
+            keepAlive = RecordingKeepAlive(),
+        )
+
+        // Seed connected Hub ACP status + cold-boot agy catalog + local/remote sessions & permissions
+        store.applyWsEvent(
+            WsEnvelope(
+                type = "acp_status",
+                status = AcpStatus(connected = true, name = "Antigravity"),
+                providerCatalogs = mapOf(
+                    "agy" to ProviderCatalogResponse(
+                        provider = "agy",
+                        connected = true,
+                        models = listOf(ProviderCatalogModel(id = "gemini-4-neon", name = "Gemini 4 Neon")),
+                    ),
+                ),
+            ),
+        )
+        assertTrue(store.state.value.acpStatus?.connected == true)
+        assertEquals(1, store.state.value.effectiveProviderCatalog("agy", "local", "")?.models?.size)
+
+        store.applyWsEvent(
+            WsEnvelope(
+                type = "node_status",
+                nodeId = "win-1",
+                label = "Windows Rig",
+                online = true,
+                capabilities = NodeCapabilities(terminalMux = true, lockMachineConfig = true),
+                appVersion = "0.4.4",
+            ),
+        )
+        assertEquals(1, store.state.value.nodes.size)
+        assertEquals("Windows Rig", store.state.value.nodes.first().label)
+        assertTrue(store.state.value.acpStatus?.connected == true)
+
+        // Put one local busy session + one remote busy session + permissions in store via WS events
+        // First simulate remote permission arriving and being silently auto-approved
+        val permRaw = """{"type":"permission_request","sessionId":"s-remote","request":{"requestId":"node:win-1:req-9","sessionId":"s-remote","toolCallId":"tc-9","title":"Run pwd","options":[{"optionId":"allow_once","name":"Allow"}]}}"""
+        store.applyWsEvent(AcpSocketClient.parseWsEnvelope(permRaw)!!)
+        assertEquals(1, store.state.value.pendingPermissions.size)
+
+        store.applyWsEvent(
+            WsEnvelope(
+                type = "permission_auto_approved",
+                requestId = "node:win-1:req-9",
+                toolCallId = "tc-9",
+                sessionId = "s-remote",
+                rule = "turbo",
+            ),
+        )
+        assertTrue(store.state.value.pendingPermissions.isEmpty())
+        assertNull(store.state.value.errorMessage)
+        assertTrue("node:win-1:req-9" in notifier.cancelled)
+    }
+
+    @Test
+    fun phase1_offlineSpokeCacheComposerDraftsTerminalAndContractPath() = runBlocking {
+        val storage = MemoryStorage().apply {
+            saved = PersistedHostState(baseUrl = "https://agy.ko6lvm.org", token = "tok", sid = "sid1", expiresAt = 0L)
+        }
+        val requests = mutableListOf<String>()
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val http = mockHttpClient { method, path ->
+                requests += "$method $path"
+                when ("$method $path") {
+                    "GET /api/bootstrap" -> Pair(
+                        HttpStatusCode.OK,
+                        """{"version":"0.4.4","localNodeLabel":"Hub","nodes":[{"nodeId":"win-1","label":"WinBox","online":false,"appVersion":"0.4.4"}],"workspaces":[{"path":"/home/alice/work","label":"work-ws","nodeId":"local"}],"sessions":[{"sessionId":"s-local","title":"Local chat","cwd":"/home/alice/work","provider":"agy","busy":true,"updatedAt":"2026-12-08T02:00:00Z"},{"sessionId":"s-win","title":"Win chat","cwd":"C:\\Users\\Ryan\\app","provider":"agy","busy":true,"nodeId":"win-1","nodeLabel":"WinBox","nodeOnline":false,"updatedAt":"2026-12-08T03:00:00Z"}]}""",
+                    )
+                    "GET /api/sessions/s-win/history" -> Pair(
+                        HttpStatusCode.OK,
+                        """{"sessionId":"s-win","provider":"agy","source":"offline_cache","offline":true,"nodeId":"win-1","nodeOnline":false,"hasMore":false,"messages":[{"id":"m1","role":"assistant","text":"Cached reply"}]}""",
+                    )
+                    "GET /api/sessions/s-local/history" -> Pair(
+                        HttpStatusCode.OK,
+                        """{"sessionId":"s-local","provider":"agy","source":"memory","acpAttached":true,"hasDiskHistory":false,"messages":[]}""",
+                    )
+                    "PATCH /api/sessions/s-win/meta" -> Pair(HttpStatusCode.OK, """{"ok":true}""")
+                    "POST /api/sessions/s-local/prompt" -> {
+                        delay(120)
+                        Pair(HttpStatusCode.InternalServerError, """{"error":"Boom"}""")
+                    }
+                    else -> Pair(HttpStatusCode.NotFound, """{"error":"unexpected $method $path"}""")
+                }
+            }
+            val store = AgyAppStore(
+                storage = storage,
+                scope = storeScope,
+                apiFactory = { url, token, headers -> AgyApiClient(url, token, headers, httpClient = http) },
+                socketClient = AcpSocketClient(storeScope, httpClient = http),
+                terminalSocketClient = TerminalSocketClient(storeScope, httpClient = http),
+                notifier = RecordingNotifier(),
+                keepAlive = RecordingKeepAlive(),
+            )
+            awaitUntil { store.state.value.authenticated }
+
+            // Multi-node sorting puts s-win (03:00Z) before s-local (02:00Z)
+            assertEquals(listOf("s-win", "s-local"), store.state.value.sessions.map { it.sessionId })
+
+            // Local acp_status disconnect must NOT clear busy on remote spoke session s-win
+            store.applyWsEvent(WsEnvelope(type = "acp_status", status = AcpStatus(connected = false)))
+            assertFalse(store.state.value.sessions.first { it.sessionId == "s-local" }.busy)
+            assertTrue(store.state.value.sessions.first { it.sessionId == "s-win" }.busy)
+
+            // contractPath handles workspace labels, Linux, macOS, and Windows home paths
+            assertEquals("work-ws", store.contractPath("/home/alice/work", "local"))
+            assertEquals("~/other", store.contractPath("/home/alice/other", "local"))
+            assertEquals("~/code", store.contractPath("/Users/bob/code", "win-1"))
+            assertEquals("~\\dev", store.contractPath("C:\\Users\\Ryan\\dev", "win-1"))
+
+            // Select offline spoke session -> read-only cache, no POST /load, blocks sendPrompt, allows Hub-local rename
+            store.selectSession("s-win")
+            awaitUntil { store.state.value.activeSessionId == "s-win" && !store.state.value.loadingHistory }
+            assertTrue(store.state.value.activeOffline)
+            assertEquals("offline_cache", store.state.value.activeHistorySource)
+            assertTrue(requests.none { it.contains("/load") })
+
+            store.updateDraftText("Try offline send")
+            store.sendPrompt()
+            assertEquals("Device is offline — read-only cached transcript", store.state.value.errorMessage)
+            assertTrue(requests.none { it.contains("s-win/prompt") })
+
+            store.renameSession("s-win", "Renamed offline")
+            awaitUntil { store.state.value.sessions.first { it.sessionId == "s-win" }.displayTitle == "Renamed offline" }
+
+            // Terminal close codes & offline node blocking
+            store.connectTerminal()
+            assertEquals(4503, store.state.value.inspector.terminalBlockedCode)
+            store.applyTerminalEvent(TerminalWsEvent(type = "closed", code = 4403))
+            assertEquals(4403, store.state.value.inspector.terminalBlockedCode)
+            assertTrue(store.state.value.inspector.terminalStatusMessage!!.contains("--no-terminal"))
+
+            // Draft isolation + cross-chat rollback safety
+            store.updateDraftText("Keep in win")
+            store.selectSession("s-local")
+            awaitUntil { store.state.value.activeSessionId == "s-local" && !store.state.value.loadingHistory }
+            assertEquals("", store.state.value.draftText)
+            assertEquals("Keep in win", store.state.value.composerDrafts["s-win"]?.text)
+
+            store.updateDraftText("Prompt that fails after switch")
+            store.sendPrompt()
+            // Switch back to s-win while POST /api/sessions/s-local/prompt is in flight (delayed 120ms)
+            store.selectSession("s-win")
+            awaitUntil { store.state.value.activeSessionId == "s-win" && !store.state.value.loadingHistory }
+            assertEquals("Keep in win", store.state.value.draftText)
+
+            awaitUntil { !store.state.value.sendingPrompt && store.state.value.errorMessage == "Boom" }
+            // Rollback saved failed prompt back to s-local's draft without overwriting s-win's draft!
+            assertEquals("Keep in win", store.state.value.draftText)
+            assertEquals("Prompt that fails after switch", store.state.value.composerDrafts["s-local"]?.text)
         } finally {
             storeScope.cancel()
         }

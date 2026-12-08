@@ -43,6 +43,10 @@ data class ProjectInfo(
     val count: Int = 0,
     val unassigned: Boolean = false,
     val folderless: Boolean = false,
+    val nodeId: String? = null,
+    val nodeLabel: String? = null,
+    val nodeOnline: Boolean = true,
+    val hidden: Boolean = false,
 )
 
 @Serializable
@@ -52,6 +56,9 @@ data class WorkspaceEntry(
     val displayPath: String = "",
     val name: String = "",
     val isGitRepo: Boolean = false,
+    val nodeId: String? = null,
+    val nodeLabel: String? = null,
+    val nodeOnline: Boolean = true,
 ) {
     val resolvedDisplayPath: String
         get() = label.ifBlank { displayPath }.ifBlank { path }
@@ -62,8 +69,8 @@ data class WorkspaceEntry(
             when {
                 raw == "~" -> "Home (~)"
                 raw == "~/Projects" -> "Projects"
-                raw.isNotBlank() -> raw.trimEnd('/').substringAfterLast('/').ifBlank { raw }
-                else -> path.trimEnd('/').substringAfterLast('/').ifBlank { path }
+                raw.isNotBlank() -> raw.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { raw }
+                else -> path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { path }
             }
         }
 }
@@ -74,10 +81,13 @@ data class NewChatChoice(
     val cwd: String,
     val displayPath: String,
     val additionalDirectories: List<String> = emptyList(),
+    val nodeId: String = "local",
+    val nodeLabel: String? = null,
+    val nodeOnline: Boolean = true,
 )
 
 fun isEphemeralTempPath(rawPath: String): Boolean {
-    val norm = rawPath.trim().let { if (it.length > 1) it.trimEnd('/') else it }
+    val norm = rawPath.trim().replace('\\', '/').let { if (it.length > 1) it.trimEnd('/') else it }
     return norm == "/tmp" ||
         norm.startsWith("/tmp/") ||
         norm == "/private/tmp" ||
@@ -85,7 +95,8 @@ fun isEphemeralTempPath(rawPath: String): Boolean {
         norm == "/var/tmp" ||
         norm.startsWith("/var/tmp/") ||
         norm == "/private/var/tmp" ||
-        norm.startsWith("/private/var/tmp/")
+        norm.startsWith("/private/var/tmp/") ||
+        norm.contains("/appdata/local/temp", ignoreCase = true)
 }
 
 fun buildNewChatChoices(
@@ -96,17 +107,26 @@ fun buildNewChatChoices(
     val seenKeys = mutableSetOf<String>()
     val coveredPaths = mutableSetOf<String>()
 
+    fun normNode(nid: String?): String = nid?.takeIf { it.isNotBlank() } ?: "local"
+    fun trimTrailingSep(raw: String): String =
+        raw.trim().let { if (it.length > 1) it.trimEnd('/', '\\') else it }
+    fun pathKey(nid: String, raw: String): String =
+        "$nid\u0000${trimTrailingSep(raw).replace('\\', '/').lowercase()}"
+
     for (p in projects) {
-        val normCwd = p.cwd.trim().let { if (it.length > 1) it.trimEnd('/') else it }
+        if (p.hidden) continue
+        val nid = normNode(p.nodeId)
+        val normCwd = trimTrailingSep(p.cwd)
         if (normCwd.isBlank() || p.key == "__unassigned__") continue
         if (!p.cwdExists || p.isTemp) continue
         if (p.id.isBlank() && isEphemeralTempPath(normCwd)) continue
-        val key = p.key.ifBlank { normCwd }
+        val rawKey = p.key.ifBlank { normCwd }
+        val key = "$nid:$rawKey"
         if (!seenKeys.add(key)) continue
 
         val wsPaths = if (p.id.isNotBlank() && p.workspacePaths.isNotEmpty()) {
             p.workspacePaths.mapNotNull { raw ->
-                val n = raw.trim().let { if (it.length > 1) it.trimEnd('/') else it }
+                val n = trimTrailingSep(raw)
                 n.takeIf { it.isNotBlank() && !isEphemeralTempPath(it) }
             }.distinct().ifEmpty { listOf(normCwd) }
         } else {
@@ -116,24 +136,28 @@ fun buildNewChatChoices(
         val extraSuffix = if (extra.isNotEmpty()) " +${extra.size} more" else ""
         out.add(
             NewChatChoice(
-                key = key,
-                label = p.name.ifBlank { normCwd.substringAfterLast('/').ifBlank { normCwd } },
+                key = p.key.ifBlank { key },
+                label = p.name.ifBlank { normCwd.substringAfterLast('/').substringAfterLast('\\').ifBlank { normCwd } },
                 cwd = normCwd,
                 displayPath = normCwd + extraSuffix,
                 additionalDirectories = extra,
+                nodeId = nid,
+                nodeLabel = p.nodeLabel,
+                nodeOnline = p.nodeOnline,
             ),
         )
-        coveredPaths.add(normCwd)
+        coveredPaths.add(pathKey(nid, normCwd))
         if (p.id.isNotBlank()) {
-            coveredPaths.addAll(wsPaths)
+            wsPaths.forEach { coveredPaths.add(pathKey(nid, it)) }
         }
     }
 
     for (w in workspaces) {
-        val normPath = w.path.trim().let { if (it.length > 1) it.trimEnd('/') else it }
+        val nid = normNode(w.nodeId)
+        val normPath = trimTrailingSep(w.path)
         if (normPath.isBlank() || isEphemeralTempPath(normPath)) continue
-        if (!coveredPaths.add(normPath)) continue
-        val key = "ws:$normPath"
+        if (!coveredPaths.add(pathKey(nid, normPath))) continue
+        val key = "ws:$nid:$normPath"
         if (!seenKeys.add(key)) continue
         out.add(
             NewChatChoice(
@@ -141,6 +165,9 @@ fun buildNewChatChoices(
                 label = w.resolvedLabel,
                 cwd = normPath,
                 displayPath = w.resolvedDisplayPath,
+                nodeId = nid,
+                nodeLabel = w.nodeLabel,
+                nodeOnline = w.nodeOnline,
             ),
         )
     }
@@ -173,11 +200,19 @@ data class SessionSummary(
     val archived: Boolean = false,
     val busy: Boolean = false,
     val busyStartedAt: Long? = null,
+    val projectId: String = "",
     val projectKey: String = "",
     val projectName: String = "",
     val projectCwd: String = "",
     val segmentCount: Int = 1,
     val canDelete: Boolean = false,
+    val nodeId: String? = null,
+    val nodeLabel: String? = null,
+    val nodeOnline: Boolean = true,
+    val offline: Boolean = false,
+    val pendingPermissionCount: Int = 0,
+    val pendingQuestionCount: Int = 0,
+    val forkedFrom: JsonObject? = null,
 ) {
     val displayTitle: String
         get() = customTitle?.takeIf { it.isNotBlank() }
@@ -186,6 +221,12 @@ data class SessionSummary(
 
     val displayProject: String
         get() = projectName.takeIf { it.isNotBlank() } ?: "Unassigned"
+
+    val pendingApprovalCount: Int
+        get() = pendingPermissionCount + pendingQuestionCount
+
+    val resolvedNodeId: String
+        get() = nodeId?.takeIf { it.isNotBlank() } ?: "local"
 }
 
 @Serializable
@@ -195,18 +236,26 @@ data class BootstrapResponse(
     val bindAddr: String = "",
     val acp: AcpStatus? = null,
     val providers: Map<String, JsonElement> = emptyMap(),
+    val providerCatalogs: Map<String, ProviderCatalogResponse> = emptyMap(),
     val usingDefaultPassword: Boolean = false,
     val currentSessionSid: String? = null,
+    val settings: ServerSettings? = null,
     val workspaces: List<WorkspaceEntry> = emptyList(),
     val projects: List<ProjectInfo> = emptyList(),
     val skillCommands: List<SlashCommandItem> = emptyList(),
     val sessions: List<SessionSummary> = emptyList(),
+    val localNodeLabel: String? = null,
+    val nodes: List<PairedNode> = emptyList(),
+    val nodeDefaults: Map<String, NodeDefaultInfo> = emptyMap(),
+    val skillCommandsByNode: Map<String, List<SlashCommandItem>> = emptyMap(),
 )
 
 @Serializable
 data class SessionsListResponse(
     val sessions: List<SessionSummary> = emptyList(),
     val projects: List<ProjectInfo> = emptyList(),
+    val localNodeLabel: String? = null,
+    val nodes: List<PairedNode> = emptyList(),
 )
 
 @Serializable
@@ -554,6 +603,14 @@ data class SessionHistoryResponse(
     val title: String = "",
     val provider: String = "agy",
     val source: String = "",
+    val offline: Boolean = false,
+    val projectId: String = "",
+    val projectName: String = "",
+    val projectKey: String = "",
+    val nodeId: String? = null,
+    val nodeLabel: String? = null,
+    val nodeOnline: Boolean = true,
+    val forkedFrom: JsonObject? = null,
     val acpAttached: Boolean = false,
     val hasDiskHistory: Boolean = false,
     val segmentPrefix: String? = null,
@@ -632,6 +689,7 @@ data class CreateSessionRequest(
     val additionalDirectories: List<String> = emptyList(),
     val model: String? = null,
     val effort: String? = null,
+    val nodeId: String? = null,
 )
 
 @Serializable
@@ -643,6 +701,9 @@ data class CreateSessionResponse(
     val projectId: String = "",
     val projectName: String = "",
     val projectKey: String = "",
+    val nodeId: String? = null,
+    val nodeLabel: String? = null,
+    val nodeOnline: Boolean = true,
     val configOptions: List<ConfigOption> = emptyList(),
     val modelState: ModelState? = null,
 )
@@ -651,6 +712,8 @@ data class CreateSessionResponse(
 data class SessionMetaPatchRequest(
     val title: String? = null,
     val archived: Boolean? = null,
+    val projectId: String? = null,
+    val nodeId: String? = null,
 )
 
 @Serializable
@@ -751,6 +814,7 @@ data class PendingPermission(
 data class PermissionDecisionRequest(
     val optionId: String? = null,
     val cancelled: Boolean = false,
+    val nodeId: String? = null,
 )
 
 @Serializable
@@ -769,12 +833,14 @@ data class QuestionDecisionRequest(
     val content: Map<String, JsonElement>? = null,
     val answers: List<String> = emptyList(),
     val cancelled: Boolean = false,
+    val nodeId: String? = null,
 )
 
 @Serializable
 data class SessionMetaUpdate(
     val customTitle: String? = null,
     val archived: Boolean? = null,
+    val projectOverrideId: String? = null,
 )
 
 @Serializable
@@ -786,6 +852,23 @@ data class WsEnvelope(
     val activeSessionId: String? = null,
     val provider: String? = null,
     val activeProvider: String? = null,
+    val nodeId: String? = null,
+    val label: String? = null,
+    val online: Boolean? = null,
+    val platform: String? = null,
+    val appVersion: String? = null,
+    val gitSha: String? = null,
+    val hasInventory: Boolean? = null,
+    val sessionCount: Int? = null,
+    val capabilities: NodeCapabilities? = null,
+    val providers: Map<String, JsonElement>? = null,
+    val providerCatalogs: Map<String, ProviderCatalogResponse>? = null,
+    val machineConfig: NodeMachineConfig? = null,
+    val updateStatus: NodeUpdateStatus? = null,
+    val usageScan: NodeUsageScanInfo? = null,
+    val customizationsSummary: CustomizationsSummary? = null,
+    val pendingPermissionCount: Int? = null,
+    val pendingQuestionCount: Int? = null,
     val busy: Boolean? = null,
     val busyStartedAt: Long? = null,
     val compacting: Boolean? = null,

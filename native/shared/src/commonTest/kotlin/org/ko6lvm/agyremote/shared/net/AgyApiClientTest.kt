@@ -16,15 +16,23 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.ko6lvm.agyremote.shared.model.CreatePairCodeRequest
+import org.ko6lvm.agyremote.shared.model.CreateProjectRequest
+import org.ko6lvm.agyremote.shared.model.DeleteProjectRequest
 import org.ko6lvm.agyremote.shared.model.HandoffPreviewRequest
+import org.ko6lvm.agyremote.shared.model.MergeProjectsRequest
 import org.ko6lvm.agyremote.shared.model.ModelState
 import org.ko6lvm.agyremote.shared.model.OrchestratorSpec
 import org.ko6lvm.agyremote.shared.model.OrchestratorState
 import org.ko6lvm.agyremote.shared.model.PendingSwitchPayload
 import org.ko6lvm.agyremote.shared.model.PromptAttachment
+import org.ko6lvm.agyremote.shared.model.StorageCleanupRequest
+import org.ko6lvm.agyremote.shared.model.StorageCompactRequest
+import org.ko6lvm.agyremote.shared.model.UpdateNodeRequest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class AgyApiClientTest {
@@ -49,6 +57,7 @@ class AgyApiClientTest {
     @Test
     fun loginStoresBearerTokenAndSendsAuthorizationHeader() = runTest {
         var sawAuthHeader: String? = null
+        var sawMultiNodeHeader: String? = null
         val http = createMockClient { req ->
             when (req.url.encodedPath) {
                 "/api/login" -> Pair(
@@ -57,6 +66,7 @@ class AgyApiClientTest {
                 )
                 "/api/bootstrap" -> {
                     sawAuthHeader = req.headers[HttpHeaders.Authorization]
+                    sawMultiNodeHeader = req.headers["X-AgyRemote-MultiNode"]
                     Pair(
                         HttpStatusCode.OK,
                         """{"version":"0.3.9","server":{"version":"0.3.9","startedAt":"2026-11-29T00:00:00Z","pid":42},"sessions":[{"sessionId":"s1","title":"Hello","projectName":"agyremote","provider":"agy"}]}""",
@@ -75,6 +85,7 @@ class AgyApiClientTest {
 
         val boot = client.bootstrap()
         assertEquals("Bearer abc.9999999999.sig", sawAuthHeader)
+        assertEquals("1", sawMultiNodeHeader)
         assertEquals("0.3.9", boot.server?.version)
         assertEquals(1, boot.sessions.size)
         assertEquals("Hello", boot.sessions.first().displayTitle)
@@ -129,10 +140,10 @@ class AgyApiClientTest {
                     HttpStatusCode.OK,
                     """{"available":true,"title":"Review","members":[{"name":"coordinator","status":"working"}],"messages":[{"seq":1,"agent":"coordinator","text":"@worker-1 check","mentions":["worker-1"]}]}""",
                 )
-                "/api/browser/listeners" -> Pair(
-                    HttpStatusCode.OK,
-                    """{"listeners":[{"port":5173,"url":"http://127.0.0.1:5173","proxyUrl":"/api/proxy/5173/","label":"Vite dev (:5173)"}]}""",
-                )
+                "/api/workspace/raw" -> {
+                    assertEquals("img.png", req.url.parameters["path"])
+                    Pair(HttpStatusCode.OK, "PNGDATA")
+                }
                 else -> Pair(HttpStatusCode.NotFound, """{"error":"unexpected ${req.url.encodedPath}"}""")
             }
         }
@@ -162,8 +173,8 @@ class AgyApiClientTest {
         assertTrue(swarm.available)
         assertEquals("worker-1", swarm.messages.first().mentions.first())
 
-        val listeners = client.getBrowserListeners()
-        assertEquals(5173, listeners.listeners.first().port)
+        val rawBytes = client.getWorkspaceRawBytes(cwd = "/tmp/repo", sessionId = "s1", relPath = "img.png")
+        assertEquals("PNGDATA", rawBytes.decodeToString())
     }
 
     @Test
@@ -338,5 +349,112 @@ class AgyApiClientTest {
         val prev = client.handoffPreview("s1", HandoffPreviewRequest(targetProvider = "agy", mode = "deep"))
         assertEquals(2048, prev.artifacts.first().bytes)
         assertEquals("~\$0.0042 est.", prev.costEstimate?.displayLabel)
+    }
+
+    @Test
+    fun phase1_multiNodeRoutingProjectsStorageForkAndOfflineErrors() = runTest {
+        val seen = mutableListOf<String>()
+        val http = createMockClient { req ->
+            seen.add("${req.method.value} ${req.url.encodedPath}?${req.url.encodedQuery}")
+            when {
+                req.url.encodedPath == "/api/nodes" && req.method == HttpMethod.Get -> Pair(
+                    HttpStatusCode.OK,
+                    """{"localLabel":"Workstation","nodes":[{"nodeId":"win-1","label":"Windows Rig","online":true,"appVersion":"0.4.4","capabilities":{"terminalMux":true,"lockMachineConfig":true}}],"customizationsSummary":{"enabled":true,"counts":{"ruleFiles":2,"skills":3}}}""",
+                )
+                req.url.encodedPath == "/api/nodes/pair-code" -> Pair(
+                    HttpStatusCode.Created,
+                    """{"code":"PAIR-123","nodeId":"win-2","label":"Laptop","hubUrl":"https://agy.ko6lvm.org","expiresAt":"2026-12-08T00:00:00Z"}""",
+                )
+                req.url.encodedPath == "/api/nodes/win-1" && req.method == HttpMethod.Patch -> Pair(
+                    HttpStatusCode.OK,
+                    """{"ok":true}""",
+                )
+                req.url.encodedPath == "/api/nodes/win-1/rotate" -> Pair(HttpStatusCode.OK, """{"ok":true}""")
+                req.url.encodedPath == "/api/nodes/win-1" && req.method == HttpMethod.Delete -> {
+                    assertEquals("1", req.url.parameters["preserveUsage"])
+                    Pair(HttpStatusCode.OK, """{"ok":true,"preserveUsage":true}""")
+                }
+                req.url.encodedPath == "/api/nodes/win-1/acp/restart" -> Pair(HttpStatusCode.Accepted, """{"ok":true}""")
+                req.url.encodedPath == "/api/nodes/win-1/update" -> Pair(HttpStatusCode.Accepted, """{"ok":true}""")
+                req.url.encodedPath == "/api/nodes/sync-customizations" -> Pair(HttpStatusCode.Accepted, """{"ok":true}""")
+                req.url.encodedPath == "/api/fs/browse" -> {
+                    assertEquals("win-1", req.url.parameters["nodeId"])
+                    Pair(
+                        HttpStatusCode.OK,
+                        """{"currentPath":"C:\\Users\\ryan","displayPath":"~","parentPath":"C:\\Users","dirs":[{"name":"Projects","path":"C:\\Users\\ryan\\Projects","label":"~/Projects","hasGit":true}]}""",
+                    )
+                }
+                req.url.encodedPath == "/api/projects" && req.method == HttpMethod.Post -> Pair(HttpStatusCode.Created, """{"ok":true}""")
+                req.url.encodedPath == "/api/projects/p1" && req.method == HttpMethod.Patch -> Pair(HttpStatusCode.OK, """{"ok":true}""")
+                req.url.encodedPath == "/api/projects/merge" -> Pair(HttpStatusCode.OK, """{"ok":true}""")
+                req.url.encodedPath == "/api/projects/p2" && req.method == HttpMethod.Delete -> Pair(HttpStatusCode.OK, """{"ok":true}""")
+                req.url.encodedPath == "/api/storage/stats" -> Pair(
+                    HttpStatusCode.OK,
+                    """{"conversations":{"count":10,"bytes":4096},"ledger":{"transcripts":10,"steps":40,"deletedTranscripts":2}}""",
+                )
+                req.url.encodedPath == "/api/storage/cleanup" -> Pair(HttpStatusCode.OK, """{"dryRun":true}""")
+                req.url.encodedPath == "/api/storage/compact" -> Pair(HttpStatusCode.OK, """{"dryRun":true}""")
+                req.url.encodedPath == "/api/usage" -> {
+                    assertEquals("win-1", req.url.parameters["device"])
+                    Pair(HttpStatusCode.OK, """{"summary":{"chats_total":1},"chats":[],"models":[],"buckets":[]}""")
+                }
+                req.url.encodedPath == "/api/usage/snapshot" -> Pair(HttpStatusCode.OK, """{"ok":true}""")
+                req.url.encodedPath == "/api/usage/ledger" && req.method == HttpMethod.Delete -> {
+                    assertEquals("1", req.url.parameters["confirm"])
+                    assertEquals("win-1", req.url.parameters["nodeId"])
+                    Pair(HttpStatusCode.OK, """{"ok":true}""")
+                }
+                req.url.encodedPath == "/api/sessions/s1/fork" -> {
+                    assertEquals("win-1", req.url.parameters["nodeId"])
+                    Pair(HttpStatusCode.Created, """{"sessionId":"s-fork","title":"Fork of s1","provider":"agy","nodeId":"win-1","messages":[]}""")
+                }
+                req.url.encodedPath == "/api/sessions/s1/prompt" -> Pair(
+                    HttpStatusCode.ServiceUnavailable,
+                    """{"error":"Windows Rig is offline","offline":true,"nodeId":"win-1"}""",
+                )
+                else -> Pair(HttpStatusCode.NotFound, """{"error":"unexpected ${req.url.encodedPath}"}""")
+            }
+        }
+        val client = AgyApiClient(baseUrl = "https://agy.ko6lvm.org", bearerToken = "tok", httpClient = http)
+
+        val nodes = client.listNodes()
+        assertEquals("Workstation", nodes.localLabel)
+        assertEquals("win-1", nodes.nodes.first().id)
+        assertTrue(nodes.nodes.first().capabilities.lockMachineConfig)
+        assertFalse(nodes.nodes.first().capabilities.noTerminal)
+        assertEquals(2, nodes.customizationsSummary?.counts?.ruleFiles)
+
+        assertEquals("PAIR-123", client.createPairCode(CreatePairCodeRequest(label = "Laptop")).code)
+        client.updateNode("win-1", UpdateNodeRequest(label = "Desk Rig"))
+        client.rotateNodeToken("win-1")
+        client.revokeNode("win-1", preserveUsage = true)
+        client.restartNodeAcp("win-1")
+        client.triggerNodeUpdate("win-1")
+        client.syncCustomizationsNow("win-1")
+
+        val browse = client.browseFs(path = "C:\\Users\\ryan", nodeId = "win-1")
+        assertEquals("Projects", browse.dirs.first().name)
+        client.createProject(CreateProjectRequest(mode = "existing", nodeId = "win-1", path = "C:\\Users\\ryan\\Projects"))
+        client.patchProject("p1", "Renamed", nodeId = "win-1")
+        client.mergeProjects(MergeProjectsRequest(sourceIds = listOf("p2"), targetId = "p1"))
+        client.deleteProject("p2", DeleteProjectRequest(archiveChats = true), nodeId = "win-1")
+
+        client.getStorageStats("win-1")
+        client.runStorageCleanup(StorageCleanupRequest(dryRun = true, nodeId = "win-1"))
+        client.compactStorage(StorageCompactRequest(dryRun = true))
+        client.getUsage(device = "win-1")
+        client.snapshotUsage()
+        client.purgeDeletedUsage(nodeId = "win-1")
+
+        val forked = client.forkSession("s1", cwd = "C:\\Users\\ryan\\Projects", provider = "agy", nodeId = "win-1", sourceTitle = "Main")
+        assertEquals("s-fork", forked.sessionId)
+        assertEquals("win-1", forked.nodeId)
+
+        val offlineErr = assertFailsWith<AgyApiException> {
+            client.sendPrompt("s1", "hello", nodeId = "win-1")
+        }
+        assertEquals(503, offlineErr.statusCode)
+        assertTrue(offlineErr.offline)
+        assertEquals("win-1", offlineErr.nodeId)
     }
 }

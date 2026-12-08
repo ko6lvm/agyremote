@@ -24,6 +24,7 @@ import kotlinx.serialization.json.put
 import org.ko6lvm.agyremote.shared.model.TerminalWsEvent
 import org.ko6lvm.agyremote.shared.model.UrlNormalizer
 import org.ko6lvm.agyremote.shared.platformUserAgent
+import kotlin.math.max
 import kotlin.math.min
 
 class TerminalSocketClient(
@@ -39,20 +40,30 @@ class TerminalSocketClient(
     private var connectionJob: Job? = null
     private var activeSession: DefaultClientWebSocketSession? = null
     private var currentCwd: String = ""
+    private var currentNodeId: String? = null
 
     fun connect(
         baseUrl: String,
         bearerToken: String,
         cwd: String,
+        nodeId: String? = null,
         cols: Int = 100,
         rows: Int = 30,
         extraHeaders: Map<String, String> = emptyMap(),
+        forceReconnect: Boolean = false,
     ) {
-        if (connectionJob?.isActive == true && currentCwd == cwd) return
+        val normNode = nodeId?.takeIf { it.isNotBlank() && it != "local" }
+        if (!forceReconnect && connectionJob?.isActive == true && currentCwd == cwd && currentNodeId == normNode) {
+            return
+        }
         disconnect()
         currentCwd = cwd
+        currentNodeId = normNode
         val query = buildString {
-            append("/ws/terminal?cols=").append(cols).append("&rows=").append(rows)
+            append("/ws/terminal?cols=").append(cols).append("&rows=").append(rows).append("&nodes=1")
+            if (normNode != null) {
+                append("&nodeId=").append(normNode.encodeURLQueryComponent())
+            }
             if (cwd.isNotBlank()) {
                 append("&cwd=").append(cwd.encodeURLQueryComponent())
             }
@@ -62,6 +73,8 @@ class TerminalSocketClient(
             var backoffMs = 1000L
             while (isActive) {
                 _connectionState.value = WsConnectionState.Connecting
+                var closeCode: Int? = null
+                var closeReasonText = ""
                 try {
                     httpClient.webSocket(
                         urlString = wsUrl,
@@ -86,12 +99,28 @@ class TerminalSocketClient(
                                 }
                             }
                         }
+                        val reason = runCatching { closeReason.await() }.getOrNull()
+                        closeCode = reason?.code?.toInt()
+                        closeReasonText = reason?.message.orEmpty()
                     }
                 } catch (_: Throwable) {
-                    // Retry with exponential backoff
+                    // Retry with exponential backoff unless server sent a fatal close code
                 } finally {
                     activeSession = null
                     _connectionState.value = WsConnectionState.Disconnected
+                }
+                if (closeCode != null && closeCode in NON_RETRY_CLOSE_CODES) {
+                    _events.tryEmit(
+                        TerminalWsEvent(
+                            type = "closed",
+                            code = closeCode,
+                            error = closeReasonText.ifBlank { null },
+                        ),
+                    )
+                    break
+                }
+                if (closeCode == 4502) {
+                    backoffMs = max(backoffMs, 3_000L)
                 }
                 delay(backoffMs)
                 backoffMs = min(backoffMs * 2, 10_000L)
@@ -154,6 +183,11 @@ class TerminalSocketClient(
         connectionJob = null
         activeSession = null
         currentCwd = ""
+        currentNodeId = null
         _connectionState.value = WsConnectionState.Disconnected
+    }
+
+    companion object {
+        val NON_RETRY_CLOSE_CODES = setOf(4401, 4403, 4404, 4429, 4503, 4504)
     }
 }

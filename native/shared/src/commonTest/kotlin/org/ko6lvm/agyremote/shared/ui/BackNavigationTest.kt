@@ -1,6 +1,5 @@
 package org.ko6lvm.agyremote.shared.ui
 
-import org.ko6lvm.agyremote.shared.BrowserBackController
 import org.ko6lvm.agyremote.shared.model.SlashCommandItem
 import org.ko6lvm.agyremote.shared.state.AppView
 import org.ko6lvm.agyremote.shared.state.InspectorTab
@@ -38,8 +37,8 @@ class BackNavigationTest {
                 drawerOpen = true,
                 activeView = view,
                 inspectorVisible = true,
-                inspectorTab = InspectorTab.Browser,
-                browserCanGoBack = true,
+                inspectorTab = InspectorTab.Files,
+                inspectorHasOpenFile = true,
                 slashMenuVisible = true,
             )
             assertEquals(
@@ -70,33 +69,7 @@ class BackNavigationTest {
         assertEquals(BackAction.ReturnToChat, settings)
         assertTrue(settings.supportsPredictiveShift)
 
-        // 2. Inspector Browser tab with WebView history steps back inside WebView (no surface shift)
-        val browserBack = resolveBackAction(
-            BackNavigationSnapshot(
-                authenticated = true,
-                inspectorVisible = true,
-                inspectorTab = InspectorTab.Browser,
-                browserCanGoBack = true,
-                inspectorHasOpenFile = true,
-                slashMenuVisible = true,
-            ),
-        )
-        assertEquals(BackAction.BrowserGoBack, browserBack)
-        assertFalse(browserBack.supportsPredictiveShift)
-
-        // 3. Inspector Browser tab without WebView history closes Inspector
-        val browserAtRoot = resolveBackAction(
-            BackNavigationSnapshot(
-                authenticated = true,
-                inspectorVisible = true,
-                inspectorTab = InspectorTab.Browser,
-                browserCanGoBack = false,
-            ),
-        )
-        assertEquals(BackAction.CloseInspector, browserAtRoot)
-        assertTrue(browserAtRoot.supportsPredictiveShift)
-
-        // 4. Inspector Files tab with open file closes file viewer first
+        // 2. Inspector Files tab with open file closes file viewer first
         val closeFile = resolveBackAction(
             BackNavigationSnapshot(
                 authenticated = true,
@@ -108,7 +81,7 @@ class BackNavigationTest {
         assertEquals(BackAction.CloseWorkspaceFile, closeFile)
         assertTrue(closeFile.supportsPredictiveShift)
 
-        // 5. Inspector Files tab without open file closes Inspector
+        // 3. Inspector Files tab without open file closes Inspector
         val filesTree = resolveBackAction(
             BackNavigationSnapshot(
                 authenticated = true,
@@ -119,7 +92,7 @@ class BackNavigationTest {
         )
         assertEquals(BackAction.CloseInspector, filesTree)
 
-        // 6. Other Inspector tabs close Inspector directly (even if stale file/browser flags are true)
+        // 4. Other Inspector tabs close Inspector directly (even if stale file flag is true)
         for (tab in listOf(InspectorTab.Environment, InspectorTab.Changes, InspectorTab.Swarm, InspectorTab.Terminal)) {
             val act = resolveBackAction(
                 BackNavigationSnapshot(
@@ -127,11 +100,11 @@ class BackNavigationTest {
                     inspectorVisible = true,
                     inspectorTab = tab,
                     inspectorHasOpenFile = true,
-                    browserCanGoBack = true,
                 ),
             )
             assertEquals(BackAction.CloseInspector, act, "Tab $tab should close Inspector directly")
         }
+        assertEquals(5, InspectorTab.entries.size)
 
         // 7. Composer slash menu dismisses without predictive surface shift
         val slash = resolveBackAction(
@@ -179,31 +152,6 @@ class BackNavigationTest {
         assertEquals(BackAction.CloseInspector, resolveBackAction(fileSnap))
         fileSnap = fileSnap.copy(inspectorVisible = false)
         assertEquals(BackAction.DelegateToSystemOrDrawer, resolveBackAction(fileSnap))
-    }
-
-    @Test
-    fun browserBackControllerTracksLifecycleAndDispatchesGoBack() {
-        val controller = BrowserBackController()
-        assertFalse(controller.canGoBack)
-        assertFalse(controller.goBack())
-
-        var backCalls = 0
-        controller.attach(canGoBackInitial = false) {
-            backCalls += 1
-        }
-        assertFalse(controller.canGoBack)
-        assertFalse(controller.goBack())
-        assertEquals(0, backCalls)
-
-        controller.updateCanGoBack(true)
-        assertTrue(controller.canGoBack)
-        assertTrue(controller.goBack())
-        assertEquals(1, backCalls)
-
-        controller.detach()
-        assertFalse(controller.canGoBack)
-        assertFalse(controller.goBack())
-        assertEquals(1, backCalls)
     }
 
     @Test

@@ -87,7 +87,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.ko6lvm.agyremote.shared.BackSwipeEdge
-import org.ko6lvm.agyremote.shared.BrowserBackController
 import org.ko6lvm.agyremote.shared.PlatformPredictiveBackHandler
 import org.ko6lvm.agyremote.shared.createBiometricAuthHelper
 import org.ko6lvm.agyremote.shared.currentEpochMillis
@@ -503,7 +502,6 @@ private fun WorkspaceShell(
     val density = LocalDensity.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    val browserBackController = remember { BrowserBackController() }
 
     var slashMenuDismissedForDraft by remember(state.activeSessionId) { mutableStateOf<String?>(null) }
     LaunchedEffect(state.draftText) {
@@ -540,7 +538,6 @@ private fun WorkspaceShell(
                 inspectorVisible = state.inspector.visible,
                 inspectorTab = state.inspector.activeTab,
                 inspectorHasOpenFile = state.inspector.openFile != null,
-                browserCanGoBack = browserBackController.canGoBack,
                 slashMenuVisible = slashMenuVisible,
             ),
         )
@@ -569,11 +566,6 @@ private fun WorkspaceShell(
                 when (backAction) {
                     BackAction.DelegateToSystemOrDrawer -> Unit
                     BackAction.ReturnToChat -> store.openView(AppView.Chat)
-                    BackAction.BrowserGoBack -> {
-                        if (!browserBackController.goBack()) {
-                            store.toggleInspector(false)
-                        }
-                    }
                     BackAction.CloseWorkspaceFile -> store.closeWorkspaceFile()
                     BackAction.CloseInspector -> store.toggleInspector(false)
                     BackAction.DismissSlashMenu -> {
@@ -673,10 +665,6 @@ private fun WorkspaceShell(
                         onTerminalSignal = store::sendTerminalSignal,
                         onTerminalClear = store::clearTerminal,
                         onTerminalRestart = store::restartTerminal,
-                        onRefreshListeners = store::refreshBrowserListeners,
-                        onSelectBrowserPort = store::selectBrowserPort,
-                        onSetBrowserPath = store::setBrowserPath,
-                        browserBackController = browserBackController,
                         openFileModifier = openFilePredictiveModifier,
                         modifier = inspectorPredictiveModifier,
                     )
@@ -799,10 +787,6 @@ private fun WorkspaceShell(
                             onTerminalSignal = store::sendTerminalSignal,
                             onTerminalClear = store::clearTerminal,
                             onTerminalRestart = store::restartTerminal,
-                            onRefreshListeners = store::refreshBrowserListeners,
-                            onSelectBrowserPort = store::selectBrowserPort,
-                            onSetBrowserPath = store::setBrowserPath,
-                            browserBackController = browserBackController,
                             openFileModifier = openFilePredictiveModifier,
                             modifier = inspectorPredictiveModifier,
                         )

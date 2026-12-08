@@ -17,7 +17,6 @@ data class BackNavigationSnapshot(
     val inspectorVisible: Boolean = false,
     val inspectorTab: InspectorTab = InspectorTab.Environment,
     val inspectorHasOpenFile: Boolean = false,
-    val browserCanGoBack: Boolean = false,
     val slashMenuVisible: Boolean = false,
 )
 
@@ -41,8 +40,6 @@ sealed interface BackAction {
         override val supportsPredictiveShift: Boolean = true
     }
 
-    data object BrowserGoBack : BackAction
-
     data object CloseWorkspaceFile : BackAction {
         override val supportsPredictiveShift: Boolean = true
     }
@@ -60,7 +57,7 @@ sealed interface BackAction {
  * 2. Open mobile navigation drawer -> Material 3 `DrawerPredictiveBackHandler`.
  * 3. Non-Chat top-level views (`Usage` / `Settings`) -> return to `Chat`
  *    (preserving `inspector.visible` so Inspector -> Step Timeline -> Usage -> Back returns to Inspector).
- * 4. Open Workspace Inspector -> Browser WebView history -> Open File viewer -> Close Inspector.
+ * 4. Open Workspace Inspector -> Open File viewer -> Close Inspector.
  * 5. Floating composer slash-command menu -> dismiss menu without clearing draft text.
  * 6. Root Chat -> OS default predictive back-to-home.
  *
@@ -78,9 +75,6 @@ fun resolveBackAction(snapshot: BackNavigationSnapshot): BackAction {
         return BackAction.ReturnToChat
     }
     if (snapshot.inspectorVisible) {
-        if (snapshot.inspectorTab == InspectorTab.Browser && snapshot.browserCanGoBack) {
-            return BackAction.BrowserGoBack
-        }
         if (snapshot.inspectorTab == InspectorTab.Files && snapshot.inspectorHasOpenFile) {
             return BackAction.CloseWorkspaceFile
         }

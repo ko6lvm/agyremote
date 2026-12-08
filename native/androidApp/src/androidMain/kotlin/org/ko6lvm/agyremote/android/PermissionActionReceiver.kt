@@ -39,6 +39,7 @@ class PermissionActionReceiver : BroadcastReceiver() {
                         setRequestProperty("Content-Type", "application/json")
                         setRequestProperty("Authorization", "Bearer ${saved.token}")
                         setRequestProperty("User-Agent", platformUserAgent())
+                        setRequestProperty("X-AgyRemote-MultiNode", "1")
                         for ((k, v) in saved.extraHeaders) {
                             if (k.isNotBlank() && v.isNotBlank()) setRequestProperty(k, v)
                         }

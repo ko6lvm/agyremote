@@ -1,24 +1,6 @@
 package org.ko6lvm.agyremote.shared
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.cio.CIO
@@ -26,7 +8,6 @@ import org.ko6lvm.agyremote.shared.model.PersistedAppPreferences
 import org.ko6lvm.agyremote.shared.model.PersistedHostState
 import org.ko6lvm.agyremote.shared.model.PromptAttachment
 import org.ko6lvm.agyremote.shared.net.AgyJson
-import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
 import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
@@ -232,56 +213,3 @@ actual fun PlatformPredictiveBackHandler(
     onCancel: () -> Unit,
     onBack: () -> Unit,
 ) = Unit
-
-@Composable
-actual fun PlatformBrowserView(
-    url: String,
-    bearerToken: String,
-    extraHeaders: Map<String, String>,
-    modifier: Modifier,
-    backController: BrowserBackController?,
-) {
-    val palette = LocalAgyPalette.current
-    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Surface(
-            color = palette.bgSurface,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(1.dp, palette.border),
-            modifier = Modifier.padding(16.dp),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("Desktop Browser Preview", fontSize = 14.sp, color = palette.textPrimary)
-                Text(
-                    text = url,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = palette.textSecondary,
-                )
-                Text(
-                    text = "Open this proxied localhost endpoint in your system browser (requires an active browser login session on the host) or inspect via curl/devtools.",
-                    fontSize = 12.sp,
-                    color = palette.textMuted,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { openExternalUrl(url) },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Text("Open in Browser", fontSize = 12.sp)
-                    }
-                    OutlinedButton(
-                        onClick = { copyToClipboard(url) },
-                        border = BorderStroke(1.dp, palette.border),
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Text("Copy URL", fontSize = 12.sp, color = palette.textPrimary)
-                    }
-                }
-            }
-        }
-    }
-}

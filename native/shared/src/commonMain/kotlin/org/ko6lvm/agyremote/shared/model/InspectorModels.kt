@@ -62,6 +62,9 @@ data class EnvironmentResponse(
     val context: EnvironmentContextInfo? = null,
     val loaded: List<LoadedContextItem> = emptyList(),
     val usageSummary: EnvUsageSummary? = null,
+    val nodeId: String? = null,
+    val nodeLabel: String? = null,
+    val nodeOnline: Boolean = true,
 )
 
 @Serializable
@@ -75,8 +78,12 @@ data class QuotaBucket(
     val resetLabel: String = "",
     val burnLabel: String = "",
     val burnedUsd: Double = 0.0,
+    val monitorBurnedUsd: Double = 0.0,
+    val monitorCalls: Int = 0,
+    val monitorS3Calls: Int = 0,
     val impliedCapUsd: Double? = null,
     val windowActive: Boolean = false,
+    val windowExpired: Boolean = false,
 )
 
 @Serializable
@@ -90,6 +97,8 @@ data class QuotaResponse(
     val error: String? = null,
     val lastError: String? = null,
     val description: String = "",
+    val calibrationPartial: Boolean = false,
+    val staleNodes: List<kotlinx.serialization.json.JsonObject> = emptyList(),
     val buckets: List<QuotaBucket> = emptyList(),
 )
 
@@ -137,11 +146,15 @@ data class WorkspaceFileResponse(
     val source: String = "workspace",
     val external: Boolean = false,
     val kind: String = "code",
+    val mimeType: String? = null,
     val size: Long = 0L,
     val binary: Boolean = false,
     val truncated: Boolean = false,
     val content: String = "",
-)
+) {
+    val isImageFile: Boolean
+        get() = kind == "image" || (mimeType?.startsWith("image/") == true)
+}
 
 @Serializable
 data class SwarmMember(
@@ -177,6 +190,8 @@ data class SwarmBoardMessage(
 data class SwarmStateResponse(
     val available: Boolean = false,
     val active: Boolean = false,
+    val offline: Boolean = false,
+    val nodeId: String? = null,
     val swarmId: String? = null,
     val title: String = "",
     val backend: String? = null,
@@ -191,19 +206,6 @@ data class SwarmStateResponse(
 )
 
 @Serializable
-data class BrowserListener(
-    val port: Int = 0,
-    val url: String = "",
-    val proxyUrl: String = "",
-    val label: String = "",
-)
-
-@Serializable
-data class BrowserListenersResponse(
-    val listeners: List<BrowserListener> = emptyList(),
-)
-
-@Serializable
 data class TerminalWsEvent(
     val type: String = "",
     val cwd: String = "",
@@ -214,4 +216,6 @@ data class TerminalWsEvent(
     val exited: Boolean = false,
     val exitCode: Int? = null,
     val code: Int? = null,
+    val backend: String? = null,
+    val error: String? = null,
 )

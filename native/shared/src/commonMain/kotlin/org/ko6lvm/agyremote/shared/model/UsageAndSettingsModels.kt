@@ -2,6 +2,7 @@ package org.ko6lvm.agyremote.shared.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 data class SlashCommandItem(
@@ -15,6 +16,7 @@ data class CreateWorkspaceRequest(
     val parentDir: String = "~/Projects",
     val name: String,
     val initGit: Boolean = true,
+    val nodeId: String? = null,
 )
 
 @Serializable
@@ -49,6 +51,11 @@ data class UsageSummary(
     @SerialName("switch_penalty_usd") val switchPenaltyUsd: Double = 0.0,
     @SerialName("rewind_count") val rewindCount: Int = 0,
     @SerialName("rewind_penalty_usd") val rewindPenaltyUsd: Double = 0.0,
+    @SerialName("monitor_calls") val monitorCalls: Int = 0,
+    @SerialName("monitor_s2_calls") val monitorS2Calls: Int = 0,
+    @SerialName("monitor_s3_calls") val monitorS3Calls: Int = 0,
+    @SerialName("monitor_cost_usd") val monitorCostUsd: Double = 0.0,
+    @SerialName("monitor_tokens") val monitorTokens: Long = 0L,
 )
 
 @Serializable
@@ -77,6 +84,7 @@ data class UsageBucket(
     val label: String = "",
     @SerialName("gemini_cost") val geminiCost: Double = 0.0,
     @SerialName("claude_cost") val claudeCost: Double = 0.0,
+    @SerialName("monitor_cost") val monitorCost: Double = 0.0,
     @SerialName("input_tokens") val inputTokens: Long = 0L,
     @SerialName("cache_read_tokens") val cacheReadTokens: Long = 0L,
     @SerialName("output_tokens") val outputTokens: Long = 0L,
@@ -119,6 +127,16 @@ data class UsageChatRow(
     @SerialName("total_cost") val totalCost: Double = 0.0,
     @SerialName("subagent_count") val subagentCount: Int = 0,
     val models: List<String> = emptyList(),
+    @SerialName("node_id") val nodeId: String? = null,
+    @SerialName("node_label") val nodeLabel: String? = null,
+    @SerialName("deleted_on_disk") val deletedOnDisk: Boolean = false,
+    @SerialName("is_monitor_bucket") val isMonitorBucket: Boolean = false,
+    @SerialName("is_collapsed_project") val isCollapsedProject: Boolean = false,
+    @SerialName("monitor_calls") val monitorCalls: Int = 0,
+    @SerialName("monitor_cost_usd") val monitorCostUsd: Double = 0.0,
+    @SerialName("switch_count") val switchCount: Int = 0,
+    @SerialName("auto_switch_count") val autoSwitchCount: Int = 0,
+    @SerialName("rewind_count") val rewindCount: Int = 0,
 )
 
 @Serializable
@@ -140,11 +158,22 @@ data class UsageQuotaConfig(
 )
 
 @Serializable
+data class UsageNodeSummary(
+    @SerialName("node_id") val nodeId: String = "",
+    val label: String = "",
+    val online: Boolean = false,
+    @SerialName("synced_at") val syncedAt: String? = null,
+    @SerialName("cost_usd") val costUsd: Double = 0.0,
+    val calls: Int = 0,
+)
+
+@Serializable
 data class UsageResponse(
     val summary: UsageSummary = UsageSummary(),
     val chats: List<UsageChatRow> = emptyList(),
     val models: List<UsageModelRow> = emptyList(),
     val buckets: List<UsageBucket> = emptyList(),
+    val nodes: List<UsageNodeSummary> = emptyList(),
     @SerialName("rate_cards") val rateCards: List<UsageRateCard> = emptyList(),
 )
 
@@ -167,6 +196,11 @@ data class UsageStepRow(
     @SerialName("switch_penalty_usd") val switchPenaltyUsd: Double = 0.0,
     @SerialName("rewound_from_step") val rewoundFromStep: Int? = null,
     @SerialName("rewind_penalty_usd") val rewindPenaltyUsd: Double = 0.0,
+    @SerialName("is_monitor") val isMonitor: Boolean = false,
+    @SerialName("monitor_stage") val monitorStage: String? = null,
+    @SerialName("monitor_model") val monitorModel: String? = null,
+    @SerialName("node_id") val nodeId: String? = null,
+    @SerialName("node_label") val nodeLabel: String? = null,
 )
 
 @Serializable
@@ -175,6 +209,8 @@ data class UsageChatDetailResponse(
     val title: String = "",
     @SerialName("project_name") val projectName: String = "",
     val status: String = "NEW",
+    @SerialName("deleted_on_disk") val deletedOnDisk: Boolean = false,
+    @SerialName("is_monitor_bucket") val isMonitorBucket: Boolean = false,
     @SerialName("in_window") val inWindow: UsageSummary = UsageSummary(),
     @SerialName("all_time") val allTime: UsageSummary = UsageSummary(),
     val models: List<UsageModelRow> = emptyList(),
@@ -185,7 +221,19 @@ data class UsageChatDetailResponse(
 // --- Phase 5: Settings DTOs ---
 
 @Serializable
+data class CliSettingsSnapshot(
+    val exists: Boolean = false,
+    val parseError: String? = null,
+    val toolPermission: String = "request-review",
+    val allowNonWorkspaceAccess: Boolean = false,
+    val artifactReviewPolicy: String = "asks-for-review",
+    val enableTerminalSandbox: Boolean = false,
+    val useG1Credits: Boolean = false,
+)
+
+@Serializable
 data class ServerSettings(
+    val localNodeLabel: String = "",
     val defaultCwd: String = "",
     val defaultCwdDisplay: String = "",
     val density: String = "comfortable",
@@ -196,6 +244,11 @@ data class ServerSettings(
     val defaultMode: String = "default",
     val defaultOrchestrator: OrchestratorState? = null,
     val compactThreshold: Int = 80,
+    val cliToolPermission: String = "",
+    val dangerouslySkipPermissions: Boolean = false,
+    val useG1Credits: Boolean = false,
+    val disableTelemetry: Boolean = false,
+    val syncGlobalCustomizations: Boolean = false,
     val sandbox: Boolean = false,
     val nonWorkspaceFiles: String = "ask",
     val internetPolicy: String = "allow",
@@ -206,6 +259,11 @@ data class ServerSettings(
     val opencodeBin: String = "opencode",
     val opencodeDefaultModel: String = "",
     val opencodeDetected: Boolean = false,
+    val defaultProjectsDir: String = "",
+    val autoArchiveDays: Int = 0,
+    val scratchRetentionDays: Int = 0,
+    val chatCleanRetentionDays: Int = 0,
+    val protectUnarchivedOnClean: Boolean = true,
     val quotaTtl: String = "600",
     val usingDefaultPassword: Boolean = false,
     val bindAddr: String = "",
@@ -213,6 +271,7 @@ data class ServerSettings(
     val gemini5hCapUsd: Double = 100.0,
     val geminiWeeklyCapUsd: Double = 160.0,
     val claudeWeeklyCapUsd: Double? = null,
+    val cliSettings: CliSettingsSnapshot? = null,
 )
 
 @Serializable
