@@ -19,7 +19,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.ko6lvm.agyremote.shared.BackgroundKeepAliveController
 import org.ko6lvm.agyremote.shared.HostStateStorage
 import org.ko6lvm.agyremote.shared.NativeNotificationEvent
@@ -29,6 +31,7 @@ import org.ko6lvm.agyremote.shared.model.ChecklistStep
 import org.ko6lvm.agyremote.shared.model.LiveChecklist
 import org.ko6lvm.agyremote.shared.model.NodeCapabilities
 import org.ko6lvm.agyremote.shared.model.NormalizedBlock
+import org.ko6lvm.agyremote.shared.model.PairCodeResponse
 import org.ko6lvm.agyremote.shared.model.PermissionOption
 import org.ko6lvm.agyremote.shared.model.PersistedAppPreferences
 import org.ko6lvm.agyremote.shared.model.PersistedHostState
@@ -38,6 +41,7 @@ import org.ko6lvm.agyremote.shared.model.ProviderCatalogModel
 import org.ko6lvm.agyremote.shared.model.ProviderCatalogResponse
 import org.ko6lvm.agyremote.shared.model.SessionMetaUpdate
 import org.ko6lvm.agyremote.shared.model.SessionSummary
+import org.ko6lvm.agyremote.shared.model.StorageCleanupRequest
 import org.ko6lvm.agyremote.shared.model.TerminalWsEvent
 import org.ko6lvm.agyremote.shared.model.TurnMessage
 import org.ko6lvm.agyremote.shared.model.TurnMetrics
@@ -49,6 +53,7 @@ import org.ko6lvm.agyremote.shared.net.AcpSocketClient
 import org.ko6lvm.agyremote.shared.net.AgyApiClient
 import org.ko6lvm.agyremote.shared.net.AgyJson
 import org.ko6lvm.agyremote.shared.net.TerminalSocketClient
+import org.ko6lvm.agyremote.shared.ui.formatPairCommand
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -997,6 +1002,183 @@ class AgyAppStoreTest {
             awaitUntil { store.state.value.activeSessionId == "s1-fork" }
             assertEquals("/api/sessions/s1/fork?mode=deep", lastForkPath)
             assertEquals("", store.state.value.draftText)
+        } finally {
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun phase3_settingsTabsStorageDevicesAndSaveCallback() = runBlocking {
+        val storage = MemoryStorage().apply {
+            saved = PersistedHostState(baseUrl = "https://agy.ko6lvm.org", token = "tok", sid = "sid1", expiresAt = 0L)
+        }
+        var revokedPreserveUsage: String? = null
+        var nodeRevoked = false
+        var failNextSave = false
+        var savedSettingsJson = """{"localNodeLabel":"Hub","defaultMode":"turbo","cliToolPermission":"always","dangerouslySkipPermissions":false,"useG1Credits":false,"disableTelemetry":true,"syncGlobalCustomizations":true,"scratchRetentionDays":7,"chatCleanRetentionDays":30,"protectUnarchivedOnClean":true}"""
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val engine = MockEngine { req ->
+                when (req.url.encodedPath) {
+                    "/api/bootstrap" -> respond(
+                        content = """{"version":"0.4.4","localNodeLabel":"Hub","nodes":[{"nodeId":"win-1","label":"Win Rig","online":true,"appVersion":"0.4.4"}],"projects":[{"id":"p-win","name":"WinApp","path":"C:/proj","nodeId":"win-1"}],"sessions":[{"sessionId":"s1","title":"Hub chat","cwd":"/home/u/app","provider":"agy","busy":false},{"sessionId":"s-win","title":"Win chat","cwd":"C:/proj","provider":"agy","nodeId":"win-1","projectId":"p-win","busy":false}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/sessions" -> respond(
+                        content = if (nodeRevoked) {
+                            """{"sessions":[{"sessionId":"s1","title":"Hub chat","cwd":"/home/u/app","provider":"agy","busy":false}]}"""
+                        } else {
+                            """{"sessions":[{"sessionId":"s1","title":"Hub chat","cwd":"/home/u/app","provider":"agy","busy":false},{"sessionId":"s-win","title":"Win chat","cwd":"C:/proj","provider":"agy","nodeId":"win-1","projectId":"p-win","busy":false}]}"""
+                        },
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/sessions/s1/history" -> respond(
+                        content = """{"sessionId":"s1","provider":"agy","source":"disk","acpAttached":true,"hasDiskHistory":true,"messages":[]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/settings" -> {
+                        if (req.method.value == "PUT") {
+                            if (failNextSave) {
+                                failNextSave = false
+                                respond(
+                                    content = """{"error":"Validation failed"}""",
+                                    status = HttpStatusCode.BadRequest,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            } else {
+                                savedSettingsJson = """{"localNodeLabel":"Main Hub","defaultMode":"turbo","cliToolPermission":"always","dangerouslySkipPermissions":true,"useG1Credits":true,"disableTelemetry":true,"syncGlobalCustomizations":true,"scratchRetentionDays":7,"chatCleanRetentionDays":30,"protectUnarchivedOnClean":true}"""
+                                respond(
+                                    content = savedSettingsJson,
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            }
+                        } else {
+                            respond(
+                                content = savedSettingsJson,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                    }
+                    "/api/auth/sessions" -> respond(
+                        content = """{"sessions":[{"sid":"sid1","deviceName":"Phone","active":true}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/nodes" -> respond(
+                        content = if (nodeRevoked) {
+                            """{"localLabel":"Hub","nodes":[],"customizationsSummary":{"enabled":true,"bundleHash":"abc","counts":{"hasGeminiMd":true,"ruleFiles":2,"skills":1,"files":4,"totalBytes":1024}}}"""
+                        } else {
+                            """{"localLabel":"Hub","nodes":[{"nodeId":"win-1","label":"Win Rig","online":true,"appVersion":"0.4.4"}],"customizationsSummary":{"enabled":true,"bundleHash":"abc","counts":{"hasGeminiMd":true,"ruleFiles":2,"skills":1,"files":4,"totalBytes":1024}}}"""
+                        },
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/storage/stats" -> respond(
+                        content = """{"totalBytes":4096,"conversationsBytes":2048,"conversationCount":3,"brainTotalBytes":1024,"brainScratchBytes":512,"brainLogsBytes":256,"brainOtherBytes":256,"projectsBytes":512,"stateDbBytes":512,"ledger":{"liveTranscripts":3,"monitorEvents":5,"dbBytes":512}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/storage/cleanup" -> respond(
+                        content = """{"dryRun":true,"scratchCandidates":[{"sessionId":"s1","scratchPath":"/tmp/s1","bytes":512}],"agyCandidates":[{"sessionId":"s2","rootSessionId":"s2","provider":"agy","bytes":1024}],"opencodeCandidates":[],"totalFreedBytes":1536}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/usage/snapshot" -> respond(
+                        content = """{"ok":true}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/nodes/pair-code" -> respond(
+                        content = """{"code":"PAIR-1234","nodeId":"mac-1","label":"MacBook"}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    "/api/nodes/win-1" -> {
+                        if (req.method.value == "DELETE") {
+                            revokedPreserveUsage = req.url.parameters["preserveUsage"]
+                            nodeRevoked = true
+                            respond(
+                                content = """{"ok":true}""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        } else {
+                            respond(
+                                content = """{"error":"method not allowed"}""",
+                                status = HttpStatusCode.MethodNotAllowed,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                    }
+                    else -> respond(
+                        content = """{"error":"unexpected ${req.url.encodedPath}"}""",
+                        status = HttpStatusCode.NotFound,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+            }
+            val http = HttpClient(engine) { install(ContentNegotiation) { json(AgyJson) } }
+            val store = AgyAppStore(
+                storage = storage,
+                scope = storeScope,
+                apiFactory = { url, token, headers -> AgyApiClient(url, token, headers, httpClient = http) },
+                socketClient = AcpSocketClient(storeScope, httpClient = http),
+                terminalSocketClient = TerminalSocketClient(storeScope, httpClient = http),
+                notifier = RecordingNotifier(),
+                keepAlive = RecordingKeepAlive(),
+            )
+            awaitUntil { store.state.value.authenticated }
+
+            // openSettings(Devices) opens Devices tab and loads nodes + customizationsSummary
+            store.openSettings(SettingsTab.Devices)
+            assertEquals(AppView.Settings, store.state.value.activeView)
+            assertEquals(SettingsTab.Devices, store.state.value.settingsUi.activeTab)
+            awaitUntil { store.state.value.settingsUi.customizationsSummary?.counts?.ruleFiles == 2 }
+
+            // Switching to Storage auto-loads storage stats, and cleanup dry-run + snapshot report results
+            store.setSettingsTab(SettingsTab.Storage)
+            assertEquals(SettingsTab.Storage, store.state.value.settingsUi.activeTab)
+            awaitUntil { store.state.value.settingsUi.storageStats?.totalBytes == 4096L }
+
+            store.runStorageCleanup(StorageCleanupRequest(dryRun = true, includeScratch = true, includeConversations = true))
+            awaitUntil { store.state.value.settingsUi.storageResultMessage?.startsWith("Preview:") == true }
+            assertEquals("Preview: 1 scratch dirs, 1 idle chats eligible", store.state.value.settingsUi.storageResultMessage)
+
+            store.snapshotUsageLedger()
+            awaitUntil { store.state.value.settingsUi.storageResultMessage == "Usage snapshot saved to SQLite ledger" }
+
+            // Pair code generation & shell command formatting (POSIX, PowerShell, CF Access)
+            store.createPairCode(label = "MacBook")
+            awaitUntil { store.state.value.settingsUi.pairDialog?.resolvedCode == "PAIR-1234" }
+            val pairResp = PairCodeResponse(code = "PAIR-1234", nodeId = "mac-1", label = "MacBook")
+            val posixCmd = formatPairCommand("https://agy.ko6lvm.org/", pairResp, "posix", includeCfAccess = false)
+            assertEquals("""AGYREMOTE_PAIR_CODE="PAIR-1234" node server.js --spoke --hub "https://agy.ko6lvm.org"""", posixCmd)
+            val psCfCmd = formatPairCommand("https://agy.ko6lvm.org", pairResp, "powershell", includeCfAccess = true)
+            assertTrue(psCfCmd.contains("AGYREMOTE_CF_ACCESS_CLIENT_ID"))
+            assertTrue(psCfCmd.contains("""${'$'}env:AGYREMOTE_PAIR_CODE="PAIR-1234""""))
+
+            // Revoking a spoke with preserveUsage=true passes preserveUsage=1 and prunes node, sessions, projects
+            store.revokeNode("win-1", preserveUsage = true)
+            awaitUntil { store.state.value.nodes.isEmpty() }
+            assertEquals("1", revokedPreserveUsage)
+            assertTrue(store.state.value.sessions.none { it.nodeId == "win-1" })
+            assertTrue(store.state.value.projects.none { it.nodeId == "win-1" })
+
+            // saveServerSettings runs onSaved ONLY on success
+            var savedCallbackCount = 0
+            failNextSave = true
+            store.saveServerSettings(buildJsonObject { put("localNodeLabel", "Bad") }) { savedCallbackCount++ }
+            awaitUntil { !store.state.value.settingsUi.saving && store.state.value.settingsUi.statusMessage == "Validation failed" }
+            assertEquals(0, savedCallbackCount)
+
+            store.saveServerSettings(buildJsonObject { put("localNodeLabel", "Main Hub") }) { savedCallbackCount++ }
+            awaitUntil { savedCallbackCount == 1 }
+            assertEquals("Main Hub", store.state.value.localNodeLabel)
         } finally {
             storeScope.cancel()
         }

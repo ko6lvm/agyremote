@@ -122,6 +122,16 @@ enum class InspectorTab(val label: String) {
     Files("Files"),
 }
 
+enum class SettingsTab(val label: String) {
+    General("General"),
+    Models("Models & Agent"),
+    Permissions("Permissions & Sandbox"),
+    Acp("ACP & Quota"),
+    Storage("Storage & Retention"),
+    Devices("Devices"),
+    Security("Security"),
+}
+
 data class ComposerDraft(
     val text: String = "",
     val attachments: List<PromptAttachment> = emptyList(),
@@ -218,6 +228,7 @@ data class ProjectSessionGroup(
 )
 
 data class SettingsUiState(
+    val activeTab: SettingsTab = SettingsTab.General,
     val settings: ServerSettings? = null,
     val authSessions: List<AuthSessionInfo> = emptyList(),
     val nodes: List<PairedNode> = emptyList(),
@@ -896,6 +907,26 @@ class AgyAppStore(
             AppView.Settings -> refreshSettings()
             AppView.Chat -> Unit
         }
+    }
+
+    fun setSettingsTab(tab: SettingsTab) {
+        _state.update { it.copy(settingsUi = it.settingsUi.copy(activeTab = tab)) }
+        when (tab) {
+            SettingsTab.Storage -> refreshStorageStats()
+            SettingsTab.Devices -> refreshNodes()
+            else -> Unit
+        }
+    }
+
+    fun openSettings(tab: SettingsTab = SettingsTab.General) {
+        _state.update {
+            it.copy(
+                activeView = AppView.Settings,
+                settingsUi = it.settingsUi.copy(activeTab = tab),
+            )
+        }
+        refreshSettings()
+        if (tab == SettingsTab.Storage) refreshStorageStats()
     }
 
     fun createWorkspaceFolder(

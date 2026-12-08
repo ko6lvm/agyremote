@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -88,6 +89,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.ko6lvm.agyremote.shared.BackSwipeEdge
@@ -103,6 +106,7 @@ import org.ko6lvm.agyremote.shared.state.AgyAppState
 import org.ko6lvm.agyremote.shared.state.AgyAppStore
 import org.ko6lvm.agyremote.shared.state.AppView
 import org.ko6lvm.agyremote.shared.state.InspectorTab
+import org.ko6lvm.agyremote.shared.state.SettingsTab
 import org.ko6lvm.agyremote.shared.state.ProjectSessionGroup
 import org.ko6lvm.agyremote.shared.state.ProviderFilter
 import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
@@ -142,6 +146,12 @@ fun AgyRemoteApp(
         var showNewChatDialog by remember { mutableStateOf(false) }
         var showNewFolderDialog by remember { mutableStateOf(false) }
         var showSidebarDesktop by remember { mutableStateOf(true) }
+        var lastContentView by remember { mutableStateOf(AppView.Chat) }
+        LaunchedEffect(state.activeView) {
+            if (state.activeView != AppView.Settings) {
+                lastContentView = state.activeView
+            }
+        }
 
         Surface(
             modifier = Modifier
@@ -165,6 +175,16 @@ fun AgyRemoteApp(
                             Key.N -> {
                                 if (state.authenticated) {
                                     showNewChatDialog = true
+                                    true
+                                } else false
+                            }
+                            Key.Comma -> {
+                                if (state.authenticated) {
+                                    if (state.activeView == AppView.Settings) {
+                                        store.openView(lastContentView)
+                                    } else {
+                                        store.openSettings()
+                                    }
                                     true
                                 } else false
                             }
@@ -223,6 +243,7 @@ fun AgyRemoteApp(
                         WorkspaceShell(
                             state = state,
                             store = store,
+                            lastContentView = lastContentView,
                             biometricAvailable = biometricHelper.isAvailable(),
                             showSidebarDesktop = showSidebarDesktop,
                             onToggleSidebarDesktop = { showSidebarDesktop = !showSidebarDesktop },
@@ -506,6 +527,7 @@ private fun ConnectScreen(
 private fun WorkspaceShell(
     state: AgyAppState,
     store: AgyAppStore,
+    lastContentView: AppView,
     biometricAvailable: Boolean,
     showSidebarDesktop: Boolean,
     onToggleSidebarDesktop: () -> Unit,
@@ -591,7 +613,9 @@ private fun WorkspaceShell(
                 backSwipeProgress = 0f
                 when (backAction) {
                     BackAction.DelegateToSystemOrDrawer -> Unit
-                    BackAction.ReturnToChat -> store.openView(AppView.Chat)
+                    BackAction.ReturnToChat -> store.openView(
+                        if (state.activeView == AppView.Settings) lastContentView else AppView.Chat,
+                    )
                     BackAction.CloseWorkspaceFile -> store.closeWorkspaceFile()
                     BackAction.CloseInspector -> store.toggleInspector(false)
                     BackAction.DismissSlashMenu -> {
@@ -666,7 +690,11 @@ private fun WorkspaceShell(
                                 scope.launch { drawerState.close() }
                             },
                             onOpenSettings = {
-                                store.openView(AppView.Settings)
+                                store.openSettings(SettingsTab.General)
+                                scope.launch { drawerState.close() }
+                            },
+                            onOpenDevicesSettings = {
+                                store.openSettings(SettingsTab.Devices)
                                 scope.launch { drawerState.close() }
                             },
                             onLogout = store::logout,
@@ -704,6 +732,7 @@ private fun WorkspaceShell(
                     MainCenterArea(
                         state = state,
                         store = store,
+                        lastContentView = lastContentView,
                         isCompact = true,
                         showMenuButton = true,
                         biometricAvailable = biometricAvailable,
@@ -752,7 +781,8 @@ private fun WorkspaceShell(
                             onToggleArchiveSession = { s -> store.setSessionArchived(s.sessionId, !s.archived) },
                             onDeleteSession = { deletingSession = it },
                             onOpenUsage = { store.openView(AppView.Usage) },
-                            onOpenSettings = { store.openView(AppView.Settings) },
+                            onOpenSettings = { store.openSettings(SettingsTab.General) },
+                            onOpenDevicesSettings = { store.openSettings(SettingsTab.Devices) },
                             onLogout = store::logout,
                         )
                     }
@@ -774,6 +804,7 @@ private fun WorkspaceShell(
                     MainCenterArea(
                         state = state,
                         store = store,
+                        lastContentView = lastContentView,
                         isCompact = false,
                         showMenuButton = true,
                         biometricAvailable = biometricAvailable,
@@ -829,6 +860,34 @@ private fun WorkspaceShell(
                             modifier = inspectorPredictiveModifier,
                         )
                     }
+                }
+            }
+        }
+
+        if (!isCompact && state.activeView == AppView.Settings) {
+            Dialog(
+                onDismissRequest = { store.openView(lastContentView) },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .widthIn(max = 880.dp)
+                        .fillMaxWidth(0.92f)
+                        .fillMaxHeight(0.86f)
+                        .heightIn(max = 720.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.bgCanvas,
+                    border = BorderStroke(1.dp, palette.border),
+                ) {
+                    AgySettingsContent(
+                        state = state,
+                        store = store,
+                        showMenuButton = false,
+                        biometricAvailable = biometricAvailable,
+                        isModal = true,
+                        onOpenMenu = {},
+                        onClose = { store.openView(lastContentView) },
+                    )
                 }
             }
         }
@@ -973,6 +1032,7 @@ private fun Modifier.predictiveBackShift(
 private fun MainCenterArea(
     state: AgyAppState,
     store: AgyAppStore,
+    lastContentView: AppView,
     isCompact: Boolean,
     showMenuButton: Boolean,
     biometricAvailable: Boolean,
@@ -985,7 +1045,8 @@ private fun MainCenterArea(
     onOpenHandoffPreview: () -> Unit,
     onOpenWorkspaceFilePicker: () -> Unit,
 ) {
-    when (state.activeView) {
+    val renderView = if (!isCompact && state.activeView == AppView.Settings) lastContentView else state.activeView
+    when (renderView) {
         AppView.Usage -> Box(modifier = Modifier.fillMaxSize().then(secondaryViewModifier)) {
             UsageScreen(
                 state = state,
@@ -1008,24 +1069,14 @@ private fun MainCenterArea(
         }
 
         AppView.Settings -> Box(modifier = Modifier.fillMaxSize().then(secondaryViewModifier)) {
-            SettingsScreen(
+            AgySettingsContent(
                 state = state,
+                store = store,
                 showMenuButton = showMenuButton,
                 biometricAvailable = biometricAvailable,
+                isModal = false,
                 onOpenMenu = onOpenMenu,
-                onBackToChat = { store.openView(AppView.Chat) },
-                onSetTheme = store::setThemeMode,
-                onSetDensity = store::setDensityMode,
-                onSetVerbosity = store::setVerbosity,
-                onSetExpandThinking = store::setExpandThinking,
-                onSetEnterToSend = store::setEnterToSend,
-                onSetBiometric = store::setBiometricLockEnabled,
-                onSetKeepAlive = store::setBackgroundKeepAliveEnabled,
-                onSaveServerSettings = store::saveServerSettings,
-                onResetServerSettings = store::resetServerSettings,
-                onRevokeAuthSession = store::revokeActiveAuthSession,
-                onRotatePassword = store::rotateServerPassword,
-                onRefresh = store::refreshSettings,
+                onClose = { store.openView(lastContentView) },
             )
         }
 
@@ -1095,6 +1146,7 @@ private fun SidebarContent(
     onDeleteSession: (SessionSummary) -> Unit,
     onOpenUsage: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenDevicesSettings: () -> Unit = onOpenSettings,
     onLogout: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
@@ -1444,7 +1496,7 @@ private fun SidebarContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(7.dp))
-                                .clickable(onClick = onOpenSettings)
+                                .clickable(onClick = onOpenDevicesSettings)
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1496,6 +1548,54 @@ private fun SidebarContent(
             }
         }
     }
+}
+
+@Composable
+private fun AgySettingsContent(
+    state: AgyAppState,
+    store: AgyAppStore,
+    showMenuButton: Boolean,
+    biometricAvailable: Boolean,
+    isModal: Boolean,
+    onOpenMenu: () -> Unit,
+    onClose: () -> Unit,
+) {
+    SettingsScreen(
+        state = state,
+        showMenuButton = showMenuButton,
+        biometricAvailable = biometricAvailable,
+        isModal = isModal,
+        onOpenMenu = onOpenMenu,
+        onClose = onClose,
+        onSelectTab = store::setSettingsTab,
+        onSetTheme = store::setThemeMode,
+        onSetDensity = store::setDensityMode,
+        onSetVerbosity = store::setVerbosity,
+        onSetExpandThinking = store::setExpandThinking,
+        onSetEnterToSend = store::setEnterToSend,
+        onSetBiometric = store::setBiometricLockEnabled,
+        onSetKeepAlive = store::setBackgroundKeepAliveEnabled,
+        onSaveServerSettings = store::saveServerSettings,
+        onResetServerSettings = store::resetServerSettings,
+        onRestartLocalAcp = store::restartLocalAcp,
+        onRefreshStorageStats = store::refreshStorageStats,
+        onSnapshotUsage = store::snapshotUsageLedger,
+        onRunStorageCleanup = store::runStorageCleanup,
+        onCompactStorage = store::compactStorage,
+        onRefreshNodes = store::refreshNodes,
+        onCreatePairCode = store::createPairCode,
+        onClearPairDialog = store::clearPairDialog,
+        onRenameNode = store::renameNode,
+        onUpdateNodeMachineConfig = store::updateNodeMachineConfig,
+        onRotateNodeToken = store::rotateNodeToken,
+        onRevokeNode = store::revokeNode,
+        onRestartNodeAcp = store::restartNodeAcp,
+        onTriggerNodeUpdate = store::triggerNodeUpdate,
+        onSyncCustomizationsNow = store::syncCustomizationsNow,
+        onRevokeAuthSession = store::revokeActiveAuthSession,
+        onRotatePassword = store::rotateServerPassword,
+        onRefresh = store::refreshSettings,
+    )
 }
 
 @Composable

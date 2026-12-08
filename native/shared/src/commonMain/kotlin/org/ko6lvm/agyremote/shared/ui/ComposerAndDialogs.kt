@@ -649,9 +649,13 @@ private fun brandIconColor(brand: String?): Color? {
 }
 
 @Composable
-fun ModelBrandIcon(brand: String?, modifier: Modifier = Modifier.size(13.dp)) {
+fun ModelBrandIcon(
+    brand: String?,
+    modifier: Modifier = Modifier.size(13.dp),
+    tintOverride: Color? = null,
+) {
     val vec = brandIconVector(brand) ?: return
-    val tint = brandIconColor(brand) ?: LocalAgyPalette.current.textSecondary
+    val tint = tintOverride ?: brandIconColor(brand) ?: LocalAgyPalette.current.textSecondary
     Icon(imageVector = vec, contentDescription = null, tint = tint, modifier = modifier)
 }
 

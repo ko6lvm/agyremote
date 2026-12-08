@@ -3,6 +3,7 @@ package org.ko6lvm.agyremote.shared.ui
 import org.ko6lvm.agyremote.shared.model.SlashCommandItem
 import org.ko6lvm.agyremote.shared.state.AppView
 import org.ko6lvm.agyremote.shared.state.InspectorTab
+import org.ko6lvm.agyremote.shared.state.SettingsTab
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -172,5 +173,19 @@ class BackNavigationTest {
         assertTrue(computeSlashMatches("/", commands, dismissedForDraft = "/").isEmpty())
         // Editing the draft immediately re-enables autocomplete
         assertEquals(listOf("/fork"), computeSlashMatches("/f", commands, dismissedForDraft = "/").map { it.name })
+    }
+
+    @Test
+    fun phase3_settingsTabCountAndSettingsBackPriority() {
+        assertEquals(7, SettingsTab.entries.size)
+        val snap = BackNavigationSnapshot(
+            authenticated = true,
+            activeView = AppView.Settings,
+            inspectorVisible = true,
+            inspectorTab = InspectorTab.Files,
+            inspectorHasOpenFile = true,
+            slashMenuVisible = true,
+        )
+        assertEquals(BackAction.ReturnToChat, resolveBackAction(snap))
     }
 }
