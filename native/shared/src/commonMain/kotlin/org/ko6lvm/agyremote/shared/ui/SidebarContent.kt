@@ -47,12 +47,21 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import org.ko6lvm.agyremote.shared.currentEpochMillis
+import org.ko6lvm.agyremote.shared.model.AcpStatus
+import org.ko6lvm.agyremote.shared.model.PairedNode
+import org.ko6lvm.agyremote.shared.model.ServerSettings
 import org.ko6lvm.agyremote.shared.model.SessionSummary
 import org.ko6lvm.agyremote.shared.net.WsConnectionState
 import org.ko6lvm.agyremote.shared.state.AgyAppState
@@ -63,6 +72,7 @@ import org.ko6lvm.agyremote.shared.ui.components.AgyFooterButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
 import org.ko6lvm.agyremote.shared.ui.components.AgyPillTrigger
+import org.ko6lvm.agyremote.shared.ui.components.AgyRotatingChevron
 import org.ko6lvm.agyremote.shared.ui.components.AgySearchInput
 import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
 import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
@@ -165,11 +175,20 @@ internal fun SidebarContent(
                     onClick = onNewChat,
                     modifier = Modifier.weight(1f),
                 )
+                val newFolderInteraction = remember { MutableInteractionSource() }
                 Surface(
                     color = palette.bgSurface,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onNewFolder),
+                    modifier = Modifier
+                        .pressSqueeze(interactionSource = newFolderInteraction, pressedScale = 0.94f)
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(
+                            interactionSource = newFolderInteraction,
+                            indication = androidx.compose.foundation.LocalIndication.current,
+                            onClick = onNewFolder,
+                        ),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(AgyIcons.FolderPlus, contentDescription = "New project folder", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
@@ -299,6 +318,7 @@ internal fun SidebarContent(
                     var groupMenuOpen by remember(group.key) { mutableStateOf(false) }
                     Row(
                         modifier = Modifier
+                            .animateItem()
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(7.dp))
                             .clickable { collapsedProjects[group.key] = !isCollapsed }
@@ -306,11 +326,10 @@ internal fun SidebarContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Icon(
-                            imageVector = if (isCollapsed) AgyIcons.ChevronRight else AgyIcons.ChevronDown,
-                            contentDescription = null,
+                        AgyRotatingChevron(
+                            expanded = !isCollapsed,
                             tint = palette.textMuted,
-                            modifier = Modifier.size(12.dp),
+                            size = 12.dp,
                         )
                         Text(
                             text = group.label,
@@ -331,6 +350,7 @@ internal fun SidebarContent(
                             text = "${group.sessions.size}",
                             fontSize = 11.sp,
                             fontFamily = fonts.mono,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
                             color = palette.textMuted,
                         )
                         if (hasHiddenBusy) {
@@ -408,30 +428,82 @@ internal fun SidebarContent(
         // .sidebar-footer
         HorizontalDivider(color = palette.borderSubtle)
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(horizontal = 4.dp)) {
-                val wsLabel = when (state.wsState) {
-                    WsConnectionState.Connected -> state.acpStatus?.name?.takeIf { it.isNotBlank() }?.let { "$it connected" } ?: "Connected"
-                    WsConnectionState.Connecting -> "Connecting to agy acp..."
-                    WsConnectionState.Disconnected -> "Offline"
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val primaryStatus = resolvePrimaryAcpStatus(
+                    wsState = state.wsState,
+                    acpStatus = state.acpStatus,
+                    providersMap = state.providersMap,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
                     Box(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
                             .background(
-                                when (state.wsState) {
-                                    WsConnectionState.Connected -> palette.green
-                                    WsConnectionState.Connecting -> palette.amber
-                                    WsConnectionState.Disconnected -> palette.red
+                                when (primaryStatus.tone) {
+                                    SidebarDotTone.Green -> palette.green
+                                    SidebarDotTone.Amber -> palette.amber
+                                    SidebarDotTone.Red -> palette.red
                                 },
                             ),
                     )
-                    Text(wsLabel, fontSize = 12.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = primaryStatus.text,
+                        fontSize = 12.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
+
+                val openCodeStatus = resolveOpenCodeAcpStatus(
+                    wsState = state.wsState,
+                    providersMap = state.providersMap,
+                    serverSettings = state.serverSettings,
+                )
+                if (openCodeStatus != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when (openCodeStatus.tone) {
+                                        SidebarDotTone.Green -> palette.green
+                                        SidebarDotTone.Amber -> palette.amber
+                                        SidebarDotTone.Red -> palette.red
+                                    },
+                                ),
+                        )
+                        Text(
+                            text = openCodeStatus.text,
+                            fontSize = 11.5.sp,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
                 val ver = state.serverInfo?.version.orEmpty()
                 val startedAtIso = state.serverInfo?.startedAt.orEmpty()
                 var uptimeText by remember(startedAtIso) { mutableStateOf("") }
@@ -450,43 +522,50 @@ internal fun SidebarContent(
                     Text(
                         text = if (uptimeText.isNotBlank()) "server v$ver · up $uptimeText" else "server v$ver",
                         fontSize = 11.sp,
-                        fontFamily = fonts.mono,
+                        fontFamily = fonts.sans,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                         color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 18.dp, end = 4.dp),
                     )
                 }
-            }
 
-            // #nodes-status-list: shown only when paired nodes exist; jumps to Settings -> Devices
-            if (state.nodes.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    state.nodes.forEach { node ->
-                        val nodeIcon = if (node.platform.contains("darwin", ignoreCase = true)) AgyIcons.Laptop else AgyIcons.Desktop
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(7.dp))
-                                .clickable(onClick = onOpenDevicesSettings)
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
+                // #nodes-status-list: shown only when paired nodes exist; jumps to Settings -> Devices
+                if (state.nodes.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        state.nodes.forEach { node ->
+                            val summary = formatNodeAcpSummary(node)
+                            Row(
                                 modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (node.online) palette.green else palette.textMuted),
-                            )
-                            Icon(nodeIcon, null, tint = palette.textMuted, modifier = Modifier.size(13.dp))
-                            Text(
-                                text = node.label.ifBlank { node.id },
-                                fontSize = 12.sp,
-                                color = if (node.online) palette.textSecondary else palette.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (!node.online) {
-                                Text("offline", fontSize = 10.5.sp, color = palette.textMuted)
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(onClick = onOpenDevicesSettings)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when (summary.tone) {
+                                                SidebarDotTone.Green -> palette.green
+                                                SidebarDotTone.Amber -> palette.amber
+                                                SidebarDotTone.Red -> palette.red
+                                            },
+                                        ),
+                                )
+                                Text(
+                                    text = summary.text,
+                                    fontSize = 11.5.sp,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                    color = palette.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                     }
@@ -738,4 +817,92 @@ private fun SessionRow(
             }
         }
     }
+}
+
+internal enum class SidebarDotTone {
+    Green,
+    Amber,
+    Red,
+}
+
+internal data class SidebarStatusRowUi(
+    val tone: SidebarDotTone,
+    val text: String,
+)
+
+internal fun resolvePrimaryAcpStatus(
+    wsState: WsConnectionState,
+    acpStatus: AcpStatus?,
+    providersMap: Map<String, JsonElement> = emptyMap(),
+): SidebarStatusRowUi {
+    val agyObj = providersMap["agy"] as? JsonObject
+    val agyErr = acpStatus?.error?.trim()?.takeIf { it.isNotEmpty() }
+        ?: agyObj?.get("lastError")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: agyObj?.get("error")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    val acpConnected = when {
+        acpStatus != null -> acpStatus.connected
+        else -> agyObj?.get("connected")?.jsonPrimitive?.booleanOrNull == true
+    }
+    val acpVer = acpStatus?.version?.trim()?.takeIf { it.isNotEmpty() }
+        ?: agyObj?.get("version")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+
+    return when (wsState) {
+        WsConnectionState.Disconnected -> SidebarStatusRowUi(SidebarDotTone.Red, "Offline")
+        WsConnectionState.Connecting -> SidebarStatusRowUi(SidebarDotTone.Amber, "Connecting to agy acp...")
+        WsConnectionState.Connected -> when {
+            acpConnected -> SidebarStatusRowUi(
+                tone = SidebarDotTone.Green,
+                text = if (acpVer.isNotEmpty()) "agy acp $acpVer · live" else "agy acp · live",
+            )
+            agyErr != null -> SidebarStatusRowUi(SidebarDotTone.Red, "ACP error: $agyErr")
+            else -> SidebarStatusRowUi(SidebarDotTone.Amber, "Connecting to agy acp...")
+        }
+    }
+}
+
+internal fun resolveOpenCodeAcpStatus(
+    wsState: WsConnectionState,
+    providersMap: Map<String, JsonElement>,
+    serverSettings: ServerSettings?,
+): SidebarStatusRowUi? {
+    if (wsState == WsConnectionState.Disconnected) return null
+    val oc = providersMap["opencode"] as? JsonObject
+    val ocConnected = oc?.get("connected")?.jsonPrimitive?.booleanOrNull == true
+    val ocVer = oc?.get("version")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+    val ocErr = (oc?.get("lastError")?.jsonPrimitive?.contentOrNull ?: oc?.get("error")?.jsonPrimitive?.contentOrNull)
+        ?.trim()?.takeIf { it.isNotEmpty() }
+    val showOc = (serverSettings?.opencodeEnabled == true) || ocConnected || ocErr != null
+    if (!showOc) return null
+
+    return when {
+        ocConnected -> SidebarStatusRowUi(
+            tone = SidebarDotTone.Green,
+            text = if (ocVer.isNotEmpty()) "opencode $ocVer · live" else "opencode · live",
+        )
+        ocErr != null -> SidebarStatusRowUi(SidebarDotTone.Red, "OpenCode error: $ocErr")
+        else -> SidebarStatusRowUi(SidebarDotTone.Amber, "Connecting to opencode acp...")
+    }
+}
+
+internal fun formatNodeAcpSummary(node: PairedNode): SidebarStatusRowUi {
+    val name = node.label.ifBlank { node.id }.ifBlank { "Device" }
+    val count = node.transcriptCount
+    val agy = node.providers["agy"]
+    val agyErr = agy?.lastError?.trim()?.takeIf { it.isNotEmpty() }
+        ?: agy?.error?.trim()?.takeIf { it.isNotEmpty() }
+    val tone = when {
+        !node.online || agyErr != null -> SidebarDotTone.Red
+        agy != null && !agy.connected -> SidebarDotTone.Amber
+        else -> SidebarDotTone.Green
+    }
+    val text = when {
+        !node.online -> "$name · offline"
+        agy?.connected == true -> {
+            val ver = agy.version.trim()
+            if (ver.isNotEmpty()) "$name · agy $ver · $count chats" else "$name · agy · $count chats"
+        }
+        agyErr != null -> "$name · ACP error"
+        else -> "$name · online · $count chats"
+    }
+    return SidebarStatusRowUi(tone = tone, text = text)
 }

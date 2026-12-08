@@ -45,6 +45,7 @@ import androidx.compose.ui.window.DialogProperties
 import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
 import org.ko6lvm.agyremote.shared.ui.components.AgySearchInput
+import org.ko6lvm.agyremote.shared.ui.components.AnimatedDialogContent
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
 
@@ -132,144 +133,146 @@ fun CommandPaletteDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
-            color = palette.bgPopover,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, palette.border),
-            modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 24.dp)
-                .widthIn(max = 560.dp)
-                .fillMaxWidth()
-                .heightIn(max = 460.dp)
-                .onPreviewKeyEvent { evt ->
-                    if (evt.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (evt.key) {
-                        Key.Escape -> {
-                            onDismiss()
-                            true
-                        }
-                        Key.DirectionDown -> {
-                            if (filtered.isNotEmpty()) {
-                                selectedIdx = (selectedIdx + 1) % filtered.size
-                            }
-                            true
-                        }
-                        Key.DirectionUp -> {
-                            if (filtered.isNotEmpty()) {
-                                selectedIdx = if (selectedIdx <= 0) filtered.lastIndex else selectedIdx - 1
-                            }
-                            true
-                        }
-                        Key.Enter, Key.NumPadEnter -> {
-                            val chosen = filtered.getOrNull(selectedIdx)
-                            if (chosen != null) {
+        AnimatedDialogContent {
+            Surface(
+                color = palette.bgPopover,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 24.dp)
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .onPreviewKeyEvent { evt ->
+                        if (evt.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (evt.key) {
+                            Key.Escape -> {
                                 onDismiss()
-                                chosen.onExecute()
                                 true
-                            } else false
+                            }
+                            Key.DirectionDown -> {
+                                if (filtered.isNotEmpty()) {
+                                    selectedIdx = (selectedIdx + 1) % filtered.size
+                                }
+                                true
+                            }
+                            Key.DirectionUp -> {
+                                if (filtered.isNotEmpty()) {
+                                    selectedIdx = if (selectedIdx <= 0) filtered.lastIndex else selectedIdx - 1
+                                }
+                                true
+                            }
+                            Key.Enter, Key.NumPadEnter -> {
+                                val chosen = filtered.getOrNull(selectedIdx)
+                                if (chosen != null) {
+                                    onDismiss()
+                                    chosen.onExecute()
+                                    true
+                                } else false
+                            }
+                            else -> false
                         }
-                        else -> false
-                    }
-                },
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AgySearchInput(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = "Jump to chat, project, device, view, or action...",
-                        modifier = Modifier.weight(1f).focusRequester(focusRequester),
-                    )
-                    AgyIconButton(
-                        icon = AgyIcons.Close,
-                        contentDescription = "Close command palette",
-                        size = 30.dp,
-                        iconSize = 15.dp,
-                        onClick = onDismiss,
-                    )
-                }
-                HorizontalDivider(color = palette.borderSubtle)
-
-                if (filtered.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(24.dp),
-                        contentAlignment = Alignment.Center,
+                    },
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = "No matching commands",
-                            fontSize = 13.sp,
-                            color = palette.textMuted,
+                        AgySearchInput(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = "Jump to chat, project, device, view, or action...",
+                            modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                        )
+                        AgyIconButton(
+                            icon = AgyIcons.Close,
+                            contentDescription = "Close command palette",
+                            size = 30.dp,
+                            iconSize = 15.dp,
+                            onClick = onDismiss,
                         )
                     }
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false).padding(vertical = 6.dp, horizontal = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        itemsIndexed(filtered, key = { _, item -> item.id }) { idx, item ->
-                            val isSelected = idx == selectedIdx
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isSelected) palette.bgSurfaceHover else Color.Transparent)
-                                    .clickable {
-                                        onDismiss()
-                                        item.onExecute()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Surface(
-                                    color = palette.bgSidebar,
-                                    shape = RoundedCornerShape(5.dp),
-                                    border = BorderStroke(1.dp, palette.borderSubtle),
+                    HorizontalDivider(color = palette.borderSubtle)
+
+                    if (filtered.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "No matching commands",
+                                fontSize = 13.sp,
+                                color = palette.textMuted,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).padding(vertical = 6.dp, horizontal = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            itemsIndexed(filtered, key = { _, item -> item.id }) { idx, item ->
+                                val isSelected = idx == selectedIdx
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isSelected) palette.bgSurfaceHover else Color.Transparent)
+                                        .clickable {
+                                            onDismiss()
+                                            item.onExecute()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text(
-                                        text = item.category,
-                                        fontSize = 10.5.sp,
-                                        color = palette.textMuted,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(
-                                        text = item.title,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = palette.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (item.subtitle.isNotBlank()) {
-                                        Text(
-                                            text = item.subtitle,
-                                            fontSize = 11.5.sp,
-                                            color = palette.textMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                if (item.shortcut.isNotBlank()) {
                                     Surface(
-                                        color = palette.bgSurface,
+                                        color = palette.bgSidebar,
                                         shape = RoundedCornerShape(5.dp),
                                         border = BorderStroke(1.dp, palette.borderSubtle),
                                     ) {
                                         Text(
-                                            text = item.shortcut,
+                                            text = item.category,
                                             fontSize = 10.5.sp,
-                                            fontFamily = fonts.mono,
-                                            color = palette.textSecondary,
+                                            color = palette.textMuted,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                         )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(
+                                            text = item.title,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (item.subtitle.isNotBlank()) {
+                                            Text(
+                                                text = item.subtitle,
+                                                fontSize = 11.5.sp,
+                                                color = palette.textMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    if (item.shortcut.isNotBlank()) {
+                                        Surface(
+                                            color = palette.bgSurface,
+                                            shape = RoundedCornerShape(5.dp),
+                                            border = BorderStroke(1.dp, palette.borderSubtle),
+                                        ) {
+                                            Text(
+                                                text = item.shortcut,
+                                                fontSize = 10.5.sp,
+                                                fontFamily = fonts.mono,
+                                                color = palette.textSecondary,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }

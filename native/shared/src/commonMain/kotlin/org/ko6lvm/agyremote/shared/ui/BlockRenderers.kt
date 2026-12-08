@@ -1,5 +1,6 @@
 package org.ko6lvm.agyremote.shared.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -46,6 +47,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -445,15 +449,24 @@ fun MessageItemView(
     fallbackChecklist: LiveChecklist? = null,
     onOpenSwarmBoard: (() -> Unit)? = null,
     onAnchorBottomScroll: () -> Unit = {},
+    messageKey: String = message.id,
+    expandedBlocks: MutableMap<String, Boolean> = remember { mutableStateMapOf() },
+    onAnchorDisclosure: ((Float?) -> Unit)? = null,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
+    val effectiveMessageKey = messageKey.ifBlank { message.id.ifBlank { "${message.role}:${message.timestamp}" } }
+    val notifyExpand: (Float?) -> Unit = { topY ->
+        if (onAnchorDisclosure != null) onAnchorDisclosure(topY) else onAnchorBottomScroll()
+    }
     when (message.role) {
         "user" -> {
-            var copiedUser by remember(message.id) { mutableStateOf(false) }
+            var copiedUser by remember(effectiveMessageKey) { mutableStateOf(false) }
             val trimmedUser = message.text.trim()
             val collapseInfo = remember(trimmedUser) { getUserCollapseInfo(trimmedUser) }
-            var userExpanded by remember(message.id) { mutableStateOf(!collapseInfo.collapsible) }
+            val userExpandKey = "user-expand:$effectiveMessageKey"
+            val userExpanded = expandedBlocks[userExpandKey] ?: !collapseInfo.collapsible
+            var bubbleTopInRoot by remember(effectiveMessageKey) { mutableStateOf<Float?>(null) }
             val renderedMarkdown = remember(trimmedUser, userExpanded, collapseInfo.collapsible) {
                 if (!collapseInfo.collapsible || userExpanded) trimmedUser
                 else buildUserPreviewMarkdown(trimmedUser)
@@ -463,10 +476,19 @@ fun MessageItemView(
                     color = palette.bgUserBubble,
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, palette.borderSubtle),
-                    modifier = Modifier.widthIn(max = 620.dp),
+                    modifier = Modifier
+                        .widthIn(max = 620.dp)
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) bubbleTopInRoot = coords.positionInRoot().y
+                        },
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
+                        modifier = Modifier
+                            .padding(horizontal = 15.dp, vertical = 11.dp)
+                            .then(
+                                if (collapseInfo.collapsible) Modifier.animateContentSize(tween(durationMillis = 200))
+                                else Modifier,
+                            ),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (message.attachments.isNotEmpty() || message.chips.isNotEmpty()) {
@@ -525,8 +547,8 @@ fun MessageItemView(
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable {
                                             val next = !userExpanded
-                                            userExpanded = next
-                                            if (next) onAnchorBottomScroll()
+                                            expandedBlocks[userExpandKey] = next
+                                            if (next) notifyExpand(bubbleTopInRoot)
                                         }
                                         .padding(vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -537,6 +559,7 @@ fun MessageItemView(
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = palette.textSecondary,
+                                        style = TextStyle(fontFeatureSettings = "tnum"),
                                     )
                                     Icon(
                                         imageVector = if (copiedUser) AgyIcons.Check else AgyIcons.Copy,
@@ -590,6 +613,7 @@ fun MessageItemView(
             val costUsd = handoffObj?.get("actualCostUsd")?.jsonPrimitive?.doubleOrNull
                 ?: handoffObj?.get("estCostUsd")?.jsonPrimitive?.doubleOrNull
             ProviderSwitchDivider(
+                stableKey = "provider-switch:$effectiveMessageKey",
                 fromProvider = message.fromProvider,
                 toProvider = message.toProvider,
                 fromModelLabel = message.fromModelLabel,
@@ -599,23 +623,26 @@ fun MessageItemView(
                 costUsd = costUsd,
                 briefMarkdown = briefMd,
                 onOpenFile = onOpenFile,
-                onExpand = onAnchorBottomScroll,
+                expandedBlocks = expandedBlocks,
+                onExpand = { notifyExpand(it) },
             )
         }
 
         "fork_banner" -> {
             ForkBannerDivider(
+                stableKey = "fork-banner:$effectiveMessageKey",
                 parentTitle = message.parentTitle,
                 forkMode = message.forkMode,
                 estTokens = message.estTokens,
                 briefMarkdown = message.briefMarkdown,
                 onOpenFile = onOpenFile,
-                onExpand = onAnchorBottomScroll,
+                expandedBlocks = expandedBlocks,
+                onExpand = { notifyExpand(it) },
             )
         }
 
         else -> {
-            var copiedMsg by remember(message.id) { mutableStateOf(false) }
+            var copiedMsg by remember(effectiveMessageKey) { mutableStateOf(false) }
             val split = remember(message.blocks, isLastAssistant, fallbackChecklist) {
                 extractTurnFlowAndChecklist(message.blocks, isLastAssistant, fallbackChecklist)
             }
@@ -655,24 +682,26 @@ fun MessageItemView(
                                 val blk = cluster.block
                                 NormalizedBlockView(
                                     block = blk,
-                                    stableKey = blk.toolCallId.ifBlank { blk.id.ifBlank { "${message.id}-${cluster.index}-${blk.type}" } },
+                                    stableKey = blk.toolCallId.ifBlank { blk.id.ifBlank { "$effectiveMessageKey-${cluster.index}-${blk.type}" } },
                                     onOpenFile = onOpenFile,
                                     verbosity = verbosity,
                                     expandThinking = expandThinking,
                                     onOpenSwarmBoard = onOpenSwarmBoard,
-                                    onExpand = onAnchorBottomScroll,
+                                    expandedBlocks = expandedBlocks,
+                                    onExpandWithTop = notifyExpand,
                                 )
                             }
                             is BlockCluster.ActivityRun -> {
                                 val startIdx = cluster.blocks.firstOrNull()?.second ?: cIdx
                                 ActivityGroupView(
-                                    stableKey = "${message.id}-act-$startIdx",
+                                    stableKey = "$effectiveMessageKey-act-$startIdx",
                                     blocks = cluster.blocks,
                                     onOpenFile = onOpenFile,
                                     verbosity = verbosity,
                                     expandThinking = expandThinking,
                                     onOpenSwarmBoard = onOpenSwarmBoard,
-                                    onExpand = onAnchorBottomScroll,
+                                    expandedBlocks = expandedBlocks,
+                                    onExpandWithTop = notifyExpand,
                                 )
                             }
                         }
@@ -685,11 +714,12 @@ fun MessageItemView(
                 if (split.checklistSteps.isNotEmpty()) {
                     val hasInProg = split.checklistSteps.any { it.status == "in_progress" }
                     TurnChecklistCard(
-                        stableKey = "checklist:${message.id}",
+                        stableKey = "checklist:$effectiveMessageKey",
                         title = split.checklistTitle,
                         steps = split.checklistSteps,
                         defaultExpanded = isLastAssistant || hasInProg,
-                        onExpand = onAnchorBottomScroll,
+                        expandedBlocks = expandedBlocks,
+                        onExpandWithTop = notifyExpand,
                     )
                 }
 
@@ -698,7 +728,9 @@ fun MessageItemView(
                     buildTurnMetricsView(message)
                 }
                 val hasMetrics = metricsView.durationLabel.isNotEmpty() || metricsView.inlineExtras.isNotEmpty()
-                var metricsDetailOpen by remember(message.id) { mutableStateOf(false) }
+                val metricsExpandKey = "metrics:$effectiveMessageKey"
+                val metricsDetailOpen = expandedBlocks[metricsExpandKey] ?: false
+                var metricsTopInRoot by remember(metricsExpandKey) { mutableStateOf<Float?>(null) }
                 if (!isStreaming && (hasMetrics || copyableProse.isNotBlank())) {
                     Column(
                         modifier = Modifier
@@ -707,7 +739,11 @@ fun MessageItemView(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { coords ->
+                                    if (coords.isAttached) metricsTopInRoot = coords.positionInRoot().y
+                                },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -724,8 +760,8 @@ fun MessageItemView(
                                             if (metricsView.hasDetailToggle) {
                                                 Modifier.clickable {
                                                     val next = !metricsDetailOpen
-                                                    metricsDetailOpen = next
-                                                    if (next) onAnchorBottomScroll()
+                                                    expandedBlocks[metricsExpandKey] = next
+                                                    if (next) notifyExpand(metricsTopInRoot)
                                                 }
                                             } else {
                                                 Modifier
@@ -741,6 +777,7 @@ fun MessageItemView(
                                         color = palette.textMuted,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
+                                        style = TextStyle(fontFeatureSettings = "tnum"),
                                     )
                                 }
                             } else {
@@ -782,6 +819,7 @@ fun MessageItemView(
                                     fontSize = 11.sp,
                                     fontFamily = fonts.mono,
                                     color = palette.textMuted,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 )
                             }
@@ -801,11 +839,13 @@ private fun ActivityGroupView(
     verbosity: String,
     expandThinking: Boolean,
     onOpenSwarmBoard: (() -> Unit)?,
-    onExpand: () -> Unit = {},
+    expandedBlocks: MutableMap<String, Boolean> = remember { mutableStateMapOf() },
+    onExpandWithTop: (Float?) -> Unit = {},
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
-    var expanded by remember(stableKey) { mutableStateOf(false) }
+    val expanded = expandedBlocks[stableKey] ?: false
+    var headerTopInRoot by remember(stableKey) { mutableStateOf<Float?>(null) }
     val summary = remember(blocks) { summarizeActivityRunDetails(blocks.map { it.first }) }
     val dotColor = when (summary.status) {
         "failed" -> palette.red
@@ -817,10 +857,13 @@ private fun ActivityGroupView(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) headerTopInRoot = coords.positionInRoot().y
+                }
                 .clickable {
                     val next = !expanded
-                    expanded = next
-                    if (next) onExpand()
+                    expandedBlocks[stableKey] = next
+                    if (next) onExpandWithTop(headerTopInRoot)
                 }
                 .padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -843,6 +886,7 @@ private fun ActivityGroupView(
                         fontSize = 11.5.sp,
                         fontFamily = fonts.mono,
                         color = palette.green,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                     )
                 }
                 if (summary.delTotal > 0 || summary.addTotal == 0) {
@@ -851,6 +895,7 @@ private fun ActivityGroupView(
                         fontSize = 11.5.sp,
                         fontFamily = fonts.mono,
                         color = palette.red,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                     )
                 }
             }
@@ -870,7 +915,8 @@ private fun ActivityGroupView(
                         verbosity = verbosity,
                         expandThinking = expandThinking,
                         onOpenSwarmBoard = onOpenSwarmBoard,
-                        onExpand = onExpand,
+                        expandedBlocks = expandedBlocks,
+                        onExpandWithTop = onExpandWithTop,
                     )
                 }
             }
@@ -887,9 +933,14 @@ fun NormalizedBlockView(
     expandThinking: Boolean = false,
     onOpenSwarmBoard: (() -> Unit)? = null,
     onExpand: () -> Unit = {},
+    expandedBlocks: MutableMap<String, Boolean> = remember { mutableStateMapOf() },
+    onExpandWithTop: ((Float?) -> Unit)? = null,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
+    val notifyExpand: (Float?) -> Unit = { topY ->
+        if (onExpandWithTop != null) onExpandWithTop(topY) else onExpand()
+    }
     val effectiveType = if (
         block.type == "tool" &&
         (block.name == "exit_plan_mode" || block.name == "enter_plan_mode")
@@ -911,15 +962,19 @@ fun NormalizedBlockView(
             val trimmed = block.text.trim()
             if (trimmed.isEmpty()) return
             val defaultOpen = verbosity == "verbose" || (verbosity == "normal" && expandThinking)
-            var expanded by remember(stableKey, verbosity, expandThinking) { mutableStateOf(defaultOpen) }
+            val expanded = expandedBlocks[stableKey] ?: defaultOpen
+            var headerTopInRoot by remember(stableKey) { mutableStateOf<Float?>(null) }
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) headerTopInRoot = coords.positionInRoot().y
+                        }
                         .clickable {
                             val next = !expanded
-                            expanded = next
-                            if (next) onExpand()
+                            expandedBlocks[stableKey] = next
+                            if (next) notifyExpand(headerTopInRoot)
                         }
                         .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -946,17 +1001,21 @@ fun NormalizedBlockView(
         }
 
         "reads" -> {
-            var expanded by remember(stableKey, verbosity) { mutableStateOf(verbosity == "verbose") }
+            val expanded = expandedBlocks[stableKey] ?: (verbosity == "verbose")
+            var headerTopInRoot by remember(stableKey) { mutableStateOf<Float?>(null) }
             val count = block.items.size
             val summaryText = if (count == 1) "Explored 1 file" else "Explored $count files"
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) headerTopInRoot = coords.positionInRoot().y
+                        }
                         .clickable {
                             val next = !expanded
-                            expanded = next
-                            if (next) onExpand()
+                            expandedBlocks[stableKey] = next
+                            if (next) notifyExpand(headerTopInRoot)
                         }
                         .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -999,10 +1058,10 @@ fun NormalizedBlockView(
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (range.isNotBlank()) {
-                                    Text(range, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                                    Text(range, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted, style = TextStyle(fontFeatureSettings = "tnum"))
                                 }
                                 if (dur.isNotBlank()) {
-                                    Text(dur, fontSize = 11.sp, color = palette.textMuted)
+                                    Text(dur, fontSize = 11.sp, color = palette.textMuted, style = TextStyle(fontFeatureSettings = "tnum"))
                                 }
                             }
                         }
@@ -1039,7 +1098,8 @@ fun NormalizedBlockView(
                 }
             }
             if (cmdItems.isEmpty()) return
-            var groupExpanded by remember(stableKey, verbosity) { mutableStateOf(verbosity == "verbose") }
+            val groupExpanded = expandedBlocks[stableKey] ?: (verbosity == "verbose")
+            var headerTopInRoot by remember(stableKey) { mutableStateOf<Float?>(null) }
             val passed = cmdItems.count { it.exitCode == 0 }
             val failed = cmdItems.count { it.exitCode != null && it.exitCode != 0 }
             val running = cmdItems.any { it.exitCode == null && it.status != "done" }
@@ -1054,10 +1114,13 @@ fun NormalizedBlockView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) headerTopInRoot = coords.positionInRoot().y
+                        }
                         .clickable {
                             val next = !groupExpanded
-                            groupExpanded = next
-                            if (next) onExpand()
+                            expandedBlocks[stableKey] = next
+                            if (next) notifyExpand(headerTopInRoot)
                         }
                         .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1075,12 +1138,14 @@ fun NormalizedBlockView(
                             text = "· $passed passed${if (failed > 0) "," else ""}",
                             fontSize = 12.sp,
                             color = palette.textMuted,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
                         )
                         if (failed > 0) {
                             Text(
                                 text = "$failed failed",
                                 fontSize = 12.sp,
                                 color = palette.red,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
                             )
                         }
                     }
@@ -1101,7 +1166,8 @@ fun NormalizedBlockView(
                                 output = entry.output,
                                 status = entry.status,
                                 defaultOpen = verbosity == "verbose",
-                                onExpand = onExpand,
+                                expandedBlocks = expandedBlocks,
+                                onExpandWithTop = notifyExpand,
                             )
                         }
                     }
@@ -1110,7 +1176,8 @@ fun NormalizedBlockView(
         }
 
         "edit" -> {
-            var expanded by remember(stableKey, verbosity) { mutableStateOf(verbosity == "verbose") }
+            val expanded = expandedBlocks[stableKey] ?: (verbosity == "verbose")
+            var headerTopInRoot by remember(stableKey) { mutableStateOf<Float?>(null) }
             val fileLabel = block.file.ifBlank { block.path.ifBlank { "file" } }
             val displayFile = remember(fileLabel) { truncatePathTail(fileLabel, 40) }
             val diffLines = remember(block.lines, block.diff) {
@@ -1125,10 +1192,13 @@ fun NormalizedBlockView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) headerTopInRoot = coords.positionInRoot().y
+                        }
                         .clickable {
                             val next = !expanded
-                            expanded = next
-                            if (next) onExpand()
+                            expandedBlocks[stableKey] = next
+                            if (next) notifyExpand(headerTopInRoot)
                         }
                         .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1157,6 +1227,7 @@ fun NormalizedBlockView(
                             fontSize = 11.5.sp,
                             color = palette.textMuted,
                             maxLines = 1,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
                         )
                     }
                     if (block.addCount > 0 || block.delCount == 0) {
@@ -1166,6 +1237,7 @@ fun NormalizedBlockView(
                             fontFamily = fonts.mono,
                             color = palette.green,
                             maxLines = 1,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
                         )
                     }
                     if (block.delCount > 0 || block.addCount == 0) {
@@ -1175,6 +1247,7 @@ fun NormalizedBlockView(
                             fontFamily = fonts.mono,
                             color = palette.red,
                             maxLines = 1,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
                         )
                     }
                 }
@@ -1192,7 +1265,8 @@ fun NormalizedBlockView(
                 "failed", "error" -> palette.red
                 else -> palette.green
             }
-            var expanded by remember(stableKey) { mutableStateOf(false) }
+            val expanded = expandedBlocks[stableKey] ?: false
+            var headerTopInRoot by remember(stableKey) { mutableStateOf<Float?>(null) }
             Surface(
                 color = palette.bgSurface,
                 shape = RoundedCornerShape(11.dp),
@@ -1203,10 +1277,13 @@ fun NormalizedBlockView(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onGloballyPositioned { coords ->
+                                if (coords.isAttached) headerTopInRoot = coords.positionInRoot().y
+                            }
                             .clickable(enabled = block.body.isNotBlank()) {
                                 val next = !expanded
-                                expanded = next
-                                if (next) onExpand()
+                                expandedBlocks[stableKey] = next
+                                if (next) notifyExpand(headerTopInRoot)
                             },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1261,19 +1338,28 @@ fun NormalizedBlockView(
                     title = block.title.ifBlank { "Turn Plan" },
                     steps = block.steps,
                     defaultExpanded = block.steps.any { it.status == "in_progress" },
+                    expandedBlocks = expandedBlocks,
+                    onExpandWithTop = notifyExpand,
                 )
             }
         }
 
         "subagents" -> {
-            var expanded by remember(stableKey, verbosity) { mutableStateOf(verbosity == "verbose") }
+            val expanded = expandedBlocks[stableKey] ?: (verbosity == "verbose")
+            var headerTopInRoot by remember(stableKey) { mutableStateOf<Float?>(null) }
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        val next = !expanded
-                        expanded = next
-                        if (next) onExpand()
-                    }.padding(vertical = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) headerTopInRoot = coords.positionInRoot().y
+                        }
+                        .clickable {
+                            val next = !expanded
+                            expandedBlocks[stableKey] = next
+                            if (next) notifyExpand(headerTopInRoot)
+                        }
+                        .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -1282,6 +1368,7 @@ fun NormalizedBlockView(
                         text = "Subagents (${block.items.size})",
                         fontSize = 12.5.sp,
                         color = palette.textMuted,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                         modifier = Modifier.weight(1f),
                     )
                     if (onOpenSwarmBoard != null) {
@@ -1320,7 +1407,7 @@ fun NormalizedBlockView(
                                     Text(model, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
                                 }
                                 if (elapsed.isNotBlank()) {
-                                    Text(elapsed, fontSize = 11.sp, color = palette.textMuted)
+                                    Text(elapsed, fontSize = 11.sp, color = palette.textMuted, style = TextStyle(fontFeatureSettings = "tnum"))
                                 }
                             }
                         }
@@ -1366,6 +1453,7 @@ fun NormalizedBlockView(
 
         "provider_switch" -> {
             ProviderSwitchDivider(
+                stableKey = "provider-switch:$stableKey",
                 fromProvider = block.fromProvider,
                 toProvider = block.toProvider,
                 fromModelLabel = block.fromModelLabel,
@@ -1373,12 +1461,14 @@ fun NormalizedBlockView(
                 reusedSession = block.reusedSession,
                 tokens = block.actualTokens ?: block.estTokens.takeIf { it > 0 },
                 costUsd = block.actualCostUsd ?: block.estCostUsd,
-                onExpand = onExpand,
+                expandedBlocks = expandedBlocks,
+                onExpand = notifyExpand,
             )
         }
 
         else -> {
-            var expanded by remember(stableKey, verbosity) { mutableStateOf(verbosity == "verbose") }
+            val expanded = expandedBlocks[stableKey] ?: (verbosity == "verbose")
+            var headerTopInRoot by remember(stableKey) { mutableStateOf<Float?>(null) }
             val label = buildString {
                 append(block.name.ifBlank { block.title.ifBlank { block.type } })
                 if (block.detail.isNotBlank()) append(" · ${block.detail}")
@@ -1387,10 +1477,13 @@ fun NormalizedBlockView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) headerTopInRoot = coords.positionInRoot().y
+                        }
                         .clickable(enabled = block.output.isNotBlank()) {
                             val next = !expanded
-                            expanded = next
-                            if (next) onExpand()
+                            expandedBlocks[stableKey] = next
+                            if (next) notifyExpand(headerTopInRoot)
                         }
                         .padding(vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1409,7 +1502,7 @@ fun NormalizedBlockView(
                         modifier = Modifier.weight(1f),
                     )
                     if (block.stat.isNotBlank()) {
-                        Text(block.stat, fontSize = 11.sp, color = palette.textMuted)
+                        Text(block.stat, fontSize = 11.sp, color = palette.textMuted, style = TextStyle(fontFeatureSettings = "tnum"))
                     }
                 }
                 AgyAnimatedDisclosure(expanded = expanded && block.output.isNotBlank()) {
@@ -1452,11 +1545,13 @@ private fun CommandRow(
     output: String,
     status: String,
     defaultOpen: Boolean = false,
-    onExpand: () -> Unit = {},
+    expandedBlocks: MutableMap<String, Boolean> = remember { mutableStateMapOf() },
+    onExpandWithTop: (Float?) -> Unit = {},
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
-    var expanded by remember(stableKey, defaultOpen) { mutableStateOf(defaultOpen && output.isNotBlank()) }
+    val expanded = expandedBlocks[stableKey] ?: (defaultOpen && output.isNotBlank())
+    var headerTopInRoot by remember(stableKey) { mutableStateOf<Float?>(null) }
     val dotColor = when {
         exitCode == 0 -> palette.green
         exitCode != null -> palette.red
@@ -1467,10 +1562,13 @@ private fun CommandRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) headerTopInRoot = coords.positionInRoot().y
+                }
                 .clickable(enabled = output.isNotBlank()) {
                     val next = !expanded
-                    expanded = next
-                    if (next) onExpand()
+                    expandedBlocks[stableKey] = next
+                    if (next) onExpandWithTop(headerTopInRoot)
                 }
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1492,12 +1590,13 @@ private fun CommandRow(
                     fontSize = 11.sp,
                     fontFamily = fonts.mono,
                     color = if (exitCode == 0) palette.green else palette.red,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
                 )
             } else if (status == "in_progress") {
                 Text("running", fontSize = 11.sp, color = palette.amber)
             }
             if (duration.isNotBlank()) {
-                Text(duration, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                Text(duration, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted, style = TextStyle(fontFeatureSettings = "tnum"))
             }
         }
         AgyAnimatedDisclosure(expanded = expanded && output.isNotBlank()) {
@@ -1635,6 +1734,7 @@ fun DiffLinesCard(
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
                                 softWrap = false,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
                                 modifier = Modifier
                                     .drawBehind {
                                         val stroke = 1.dp.toPx()
@@ -1657,6 +1757,7 @@ fun DiffLinesCard(
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
                                 softWrap = false,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
                                 modifier = Modifier
                                     .drawBehind {
                                         val stroke = 1.dp.toPx()
@@ -1723,6 +1824,7 @@ private fun CompactionDivider(
 
 @Composable
 private fun ProviderSwitchDivider(
+    stableKey: String,
     fromProvider: String,
     toProvider: String,
     fromModelLabel: String,
@@ -1732,11 +1834,13 @@ private fun ProviderSwitchDivider(
     costUsd: Double?,
     briefMarkdown: String = "",
     onOpenFile: ((String) -> Unit)? = null,
-    onExpand: () -> Unit = {},
+    expandedBlocks: MutableMap<String, Boolean> = remember { mutableStateMapOf() },
+    onExpand: (Float?) -> Unit = {},
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
-    var expanded by remember(fromModelLabel, toModelLabel, briefMarkdown) { mutableStateOf(false) }
+    val expanded = expandedBlocks[stableKey] ?: false
+    var headerTopInRoot by remember(stableKey) { mutableStateOf<Float?>(null) }
     val fromName = fromModelLabel.ifBlank { if (fromProvider == "opencode") "OpenCode" else "Antigravity" }
     val toName = toModelLabel.ifBlank { if (toProvider == "opencode") "OpenCode" else "Antigravity" }
     val stats = buildList {
@@ -1755,10 +1859,13 @@ private fun ProviderSwitchDivider(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) headerTopInRoot = coords.positionInRoot().y
+                    }
                     .clickable(enabled = briefMarkdown.isNotBlank()) {
                         val next = !expanded
-                        expanded = next
-                        if (next) onExpand()
+                        expandedBlocks[stableKey] = next
+                        if (next) onExpand(headerTopInRoot)
                     },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1779,6 +1886,7 @@ private fun ProviderSwitchDivider(
                         fontSize = 11.5.sp,
                         fontFamily = fonts.mono,
                         color = palette.textMuted,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                     )
                 }
             }
@@ -1798,16 +1906,19 @@ private fun ProviderSwitchDivider(
 
 @Composable
 private fun ForkBannerDivider(
+    stableKey: String,
     parentTitle: String,
     forkMode: String,
     estTokens: Int,
     briefMarkdown: String = "",
     onOpenFile: ((String) -> Unit)? = null,
-    onExpand: () -> Unit = {},
+    expandedBlocks: MutableMap<String, Boolean> = remember { mutableStateMapOf() },
+    onExpand: (Float?) -> Unit = {},
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
-    var expanded by remember(parentTitle, briefMarkdown) { mutableStateOf(false) }
+    val expanded = expandedBlocks[stableKey] ?: false
+    var headerTopInRoot by remember(stableKey) { mutableStateOf<Float?>(null) }
     val cleanBrief = briefMarkdown.trim()
     val hasBody = cleanBrief.isNotEmpty()
     val metaLabel = if (forkMode == "native") {
@@ -1828,10 +1939,13 @@ private fun ForkBannerDivider(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) headerTopInRoot = coords.positionInRoot().y
+                    }
                     .clickable(enabled = hasBody) {
                         val next = !expanded
-                        expanded = next
-                        if (next) onExpand()
+                        expandedBlocks[stableKey] = next
+                        if (next) onExpand(headerTopInRoot)
                     },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1851,6 +1965,7 @@ private fun ForkBannerDivider(
                     fontSize = 11.5.sp,
                     fontFamily = fonts.mono,
                     color = palette.textMuted,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
                 )
                 if (hasBody) {
                     AgyRotatingChevron(expanded = expanded)
@@ -2006,6 +2121,7 @@ fun QuestionElicitationBanner(
                         fontSize = 11.5.sp,
                         fontFamily = LocalAgyFonts.current.mono,
                         color = palette.textMuted,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                     )
                 }
             }
@@ -2259,11 +2375,13 @@ private fun TurnChecklistCard(
     title: String,
     steps: List<ChecklistStep>,
     defaultExpanded: Boolean,
-    onExpand: () -> Unit = {},
+    expandedBlocks: MutableMap<String, Boolean> = remember { mutableStateMapOf() },
+    onExpandWithTop: (Float?) -> Unit = {},
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
-    var expanded by remember(stableKey) { mutableStateOf(defaultExpanded) }
+    val expanded = expandedBlocks[stableKey] ?: defaultExpanded
+    var headerTopInRoot by remember(stableKey) { mutableStateOf<Float?>(null) }
     val activeStep = steps.firstOrNull { it.status == "in_progress" }
     val summary = formatChecklistSummary(steps)
     val metaTitle = activeStep?.title?.takeIf { it.isNotBlank() } ?: title.ifBlank { "Turn Plan" }
@@ -2278,10 +2396,13 @@ private fun TurnChecklistCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) headerTopInRoot = coords.positionInRoot().y
+                    }
                     .clickable {
                         val next = !expanded
-                        expanded = next
-                        if (next) onExpand()
+                        expandedBlocks[stableKey] = next
+                        if (next) onExpandWithTop(headerTopInRoot)
                     }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2294,6 +2415,7 @@ private fun TurnChecklistCard(
                     fontFamily = fonts.mono,
                     color = palette.textPrimary,
                     maxLines = 1,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
                 )
                 Text(
                     text = metaTitle,
@@ -2311,8 +2433,8 @@ private fun TurnChecklistCard(
                         .clip(RoundedCornerShape(7.dp))
                         .clickable {
                             val next = !expanded
-                            expanded = next
-                            if (next) onExpand()
+                            expandedBlocks[stableKey] = next
+                            if (next) onExpandWithTop(headerTopInRoot)
                         },
                 ) {
                     Text(
@@ -2562,6 +2684,7 @@ fun StreamingStatusRow(
             fontFamily = fonts.mono,
             color = palette.textMuted,
             maxLines = 1,
+            style = TextStyle(fontFeatureSettings = "tnum"),
         )
     }
 }

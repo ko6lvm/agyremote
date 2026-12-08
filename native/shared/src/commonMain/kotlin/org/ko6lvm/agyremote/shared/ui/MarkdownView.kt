@@ -68,6 +68,7 @@ import org.ko6lvm.agyremote.shared.openExternalUrl
 import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
 import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
+import org.ko6lvm.agyremote.shared.ui.components.AnimatedDialogContent
 import org.ko6lvm.agyremote.shared.ui.theme.AgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.AgyPalette
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
@@ -427,72 +428,75 @@ fun WorkspaceImageCard(
                 onDismissRequest = { showLightbox = false },
                 properties = DialogProperties(usePlatformDefaultWidth = false),
             ) {
-                Surface(
-                    color = palette.bgPopover,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier
-                        .padding(16.dp)
-                        .widthIn(max = 900.dp)
-                        .fillMaxWidth(0.95f)
-                        .fillMaxHeight(0.88f),
-                ) {
-                    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = displayAlt,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            )
-                            AgySegmentedControl(
-                                options = listOf(false to "1x", true to "2x"),
-                                selected = zoom2x,
-                                onSelect = { zoom2x = it },
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            AgyIconButton(
-                                icon = AgyIcons.Copy,
-                                contentDescription = "Copy image path",
-                                size = 30.dp,
-                                iconSize = 14.dp,
-                                onClick = { copyToClipboard(url) },
-                            )
-                            AgyIconButton(
-                                icon = AgyIcons.Close,
-                                contentDescription = "Close preview",
-                                size = 30.dp,
-                                iconSize = 15.dp,
-                                onClick = { showLightbox = false },
-                            )
-                        }
-                        HorizontalDivider(color = palette.borderSubtle)
-                        BoxWithConstraints(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .background(palette.bgCanvas, RoundedCornerShape(9.dp))
-                                .horizontalScroll(rememberScrollState())
-                                .verticalScroll(rememberScrollState()),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Image(
-                                bitmap = bmp,
-                                contentDescription = displayAlt,
-                                contentScale = ContentScale.Fit,
-                                modifier = if (zoom2x) {
-                                    Modifier.width(maxWidth * 2f).padding(12.dp)
-                                } else {
-                                    Modifier.fillMaxWidth().padding(8.dp)
-                                },
-                            )
+                AnimatedDialogContent {
+                    Surface(
+                        color = palette.bgPopover,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .widthIn(max = 900.dp)
+                            .fillMaxWidth(0.95f)
+                            .fillMaxHeight(0.88f),
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = displayAlt,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                AgySegmentedControl(
+                                    options = listOf(false to "1x", true to "2x"),
+                                    selected = zoom2x,
+                                    onSelect = { zoom2x = it },
+                                    fillWidth = false,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                AgyIconButton(
+                                    icon = AgyIcons.Copy,
+                                    contentDescription = "Copy image path",
+                                    size = 30.dp,
+                                    iconSize = 14.dp,
+                                    onClick = { copyToClipboard(url) },
+                                )
+                                AgyIconButton(
+                                    icon = AgyIcons.Close,
+                                    contentDescription = "Close preview",
+                                    size = 30.dp,
+                                    iconSize = 15.dp,
+                                    onClick = { showLightbox = false },
+                                )
+                            }
+                            HorizontalDivider(color = palette.borderSubtle)
+                            BoxWithConstraints(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .background(palette.bgCanvas, RoundedCornerShape(9.dp))
+                                    .horizontalScroll(rememberScrollState())
+                                    .verticalScroll(rememberScrollState()),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = displayAlt,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = if (zoom2x) {
+                                        Modifier.width(maxWidth * 2f).padding(12.dp)
+                                    } else {
+                                        Modifier.fillMaxWidth().padding(8.dp)
+                                    },
+                                )
+                            }
                         }
                     }
                 }

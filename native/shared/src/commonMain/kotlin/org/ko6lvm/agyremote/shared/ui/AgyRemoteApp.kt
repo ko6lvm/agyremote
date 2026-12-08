@@ -1,5 +1,6 @@
 package org.ko6lvm.agyremote.shared.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -10,6 +11,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +20,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,11 +28,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -41,7 +46,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -111,15 +115,19 @@ import org.ko6lvm.agyremote.shared.state.InspectorTab
 import org.ko6lvm.agyremote.shared.state.SettingsTab
 import org.ko6lvm.agyremote.shared.state.ProjectSessionGroup
 import org.ko6lvm.agyremote.shared.state.ProviderFilter
+import org.ko6lvm.agyremote.shared.ui.components.AgyAnimatedDisclosure
 import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
 import org.ko6lvm.agyremote.shared.ui.components.AgyFooterButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
 import org.ko6lvm.agyremote.shared.ui.components.AgyPillTrigger
+import org.ko6lvm.agyremote.shared.ui.components.AgyRotatingChevron
 import org.ko6lvm.agyremote.shared.ui.components.AgyScrollBottomFab
 import org.ko6lvm.agyremote.shared.ui.components.AgySearchInput
 import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
 import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
+import org.ko6lvm.agyremote.shared.ui.components.AnimatedDialogContent
+import org.ko6lvm.agyremote.shared.ui.components.agyViewTransitionSpec
 import org.ko6lvm.agyremote.shared.ui.components.pressSqueeze
 import org.ko6lvm.agyremote.shared.ui.theme.AgyTheme
 import org.ko6lvm.agyremote.shared.ui.theme.DensityMode
@@ -612,12 +620,15 @@ private fun ConnectScreen(
     var showHeaders by remember { mutableStateOf(false) }
     var extraHeadersText by remember { mutableStateOf("") }
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.bgCanvas)
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
-        contentAlignment = Alignment.Center,
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Surface(
             modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
@@ -648,14 +659,23 @@ private fun ConnectScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Saved hosts", fontSize = 12.sp, color = palette.textMuted)
                         savedProfiles.forEach { prof ->
+                            val profInteraction = remember(prof.baseUrl) { MutableInteractionSource() }
                             Surface(
                                 color = palette.bgCanvas,
                                 shape = RoundedCornerShape(9.dp),
                                 border = BorderStroke(1.dp, palette.borderSubtle),
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).clickable(enabled = !connecting) {
-                                    if (prof.token.isNotBlank()) onSwitchProfile(prof)
-                                    else serverUrl = prof.baseUrl
-                                },
+                                modifier = Modifier
+                                    .pressSqueeze(interactionSource = profInteraction, pressedScale = 0.98f, enabled = !connecting)
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickable(
+                                        interactionSource = profInteraction,
+                                        indication = LocalIndication.current,
+                                        enabled = !connecting,
+                                    ) {
+                                        if (prof.token.isNotBlank()) onSwitchProfile(prof)
+                                        else serverUrl = prof.baseUrl
+                                    },
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -720,15 +740,14 @@ private fun ConnectScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = if (showHeaders) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                        contentDescription = null,
+                    AgyRotatingChevron(
+                        expanded = showHeaders,
                         tint = palette.textMuted,
-                        modifier = Modifier.size(13.dp),
+                        size = 13.dp,
                     )
                     Text("Proxy / custom headers (optional)", fontSize = 12.sp, color = palette.textMuted)
                 }
-                if (showHeaders) {
+                AgyAnimatedDisclosure(expanded = showHeaders) {
                     AgyFlatInput(
                         value = extraHeadersText,
                         onValueChange = { extraHeadersText = it },
@@ -747,14 +766,22 @@ private fun ConnectScreen(
                     )
                 }
 
+                val canSignIn = !connecting && serverUrl.isNotBlank() && password.isNotBlank()
+                val signInInteraction = remember { MutableInteractionSource() }
                 Surface(
                     color = palette.accent,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
+                        .pressSqueeze(interactionSource = signInInteraction, pressedScale = 0.98f, enabled = canSignIn)
                         .fillMaxWidth()
                         .height(42.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = !connecting && serverUrl.isNotBlank() && password.isNotBlank()) {
+                        .alpha(if (canSignIn || connecting) 1f else 0.48f)
+                        .clickable(
+                            interactionSource = signInInteraction,
+                            indication = LocalIndication.current,
+                            enabled = canSignIn,
+                        ) {
                             val parsedHeaders = extraHeadersText
                                 .lines()
                                 .mapNotNull { line ->
@@ -834,6 +861,12 @@ private fun WorkspaceShell(
     var backSwipeProgress by remember { mutableFloatStateOf(0f) }
     var backSwipeEdge by remember { mutableStateOf(BackSwipeEdge.Left) }
     var backSwipeCancelling by remember { mutableStateOf(false) }
+    var returningViaPredictiveBack by remember { mutableStateOf(false) }
+    LaunchedEffect(state.activeView) {
+        if (returningViaPredictiveBack) {
+            returningViaPredictiveBack = false
+        }
+    }
     val animatedBackProgress by animateFloatAsState(
         targetValue = backSwipeProgress,
         animationSpec = if (backSwipeCancelling) tween(durationMillis = 140) else snap(),
@@ -882,9 +915,12 @@ private fun WorkspaceShell(
                 backSwipeProgress = 0f
                 when (backAction) {
                     BackAction.DelegateToSystemOrDrawer -> Unit
-                    BackAction.ReturnToChat -> store.openView(
-                        if (state.activeView == AppView.Settings) lastContentView else AppView.Chat,
-                    )
+                    BackAction.ReturnToChat -> {
+                        returningViaPredictiveBack = true
+                        store.openView(
+                            if (state.activeView == AppView.Settings) lastContentView else AppView.Chat,
+                        )
+                    }
                     BackAction.CloseWorkspaceFile -> store.closeWorkspaceFile()
                     BackAction.CloseInspector -> store.toggleInspector(false)
                     BackAction.DismissSlashMenu -> {
@@ -913,6 +949,8 @@ private fun WorkspaceShell(
             maxShiftPx = maxBackShiftPx,
         )
 
+        val skipViewEnterAnimation = returningViaPredictiveBack || animatedBackProgress > 0.001f
+
         if (isCompact) {
             ModalNavigationDrawer(
                 drawerState = drawerState,
@@ -920,6 +958,7 @@ private fun WorkspaceShell(
                 drawerContent = {
                     ModalDrawerSheet(
                         drawerState = drawerState,
+                        windowInsets = WindowInsets(0),
                         modifier = Modifier.width(296.dp),
                         drawerContainerColor = palette.bgSidebar,
                     ) {
@@ -1011,6 +1050,7 @@ private fun WorkspaceShell(
                         showMenuButton = true,
                         biometricAvailable = biometricAvailable,
                         slashMenuDismissed = slashMenuDismissedForDraft == state.draftText,
+                        skipEnterAnimation = skipViewEnterAnimation,
                         secondaryViewModifier = viewPredictiveModifier,
                         onOpenMenu = { scope.launch { drawerState.open() } },
                         onRenameActive = { state.activeSession?.let { renamingSession = it } },
@@ -1084,6 +1124,7 @@ private fun WorkspaceShell(
                         showMenuButton = true,
                         biometricAvailable = biometricAvailable,
                         slashMenuDismissed = slashMenuDismissedForDraft == state.draftText,
+                        skipEnterAnimation = skipViewEnterAnimation,
                         secondaryViewModifier = viewPredictiveModifier,
                         onOpenMenu = onToggleSidebarDesktop,
                         onRenameActive = { state.activeSession?.let { renamingSession = it } },
@@ -1120,6 +1161,7 @@ private fun WorkspaceShell(
                             onRefreshEnvironment = store::refreshEnvironment,
                             onSyncQuota = { store.refreshQuota(sync = true) },
                             onOpenStepTimeline = store::openStepTimelineForActiveSession,
+                            onOpenUsage = { store.openView(AppView.Usage) },
                             onRefreshChanges = store::refreshChanges,
                             onRefreshFileTree = store::refreshFileTree,
                             onOpenFile = store::openWorkspaceFile,
@@ -1144,25 +1186,27 @@ private fun WorkspaceShell(
                 onDismissRequest = { store.openView(lastContentView) },
                 properties = DialogProperties(usePlatformDefaultWidth = false),
             ) {
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = 880.dp)
-                        .fillMaxWidth(0.92f)
-                        .fillMaxHeight(0.86f)
-                        .heightIn(max = 720.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    color = palette.bgCanvas,
-                    border = BorderStroke(1.dp, palette.border),
-                ) {
-                    AgySettingsContent(
-                        state = state,
-                        store = store,
-                        showMenuButton = false,
-                        biometricAvailable = biometricAvailable,
-                        isModal = true,
-                        onOpenMenu = {},
-                        onClose = { store.openView(lastContentView) },
-                    )
+                AnimatedDialogContent {
+                    Surface(
+                        modifier = Modifier
+                            .widthIn(max = 880.dp)
+                            .fillMaxWidth(0.92f)
+                            .fillMaxHeight(0.86f)
+                            .heightIn(max = 720.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = palette.bgCanvas,
+                        border = BorderStroke(1.dp, palette.border),
+                    ) {
+                        AgySettingsContent(
+                            state = state,
+                            store = store,
+                            showMenuButton = false,
+                            biometricAvailable = biometricAvailable,
+                            isModal = true,
+                            onOpenMenu = {},
+                            onClose = { store.openView(lastContentView) },
+                        )
+                    }
                 }
             }
         }
@@ -1178,25 +1222,50 @@ private fun WorkspaceShell(
     }
 
     deletingSession?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deletingSession = null },
-            containerColor = palette.bgPopover,
-            title = { Text("Delete chat?", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
-            text = { Text("Permanently delete \"${target.displayTitle}\"?", fontSize = 13.sp, color = palette.textSecondary) },
-            confirmButton = {
-                AgySurfaceButton(
-                    text = "Delete",
-                    dangerOutline = true,
-                    onClick = {
-                        store.deleteSession(target.sessionId, target.provider)
-                        deletingSession = null
-                    },
-                )
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingSession = null }) { Text("Cancel", color = palette.textSecondary) }
-            },
-        )
+        Dialog(onDismissRequest = { deletingSession = null }) {
+            AnimatedDialogContent {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.bgPopover,
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "Delete chat?",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                        )
+                        Text(
+                            text = "Permanently delete \"${target.displayTitle}\"?",
+                            fontSize = 13.sp,
+                            color = palette.textSecondary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(onClick = { deletingSession = null }) {
+                                Text("Cancel", color = palette.textSecondary)
+                            }
+                            AgySurfaceButton(
+                                text = "Delete",
+                                dangerOutline = true,
+                                onClick = {
+                                    store.deleteSession(target.sessionId, target.provider)
+                                    deletingSession = null
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showModelPicker) {
@@ -1313,6 +1382,7 @@ private fun MainCenterArea(
     showMenuButton: Boolean,
     biometricAvailable: Boolean,
     slashMenuDismissed: Boolean,
+    skipEnterAnimation: Boolean,
     secondaryViewModifier: Modifier,
     onOpenMenu: () -> Unit,
     onRenameActive: () -> Unit,
@@ -1321,8 +1391,14 @@ private fun MainCenterArea(
     onOpenHandoffPreview: () -> Unit,
     onOpenWorkspaceFilePicker: () -> Unit,
 ) {
+    val density = LocalDensity.current
     val renderView = if (!isCompact && state.activeView == AppView.Settings) lastContentView else state.activeView
-    when (renderView) {
+    AnimatedContent(
+        targetState = renderView,
+        transitionSpec = { agyViewTransitionSpec(density = density, skipAnimation = skipEnterAnimation) },
+        label = "mainCenterView",
+    ) { targetView ->
+    when (targetView) {
         AppView.Usage -> Box(modifier = Modifier.fillMaxSize().then(secondaryViewModifier)) {
             UsageScreen(
                 state = state,
@@ -1405,6 +1481,7 @@ private fun MainCenterArea(
             onRespondQuestion = store::respondQuestion,
             onClearError = store::clearError,
         )
+    }
     }
 }
 

@@ -1,5 +1,12 @@
 package org.ko6lvm.agyremote.shared.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,7 +35,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -63,6 +69,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -101,6 +108,7 @@ import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
 import org.ko6lvm.agyremote.shared.ui.components.AgySendButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyStopButton
 import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
+import org.ko6lvm.agyremote.shared.ui.components.AnimatedDialogContent
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
 
@@ -175,7 +183,11 @@ fun ComposerArea(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             // Orchestrator Proceed bar (turn checklist attaches to bottom of its assistant turn, matching web app.js)
-            if (state.awaitingProceed) {
+            AnimatedVisibility(
+                visible = state.awaitingProceed,
+                enter = expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(150)),
+                exit = shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+            ) {
                 Surface(
                     color = palette.bgSurface,
                     border = BorderStroke(1.dp, palette.green),
@@ -197,7 +209,7 @@ fun ComposerArea(
                         Surface(
                             color = palette.green,
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onProceed),
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = state.awaitingProceed, onClick = onProceed),
                         ) {
                             Text(
                                 text = "Proceed",
@@ -212,58 +224,73 @@ fun ComposerArea(
             }
 
             // Staged Handoff bar
-            state.stagedHandoff?.let { staged ->
-                Surface(
-                    color = palette.bgSurface,
-                    border = BorderStroke(1.dp, palette.accent),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            var cachedStaged by remember(active.sessionId) { mutableStateOf(state.stagedHandoff) }
+            if (state.stagedHandoff != null) cachedStaged = state.stagedHandoff
+            AnimatedVisibility(
+                visible = state.stagedHandoff != null,
+                enter = expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(150)),
+                exit = shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+            ) {
+                cachedStaged?.let { staged ->
+                    Surface(
+                        color = palette.bgSurface,
+                        border = BorderStroke(1.dp, palette.accent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            val dest = if (staged.targetProvider == "opencode") "OpenCode" else "Antigravity"
-                            Text(
-                                text = "Handoff → $dest (${staged.toModelLabel.ifBlank { dest }})",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val stats = staged.preview?.stats
-                            val meta = if (staged.loadingPreview) {
-                                "Building context brief..."
-                            } else if (stats != null) {
-                                "${staged.mode} · ~${formatTokensCompact(stats.estTokens.toLong())} tok · ${staged.preview.costEstimate?.label.orEmpty()}"
-                            } else {
-                                "Mode: ${staged.mode}"
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                val dest = if (staged.targetProvider == "opencode") "OpenCode" else "Antigravity"
+                                Text(
+                                    text = "Handoff → $dest (${staged.toModelLabel.ifBlank { dest }})",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val stats = staged.preview?.stats
+                                val meta = if (staged.loadingPreview) {
+                                    "Building context brief..."
+                                } else if (stats != null) {
+                                    "${staged.mode} · ~${formatTokensCompact(stats.estTokens.toLong())} tok · ${staged.preview.costEstimate?.label.orEmpty()}"
+                                } else {
+                                    "Mode: ${staged.mode}"
+                                }
+                                Text(meta, fontSize = 11.5.sp, color = palette.textMuted, style = TextStyle(fontFeatureSettings = "tnum"))
                             }
-                            Text(meta, fontSize = 11.5.sp, color = palette.textMuted)
+                            Text(
+                                text = "Preview",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.accent,
+                                modifier = Modifier.clickable(enabled = state.stagedHandoff != null, onClick = onOpenHandoffPreview).padding(4.dp),
+                            )
+                            AgyIconButton(
+                                icon = AgyIcons.Close,
+                                contentDescription = "Cancel handoff",
+                                size = 26.dp,
+                                iconSize = 14.dp,
+                                enabled = state.stagedHandoff != null,
+                                onClick = onClearHandoff,
+                            )
                         }
-                        Text(
-                            text = "Preview",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.accent,
-                            modifier = Modifier.clickable(onClick = onOpenHandoffPreview).padding(4.dp),
-                        )
-                        AgyIconButton(
-                            icon = AgyIcons.Close,
-                            contentDescription = "Cancel handoff",
-                            size = 26.dp,
-                            iconSize = 14.dp,
-                            onClick = onClearHandoff,
-                        )
                     }
                 }
             }
 
             // Queued follow-up messages bar
-            if (state.queuedMessages.isNotEmpty()) {
+            var cachedQueued by remember(active.sessionId) { mutableStateOf(state.queuedMessages) }
+            if (state.queuedMessages.isNotEmpty()) cachedQueued = state.queuedMessages
+            AnimatedVisibility(
+                visible = state.queuedMessages.isNotEmpty(),
+                enter = expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(150)),
+                exit = shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+            ) {
                 Surface(
                     color = palette.bgSurface,
                     border = BorderStroke(1.dp, palette.border),
@@ -276,10 +303,16 @@ fun ComposerArea(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Queued (${state.queuedMessages.size})", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
-                            Text("Clear", fontSize = 11.5.sp, color = palette.textMuted, modifier = Modifier.clickable(onClick = onClearQueued))
+                            Text(
+                                text = "Queued (${cachedQueued.size})",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textSecondary,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                            )
+                            Text("Clear", fontSize = 11.5.sp, color = palette.textMuted, modifier = Modifier.clickable(enabled = state.queuedMessages.isNotEmpty(), onClick = onClearQueued))
                         }
-                        state.queuedMessages.forEach { q ->
+                        cachedQueued.forEach { q ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -293,8 +326,21 @@ fun ComposerArea(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Text("Send now", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = palette.accent, modifier = Modifier.clickable { onSendQueuedNow(q.id) })
-                                AgyIconButton(icon = AgyIcons.Close, contentDescription = "Remove", size = 22.dp, iconSize = 12.dp, onClick = { onRemoveQueued(q.id) })
+                                Text(
+                                    text = "Send now",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.accent,
+                                    modifier = Modifier.clickable(enabled = state.queuedMessages.isNotEmpty()) { onSendQueuedNow(q.id) },
+                                )
+                                AgyIconButton(
+                                    icon = AgyIcons.Close,
+                                    contentDescription = "Remove",
+                                    size = 22.dp,
+                                    iconSize = 12.dp,
+                                    enabled = state.queuedMessages.isNotEmpty(),
+                                    onClick = { onRemoveQueued(q.id) },
+                                )
                             }
                         }
                     }
@@ -302,7 +348,13 @@ fun ComposerArea(
             }
 
             // Slash-command menu floating right above composer card (.slash-menu)
-            if (slashMatches.isNotEmpty()) {
+            var cachedSlash by remember(active.sessionId) { mutableStateOf(slashMatches) }
+            if (slashMatches.isNotEmpty()) cachedSlash = slashMatches
+            AnimatedVisibility(
+                visible = slashMatches.isNotEmpty(),
+                enter = expandVertically(tween(160, easing = FastOutSlowInEasing)) + fadeIn(tween(140)),
+                exit = shrinkVertically(tween(140, easing = FastOutSlowInEasing)) + fadeOut(tween(110)),
+            ) {
                 Surface(
                     color = palette.bgPopover,
                     shape = RoundedCornerShape(12.dp),
@@ -310,12 +362,12 @@ fun ComposerArea(
                     modifier = Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(12.dp)),
                 ) {
                     Column(modifier = Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        slashMatches.forEach { cmd ->
+                        cachedSlash.forEach { cmd ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onDraftChange("${cmd.name} ") }
+                                    .clickable(enabled = slashMatches.isNotEmpty()) { onDraftChange("${cmd.name} ") }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -359,13 +411,19 @@ fun ComposerArea(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     // Attachment chips inside top of composer card
-                    if (state.pendingAttachments.isNotEmpty()) {
+                    var cachedAttachments by remember(active.sessionId) { mutableStateOf(state.pendingAttachments) }
+                    if (state.pendingAttachments.isNotEmpty()) cachedAttachments = state.pendingAttachments
+                    AnimatedVisibility(
+                        visible = state.pendingAttachments.isNotEmpty(),
+                        enter = expandVertically(tween(160, easing = FastOutSlowInEasing)) + fadeIn(tween(140)),
+                        exit = shrinkVertically(tween(140, easing = FastOutSlowInEasing)) + fadeOut(tween(110)),
+                    ) {
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            state.pendingAttachments.forEachIndexed { idx, att ->
+                            cachedAttachments.forEachIndexed { idx, att ->
                                 Surface(
                                     color = palette.bgInput,
                                     shape = RoundedCornerShape(7.dp),
@@ -389,6 +447,7 @@ fun ComposerArea(
                                             color = palette.textSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
+                                            style = TextStyle(fontFeatureSettings = "tnum"),
                                         )
                                         Icon(
                                             imageVector = AgyIcons.Close,
@@ -396,7 +455,7 @@ fun ComposerArea(
                                             tint = palette.textMuted,
                                             modifier = Modifier
                                                 .size(13.dp)
-                                                .clickable { onRemoveAttachment(idx) },
+                                                .clickable(enabled = idx < state.pendingAttachments.size) { onRemoveAttachment(idx) },
                                         )
                                     }
                                 }
@@ -607,6 +666,7 @@ fun ComposerArea(
                         elapsedLabel.isNotBlank() -> palette.green
                         else -> palette.textMuted
                     },
+                    style = TextStyle(fontFeatureSettings = "tnum"),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
                 )
@@ -800,17 +860,18 @@ fun ModelPickerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
-            color = palette.bgPopover,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, palette.border),
-            modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 24.dp)
-                .widthIn(max = 460.dp)
-                .fillMaxWidth()
-                .heightIn(max = 580.dp)
-                .shadow(10.dp, RoundedCornerShape(16.dp)),
-        ) {
+        AnimatedDialogContent {
+            Surface(
+                color = palette.bgPopover,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 24.dp)
+                    .widthIn(max = 460.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 580.dp)
+                    .shadow(10.dp, RoundedCornerShape(16.dp)),
+            ) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier
@@ -1186,6 +1247,54 @@ fun ModelPickerDialog(
                 }
             }
         }
+        }
+    }
+}
+
+@Composable
+internal fun AgyModalAlertDialog(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+    maxWidth: Dp = 480.dp,
+) {
+    val palette = LocalAgyPalette.current
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        AnimatedDialogContent {
+            Surface(
+                color = palette.bgPopover,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .padding(horizontal = 20.dp, vertical = 24.dp)
+                    .widthIn(min = 280.dp, max = maxWidth)
+                    .fillMaxWidth()
+                    .shadow(10.dp, RoundedCornerShape(16.dp)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    title()
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        text()
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        dismissButton?.invoke()
+                        confirmButton()
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1423,9 +1532,9 @@ fun HandoffPreviewDialog(
         onRequestTargetCatalog(staged.targetProvider)
     }
 
-    AlertDialog(
+    AgyModalAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgPopover,
+        maxWidth = 520.dp,
         title = {
             Text(
                 text = "Handoff to ${if (staged.targetProvider == "opencode") "OpenCode" else "Antigravity"}",
@@ -1481,7 +1590,7 @@ fun HandoffPreviewDialog(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 validEfforts.forEach { eff ->
-                                    EffortChip(eff, staged.targetEffort == eff) {
+                                    EffortChip(effortDisplayLabel(eff), staged.targetEffort == eff) {
                                         onChangeTarget(
                                             staged.targetModel,
                                             eff,
@@ -1556,6 +1665,7 @@ fun HandoffPreviewDialog(
                             fontSize = 11.5.sp,
                             fontFamily = fonts.mono,
                             color = palette.textMuted,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
                         )
                     }
                     AgyFlatInput(
@@ -1640,9 +1750,9 @@ fun NewChatDialog(
 
     val pathPlaceholder = nodeDefaults[targetNodeId]?.defaultParentDir?.takeIf { it.isNotBlank() } ?: "~/Projects"
 
-    AlertDialog(
+    AgyModalAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgPopover,
+        maxWidth = 500.dp,
         title = { Text("New chat", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1904,9 +2014,9 @@ fun AddProjectDialog(
         }
     }
 
-    AlertDialog(
+    AgyModalAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgPopover,
+        maxWidth = 500.dp,
         title = { Text("Add project", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2132,9 +2242,8 @@ fun RenameProjectDialog(
 ) {
     val palette = LocalAgyPalette.current
     var text by remember(group.key) { mutableStateOf(group.label) }
-    AlertDialog(
+    AgyModalAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgPopover,
         title = { Text("Rename project", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
         text = { AgyFlatInput(value = text, onValueChange = { text = it }, placeholder = "Project name") },
         confirmButton = {
@@ -2190,9 +2299,8 @@ fun MoveChatToProjectDialog(
         candidates.filter { (_, label) -> q.isEmpty() || label.lowercase().contains(q) }
     }
 
-    AlertDialog(
+    AgyModalAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgPopover,
         title = { Text("Move chat to project", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2291,9 +2399,8 @@ fun MergeProjectDialog(
     var selectedTargetId by remember(targets) { mutableStateOf(targets.firstOrNull()?.let { it.projectId.ifBlank { it.key } }.orEmpty()) }
     var targetNameOverride by remember { mutableStateOf("") }
 
-    AlertDialog(
+    AgyModalAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgPopover,
         title = { Text("Merge \"${sourceGroup.label}\"", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2325,7 +2432,7 @@ fun MergeProjectDialog(
                                 ) {
                                     Icon(AgyIcons.Merge, null, tint = if (sel) palette.accent else palette.textMuted, modifier = Modifier.size(13.dp))
                                     Text(target.label, fontSize = 13.sp, color = palette.textPrimary, modifier = Modifier.weight(1f))
-                                    Text("${target.sessions.size}", fontSize = 11.sp, color = palette.textMuted)
+                                    Text("${target.sessions.size}", fontSize = 11.sp, color = palette.textMuted, style = TextStyle(fontFeatureSettings = "tnum"))
                                 }
                             }
                         }
@@ -2365,9 +2472,8 @@ fun DeleteProjectDialog(
     var archiveChats by remember { mutableStateOf(true) }
     var cleanConversations by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    AgyModalAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgPopover,
         title = { Text("Remove \"${group.label}\"?", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2444,9 +2550,8 @@ fun RenameSessionDialog(
 ) {
     val palette = LocalAgyPalette.current
     var text by remember(session.sessionId) { mutableStateOf(session.displayTitle) }
-    AlertDialog(
+    AgyModalAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgPopover,
         title = { Text("Rename conversation", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
         text = {
             AgyFlatInput(value = text, onValueChange = { text = it }, placeholder = "Conversation title")
@@ -2509,91 +2614,93 @@ fun WorkspaceFilePickerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
-            color = palette.bgPopover,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, palette.border),
-            modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 24.dp)
-                .widthIn(max = 460.dp)
-                .fillMaxWidth()
-                .heightIn(max = 520.dp)
-                .shadow(10.dp, RoundedCornerShape(16.dp)),
-        ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text("Attach workspace file", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                    AgySearchInput(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = "Search workspace or artifact files...",
-                    )
-                    if (loading && flatFiles.isEmpty()) {
-                        Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = palette.accent)
-                        }
-                    } else if (filtered.isEmpty()) {
-                        Text(
-                            text = if (flatFiles.isEmpty()) "No workspace files loaded." else "No matching files.",
-                            fontSize = 12.5.sp,
-                            color = palette.textMuted,
-                            modifier = Modifier.padding(bottom = 64.dp),
+        AnimatedDialogContent {
+            Surface(
+                color = palette.bgPopover,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 24.dp)
+                    .widthIn(max = 460.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .shadow(10.dp, RoundedCornerShape(16.dp)),
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Attach workspace file", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                        AgySearchInput(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = "Search workspace or artifact files...",
                         )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                            contentPadding = PaddingValues(bottom = 64.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            items(filtered, key = { "${it.source}:${it.path}" }) { file ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            onPickFile(file.path, file.source)
-                                            onDismiss()
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(AgyIcons.FileText, null, tint = palette.textMuted, modifier = Modifier.size(14.dp))
-                                    Text(
-                                        text = file.path,
-                                        fontSize = 12.5.sp,
-                                        fontFamily = fonts.mono,
-                                        color = palette.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                        if (loading && flatFiles.isEmpty()) {
+                            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = palette.accent)
+                            }
+                        } else if (filtered.isEmpty()) {
+                            Text(
+                                text = if (flatFiles.isEmpty()) "No workspace files loaded." else "No matching files.",
+                                fontSize = 12.5.sp,
+                                color = palette.textMuted,
+                                modifier = Modifier.padding(bottom = 64.dp),
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                                contentPadding = PaddingValues(bottom = 64.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                items(filtered, key = { "${it.source}:${it.path}" }) { file ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                onPickFile(file.path, file.source)
+                                                onDismiss()
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(AgyIcons.FileText, null, tint = palette.textMuted, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            text = file.path,
+                                            fontSize = 12.5.sp,
+                                            fontFamily = fonts.mono,
+                                            color = palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                Surface(
-                    color = palette.bgSurface,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(14.dp)
-                        .shadow(6.dp, CircleShape)
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Surface(
+                        color = palette.bgSurface,
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(14.dp)
+                            .shadow(6.dp, CircleShape)
+                            .clip(CircleShape)
+                            .clickable(onClick = onDismiss),
                     ) {
-                        Icon(AgyIcons.Close, "Close", tint = palette.textSecondary, modifier = Modifier.size(14.dp))
-                        Text("Close", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(AgyIcons.Close, "Close", tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                            Text("Close", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                        }
                     }
                 }
             }

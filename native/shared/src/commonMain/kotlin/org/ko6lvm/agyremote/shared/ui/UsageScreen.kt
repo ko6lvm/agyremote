@@ -1,12 +1,19 @@
 package org.ko6lvm.agyremote.shared.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,7 +39,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -50,40 +57,129 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import org.ko6lvm.agyremote.shared.copyToClipboard
 import org.ko6lvm.agyremote.shared.model.ProjectInfo
 import org.ko6lvm.agyremote.shared.model.QuotaBucket
 import org.ko6lvm.agyremote.shared.model.UsageBucket
 import org.ko6lvm.agyremote.shared.model.UsageChatDetailResponse
 import org.ko6lvm.agyremote.shared.model.UsageChatRow
-import org.ko6lvm.agyremote.shared.model.UsageModelRow
+import org.ko6lvm.agyremote.shared.model.UsageNodeSummary
 import org.ko6lvm.agyremote.shared.model.UsageQuotaConfig
 import org.ko6lvm.agyremote.shared.state.AgyAppState
 import org.ko6lvm.agyremote.shared.ui.components.AgyAnimatedDisclosure
 import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
 import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
+import org.ko6lvm.agyremote.shared.ui.components.AgyPillTrigger
 import org.ko6lvm.agyremote.shared.ui.components.AgyRotatingChevron
 import org.ko6lvm.agyremote.shared.ui.components.AgySearchInput
 import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
 import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
+import org.ko6lvm.agyremote.shared.ui.components.AnimatedDialogContent
+import org.ko6lvm.agyremote.shared.ui.components.agyViewTransitionSpec
+import org.ko6lvm.agyremote.shared.ui.components.pressSqueeze
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
 
-private val PRESET_WINDOWS = listOf("30m", "1h", "5h", "24h", "7d")
+internal val USAGE_PRESET_WINDOWS = listOf("30m", "1h", "5h", "24h", "7d")
+
+internal val USAGE_POOL_OPTIONS: List<Pair<String, String>> = listOf(
+    "all" to "All",
+    "gemini" to "Gemini",
+    "claude" to "Claude",
+    "monitors" to "Safety Monitors",
+    "untagged" to "Untagged",
+)
+
+internal fun formatPoolFilterLabel(pool: String): String {
+    val label = USAGE_POOL_OPTIONS.firstOrNull { it.first == pool }?.second ?: pool.ifBlank { "All" }
+    return "Pool: $label"
+}
+
+internal fun buildProjectFilterOptions(
+    projects: List<ProjectInfo>,
+    chats: List<UsageChatRow>,
+    selectedProject: String,
+): List<Pair<String, String>> {
+    val names = (
+        projects.filter { !it.hidden && it.mergedIntoId.isNullOrBlank() }.map { it.name } +
+            chats.map { it.projectName }
+        )
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+    val out = mutableListOf<Pair<String, String>>("all" to "All")
+    names.forEach { out.add(it to it) }
+    out.add("__none__" to "Unassigned / none")
+    val trimmedSel = selectedProject.trim()
+    if (trimmedSel.isNotEmpty() && out.none { it.first == trimmedSel }) {
+        out.add(trimmedSel to trimmedSel)
+    }
+    return out
+}
+
+internal fun formatProjectFilterLabel(project: String): String = when (project) {
+    "", "all" -> "Project: All"
+    "__none__" -> "Project: Unassigned"
+    else -> "Project: $project"
+}
+
+internal fun formatQuotaRefreshText(
+    windowExpired: Boolean,
+    windowActive: Boolean,
+    monitorCalls: Int,
+    burnLabel: String,
+): String = when {
+    windowExpired -> "Sync quota to refresh"
+    !windowActive -> "Idle"
+    monitorCalls > 0 -> "$burnLabel · Mon $monitorCalls"
+    else -> burnLabel
+}
+
+internal fun buildUsageApiPath(
+    window: String,
+    until: String?,
+    group: String,
+    pool: String,
+    project: String,
+    device: String,
+    searchQuery: String,
+    sortBy: String,
+    sortDir: String,
+): String {
+    val params = buildList {
+        add("since=${window.ifBlank { "24h" }}")
+        if (!until.isNullOrBlank()) add("until=$until")
+        add("group=${group.ifBlank { "grouped" }}")
+        add("pool=${pool.ifBlank { "all" }}")
+        if (project.isNotBlank() && project != "all") add("project=$project")
+        if (device.isNotBlank() && device != "all") add("device=$device")
+        if (searchQuery.isNotBlank()) add("q=${searchQuery.trim()}")
+        add("sort=${sortBy.ifBlank { "cost" }}")
+        add("dir=${sortDir.ifBlank { "desc" }}")
+    }
+    return "/api/usage?${params.joinToString("&")}"
+}
 
 private fun inferUsageBrand(modelName: String?): String? {
     val m = modelName.orEmpty().lowercase()
@@ -125,15 +221,18 @@ fun UsageScreen(
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
+    val density = LocalDensity.current
     val ui = state.usageUi
     val usage = ui.usage
     val tnum = remember { TextStyle(fontFeatureSettings = "tnum") }
 
     var showCalibration by remember { mutableStateOf(false) }
     var showCustomRange by remember { mutableStateOf(false) }
+    var projectMenuOpen by remember { mutableStateOf(false) }
+    var poolMenuOpen by remember { mutableStateOf(false) }
     var activeTab by remember { mutableStateOf("overview") } // "overview" | "models" | "export"
     var chartMode by remember { mutableStateOf("chart") } // "chart" | "table"
-    var customSince by remember(ui.window) { mutableStateOf(if (ui.window in PRESET_WINDOWS) "" else ui.window) }
+    var customSince by remember(ui.window) { mutableStateOf(if (ui.window in USAGE_PRESET_WINDOWS) "" else ui.window) }
     var customUntil by remember(ui.until) { mutableStateOf(ui.until.orEmpty()) }
     val expandedChatCids = remember { mutableStateMapOf<String, Boolean>() }
     val expandedModelKeys = remember { mutableStateMapOf<String, Boolean>() }
@@ -147,59 +246,68 @@ fun UsageScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().background(palette.bgCanvas)) {
-        // Top Header (clean sentence case in fonts.sans + tabular numbers)
-        Row(
+        // Responsive Wrapping Header matching .usage-header
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (showMenuButton) {
-                AgyIconButton(icon = AgyIcons.SidebarPanel, contentDescription = "Sidebar", onClick = onOpenMenu)
-            }
-            AgyIconButton(icon = AgyIcons.ChevronLeft, contentDescription = "Back to chat", onClick = onBackToChat)
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Usage & Quota", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                val sub = usage?.summary?.let {
-                    "${it.chatsTotal} chats · ${it.calls} calls · window ${ui.window}"
-                } ?: if (ui.loading) "Scanning transcripts..." else "Ready"
-                Text(
-                    text = sub,
-                    fontSize = 11.5.sp,
-                    style = tnum,
-                    color = palette.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .weight(1f, fill = true)
+                    .widthIn(min = 210.dp)
+                    .align(Alignment.CenterVertically),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Surface(
-                    color = if (ui.autoRefreshEnabled) palette.usageTintGreen else palette.bgSurface,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, if (ui.autoRefreshEnabled) palette.green else palette.border),
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onToggleAutoRefresh(!ui.autoRefreshEnabled) },
-                ) {
+                if (showMenuButton) {
+                    AgyIconButton(icon = AgyIcons.SidebarPanel, contentDescription = "Sidebar", onClick = onOpenMenu)
+                }
+                AgyIconButton(icon = AgyIcons.ChevronLeft, contentDescription = "Back to chat", onClick = onBackToChat)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Usage & Quota", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                    val sub = usage?.summary?.let {
+                        "${it.chatsTotal} chats · ${it.calls} calls · window ${ui.window}"
+                    } ?: if (ui.loading) "Scanning transcripts..." else "Ready"
                     Text(
-                        text = if (ui.autoRefreshEnabled) "Auto 30s on" else "Auto 30s",
+                        text = sub,
                         fontSize = 11.5.sp,
-                        fontWeight = if (ui.autoRefreshEnabled) FontWeight.Medium else FontWeight.Normal,
-                        color = if (ui.autoRefreshEnabled) palette.green else palette.textSecondary,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        style = tnum,
+                        color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                AgySurfaceButton(
-                    text = if (ui.syncingQuota) "Syncing..." else "Sync /quota",
+            }
+            FlowRow(
+                modifier = Modifier.align(Alignment.CenterVertically),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                UsageActionPill(
+                    text = if (ui.syncingQuota) "Syncing..." else "Sync quota",
                     icon = AgyIcons.Refresh,
                     enabled = !ui.syncingQuota,
                     onClick = { onRefresh(true) },
                 )
-                AgyIconButton(icon = AgyIcons.Settings, contentDescription = "Configure calibration", onClick = { showCalibration = true })
-                AgyIconButton(icon = AgyIcons.Refresh, contentDescription = "Refresh usage", onClick = { onRefresh(false) })
+                UsageActionPill(
+                    text = "Configure",
+                    icon = AgyIcons.Tune,
+                    onClick = { showCalibration = true },
+                )
+                UsageActionPill(
+                    text = "Refresh",
+                    icon = AgyIcons.Refresh,
+                    enabled = !ui.loading,
+                    onClick = { onRefresh(false) },
+                )
+                UsageCompactSwitchPill(
+                    label = "Auto 30s",
+                    checked = ui.autoRefreshEnabled,
+                    onToggle = { onToggleAutoRefresh(!ui.autoRefreshEnabled) },
+                )
             }
         }
         HorizontalDivider(color = palette.borderSubtle)
@@ -224,99 +332,93 @@ fun UsageScreen(
             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                 Column(
                     modifier = Modifier.widthIn(max = 920.dp).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    // Row 1: Primary Tabs + Window Presets + Custom Toggle
+                    val hasCustomWindow = ui.window !in USAGE_PRESET_WINDOWS || !ui.until.isNullOrBlank()
+
+                    // Row 1: Compact Tabs + Rolling Window Presets + Custom… + Active Window Chip
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         AgySegmentedControl(
-                            options = listOf("overview" to "Overview", "models" to "Models & Rates", "export" to "Export"),
+                            options = listOf("overview" to "Overview", "models" to "Models & Rates", "export" to "API & Export"),
                             selected = activeTab,
                             onSelect = { activeTab = it },
+                            fillWidth = false,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
-                    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        PRESET_WINDOWS.forEach { w ->
-                            val kpi = ui.overview?.windows?.get(w)
-                            val active = ui.window == w && ui.until.isNullOrBlank()
-                            Surface(
-                                color = if (active) palette.bgSurface else palette.bgSidebar,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, if (active) palette.accent else palette.borderSubtle),
-                                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
-                                    showCustomRange = false
-                                    onSelectWindow(w, null)
+                        FlowRow(
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (hasCustomWindow) {
+                                Surface(
+                                    color = palette.bgSurface,
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, palette.accent),
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        val label = buildString {
+                                            append(ui.window)
+                                            if (!ui.until.isNullOrBlank()) append(" -> ${ui.until}")
+                                        }
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            style = tnum,
+                                            color = palette.textPrimary,
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onSelectWindow("24h", null) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = AgyIcons.Close,
+                                                contentDescription = "Reset window to 24h",
+                                                tint = palette.textMuted,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            AgySegmentedControl(
+                                options = USAGE_PRESET_WINDOWS.map { it to it },
+                                selected = if (!hasCustomWindow) ui.window else "",
+                                onSelect = { w ->
+                                    if (w.isNotBlank()) {
+                                        showCustomRange = false
+                                        onSelectWindow(w, null)
+                                    }
                                 },
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                                    Text(w, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = if (active) palette.accent else palette.textSecondary)
-                                    val cost = if (ui.includeCache) kpi?.totalCostUsd else kpi?.totalCostExclCacheUsd
-                                    Text(
-                                        text = if (cost != null) "$${formatDecimal(cost, 2)}" else "—",
-                                        fontSize = 13.5.sp,
-                                        style = tnum,
-                                        fontWeight = FontWeight.Medium,
-                                        color = palette.textPrimary,
-                                    )
-                                }
-                            }
-                        }
+                                fillWidth = false,
+                                modifier = Modifier.align(Alignment.CenterVertically),
+                            )
 
-                        val customActive = ui.window !in PRESET_WINDOWS || !ui.until.isNullOrBlank()
-                        Surface(
-                            color = if (showCustomRange || customActive) palette.bgSurface else palette.bgSidebar,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, if (customActive || showCustomRange) palette.accent else palette.borderSubtle),
-                            modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { showCustomRange = !showCustomRange },
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                                Text("Custom", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = if (customActive) palette.accent else palette.textSecondary)
-                                Text(
-                                    text = if (customActive) ui.window else "Range",
-                                    fontSize = 12.sp,
-                                    color = palette.textMuted,
-                                )
-                            }
+                            UsageActionPill(
+                                text = "Custom…",
+                                active = showCustomRange || hasCustomWindow,
+                                onClick = { showCustomRange = !showCustomRange },
+                                modifier = Modifier.align(Alignment.CenterVertically),
+                            )
                         }
                     }
 
-                    // Active custom window chip
-                    val hasCustomWindow = ui.window !in PRESET_WINDOWS || !ui.until.isNullOrBlank()
-                    if (hasCustomWindow) {
-                        Surface(
-                            color = palette.bgSurface,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, palette.accent),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                val label = buildString {
-                                    append("Window: ${ui.window}")
-                                    if (!ui.until.isNullOrBlank()) append(" -> ${ui.until}")
-                                }
-                                Text(label, fontSize = 12.sp, style = tnum, color = palette.textPrimary)
-                                Icon(
-                                    imageVector = AgyIcons.Close,
-                                    contentDescription = "Clear custom window",
-                                    tint = palette.textMuted,
-                                    modifier = Modifier.size(13.dp).clickable { onSelectWindow("24h", null) },
-                                )
-                            }
-                        }
-                    }
-
-                    // Inline custom range popover
+                    // Inline custom range disclosure
                     AgyAnimatedDisclosure(expanded = showCustomRange) {
                         Surface(
                             color = palette.bgSurface,
@@ -356,163 +458,233 @@ fun UsageScreen(
                         }
                     }
 
-                    // Row 2: Context-aware filter pills (hidden on Export)
-                    if (activeTab != "export") {
-                        val projectNames = remember(state.projects, usage) {
-                            val fromProj = state.projects.filter { !it.hidden }.mapNotNull { it.name.takeIf { n -> n.isNotBlank() } }
-                            val fromChats = usage?.chats.orEmpty().mapNotNull { it.projectName.takeIf { n -> n.isNotBlank() } }
-                            (listOf("all") + (fromProj + fromChats).distinct())
+                    // Row 2: Search + Project Dropdown + Pool Dropdown + Device Strip + Grouped|Flat (hidden on API & Export)
+                    AgyAnimatedDisclosure(expanded = activeTab != "export") {
+                        val projectOptions = remember(state.projects, usage?.chats, ui.project) {
+                            buildProjectFilterOptions(state.projects, usage?.chats.orEmpty(), ui.project)
                         }
                         val deviceRows = remember(usage?.nodes, state.nodes, state.localNodeLabel) {
                             val fromUsage = usage?.nodes.orEmpty()
                             if (fromUsage.isNotEmpty()) {
                                 fromUsage
                             } else if (state.nodes.isNotEmpty()) {
-                                listOf(org.ko6lvm.agyremote.shared.model.UsageNodeSummary("local", state.localNodeLabel, online = true)) +
-                                    state.nodes.map { org.ko6lvm.agyremote.shared.model.UsageNodeSummary(it.id, it.label.ifBlank { it.id }, online = it.online) }
+                                listOf(UsageNodeSummary("local", state.localNodeLabel, online = true)) +
+                                    state.nodes.map { UsageNodeSummary(it.id, it.label.ifBlank { it.id }, online = it.online) }
                             } else {
                                 emptyList()
                             }
                         }
                         val showDevices = state.nodes.isNotEmpty() || deviceRows.size > 1
 
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                listOf(
-                                    "all" to "All pools",
-                                    "gemini" to "Gemini",
-                                    "claude" to "Claude / 3P",
-                                    "monitors" to "Safety Monitors",
-                                ).forEach { (id, label) ->
-                                    val sel = ui.pool == id
-                                    UsageFilterChip(
-                                        label = label,
-                                        selected = sel,
-                                        onClick = { onSelectPool(id) },
-                                    )
-                                }
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (activeTab == "overview") {
+                                AgySearchInput(
+                                    value = ui.searchQuery,
+                                    onValueChange = onSearchChange,
+                                    placeholder = "Filter chats...",
+                                    modifier = Modifier
+                                        .widthIn(min = 170.dp, max = 260.dp)
+                                        .align(Alignment.CenterVertically),
+                                )
+                            }
 
-                                Surface(
-                                    color = if (ui.includeCache) palette.usageTintGreen else palette.bgSurface,
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, if (ui.includeCache) palette.green else palette.border),
-                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onToggleIncludeCache),
+                            Box(modifier = Modifier.align(Alignment.CenterVertically)) {
+                                AgyPillTrigger(
+                                    label = formatProjectFilterLabel(ui.project),
+                                    active = ui.project != "all",
+                                    height = 32.dp,
+                                    onClick = { projectMenuOpen = true },
+                                )
+                                DropdownMenu(
+                                    expanded = projectMenuOpen,
+                                    onDismissRequest = { projectMenuOpen = false },
+                                    containerColor = palette.bgPopover,
                                 ) {
-                                    Text(
-                                        text = if (ui.includeCache) "Include cache: on" else "Include cache: off",
-                                        fontSize = 12.sp,
-                                        color = if (ui.includeCache) palette.green else palette.textSecondary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    )
+                                    projectOptions.forEach { (projVal, projLabel) ->
+                                        val isSelected = ui.project == projVal
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = projLabel,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                                    color = if (isSelected) palette.accent else palette.textPrimary,
+                                                )
+                                            },
+                                            trailingIcon = if (isSelected) {
+                                                {
+                                                    Icon(
+                                                        imageVector = AgyIcons.Check,
+                                                        contentDescription = null,
+                                                        tint = palette.accent,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            onClick = {
+                                                projectMenuOpen = false
+                                                onSelectProject(projVal)
+                                            },
+                                        )
+                                    }
                                 }
+                            }
 
-                                if (activeTab != "models") {
-                                    AgySegmentedControl(
-                                        options = listOf("grouped" to "Grouped", "flat" to "Flat"),
-                                        selected = ui.group,
-                                        onSelect = onSelectGroup,
-                                    )
+                            Box(modifier = Modifier.align(Alignment.CenterVertically)) {
+                                AgyPillTrigger(
+                                    label = formatPoolFilterLabel(ui.pool),
+                                    active = ui.pool != "all",
+                                    height = 32.dp,
+                                    onClick = { poolMenuOpen = true },
+                                )
+                                DropdownMenu(
+                                    expanded = poolMenuOpen,
+                                    onDismissRequest = { poolMenuOpen = false },
+                                    containerColor = palette.bgPopover,
+                                ) {
+                                    USAGE_POOL_OPTIONS.forEach { (poolId, poolLabel) ->
+                                        val isSelected = ui.pool == poolId
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = poolLabel,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                                    color = if (isSelected) palette.accent else palette.textPrimary,
+                                                )
+                                            },
+                                            trailingIcon = if (isSelected) {
+                                                {
+                                                    Icon(
+                                                        imageVector = AgyIcons.Check,
+                                                        contentDescription = null,
+                                                        tint = palette.accent,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            onClick = {
+                                                poolMenuOpen = false
+                                                onSelectPool(poolId)
+                                            },
+                                        )
+                                    }
                                 }
                             }
 
                             if (showDevices) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterVertically)
+                                        .horizontalScroll(rememberScrollState())
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(palette.bgInput)
+                                        .border(1.dp, palette.borderSubtle, RoundedCornerShape(9.dp))
+                                        .padding(2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    UsageFilterChip(
-                                        label = "All devices",
+                                    UsageDeviceSegment(
+                                        label = "All",
+                                        costUsd = null,
+                                        showDot = false,
+                                        online = true,
                                         selected = ui.device == "all",
                                         onClick = { onSelectDevice("all") },
                                     )
                                     deviceRows.forEach { d ->
-                                        val sel = ui.device == d.nodeId
-                                        Surface(
-                                            color = if (sel) palette.bgSurface else palette.bgSidebar,
-                                            shape = RoundedCornerShape(8.dp),
-                                            border = BorderStroke(1.dp, if (sel) palette.accent else palette.borderSubtle),
-                                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onSelectDevice(d.nodeId) },
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(6.dp)
-                                                        .clip(CircleShape)
-                                                        .background(if (d.online) palette.green else palette.textMuted),
-                                                )
-                                                Text(
-                                                    text = d.label.ifBlank { d.nodeId },
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (sel) FontWeight.Medium else FontWeight.Normal,
-                                                    color = if (sel) palette.textPrimary else palette.textSecondary,
-                                                )
-                                                if (d.calls > 0 || d.costUsd > 0.0) {
-                                                    Text(
-                                                        text = "$${formatDecimal(d.costUsd, 2)}",
-                                                        fontSize = 11.sp,
-                                                        style = tnum,
-                                                        color = palette.textMuted,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (activeTab != "models" && projectNames.size > 2) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    projectNames.forEach { proj ->
-                                        UsageFilterChip(
-                                            label = if (proj == "all") "All projects" else proj,
-                                            selected = ui.project == proj,
-                                            onClick = { onSelectProject(proj) },
+                                        UsageDeviceSegment(
+                                            label = d.label.ifBlank { d.nodeId },
+                                            costUsd = if (d.calls > 0 || d.costUsd > 0.0) d.costUsd else null,
+                                            showDot = true,
+                                            online = d.online,
+                                            selected = ui.device == d.nodeId,
+                                            onClick = { onSelectDevice(d.nodeId) },
                                         )
                                     }
                                 }
                             }
+
+                            if (activeTab != "models") {
+                                AgySegmentedControl(
+                                    options = listOf("grouped" to "Grouped", "flat" to "Flat"),
+                                    selected = ui.group,
+                                    onSelect = onSelectGroup,
+                                    fillWidth = false,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
+                            }
                         }
                     }
 
-                    when (activeTab) {
-                        "export" -> {
-                            Surface(
-                                color = palette.bgSurface,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, palette.border),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text("Export Usage & Quota Data", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                                    Text(
-                                        text = "Active slice: window ${ui.window}" +
-                                            (ui.until?.let { " to $it" } ?: "") +
-                                            " · pool ${ui.pool} · device ${ui.device} · project ${ui.project} · ${ui.group}",
-                                        fontSize = 12.5.sp,
-                                        color = palette.textSecondary,
+                    AnimatedContent(
+                        targetState = activeTab,
+                        transitionSpec = { agyViewTransitionSpec(density) },
+                        label = "usageActiveTab",
+                    ) { currentTab ->
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            when (currentTab) {
+                                "export" -> {
+                                    val apiPath = buildUsageApiPath(
+                                        window = ui.window,
+                                        until = ui.until,
+                                        group = ui.group,
+                                        pool = ui.pool,
+                                        project = ui.project,
+                                        device = ui.device,
+                                        searchQuery = ui.searchQuery,
+                                        sortBy = ui.sortBy,
+                                        sortDir = ui.sortDir,
                                     )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    val baseOrigin = state.baseUrl.trimEnd('/').ifBlank { "http://127.0.0.1:5003" }
+                                    val curlSnippet = "curl -s -H \"Authorization: Bearer <token>\" \"$baseOrigin$apiPath\""
+                                    val cliSnippet = "agy usage --json"
+
+                                    Surface(
+                                        color = palette.bgSurface,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, palette.border),
+                                        modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        AgySurfaceButton(text = "Copy CSV", icon = AgyIcons.Download, accentFill = true, onClick = { onExport("csv") })
-                                        AgySurfaceButton(text = "Copy JSON", icon = AgyIcons.Copy, onClick = { onExport("json") })
-                                        AgySurfaceButton(text = "Snapshot to SQLite", icon = AgyIcons.Database, onClick = onSnapshotUsage)
+                                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            Text("Retrieve Active Window via API or Export", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                            Text(
+                                                text = "Active slice: window ${ui.window}" +
+                                                    (ui.until?.let { " to $it" } ?: "") +
+                                                    " · pool ${ui.pool} · device ${ui.device} · project ${ui.project} · ${ui.group}",
+                                                fontSize = 12.5.sp,
+                                                style = tnum,
+                                                color = palette.textSecondary,
+                                            )
+                                            UsageCopySnippetBox(label = "Active Window JSON API:", code = curlSnippet, monoFont = fonts.mono)
+                                            UsageCopySnippetBox(label = "Local CLI quota probe:", code = cliSnippet, monoFont = fonts.mono)
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                AgySurfaceButton(
+                                                    text = "Copy CSV (${usage?.chats?.size ?: 0} chats)",
+                                                    icon = AgyIcons.Download,
+                                                    accentFill = true,
+                                                    onClick = { onExport("csv") },
+                                                )
+                                                AgySurfaceButton(text = "Copy JSON", icon = AgyIcons.Copy, onClick = { onExport("json") })
+                                                AgySurfaceButton(text = "Snapshot to SQLite", icon = AgyIcons.Database, onClick = onSnapshotUsage)
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                        }
 
                         "models" -> {
                             // Grouped Model Usage (by base_model with expandable effort tiers)
@@ -526,7 +698,7 @@ fun UsageScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Models (${modelGroups.size})", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                    Text("Models (${modelGroups.size})", fontSize = 14.sp, style = tnum, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                                     if (modelGroups.isEmpty()) {
                                         Text("No model calls in this window.", fontSize = 12.5.sp, color = palette.textMuted)
                                     } else {
@@ -693,16 +865,44 @@ fun UsageScreen(
                                     val wideHero = maxWidth >= 680.dp && gemBuckets.isNotEmpty() && claudeBuckets.isNotEmpty()
                                     if (wideHero) {
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            QuotaHeroCard("Gemini Quota", "gemini", gemBuckets, Modifier.weight(1f))
-                                            QuotaHeroCard("Claude / 3P Quota", "claude", claudeBuckets, Modifier.weight(1f))
+                                            QuotaHeroCard(
+                                                title = "Gemini Quota",
+                                                brand = "gemini",
+                                                buckets = gemBuckets,
+                                                includeCache = ui.includeCache,
+                                                onToggleIncludeCache = onToggleIncludeCache,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            QuotaHeroCard(
+                                                title = "Claude / 3P Quota",
+                                                brand = "claude",
+                                                buckets = claudeBuckets,
+                                                includeCache = ui.includeCache,
+                                                onToggleIncludeCache = onToggleIncludeCache,
+                                                modifier = Modifier.weight(1f),
+                                            )
                                         }
                                     } else {
                                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                             if (gemBuckets.isNotEmpty()) {
-                                                QuotaHeroCard("Gemini Quota", "gemini", gemBuckets, Modifier.fillMaxWidth())
+                                                QuotaHeroCard(
+                                                    title = "Gemini Quota",
+                                                    brand = "gemini",
+                                                    buckets = gemBuckets,
+                                                    includeCache = ui.includeCache,
+                                                    onToggleIncludeCache = onToggleIncludeCache,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
                                             }
                                             if (claudeBuckets.isNotEmpty()) {
-                                                QuotaHeroCard("Claude / 3P Quota", "claude", claudeBuckets, Modifier.fillMaxWidth())
+                                                QuotaHeroCard(
+                                                    title = "Claude / 3P Quota",
+                                                    brand = "claude",
+                                                    buckets = claudeBuckets,
+                                                    includeCache = ui.includeCache,
+                                                    onToggleIncludeCache = onToggleIncludeCache,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
                                             }
                                         }
                                     }
@@ -715,18 +915,41 @@ fun UsageScreen(
                                 val gemCost = if (ui.includeCache) s.geminiCostUsd else s.geminiCostExclCacheUsd
                                 val claudeCost = if (ui.includeCache) s.claudeCostUsd else s.claudeCostExclCacheUsd
                                 val splitTotal = (gemCost + claudeCost).coerceAtLeast(0.0)
+                                val showFallbackCacheToggle = q == null || q.buckets.isEmpty()
 
                                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                                     val wideKpi = maxWidth >= 680.dp
                                     if (wideKpi) {
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            SpendKpiCard(totalCost, gemCost, claudeCost, splitTotal, s.totalCostExclCacheUsd, ui.window, Modifier.weight(1f))
+                                            SpendKpiCard(
+                                                totalCost = totalCost,
+                                                gemCost = gemCost,
+                                                claudeCost = claudeCost,
+                                                splitTotal = splitTotal,
+                                                exclCacheCost = s.totalCostExclCacheUsd,
+                                                windowLabel = ui.window,
+                                                includeCache = ui.includeCache,
+                                                showCacheToggle = showFallbackCacheToggle,
+                                                onToggleIncludeCache = onToggleIncludeCache,
+                                                modifier = Modifier.weight(1f),
+                                            )
                                             TokensKpiCard(s, Modifier.weight(1f))
                                             ActivityKpiCard(s, Modifier.weight(1f))
                                         }
                                     } else {
                                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            SpendKpiCard(totalCost, gemCost, claudeCost, splitTotal, s.totalCostExclCacheUsd, ui.window, Modifier.fillMaxWidth())
+                                            SpendKpiCard(
+                                                totalCost = totalCost,
+                                                gemCost = gemCost,
+                                                claudeCost = claudeCost,
+                                                splitTotal = splitTotal,
+                                                exclCacheCost = s.totalCostExclCacheUsd,
+                                                windowLabel = ui.window,
+                                                includeCache = ui.includeCache,
+                                                showCacheToggle = showFallbackCacheToggle,
+                                                onToggleIncludeCache = onToggleIncludeCache,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
                                             TokensKpiCard(s, Modifier.fillMaxWidth())
                                             ActivityKpiCard(s, Modifier.fillMaxWidth())
                                         }
@@ -800,7 +1023,7 @@ fun UsageScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text("Per-Chat Breakdown (${usage?.chats?.size ?: 0})", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                        Text("Per-Chat Breakdown (${usage?.chats?.size ?: 0})", fontSize = 14.sp, style = tnum, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             listOf("cost" to "Cost", "tokens" to "Tokens", "calls" to "Calls").forEach { (key, label) ->
                                                 val active = ui.sortBy == key
@@ -814,12 +1037,6 @@ fun UsageScreen(
                                             }
                                         }
                                     }
-
-                                    AgySearchInput(
-                                        value = ui.searchQuery,
-                                        onValueChange = onSearchChange,
-                                        placeholder = "Filter chats by title or project...",
-                                    )
 
                                     if (ui.loading && usage == null) {
                                         Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
@@ -844,6 +1061,8 @@ fun UsageScreen(
                                             }
                                         }
                                     }
+                                }
+                            }
                                 }
                             }
                         }
@@ -879,25 +1098,244 @@ fun UsageScreen(
 }
 
 @Composable
-private fun UsageFilterChip(
+private fun UsageActionPill(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    active: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val palette = LocalAgyPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        color = if (active) palette.bgSurfaceHover else palette.bgSurface,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
+        modifier = modifier
+            .pressSqueeze(interactionSource = interactionSource, pressedScale = 0.97f, enabled = enabled)
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                enabled = enabled,
+                onClick = onClick,
+            )
+            .alpha(if (enabled) 1f else 0.48f),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (active) palette.accent else palette.textSecondary,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            Text(
+                text = text,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (active) palette.accent else palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UsageCompactSwitchTrack(
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalAgyPalette.current
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) palette.accent else palette.borderStrong,
+        animationSpec = tween(durationMillis = 140),
+        label = "usageSwitchTrack",
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 15.dp else 2.dp,
+        animationSpec = tween(durationMillis = 140),
+        label = "usageSwitchThumb",
+    )
+    Box(
+        modifier = modifier
+            .width(30.dp)
+            .height(17.dp)
+            .clip(CircleShape)
+            .background(trackColor),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(13.dp)
+                .clip(CircleShape)
+                .background(Color.White),
+        )
+    }
+}
+
+@Composable
+private fun UsageCompactSwitchPill(
     label: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalAgyPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        color = palette.bgInput,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, palette.borderSubtle),
+        modifier = modifier
+            .pressSqueeze(interactionSource = interactionSource, pressedScale = 0.97f)
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onToggle),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 8.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            UsageCompactSwitchTrack(checked = checked)
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                color = palette.textSecondary,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UsageCompactSwitchInline(
+    label: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalAgyPalette.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        UsageCompactSwitchTrack(checked = checked)
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            color = if (checked) palette.textSecondary else palette.amber,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun UsageDeviceSegment(
+    label: String,
+    costUsd: Double?,
+    showDot: Boolean,
+    online: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
     val palette = LocalAgyPalette.current
-    Surface(
-        color = if (selected) palette.bgSurface else palette.bgSidebar,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, if (selected) palette.accent else palette.borderSubtle),
-        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick),
+    val tnum = remember { TextStyle(fontFeatureSettings = "tnum") }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (selected) palette.bgSurface else Color.Transparent)
+            .then(if (selected) Modifier.border(1.dp, palette.border, RoundedCornerShape(7.dp)) else Modifier)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
+        if (showDot) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (online) palette.green else palette.textMuted),
+            )
+        }
         Text(
             text = label,
             fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            fontWeight = FontWeight.Medium,
             color = if (selected) palette.textPrimary else palette.textSecondary,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            maxLines = 1,
         )
+        if (costUsd != null) {
+            Text(
+                text = "$${formatDecimal(costUsd, 2)}",
+                fontSize = 11.sp,
+                style = tnum,
+                color = palette.textMuted,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UsageCopySnippetBox(
+    label: String,
+    code: String,
+    monoFont: androidx.compose.ui.text.font.FontFamily,
+) {
+    val palette = LocalAgyPalette.current
+    var copied by remember(code) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500L)
+            copied = false
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, fontSize = 12.sp, color = palette.textSecondary)
+        Surface(
+            color = palette.bgCode,
+            shape = RoundedCornerShape(9.dp),
+            border = BorderStroke(1.dp, palette.borderSubtle),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = code,
+                    fontFamily = monoFont,
+                    fontSize = 11.5.sp,
+                    color = palette.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                UsageActionPill(
+                    text = if (copied) "Copied" else "Copy",
+                    icon = if (copied) AgyIcons.Check else AgyIcons.Copy,
+                    onClick = {
+                        copyToClipboard(code)
+                        copied = true
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -929,6 +1367,8 @@ private fun QuotaHeroCard(
     title: String,
     brand: String,
     buckets: List<QuotaBucket>,
+    includeCache: Boolean,
+    onToggleIncludeCache: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalAgyPalette.current
@@ -940,9 +1380,31 @@ private fun QuotaHeroCard(
         modifier = modifier,
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                ModelBrandIcon(brand = brand, modifier = Modifier.size(15.dp))
-                Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    ModelBrandIcon(brand = brand, modifier = Modifier.size(15.dp))
+                    Text(
+                        text = title,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                UsageCompactSwitchInline(
+                    label = "Include cache",
+                    checked = includeCache,
+                    onToggle = onToggleIncludeCache,
+                )
             }
             buckets.forEach { b ->
                 val usedPct = (100 - b.remainingPct).coerceIn(0, 100)
@@ -957,6 +1419,12 @@ private fun QuotaHeroCard(
                     !b.windowActive -> "$usedPct% used · Not started"
                     else -> "$usedPct% used"
                 }
+                val targetFraction = (usedPct / 100f).coerceIn(0f, 1f)
+                val animatedFraction by animateFloatAsState(
+                    targetValue = targetFraction,
+                    animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                    label = "quotaBarFill-${b.id}",
+                )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -969,18 +1437,18 @@ private fun QuotaHeroCard(
                     Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)).background(palette.bgCode)) {
                         Box(
                             Modifier
-                                .fillMaxWidth((usedPct / 100f).coerceIn(0f, 1f))
+                                .fillMaxWidth(animatedFraction)
                                 .fillMaxHeight()
                                 .background(barColor),
                         )
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        val burnSub = when {
-                            b.windowExpired -> "Sync /quota to refresh"
-                            !b.windowActive -> "Idle"
-                            b.monitorCalls > 0 -> "${b.burnLabel} · Mon ${b.monitorCalls}"
-                            else -> b.burnLabel
-                        }
+                        val burnSub = formatQuotaRefreshText(
+                            windowExpired = b.windowExpired,
+                            windowActive = b.windowActive,
+                            monitorCalls = b.monitorCalls,
+                            burnLabel = b.burnLabel,
+                        )
                         Text(burnSub, fontSize = 11.sp, style = tnum, color = if (b.windowExpired) palette.amber else palette.textMuted)
                         Text(b.resetLabel, fontSize = 11.sp, style = tnum, color = palette.textMuted)
                     }
@@ -998,6 +1466,9 @@ private fun SpendKpiCard(
     splitTotal: Double,
     exclCacheCost: Double,
     windowLabel: String,
+    includeCache: Boolean,
+    showCacheToggle: Boolean,
+    onToggleIncludeCache: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalAgyPalette.current
@@ -1009,7 +1480,20 @@ private fun SpendKpiCard(
         modifier = modifier,
     ) {
         Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Total Spend ($windowLabel)", fontSize = 12.sp, color = palette.textSecondary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Total Spend ($windowLabel)", fontSize = 12.sp, style = tnum, color = palette.textSecondary)
+                if (showCacheToggle) {
+                    UsageCompactSwitchInline(
+                        label = "Include cache",
+                        checked = includeCache,
+                        onToggle = onToggleIncludeCache,
+                    )
+                }
+            }
             Text("$${formatDecimal(totalCost, 2)}", fontSize = 20.sp, style = tnum, fontWeight = FontWeight.Medium, color = palette.textPrimary)
             val gemFrac = if (splitTotal > 0.0) (gemCost / splitTotal).toFloat().coerceIn(0f, 1f) else 0f
             val claudeFrac = if (splitTotal > 0.0) (claudeCost / splitTotal).toFloat().coerceIn(0f, 1f) else 0f
@@ -1094,6 +1578,7 @@ private fun BurnTimelineCard(
     onModeChange: (String) -> Unit,
 ) {
     val palette = LocalAgyPalette.current
+    val density = LocalDensity.current
     val tnum = remember { TextStyle(fontFeatureSettings = "tnum") }
     var selectedIdx by remember(buckets) { mutableIntStateOf(buckets.indexOfLast { it.totalCost > 0.0 }.coerceAtLeast(0)) }
     val maxCost = remember(buckets) { (buckets.maxOfOrNull { it.totalCost + it.monitorCost } ?: 0.0).coerceAtLeast(0.01) }
@@ -1106,7 +1591,11 @@ private fun BurnTimelineCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("Burn Timeline", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                     if (selected != null) {
@@ -1123,10 +1612,16 @@ private fun BurnTimelineCard(
                     options = listOf("chart" to "Chart", "table" to "Table"),
                     selected = mode,
                     onSelect = onModeChange,
+                    fillWidth = false,
+                    modifier = Modifier.width(148.dp),
                 )
             }
 
-            AnimatedContent(targetState = mode, label = "burnTimelineMode") { curMode ->
+            AnimatedContent(
+                targetState = mode,
+                transitionSpec = { agyViewTransitionSpec(density) },
+                label = "burnTimelineMode",
+            ) { curMode ->
                 Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (curMode == "table") {
                         val activeBuckets = remember(buckets) { buckets.filter { it.calls > 0 || it.totalCost > 0.0 || it.monitorCost > 0.0 } }
@@ -1257,13 +1752,15 @@ private fun UsageChatRowView(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (row.subagents.isNotEmpty()) {
-                AgyIconButton(
-                    icon = if (expanded) AgyIcons.ChevronDown else AgyIcons.ChevronRight,
-                    contentDescription = "Expand subagents",
-                    size = 24.dp,
-                    iconSize = 13.dp,
-                    onClick = onToggleExpand,
-                )
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onToggleExpand),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AgyRotatingChevron(expanded = expanded, size = 13.dp)
+                }
             } else {
                 Spacer(Modifier.width(24.dp))
             }
@@ -1375,98 +1872,128 @@ private fun UsageChatDetailDialog(
     val tnum = remember { TextStyle(fontFeatureSettings = "tnum") }
     val canJump = !detail.deletedOnDisk && !detail.isMonitorBucket && detail.cid.isNotBlank()
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgPopover,
-        title = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(detail.title.ifBlank { "Step timeline" }, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary, maxLines = 2)
-                Text(
-                    text = "Window: $${formatDecimal(detail.inWindow.totalCostUsd, 3)} (${detail.inWindow.calls} calls) · All-time: $${formatDecimal(detail.allTime.totalCostUsd, 3)}",
-                    fontSize = 11.5.sp,
-                    style = tnum,
-                    color = palette.textMuted,
-                )
-            }
-        },
-        text = {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        AnimatedDialogContent {
+            Surface(
+                color = palette.bgPopover,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 24.dp)
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth()
+                    .shadow(10.dp, RoundedCornerShape(16.dp)),
             ) {
-                items(detail.steps) { st ->
-                    val stripeColor = when {
-                        st.isMonitor -> palette.amber
-                        !st.switchedFrom.isNullOrBlank() || st.switchPenaltyUsd > 0.0 -> palette.purple
-                        st.rewindPenaltyUsd > 0.0 -> palette.red
-                        else -> palette.borderSubtle
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = detail.title.ifBlank { "Step timeline" },
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                            maxLines = 2,
+                        )
+                        Text(
+                            text = "Window: $${formatDecimal(detail.inWindow.totalCostUsd, 3)} (${detail.inWindow.calls} calls) · All-time: $${formatDecimal(detail.allTime.totalCostUsd, 3)}",
+                            fontSize = 11.5.sp,
+                            style = tnum,
+                            color = palette.textMuted,
+                        )
                     }
-                    Surface(
-                        color = palette.bgSurface,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, palette.borderSubtle),
-                        modifier = Modifier.fillMaxWidth(),
+
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                            Box(Modifier.width(3.dp).fillMaxHeight().background(stripeColor))
-                            Column(modifier = Modifier.weight(1f).padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    val prefix = if (st.isSubagent && st.agentName.isNotBlank()) "[${st.agentName}] " else ""
-                                    Text(
-                                        text = "$prefix#${st.stepIndex} · ${st.model.ifBlank { st.type }}",
-                                        fontSize = 12.sp,
-                                        style = tnum,
-                                        fontWeight = FontWeight.Medium,
-                                        color = palette.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text("$${formatDecimal(st.costUsd, 4)}", fontSize = 11.5.sp, style = tnum, color = palette.accent)
-                                }
-                                if (st.isMonitor) {
-                                    val stageLabel = when (st.monitorStage) {
-                                        "s3", "3", "stage3" -> "Stage 3 · Full review"
-                                        else -> "Stage 2 · Pre-check"
+                        items(detail.steps) { st ->
+                            val stripeColor = when {
+                                st.isMonitor -> palette.amber
+                                !st.switchedFrom.isNullOrBlank() || st.switchPenaltyUsd > 0.0 -> palette.purple
+                                st.rewindPenaltyUsd > 0.0 -> palette.red
+                                else -> palette.borderSubtle
+                            }
+                            Surface(
+                                color = palette.bgSurface,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, palette.borderSubtle),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                                    Box(Modifier.width(3.dp).fillMaxHeight().background(stripeColor))
+                                    Column(modifier = Modifier.weight(1f).padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            val prefix = if (st.isSubagent && st.agentName.isNotBlank()) "[${st.agentName}] " else ""
+                                            Text(
+                                                text = "$prefix#${st.stepIndex} · ${st.model.ifBlank { st.type }}",
+                                                fontSize = 12.sp,
+                                                style = tnum,
+                                                fontWeight = FontWeight.Medium,
+                                                color = palette.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text("$${formatDecimal(st.costUsd, 4)}", fontSize = 11.5.sp, style = tnum, color = palette.accent)
+                                        }
+                                        if (st.isMonitor) {
+                                            val stageLabel = when (st.monitorStage) {
+                                                "s3", "3", "stage3" -> "Stage 3 · Full review"
+                                                else -> "Stage 2 · Pre-check"
+                                            }
+                                            Text(stageLabel, fontSize = 11.sp, color = palette.amber)
+                                        }
+                                        Text(
+                                            text = "in ${formatTokensCompact(st.inputTokens)} · cache ${formatTokensCompact(st.cacheReadTokens)} · out ${formatTokensCompact(st.outputTokens)}",
+                                            fontSize = 11.sp,
+                                            style = tnum,
+                                            color = palette.textMuted,
+                                        )
+                                        if (!st.switchedFrom.isNullOrBlank() || st.switchPenaltyUsd > 0.0 || st.rewindPenaltyUsd > 0.0) {
+                                            Text(
+                                                text = buildString {
+                                                    if (!st.switchedFrom.isNullOrBlank()) append("switched from ${st.switchedFrom} ")
+                                                    if (st.switchPenaltyUsd > 0.0) append("+$${formatDecimal(st.switchPenaltyUsd, 4)} ")
+                                                    if (st.rewindPenaltyUsd > 0.0) append("rewind +$${formatDecimal(st.rewindPenaltyUsd, 4)}")
+                                                }.trim(),
+                                                fontSize = 10.5.sp,
+                                                style = tnum,
+                                                color = if (st.rewindPenaltyUsd > 0.0) palette.red else palette.purple,
+                                            )
+                                        }
                                     }
-                                    Text(stageLabel, fontSize = 11.sp, color = palette.amber)
-                                }
-                                Text(
-                                    text = "in ${formatTokensCompact(st.inputTokens)} · cache ${formatTokensCompact(st.cacheReadTokens)} · out ${formatTokensCompact(st.outputTokens)}",
-                                    fontSize = 11.sp,
-                                    style = tnum,
-                                    color = palette.textMuted,
-                                )
-                                if (!st.switchedFrom.isNullOrBlank() || st.switchPenaltyUsd > 0.0 || st.rewindPenaltyUsd > 0.0) {
-                                    Text(
-                                        text = buildString {
-                                            if (!st.switchedFrom.isNullOrBlank()) append("switched from ${st.switchedFrom} ")
-                                            if (st.switchPenaltyUsd > 0.0) append("+$${formatDecimal(st.switchPenaltyUsd, 4)} ")
-                                            if (st.rewindPenaltyUsd > 0.0) append("rewind +$${formatDecimal(st.rewindPenaltyUsd, 4)}")
-                                        }.trim(),
-                                        fontSize = 10.5.sp,
-                                        style = tnum,
-                                        color = if (st.rewindPenaltyUsd > 0.0) palette.red else palette.purple,
-                                    )
                                 }
                             }
                         }
                     }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = onDismiss) { Text("Close", color = palette.textPrimary) }
+                        if (canJump) {
+                            Spacer(Modifier.width(6.dp))
+                            AgySurfaceButton(
+                                text = "Open chat",
+                                accentFill = true,
+                                onClick = {
+                                    onDismiss()
+                                    onJumpToChat(detail.cid)
+                                },
+                            )
+                        }
+                    }
                 }
             }
-        },
-        confirmButton = {
-            if (canJump) {
-                TextButton(onClick = {
-                    onDismiss()
-                    onJumpToChat(detail.cid)
-                }) { Text("Open chat", color = palette.accent) }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close", color = palette.textPrimary) }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -1492,120 +2019,148 @@ private fun UsageCalibrationDialog(
         onRefreshRetiredProjects()
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgPopover,
-        title = { Text("Quota Calibration & Ledger", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        AnimatedDialogContent {
+            Surface(
+                color = palette.bgPopover,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 24.dp)
+                    .widthIn(max = 480.dp)
+                    .fillMaxWidth()
+                    .shadow(10.dp, RoundedCornerShape(16.dp)),
             ) {
-                Text("Pricing schedule", fontSize = 12.sp, color = palette.textSecondary)
-                AgySegmentedControl(
-                    options = listOf("auto" to "Auto", "intro" to "Intro", "standard" to "Standard"),
-                    selected = pricingMode,
-                    onSelect = { pricingMode = it },
-                )
-                Text("Gemini 5h Cap (USD)", fontSize = 12.sp, color = palette.textSecondary)
-                AgyFlatInput(value = gem5h, onValueChange = { gem5h = it }, placeholder = "10.0", mono = true)
-                Text("Gemini Weekly Cap (USD)", fontSize = 12.sp, color = palette.textSecondary)
-                AgyFlatInput(value = gemWk, onValueChange = { gemWk = it }, placeholder = "50.0", mono = true)
-                Text("Claude Weekly Cap (USD, blank = none)", fontSize = 12.sp, color = palette.textSecondary)
-                AgyFlatInput(value = claudeWk, onValueChange = { claudeWk = it }, placeholder = "Optional", mono = true)
-                Text("Collapsed projects (comma-separated)", fontSize = 12.sp, color = palette.textSecondary)
-                AgyFlatInput(value = collapsedText, onValueChange = { collapsedText = it }, placeholder = "e.g. sandbox, temp-proj")
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Quota Calibration & Ledger",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
+                    )
 
-                if (retiredProjects.isNotEmpty()) {
-                    HorizontalDivider(color = palette.borderSubtle, modifier = Modifier.padding(top = 4.dp))
-                    Text("Retired History Merge & Purge", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                    retiredProjects.forEach { retired ->
-                        var targetMenuOpen by remember(retired.id) { mutableStateOf(false) }
-                        var selectedTargetId by remember(retired.id, activeProjects) {
-                            mutableStateOf(activeProjects.firstOrNull { it.id != retired.id }?.id.orEmpty())
-                        }
-                        val targetProj = activeProjects.firstOrNull { it.id == selectedTargetId }
-                        Surface(
-                            color = palette.bgSurface,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, palette.borderSubtle),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = retired.name.ifBlank { retired.id },
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.textPrimary,
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (activeProjects.isNotEmpty()) {
-                                        Box(modifier = Modifier.weight(1f)) {
-                                            AgySurfaceButton(
-                                                text = targetProj?.name?.ifBlank { targetProj.id } ?: "Target project",
-                                                onClick = { targetMenuOpen = true },
-                                            )
-                                            DropdownMenu(
-                                                expanded = targetMenuOpen,
-                                                onDismissRequest = { targetMenuOpen = false },
-                                            ) {
-                                                activeProjects.filter { it.id != retired.id }.forEach { tgt ->
-                                                    DropdownMenuItem(
-                                                        text = { Text(tgt.name.ifBlank { tgt.id }, fontSize = 12.5.sp) },
-                                                        onClick = {
-                                                            selectedTargetId = tgt.id
-                                                            targetMenuOpen = false
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        AgySurfaceButton(
-                                            text = "Merge",
-                                            enabled = selectedTargetId.isNotBlank(),
-                                            onClick = { onMergeRetiredProject(retired.id, selectedTargetId) },
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Pricing schedule", fontSize = 12.sp, color = palette.textSecondary)
+                        AgySegmentedControl(
+                            options = listOf("auto" to "Auto", "intro" to "Intro", "standard" to "Standard"),
+                            selected = pricingMode,
+                            onSelect = { pricingMode = it },
+                        )
+                        Text("Gemini 5h Cap (USD)", fontSize = 12.sp, color = palette.textSecondary)
+                        AgyFlatInput(value = gem5h, onValueChange = { gem5h = it }, placeholder = "10.0", mono = true)
+                        Text("Gemini Weekly Cap (USD)", fontSize = 12.sp, color = palette.textSecondary)
+                        AgyFlatInput(value = gemWk, onValueChange = { gemWk = it }, placeholder = "50.0", mono = true)
+                        Text("Claude Weekly Cap (USD, blank = none)", fontSize = 12.sp, color = palette.textSecondary)
+                        AgyFlatInput(value = claudeWk, onValueChange = { claudeWk = it }, placeholder = "Optional", mono = true)
+                        Text("Collapsed projects (comma-separated)", fontSize = 12.sp, color = palette.textSecondary)
+                        AgyFlatInput(value = collapsedText, onValueChange = { collapsedText = it }, placeholder = "e.g. sandbox, temp-proj")
+
+                        if (retiredProjects.isNotEmpty()) {
+                            HorizontalDivider(color = palette.borderSubtle, modifier = Modifier.padding(top = 4.dp))
+                            Text("Retired History Merge & Purge", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                            retiredProjects.forEach { retired ->
+                                var targetMenuOpen by remember(retired.id) { mutableStateOf(false) }
+                                var selectedTargetId by remember(retired.id, activeProjects) {
+                                    mutableStateOf(activeProjects.firstOrNull { it.id != retired.id }?.id.orEmpty())
+                                }
+                                val targetProj = activeProjects.firstOrNull { it.id == selectedTargetId }
+                                Surface(
+                                    color = palette.bgSurface,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, palette.borderSubtle),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = retired.name.ifBlank { retired.id },
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.textPrimary,
                                         )
-                                    }
-                                    val purgeArmed = armedPurgeId == retired.id
-                                    AgySurfaceButton(
-                                        text = if (purgeArmed) "Confirm Purge" else "Purge",
-                                        dangerOutline = purgeArmed,
-                                        onClick = {
-                                            if (purgeArmed) {
-                                                armedPurgeId = null
-                                                onPurgeDeletedProject(retired.id)
-                                            } else {
-                                                armedPurgeId = retired.id
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            if (activeProjects.isNotEmpty()) {
+                                                Box(modifier = Modifier.weight(1f)) {
+                                                    AgySurfaceButton(
+                                                        text = targetProj?.name?.ifBlank { targetProj.id } ?: "Target project",
+                                                        onClick = { targetMenuOpen = true },
+                                                    )
+                                                    DropdownMenu(
+                                                        expanded = targetMenuOpen,
+                                                        onDismissRequest = { targetMenuOpen = false },
+                                                        containerColor = palette.bgPopover,
+                                                    ) {
+                                                        activeProjects.filter { it.id != retired.id }.forEach { tgt ->
+                                                            DropdownMenuItem(
+                                                                text = { Text(tgt.name.ifBlank { tgt.id }, fontSize = 12.5.sp) },
+                                                                onClick = {
+                                                                    selectedTargetId = tgt.id
+                                                                    targetMenuOpen = false
+                                                                },
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                AgySurfaceButton(
+                                                    text = "Merge",
+                                                    enabled = selectedTargetId.isNotBlank(),
+                                                    onClick = { onMergeRetiredProject(retired.id, selectedTargetId) },
+                                                )
                                             }
-                                        },
-                                    )
+                                            val purgeArmed = armedPurgeId == retired.id
+                                            AgySurfaceButton(
+                                                text = if (purgeArmed) "Confirm Purge" else "Purge",
+                                                dangerOutline = purgeArmed,
+                                                onClick = {
+                                                    if (purgeArmed) {
+                                                        armedPurgeId = null
+                                                        onPurgeDeletedProject(retired.id)
+                                                    } else {
+                                                        armedPurgeId = retired.id
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = onDismiss) { Text("Cancel", color = palette.textSecondary) }
+                        Spacer(Modifier.width(6.dp))
+                        AgySurfaceButton(
+                            text = "Save",
+                            accentFill = true,
+                            onClick = {
+                                val collapsedList = collapsedText.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                                onSave(
+                                    UsageQuotaConfig(
+                                        gemini5hCapUsd = gem5h.toDoubleOrNull()?.takeIf { it > 0 } ?: initial.gemini5hCapUsd,
+                                        geminiWeeklyCapUsd = gemWk.toDoubleOrNull()?.takeIf { it > 0 } ?: initial.geminiWeeklyCapUsd,
+                                        claudeWeeklyCapUsd = claudeWk.trim().toDoubleOrNull()?.takeIf { it > 0 },
+                                        pricingMode = pricingMode,
+                                        collapsedProjects = collapsedList,
+                                    ),
+                                )
+                            },
+                        )
+                    }
                 }
             }
-        },
-        confirmButton = {
-            AgySurfaceButton(
-                text = "Save",
-                accentFill = true,
-                onClick = {
-                    val collapsedList = collapsedText.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                    onSave(
-                        UsageQuotaConfig(
-                            gemini5hCapUsd = gem5h.toDoubleOrNull()?.takeIf { it > 0 } ?: initial.gemini5hCapUsd,
-                            geminiWeeklyCapUsd = gemWk.toDoubleOrNull()?.takeIf { it > 0 } ?: initial.geminiWeeklyCapUsd,
-                            claudeWeeklyCapUsd = claudeWk.trim().toDoubleOrNull()?.takeIf { it > 0 },
-                            pricingMode = pricingMode,
-                            collapsedProjects = collapsedList,
-                        ),
-                    )
-                },
-            )
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.textSecondary) }
-        },
-    )
+        }
+    }
 }

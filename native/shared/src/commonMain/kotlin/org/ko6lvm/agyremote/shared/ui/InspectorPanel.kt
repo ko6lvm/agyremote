@@ -1,5 +1,14 @@
 package org.ko6lvm.agyremote.shared.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -69,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -184,9 +194,9 @@ fun InspectorPanel(
                         modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onSelectTab(tab) },
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             if (tab == InspectorTab.Swarm && swarmAvailable) {
                                 Box(
@@ -207,7 +217,10 @@ fun InspectorPanel(
                                 text = label,
                                 fontSize = 12.sp,
                                 fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
                                 color = if (active) palette.textPrimary else palette.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -223,8 +236,19 @@ fun InspectorPanel(
         }
         HorizontalDivider(color = palette.borderSubtle)
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when (insp.activeTab) {
+        val density = LocalDensity.current
+        AnimatedContent(
+            targetState = insp.activeTab,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            transitionSpec = {
+                inspectorTabSlideSpec(
+                    density = density,
+                    forward = targetState.ordinal >= initialState.ordinal,
+                )
+            },
+            label = "inspectorTabContent",
+        ) { activeTab ->
+            when (activeTab) {
                 InspectorTab.Environment -> EnvironmentTabView(
                     state = state,
                     onRefresh = onRefreshEnvironment,
@@ -270,6 +294,30 @@ fun InspectorPanel(
     }
 }
 
+private val InspectorTabEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+internal fun inspectorTabSlideSpec(density: Density, forward: Boolean): ContentTransform {
+    val slidePx = with(density) { 10.dp.roundToPx() }
+    val enter = fadeIn(tween(durationMillis = 140, easing = InspectorTabEasing)) +
+        slideInHorizontally(tween(durationMillis = 140, easing = InspectorTabEasing)) {
+            if (forward) slidePx else -slidePx
+        }
+    val exit = fadeOut(tween(durationMillis = 110, easing = InspectorTabEasing)) +
+        slideOutHorizontally(tween(durationMillis = 110, easing = InspectorTabEasing)) {
+            if (forward) -slidePx else slidePx
+        }
+    return ContentTransform(
+        targetContentEnter = enter,
+        initialContentExit = exit,
+        sizeTransform = null,
+    )
+}
+
+internal fun inspectorSyncQuotaButtonText(syncing: Boolean): String =
+    if (syncing) "Syncing..." else "Sync quota"
+
+internal fun inspectorExpiredQuotaPrompt(): String = "Sync quota to refresh"
+
 private fun inferModelBrandForInspector(modelName: String): String? {
     val m = modelName.lowercase()
     return when {
@@ -280,6 +328,7 @@ private fun inferModelBrandForInspector(modelName: String): String? {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EnvironmentTabView(
     state: AgyAppState,
@@ -411,9 +460,16 @@ private fun EnvironmentTabView(
                                 text = "${formatTokensCompact(ctx.used)} / ${formatTokensCompact(ctx.size)} (${ctx.usedPct}%)",
                                 fontSize = 11.5.sp,
                                 fontFamily = fonts.mono,
+                                style = tnumStyle,
                                 color = palette.textSecondary,
                             )
                         }
+                        val targetCtxFrac = (ctx.usedPct.coerceIn(0, 100)) / 100f
+                        val animatedCtxFrac by animateFloatAsState(
+                            targetValue = targetCtxFrac,
+                            animationSpec = tween(durationMillis = 280, easing = InspectorTabEasing),
+                            label = "inspectorContextFill",
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -421,7 +477,6 @@ private fun EnvironmentTabView(
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(palette.bgCode),
                         ) {
-                            val frac = (ctx.usedPct.coerceIn(0, 100)) / 100f
                             val barColor = when {
                                 ctx.usedPct >= 85 -> palette.red
                                 ctx.usedPct >= 65 -> palette.amber
@@ -429,7 +484,7 @@ private fun EnvironmentTabView(
                             }
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(frac)
+                                    .fillMaxWidth(animatedCtxFrac)
                                     .fillMaxHeight()
                                     .background(barColor),
                             )
@@ -442,6 +497,7 @@ private fun EnvironmentTabView(
                                         text = "${formatTokensCompact(seg.tokens)} (${formatDecimal(seg.pct, 1)}%)",
                                         fontSize = 11.5.sp,
                                         fontFamily = fonts.mono,
+                                        style = tnumStyle,
                                         color = palette.textMuted,
                                     )
                                 }
@@ -454,6 +510,7 @@ private fun EnvironmentTabView(
                                 text = "${formatTokensCompact(freeTok)} (${(100 - ctx.usedPct).coerceIn(0, 100)}%)",
                                 fontSize = 11.5.sp,
                                 fontFamily = fonts.mono,
+                                style = tnumStyle,
                                 color = palette.green,
                             )
                         }
@@ -476,6 +533,7 @@ private fun EnvironmentTabView(
                                         text = formatTokensCompact(item.tokens),
                                         fontSize = 11.sp,
                                         fontFamily = fonts.mono,
+                                        style = tnumStyle,
                                         color = palette.textMuted,
                                     )
                                 }
@@ -498,6 +556,7 @@ private fun EnvironmentTabView(
                                             if (sessSum != null && sessSum.totalTokens > 0) " · ${formatTokensCompact(sessSum.totalTokens)} tok" else "",
                                         fontSize = 11.5.sp,
                                         fontFamily = fonts.mono,
+                                        style = tnumStyle,
                                         color = palette.textSecondary,
                                     )
                                 }
@@ -548,12 +607,18 @@ private fun EnvironmentTabView(
             Text("Select a conversation to view environment details.", fontSize = 12.5.sp, color = palette.textMuted)
         }
 
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Quota buckets", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+            Text(
+                text = "Quota buckets",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textPrimary,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 AgySurfaceButton(
                     text = "Usage",
@@ -561,7 +626,7 @@ private fun EnvironmentTabView(
                     onClick = onOpenUsage,
                 )
                 AgySurfaceButton(
-                    text = if (insp.syncingQuota) "Syncing..." else "Sync /quota",
+                    text = inspectorSyncQuotaButtonText(insp.syncingQuota),
                     icon = AgyIcons.Refresh,
                     enabled = !insp.syncingQuota,
                     onClick = onSyncQuota,
@@ -579,6 +644,11 @@ private fun EnvironmentTabView(
                 Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     quota.buckets.forEach { b ->
                         val usedPct = (100 - b.remainingPct).coerceIn(0, 100)
+                        val animatedUsedFrac by animateFloatAsState(
+                            targetValue = (usedPct / 100f).coerceIn(0f, 1f),
+                            animationSpec = tween(durationMillis = 280, easing = InspectorTabEasing),
+                            label = "inspectorQuotaFill",
+                        )
                         val barColor = when {
                             b.windowExpired -> palette.textMuted
                             usedPct >= 85 -> palette.red
@@ -614,7 +684,7 @@ private fun EnvironmentTabView(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth((usedPct / 100f).coerceIn(0f, 1f))
+                                        .fillMaxWidth(animatedUsedFrac)
                                         .fillMaxHeight()
                                         .background(barColor),
                                 )
@@ -622,7 +692,7 @@ private fun EnvironmentTabView(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
                                     text = when {
-                                        b.windowExpired -> "Sync /quota to refresh"
+                                        b.windowExpired -> inspectorExpiredQuotaPrompt()
                                         !b.windowActive -> "Idle"
                                         else -> b.burnLabel
                                     },
@@ -697,10 +767,15 @@ private fun ChangesTabView(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("${changes.files.size} changed files", fontSize = 11.5.sp, color = palette.textMuted)
+                Text(
+                    "${changes.files.size} changed files",
+                    fontSize = 11.5.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    color = palette.textMuted,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (totalAdd > 0) Text("+$totalAdd", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.green)
-                    if (totalDel > 0) Text("-$totalDel", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.red)
+                    if (totalAdd > 0) Text("+$totalAdd", fontSize = 11.5.sp, fontFamily = fonts.mono, style = TextStyle(fontFeatureSettings = "tnum"), color = palette.green)
+                    if (totalDel > 0) Text("-$totalDel", fontSize = 11.5.sp, fontFamily = fonts.mono, style = TextStyle(fontFeatureSettings = "tnum"), color = palette.red)
                 }
             }
             AgySearchInput(
@@ -751,8 +826,8 @@ private fun ChangedFileItem(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (file.addCount > 0) Text("+${file.addCount}", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.green)
-                if (file.delCount > 0) Text("-${file.delCount}", fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.red)
+                if (file.addCount > 0) Text("+${file.addCount}", fontSize = 11.5.sp, fontFamily = fonts.mono, style = TextStyle(fontFeatureSettings = "tnum"), color = palette.green)
+                if (file.delCount > 0) Text("-${file.delCount}", fontSize = 11.5.sp, fontFamily = fonts.mono, style = TextStyle(fontFeatureSettings = "tnum"), color = palette.red)
                 Icon(
                     imageVector = if (copiedDiff) AgyIcons.Check else AgyIcons.Copy,
                     contentDescription = "Copy diff",
@@ -851,6 +926,7 @@ private fun FilesTabView(
                         options = listOf(false to "Preview", true to "Raw"),
                         selected = rawMode,
                         onSelect = { rawMode = it },
+                        fillWidth = false,
                     )
                 }
                 AgyIconButton(icon = AgyIcons.Copy, contentDescription = "Copy file", size = 30.dp, iconSize = 14.dp, onClick = { copyToClipboard(openFile.content) })
@@ -1643,7 +1719,7 @@ private fun SwarmMessageCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("#${msg.seq}", fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                    Text("#${msg.seq}", fontSize = 11.sp, fontFamily = fonts.mono, style = TextStyle(fontFeatureSettings = "tnum"), color = palette.textMuted)
                     Text(
                         text = "@${msg.agent}",
                         fontSize = 12.sp,
@@ -1675,7 +1751,7 @@ private fun SwarmMessageCard(
                 ) {
                     val shortTime = formatSwarmShortTime(msg.time)
                     if (shortTime.isNotEmpty()) {
-                        Text(shortTime, fontSize = 11.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                        Text(shortTime, fontSize = 11.sp, fontFamily = fonts.mono, style = TextStyle(fontFeatureSettings = "tnum"), color = palette.textMuted)
                     }
                     if (onJumpToBoard != null) {
                         Text(

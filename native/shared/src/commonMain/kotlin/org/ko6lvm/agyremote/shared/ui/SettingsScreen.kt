@@ -1,5 +1,6 @@
 package org.ko6lvm.agyremote.shared.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,7 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -48,6 +48,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,11 +71,14 @@ import org.ko6lvm.agyremote.shared.model.StorageCompactRequest
 import org.ko6lvm.agyremote.shared.model.isSpokeBelowM2
 import org.ko6lvm.agyremote.shared.state.AgyAppState
 import org.ko6lvm.agyremote.shared.state.SettingsTab
+import org.ko6lvm.agyremote.shared.ui.components.AgyAnimatedDisclosure
 import org.ko6lvm.agyremote.shared.ui.components.AgyFlatInput
 import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
 import org.ko6lvm.agyremote.shared.ui.components.AgySegmentedControl
 import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
+import org.ko6lvm.agyremote.shared.ui.components.AnimatedDialogContent
+import org.ko6lvm.agyremote.shared.ui.components.agyViewTransitionSpec
 import org.ko6lvm.agyremote.shared.ui.theme.DensityMode
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyFonts
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
@@ -129,11 +134,14 @@ fun SettingsScreen(
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
+    val density = LocalDensity.current
     val ui = state.settingsUi
     val cfg = ui.settings
     val activeTab = ui.activeTab
+    val contentScrollState = rememberScrollState()
 
     LaunchedEffect(activeTab) {
+        contentScrollState.scrollTo(0)
         when (activeTab) {
             SettingsTab.Storage -> onRefreshStorageStats(null)
             SettingsTab.Devices -> onRefreshNodes()
@@ -387,7 +395,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(contentScrollState)
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -395,7 +403,16 @@ fun SettingsScreen(
                             modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            when (activeTab) {
+                            AnimatedContent(
+                                targetState = activeTab,
+                                transitionSpec = { agyViewTransitionSpec(density) },
+                                label = "settingsTab",
+                            ) { tab ->
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    when (tab) {
                                 SettingsTab.General -> {
                                     SettingsSectionCard(title = "Appearance & Output") {
                                         SettingFieldLabel("Appearance", "Switch between System, Light, and Dark palettes.")
@@ -529,7 +546,10 @@ fun SettingsScreen(
                                             }
                                             val pEfforts = AgyModelCatalog.getValidEffortsForModel(orchPlannerModel)
                                             if (pEfforts.isNotEmpty()) {
-                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
                                                     pEfforts.forEach { eff ->
                                                         SettingsChoiceChip(eff, orchPlannerEffort == eff) { orchPlannerEffort = eff }
                                                     }
@@ -556,7 +576,10 @@ fun SettingsScreen(
                                             }
                                             val eEfforts = AgyModelCatalog.getValidEffortsForModel(orchExecModel)
                                             if (eEfforts.isNotEmpty()) {
-                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
                                                     eEfforts.forEach { eff ->
                                                         SettingsChoiceChip(eff, orchExecEffort == eff) { orchExecEffort = eff }
                                                     }
@@ -1026,6 +1049,7 @@ fun SettingsScreen(
                                                     text = "v${state.serverInfo?.version?.ifBlank { "-" } ?: "-"} · ${ui.nodes.size} paired device(s)",
                                                     fontSize = 12.sp,
                                                     color = palette.textMuted,
+                                                    style = TextStyle(fontFeatureSettings = "tnum"),
                                                 )
                                             }
                                             AgySurfaceButton(
@@ -1053,6 +1077,7 @@ fun SettingsScreen(
                                                 fontSize = 11.5.sp,
                                                 fontFamily = fonts.mono,
                                                 color = palette.textMuted,
+                                                style = TextStyle(fontFeatureSettings = "tnum"),
                                             )
                                         }
 
@@ -1183,6 +1208,8 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                                }
+                            }
                         }
                     }
 
@@ -1307,7 +1334,13 @@ private fun SpokeNodeCard(
                         if (node.gitSha.isNotBlank()) add(node.gitSha.take(7))
                         add("${node.sessionCount} chats")
                     }.joinToString(" · ")
-                    Text(meta, fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.textMuted)
+                    Text(
+                        text = meta,
+                        fontSize = 11.5.sp,
+                        fontFamily = fonts.mono,
+                        color = palette.textMuted,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                    )
                 }
                 Box {
                     AgyIconButton(
@@ -1421,91 +1454,93 @@ private fun SpokeNodeCard(
                 )
             }
 
-            if (configExpanded) {
-                HorizontalDivider(color = palette.borderSubtle)
-                if (locked) {
-                    Text(
-                        text = "Locked by --lock-machine-config on this spoke. Edit settings locally on that workstation.",
-                        fontSize = 12.sp,
-                        color = palette.amber,
-                    )
-                }
-                Column(
-                    modifier = Modifier.alpha(if (locked) 0.58f else 1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SettingFieldLabel("Default workspace", "Default CWD for new sessions on ${node.label.ifBlank { node.id }}.")
-                    AgyFlatInput(value = defaultCwd, onValueChange = { if (!locked) defaultCwd = it }, placeholder = "~/Projects", mono = true, enabled = !locked)
-
-                    SettingFieldLabel("agy binary", "")
-                    AgyFlatInput(value = agyBin, onValueChange = { if (!locked) agyBin = it }, placeholder = "agy", mono = true, enabled = !locked)
-
-                    ToggleRow(
-                        label = "Enable OpenCode ACP",
-                        subtitle = if (mc?.opencodeDetected == true) "OpenCode binary detected" else "Detected state from spoke",
-                        checked = opencodeEnabled,
-                        onToggle = { if (!locked) opencodeEnabled = !opencodeEnabled },
-                    )
-                    SettingFieldLabel("opencode binary", "")
-                    AgyFlatInput(value = opencodeBin, onValueChange = { if (!locked) opencodeBin = it }, placeholder = "opencode", mono = true, enabled = !locked)
-
-                    SettingFieldLabel("CLI tool permission", "")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+            AgyAnimatedDisclosure(expanded = configExpanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HorizontalDivider(color = palette.borderSubtle)
+                    if (locked) {
+                        Text(
+                            text = "Locked by --lock-machine-config on this spoke. Edit settings locally on that workstation.",
+                            fontSize = 12.sp,
+                            color = palette.amber,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.alpha(if (locked) 0.58f else 1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        listOf(
-                            "" to "Unchanged",
-                            "always-proceed" to "Always proceed",
-                            "proceed-in-sandbox" to "In sandbox",
-                            "request-review" to "Request review",
-                            "strict" to "Strict",
-                        ).forEach { (id, lbl) ->
-                            SettingsChoiceChip(lbl, cliToolPermission == id) {
-                                if (!locked) cliToolPermission = id
+                        SettingFieldLabel("Default workspace", "Default CWD for new sessions on ${node.label.ifBlank { node.id }}.")
+                        AgyFlatInput(value = defaultCwd, onValueChange = { if (!locked) defaultCwd = it }, placeholder = "~/Projects", mono = true, enabled = !locked)
+
+                        SettingFieldLabel("agy binary", "")
+                        AgyFlatInput(value = agyBin, onValueChange = { if (!locked) agyBin = it }, placeholder = "agy", mono = true, enabled = !locked)
+
+                        ToggleRow(
+                            label = "Enable OpenCode ACP",
+                            subtitle = if (mc?.opencodeDetected == true) "OpenCode binary detected" else "Detected state from spoke",
+                            checked = opencodeEnabled,
+                            onToggle = { if (!locked) opencodeEnabled = !opencodeEnabled },
+                        )
+                        SettingFieldLabel("opencode binary", "")
+                        AgyFlatInput(value = opencodeBin, onValueChange = { if (!locked) opencodeBin = it }, placeholder = "opencode", mono = true, enabled = !locked)
+
+                        SettingFieldLabel("CLI tool permission", "")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(
+                                "" to "Unchanged",
+                                "always-proceed" to "Always proceed",
+                                "proceed-in-sandbox" to "In sandbox",
+                                "request-review" to "Request review",
+                                "strict" to "Strict",
+                            ).forEach { (id, lbl) ->
+                                SettingsChoiceChip(lbl, cliToolPermission == id) {
+                                    if (!locked) cliToolPermission = id
+                                }
                             }
                         }
-                    }
 
-                    ToggleRow(
-                        label = "Terminal sandbox",
-                        subtitle = "Pass --sandbox on this spoke.",
-                        checked = sandbox,
-                        onToggle = { if (!locked) sandbox = !sandbox },
-                    )
-                    ToggleRow(
-                        label = "Allow non-workspace access",
-                        subtitle = "",
-                        checked = allowNonWorkspaceAccess,
-                        onToggle = { if (!locked) allowNonWorkspaceAccess = !allowNonWorkspaceAccess },
-                    )
-                    ToggleRow(
-                        label = "Skip all permissions (--dangerously-skip-permissions)",
-                        subtitle = "",
-                        checked = dangerouslySkipPermissions,
-                        warning = dangerouslySkipPermissions,
-                        onToggle = { if (!locked) dangerouslySkipPermissions = !dangerouslySkipPermissions },
-                    )
-
-                    if (!locked) {
-                        AgySurfaceButton(
-                            text = "Save machine config",
-                            accentFill = true,
-                            onClick = {
-                                onSaveMachineConfig(
-                                    buildJsonObject {
-                                        put("agyBin", agyBin.trim())
-                                        put("opencodeBin", opencodeBin.trim())
-                                        put("opencodeEnabled", opencodeEnabled)
-                                        put("defaultCwd", defaultCwd.trim())
-                                        put("sandbox", sandbox)
-                                        put("cliToolPermission", cliToolPermission)
-                                        put("allowNonWorkspaceAccess", allowNonWorkspaceAccess)
-                                        put("dangerouslySkipPermissions", dangerouslySkipPermissions)
-                                    },
-                                )
-                            },
+                        ToggleRow(
+                            label = "Terminal sandbox",
+                            subtitle = "Pass --sandbox on this spoke.",
+                            checked = sandbox,
+                            onToggle = { if (!locked) sandbox = !sandbox },
                         )
+                        ToggleRow(
+                            label = "Allow non-workspace access",
+                            subtitle = "",
+                            checked = allowNonWorkspaceAccess,
+                            onToggle = { if (!locked) allowNonWorkspaceAccess = !allowNonWorkspaceAccess },
+                        )
+                        ToggleRow(
+                            label = "Skip all permissions (--dangerously-skip-permissions)",
+                            subtitle = "",
+                            checked = dangerouslySkipPermissions,
+                            warning = dangerouslySkipPermissions,
+                            onToggle = { if (!locked) dangerouslySkipPermissions = !dangerouslySkipPermissions },
+                        )
+
+                        if (!locked) {
+                            AgySurfaceButton(
+                                text = "Save machine config",
+                                accentFill = true,
+                                onClick = {
+                                    onSaveMachineConfig(
+                                        buildJsonObject {
+                                            put("agyBin", agyBin.trim())
+                                            put("opencodeBin", opencodeBin.trim())
+                                            put("opencodeEnabled", opencodeEnabled)
+                                            put("defaultCwd", defaultCwd.trim())
+                                            put("sandbox", sandbox)
+                                            put("cliToolPermission", cliToolPermission)
+                                            put("allowNonWorkspaceAccess", allowNonWorkspaceAccess)
+                                            put("dangerouslySkipPermissions", dangerouslySkipPermissions)
+                                        },
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -1543,136 +1578,138 @@ private fun PairDeviceDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
-            color = palette.bgPopover,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, palette.border),
-            modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 24.dp)
-                .widthIn(max = 520.dp)
-                .fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        AnimatedDialogContent {
+            Surface(
+                color = palette.bgPopover,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 24.dp)
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier.padding(18.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Pair new device", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                    AgyIconButton(icon = AgyIcons.Close, contentDescription = "Close", onClick = onDismiss)
-                }
-
-                SettingFieldLabel("Device label (optional)", "Friendly name for the spoke workstation (e.g. Windows Rig, Linux Laptop).")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    AgyFlatInput(
-                        value = label,
-                        onValueChange = { label = it },
-                        placeholder = "e.g. Work Laptop",
-                        modifier = Modifier.weight(1f),
-                    )
-                    AgySurfaceButton(
-                        text = if (pairingInFlight) "Generating..." else if (code.isBlank()) "Generate code" else "New code",
-                        accentFill = true,
-                        enabled = !pairingInFlight,
-                        onClick = { onGenerateCode(label.trim()) },
-                    )
-                }
-
-                if (code.isNotBlank()) {
-                    HorizontalDivider(color = palette.borderSubtle)
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (pairedOnline) palette.green else palette.amber),
+                        Text("Pair new device", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                        AgyIconButton(icon = AgyIcons.Close, contentDescription = "Close", onClick = onDismiss)
+                    }
+
+                    SettingFieldLabel("Device label (optional)", "Friendly name for the spoke workstation (e.g. Windows Rig, Linux Laptop).")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AgyFlatInput(
+                            value = label,
+                            onValueChange = { label = it },
+                            placeholder = "e.g. Work Laptop",
+                            modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            text = if (connectedNode != null && connectedNode.online) {
-                                "${connectedNode.label.ifBlank { connectedNode.id }} connected!"
-                            } else {
-                                "Code $code · Waiting for device to connect..."
-                            },
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (pairedOnline) palette.green else palette.textPrimary,
+                        AgySurfaceButton(
+                            text = if (pairingInFlight) "Generating..." else if (code.isBlank()) "Generate code" else "New code",
+                            accentFill = true,
+                            enabled = !pairingInFlight,
+                            onClick = { onGenerateCode(label.trim()) },
                         )
                     }
 
-                    AgySegmentedControl(
-                        options = listOf("posix" to "macOS / Linux (bash)", "powershell" to "Windows PowerShell"),
-                        selected = shellMode,
-                        onSelect = { shellMode = it },
-                    )
-
-                    ToggleRow(
-                        label = "Include Cloudflare Access service token placeholders",
-                        subtitle = "",
-                        checked = includeCfAccess,
-                        onToggle = { includeCfAccess = !includeCfAccess },
-                    )
-
-                    Surface(
-                        color = palette.bgCode,
-                        shape = RoundedCornerShape(9.dp),
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = cmdText,
-                                fontSize = 11.5.sp,
-                                fontFamily = fonts.mono,
-                                color = palette.textPrimary,
-                            )
-                            AgySurfaceButton(
-                                text = "Copy pairing command",
-                                icon = AgyIcons.Copy,
-                                onClick = { copyToClipboard(cmdText) },
-                            )
-                        }
-                    }
-
-                    SettingFieldLabel("Optional background autostart + auto-update", "Run inside your spoke AgyRemote folder after pairing:")
-                    Surface(
-                        color = palette.bgCode,
-                        shape = RoundedCornerShape(9.dp),
-                        border = BorderStroke(1.dp, palette.borderSubtle),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+                    if (code.isNotBlank()) {
+                        HorizontalDivider(color = palette.borderSubtle)
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = autostartCmd,
-                                fontSize = 11.5.sp,
-                                fontFamily = fonts.mono,
-                                color = palette.textSecondary,
-                                modifier = Modifier.weight(1f),
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (pairedOnline) palette.green else palette.amber),
                             )
-                            AgyIconButton(
-                                icon = AgyIcons.Copy,
-                                contentDescription = "Copy autostart command",
-                                onClick = { copyToClipboard(autostartCmd) },
+                            Text(
+                                text = if (connectedNode != null && connectedNode.online) {
+                                    "${connectedNode.label.ifBlank { connectedNode.id }} connected!"
+                                } else {
+                                    "Code $code · Waiting for device to connect..."
+                                },
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (pairedOnline) palette.green else palette.textPrimary,
                             )
                         }
-                    }
-                }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    AgySurfaceButton(
-                        text = if (pairedOnline) "Done" else "Close",
-                        accentFill = pairedOnline,
-                        onClick = onDismiss,
-                    )
+                        AgySegmentedControl(
+                            options = listOf("posix" to "macOS / Linux (bash)", "powershell" to "Windows PowerShell"),
+                            selected = shellMode,
+                            onSelect = { shellMode = it },
+                        )
+
+                        ToggleRow(
+                            label = "Include Cloudflare Access service token placeholders",
+                            subtitle = "",
+                            checked = includeCfAccess,
+                            onToggle = { includeCfAccess = !includeCfAccess },
+                        )
+
+                        Surface(
+                            color = palette.bgCode,
+                            shape = RoundedCornerShape(9.dp),
+                            border = BorderStroke(1.dp, palette.border),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = cmdText,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = fonts.mono,
+                                    color = palette.textPrimary,
+                                )
+                                AgySurfaceButton(
+                                    text = "Copy pairing command",
+                                    icon = AgyIcons.Copy,
+                                    onClick = { copyToClipboard(cmdText) },
+                                )
+                            }
+                        }
+
+                        SettingFieldLabel("Optional background autostart + auto-update", "Run inside your spoke AgyRemote folder after pairing:")
+                        Surface(
+                            color = palette.bgCode,
+                            shape = RoundedCornerShape(9.dp),
+                            border = BorderStroke(1.dp, palette.borderSubtle),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = autostartCmd,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = fonts.mono,
+                                    color = palette.textSecondary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                AgyIconButton(
+                                    icon = AgyIcons.Copy,
+                                    contentDescription = "Copy autostart command",
+                                    onClick = { copyToClipboard(autostartCmd) },
+                                )
+                            }
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        AgySurfaceButton(
+                            text = if (pairedOnline) "Done" else "Close",
+                            accentFill = pairedOnline,
+                            onClick = onDismiss,
+                        )
+                    }
                 }
             }
         }
@@ -1687,9 +1724,8 @@ private fun RenameNodeDialog(
 ) {
     val palette = LocalAgyPalette.current
     var text by remember(node.id) { mutableStateOf(node.label.ifBlank { node.id }) }
-    AlertDialog(
+    AgyModalAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgPopover,
         title = { Text("Rename device", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
         text = { AgyFlatInput(value = text, onValueChange = { text = it }, placeholder = "Device label") },
         confirmButton = {
@@ -1717,9 +1753,8 @@ private fun RevokeNodeDialog(
 ) {
     val palette = LocalAgyPalette.current
     var preserveUsage by remember { mutableStateOf(true) }
-    AlertDialog(
+    AgyModalAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgPopover,
         title = { Text("Revoke \"${node.label.ifBlank { node.id }}\"?", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1804,7 +1839,7 @@ private fun StorageMetricChip(label: String, value: String) {
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(label, fontSize = 11.5.sp, color = palette.textMuted)
-            Text(value, fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.textPrimary)
+            Text(value, fontSize = 11.5.sp, fontFamily = fonts.mono, color = palette.textPrimary, style = TextStyle(fontFeatureSettings = "tnum"))
         }
     }
 }

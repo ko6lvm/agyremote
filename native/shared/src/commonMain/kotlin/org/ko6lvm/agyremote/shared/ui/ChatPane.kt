@@ -1,8 +1,19 @@
 package org.ko6lvm.agyremote.shared.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,19 +40,32 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.ko6lvm.agyremote.shared.model.PromptAttachment
+import org.ko6lvm.agyremote.shared.model.TurnMessage
 import org.ko6lvm.agyremote.shared.state.AgyAppState
 import org.ko6lvm.agyremote.shared.ui.components.AgyIconButton
 import org.ko6lvm.agyremote.shared.ui.components.AgyIcons
@@ -50,6 +74,70 @@ import org.ko6lvm.agyremote.shared.ui.components.AgySurfaceButton
 import org.ko6lvm.agyremote.shared.ui.theme.DensityMode
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyDensity
 import org.ko6lvm.agyremote.shared.ui.theme.LocalAgyPalette
+
+internal fun computeStableMessageKeys(messages: List<TurnMessage>): List<String> {
+    val seen = HashMap<String, Int>(messages.size)
+    return messages.mapIndexed { idx, msg ->
+        val base = when {
+            msg.id.isNotBlank() -> "id:${msg.id}"
+            msg.timestamp.isNotBlank() -> "ts:${msg.role}:${msg.timestamp}"
+            msg.role == "provider_switch" ->
+                "sw:${msg.fromProvider}->${msg.toProvider}:${msg.fromModelLabel}:${msg.toModelLabel}"
+            msg.role == "fork_banner" -> "fork:${msg.parentSessionId}:${msg.parentTitle}"
+            else -> "anon:${msg.role}:$idx"
+        }
+        val count = (seen[base] ?: 0) + 1
+        seen[base] = count
+        if (count == 1) base else "$base#$count"
+    }
+}
+
+internal fun computeLazyListDistanceFromBottomPx(
+    totalItemsCount: Int,
+    canScrollForward: Boolean,
+    lastVisibleIndex: Int,
+    lastVisibleEndOffset: Int,
+    viewportEndOffset: Int,
+    afterContentPadding: Int,
+): Float {
+    if (totalItemsCount <= 0 || !canScrollForward) return 0f
+    if (lastVisibleIndex < 0 || lastVisibleIndex < totalItemsCount - 1) return Float.MAX_VALUE
+    val contentBottom = lastVisibleEndOffset + afterContentPadding
+    return (contentBottom - viewportEndOffset).toFloat().coerceAtLeast(0f)
+}
+
+internal fun computeMaxDisclosureScrollDownPx(
+    headerTopInRoot: Float?,
+    viewportTopInRoot: Float,
+    minTopMarginPx: Float,
+): Float {
+    if (headerTopInRoot == null || !headerTopInRoot.isFinite() || !viewportTopInRoot.isFinite()) return 0f
+    val topInViewport = headerTopInRoot - viewportTopInRoot
+    return (topInViewport - minTopMarginPx).coerceAtLeast(0f)
+}
+
+internal object SessionDisclosureCache {
+    private const val MAX_SESSIONS = 24
+    private val cache = LinkedHashMap<String, MutableMap<String, Boolean>>()
+
+    fun getOrCreate(sessionId: String): MutableMap<String, Boolean> {
+        val key = sessionId.ifBlank { "__default__" }
+        val existing = cache.remove(key)
+        if (existing != null) {
+            cache[key] = existing
+            return existing
+        }
+        if (cache.size >= MAX_SESSIONS) {
+            val oldest = cache.keys.firstOrNull()
+            if (oldest != null) cache.remove(oldest)
+        }
+        return LinkedHashMap<String, Boolean>().also { cache[key] = it }
+    }
+
+    fun clear() {
+        cache.clear()
+    }
+}
 
 @Composable
 internal fun ChatPane(
@@ -85,15 +173,63 @@ internal fun ChatPane(
 ) {
     val palette = LocalAgyPalette.current
     val densityMode = LocalAgyDensity.current
+    val density = LocalDensity.current
     val active = state.activeSession
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    val isNearBottom by remember {
+    val nearBottomThresholdPx = with(density) { 48.dp.toPx() }
+    val anchorGapMaxPx = with(density) { 12.dp.toPx() }
+    val minDisclosureTopMarginPx = with(density) { 16.dp.toPx() }
+
+    val distanceFromBottomPx by remember(nearBottomThresholdPx) {
         derivedStateOf {
-            val total = listState.layoutInfo.totalItemsCount
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total == 0 || lastVisible >= total - 2
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()
+            computeLazyListDistanceFromBottomPx(
+                totalItemsCount = info.totalItemsCount,
+                canScrollForward = listState.canScrollForward,
+                lastVisibleIndex = lastVisible?.index ?: -1,
+                lastVisibleEndOffset = lastVisible?.let { it.offset + it.size } ?: 0,
+                viewportEndOffset = info.viewportEndOffset,
+                afterContentPadding = info.afterContentPadding,
+            )
+        }
+    }
+    val isNearBottom by remember(nearBottomThresholdPx) {
+        derivedStateOf { distanceFromBottomPx <= nearBottomThresholdPx }
+    }
+
+    var viewportTopInRoot by remember { mutableFloatStateOf(0f) }
+    var userScrollAnimInFlight by remember { mutableStateOf(false) }
+    var disclosureAnchorInFlight by remember { mutableStateOf(false) }
+    var activeDisclosureJob by remember { mutableStateOf<Job?>(null) }
+
+    val activeSid = state.activeSessionId.orEmpty()
+    val backingDisclosureMap = remember(activeSid) { SessionDisclosureCache.getOrCreate(activeSid) }
+    val savedDisclosures: SnapshotStateMap<String, Boolean> = rememberSaveable(
+        activeSid,
+        saver = listSaver<SnapshotStateMap<String, Boolean>, String>(
+            save = { map -> map.entries.flatMap { listOf(it.key, it.value.toString()) } },
+            restore = { flat ->
+                mutableStateMapOf<String, Boolean>().apply {
+                    var i = 0
+                    while (i + 1 < flat.size) {
+                        put(flat[i], flat[i + 1].toBoolean())
+                        i += 2
+                    }
+                }
+            },
+        ),
+    ) {
+        mutableStateMapOf<String, Boolean>().apply { putAll(backingDisclosureMap) }
+    }
+    val expandedBlocks = remember(savedDisclosures, backingDisclosureMap) {
+        object : MutableMap<String, Boolean> by savedDisclosures {
+            override fun put(key: String, value: Boolean): Boolean? {
+                backingDisclosureMap[key] = value
+                return savedDisclosures.put(key, value)
+            }
         }
     }
 
@@ -102,9 +238,21 @@ internal fun ChatPane(
         m.text.length + m.blocks.sumOf { it.proseContent.length + it.text.length + it.output.length }
     } ?: 0
 
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                activeDisclosureJob?.cancel()
+                disclosureAnchorInFlight = false
+            }
+        }
+    }
+
     DisposableEffect(state.activeSessionId) {
         val sid = state.activeSessionId
         onDispose {
+            activeDisclosureJob?.cancel()
+            disclosureAnchorInFlight = false
+            userScrollAnimInFlight = false
             if (sid != null) {
                 onSaveScrollPosition(
                     sid,
@@ -119,12 +267,11 @@ internal fun ChatPane(
         val sid = state.activeSessionId
         if (!state.loadingHistory && sid != null && state.activeMessages.isNotEmpty()) {
             val saved = state.scrollPositions[sid]
+            val bottomIdx = state.activeMessages.size + if (active?.busy == true) 2 else 1
             if (saved != null) {
-                val maxIdx = (state.activeMessages.size + 1).coerceAtLeast(0)
-                listState.scrollToItem(saved.first.coerceIn(0, maxIdx), saved.second.coerceAtLeast(0))
+                listState.scrollToItem(saved.first.coerceIn(0, bottomIdx), saved.second.coerceAtLeast(0))
             } else {
-                val targetIdx = (state.activeMessages.size + if (active?.busy == true) 2 else 1)
-                listState.scrollToItem(targetIdx)
+                listState.scrollToItem(bottomIdx)
             }
         }
     }
@@ -134,13 +281,27 @@ internal fun ChatPane(
     val lastMsgId = lastMsg?.id
     LaunchedEffect(state.activeMessages.size, lastMsgId) {
         if (lastMsgRole == "user" && state.activeMessages.isNotEmpty()) {
-            val targetIdx = (state.activeMessages.size + if (active?.busy == true) 2 else 1)
-            listState.animateScrollToItem(targetIdx)
+            activeDisclosureJob?.cancel()
+            disclosureAnchorInFlight = false
+            userScrollAnimInFlight = true
+            try {
+                val targetIdx = state.activeMessages.size + if (active?.busy == true) 2 else 1
+                listState.animateScrollToItem(targetIdx)
+            } finally {
+                userScrollAnimInFlight = false
+            }
         }
     }
     LaunchedEffect(state.activeMessages.size, lastMsgTailLen, active?.busy) {
-        if (isNearBottom && lastMsgRole != "user" && (state.activeMessages.isNotEmpty() || active?.busy == true)) {
-            val targetIdx = (state.activeMessages.size + if (active?.busy == true) 2 else 1)
+        if (
+            isNearBottom &&
+            lastMsgRole != "user" &&
+            !listState.isScrollInProgress &&
+            !userScrollAnimInFlight &&
+            !disclosureAnchorInFlight &&
+            (state.activeMessages.isNotEmpty() || active?.busy == true)
+        ) {
+            val targetIdx = state.activeMessages.size + if (active?.busy == true) 2 else 1
             listState.scrollToItem(targetIdx)
         }
     }
@@ -228,15 +389,46 @@ internal fun ChatPane(
         }
         HorizontalDivider(color = palette.borderSubtle)
 
-        // Pending permission & question banners
-        state.activePendingPermissions.forEach { perm ->
-            PermissionBannerView(perm = perm, onDecide = onRespondPermission)
-        }
-        state.activePendingQuestions.forEach { q ->
-            QuestionElicitationBanner(pending = q, onSubmit = onRespondQuestion)
+        // Pending permission, question & error banners (animated smoothly)
+        var cachedPerms by remember(activeSid) { mutableStateOf(state.activePendingPermissions) }
+        if (state.activePendingPermissions.isNotEmpty()) cachedPerms = state.activePendingPermissions
+        AnimatedVisibility(
+            visible = state.activePendingPermissions.isNotEmpty(),
+            enter = expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(150)),
+            exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                cachedPerms.forEach { perm ->
+                    key(perm.requestId) {
+                        PermissionBannerView(perm = perm, onDecide = onRespondPermission)
+                    }
+                }
+            }
         }
 
-        if (!state.errorMessage.isNullOrBlank()) {
+        var cachedQuestions by remember(activeSid) { mutableStateOf(state.activePendingQuestions) }
+        if (state.activePendingQuestions.isNotEmpty()) cachedQuestions = state.activePendingQuestions
+        AnimatedVisibility(
+            visible = state.activePendingQuestions.isNotEmpty(),
+            enter = expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(150)),
+            exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                cachedQuestions.forEach { q ->
+                    key(q.requestId) {
+                        QuestionElicitationBanner(pending = q, onSubmit = onRespondQuestion)
+                    }
+                }
+            }
+        }
+
+        var cachedError by remember(activeSid) { mutableStateOf(state.errorMessage.orEmpty()) }
+        if (!state.errorMessage.isNullOrBlank()) cachedError = state.errorMessage
+        AnimatedVisibility(
+            visible = !state.errorMessage.isNullOrBlank(),
+            enter = expandVertically(tween(170, easing = FastOutSlowInEasing)) + fadeIn(tween(140)),
+            exit = shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(110)),
+        ) {
             Surface(
                 color = palette.bgSurface,
                 border = BorderStroke(1.dp, palette.red),
@@ -251,7 +443,7 @@ internal fun ChatPane(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = state.errorMessage,
+                        text = cachedError,
                         color = palette.red,
                         fontSize = 12.5.sp,
                         modifier = Modifier.weight(1f),
@@ -288,9 +480,69 @@ internal fun ChatPane(
                 val sessionFallbackChecklist = remember(state.activeMessages, state.activeChecklist) {
                     resolveFallbackChecklist(state.activeMessages, state.activeChecklist)
                 }
+                val messageKeys = remember(state.activeMessages) {
+                    computeStableMessageKeys(state.activeMessages)
+                }
+                val anchorDisclosure: (Float?) -> Unit = { headerTopInRoot ->
+                    val layoutInfo = listState.layoutInfo
+                    val lv = layoutInfo.visibleItemsInfo.lastOrNull()
+                    val distBefore = computeLazyListDistanceFromBottomPx(
+                        totalItemsCount = layoutInfo.totalItemsCount,
+                        canScrollForward = listState.canScrollForward,
+                        lastVisibleIndex = lv?.index ?: -1,
+                        lastVisibleEndOffset = lv?.let { it.offset + it.size } ?: 0,
+                        viewportEndOffset = layoutInfo.viewportEndOffset,
+                        afterContentPadding = layoutInfo.afterContentPadding,
+                    )
+                    if (distBefore <= nearBottomThresholdPx && state.activeMessages.isNotEmpty()) {
+                        val anchorGap = distBefore.coerceIn(0f, anchorGapMaxPx)
+                        val maxScrollDownPx = computeMaxDisclosureScrollDownPx(
+                            headerTopInRoot = headerTopInRoot,
+                            viewportTopInRoot = viewportTopInRoot,
+                            minTopMarginPx = minDisclosureTopMarginPx,
+                        )
+                        if (maxScrollDownPx > 0.5f) {
+                            activeDisclosureJob?.cancel()
+                            activeDisclosureJob = scope.launch {
+                                disclosureAnchorInFlight = true
+                                try {
+                                    val startNanos = withFrameNanos { it }
+                                    var scrolledSoFar = 0f
+                                    while (true) {
+                                        val now = withFrameNanos { it }
+                                        val elapsedMs = (now - startNanos) / 1_000_000L
+                                        val info = listState.layoutInfo
+                                        val lastVis = info.visibleItemsInfo.lastOrNull()
+                                        if (lastVis != null && listState.canScrollForward) {
+                                            val remaining = if (lastVis.index == info.totalItemsCount - 1) {
+                                                val contentBottom = lastVis.offset + lastVis.size + info.afterContentPadding
+                                                (contentBottom - info.viewportEndOffset - anchorGap).coerceAtLeast(0f)
+                                            } else {
+                                                nearBottomThresholdPx
+                                            }
+                                            val budgetLeft = (maxScrollDownPx - scrolledSoFar).coerceAtLeast(0f)
+                                            val want = minOf(remaining, budgetLeft)
+                                            if (want > 0.5f) {
+                                                val consumed = listState.scrollBy(want)
+                                                scrolledSoFar += consumed
+                                            }
+                                        }
+                                        if (elapsedMs >= 260L) break
+                                    }
+                                } finally {
+                                    disclosureAnchorInFlight = false
+                                }
+                            }
+                        }
+                    }
+                }
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) viewportTopInRoot = coords.positionInRoot().y
+                        },
                     contentPadding = PaddingValues(
                         horizontal = if (isCompact) 12.dp else 18.dp,
                         vertical = if (isCompact) 16.dp else 24.dp,
@@ -317,9 +569,10 @@ internal fun ChatPane(
                     }
                     itemsIndexed(
                         items = state.activeMessages,
-                        key = { _, msg -> msg.id.ifBlank { "${msg.role}-${msg.hashCode()}" } },
+                        key = { idx, _ -> messageKeys[idx] },
                     ) { idx, msg ->
                         val isLastAsst = idx == lastAssistantIdx
+                        val msgKey = messageKeys[idx]
                         Box(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
                             MessageItemView(
                                 message = msg,
@@ -330,15 +583,9 @@ internal fun ChatPane(
                                 isLastAssistant = isLastAsst,
                                 fallbackChecklist = if (isLastAsst) sessionFallbackChecklist else null,
                                 onOpenSwarmBoard = onOpenSwarmBoard,
-                                onAnchorBottomScroll = {
-                                    if (isNearBottom && state.activeMessages.isNotEmpty()) {
-                                        val targetIdx = state.activeMessages.size + if (active.busy) 2 else 1
-                                        scope.launch {
-                                            delay(60L)
-                                            listState.animateScrollToItem(targetIdx)
-                                        }
-                                    }
-                                },
+                                messageKey = msgKey,
+                                expandedBlocks = expandedBlocks,
+                                onAnchorDisclosure = anchorDisclosure,
                             )
                         }
                     }
@@ -369,24 +616,44 @@ internal fun ChatPane(
                 }
 
                 // Floating scroll-to-bottom FAB tucked cleanly at bottom-end so it never blocks prose
-                if (!isNearBottom && state.activeMessages.isNotEmpty()) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isNearBottom && state.activeMessages.isNotEmpty(),
+                    enter = fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.88f),
+                    exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.88f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 12.dp),
+                ) {
                     AgyScrollBottomFab(
                         onClick = {
+                            activeDisclosureJob?.cancel()
+                            disclosureAnchorInFlight = false
                             scope.launch {
-                                listState.animateScrollToItem(state.activeMessages.size + if (active.busy) 2 else 1)
+                                userScrollAnimInFlight = true
+                                try {
+                                    listState.animateScrollToItem(state.activeMessages.size + if (active.busy) 2 else 1)
+                                } finally {
+                                    userScrollAnimInFlight = false
+                                }
                             }
                         },
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 14.dp, bottom = 12.dp),
                     )
                 }
             }
         }
 
         // Offline / read-only cache banner above composer
-        if (active != null && (state.activeOffline || !active.nodeOnline || state.activeHistorySource == "offline_cache")) {
-            val offlineHost = active.nodeLabel?.takeIf { it.isNotBlank() } ?: "Device"
+        val isOfflineBannerVisible = active != null &&
+            (state.activeOffline || !active.nodeOnline || state.activeHistorySource == "offline_cache")
+        var cachedOfflineHost by remember(activeSid) { mutableStateOf("") }
+        if (isOfflineBannerVisible && active != null) {
+            cachedOfflineHost = active.nodeLabel?.takeIf { it.isNotBlank() } ?: "Device"
+        }
+        AnimatedVisibility(
+            visible = isOfflineBannerVisible,
+            enter = expandVertically(tween(170, easing = FastOutSlowInEasing)) + fadeIn(tween(140)),
+            exit = shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(110)),
+        ) {
             Surface(
                 color = palette.bgSurface,
                 border = BorderStroke(1.dp, palette.border),
@@ -402,7 +669,7 @@ internal fun ChatPane(
                 ) {
                     Icon(AgyIcons.WifiOff, null, tint = palette.amber, modifier = Modifier.size(14.dp))
                     Text(
-                        text = "$offlineHost is offline · Showing cached read-only transcript (rename & archive still work).",
+                        text = "$cachedOfflineHost is offline · Showing cached read-only transcript (rename & archive still work).",
                         fontSize = 12.sp,
                         color = palette.textSecondary,
                         modifier = Modifier.weight(1f),
