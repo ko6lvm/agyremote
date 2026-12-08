@@ -2771,6 +2771,186 @@ test("makeLiveMessageId generates unique msg-N IDs and AcpBridge backfills missi
   }
 });
 
+test("AcpBridge syncLiveDiskProgress avoids duplicating trailing thinking and lagged exit_plan_mode banners", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-planrace-cfg-"));
+  const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-planrace-gem-"));
+  const { child } = createFakeAcpChild();
+
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: true,
+    sandbox: false,
+    defaultCwd: "/home/ryankim/Projects/agyremote",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    geminiRoot,
+    diskToolSyncLagMs: 0,
+  });
+
+  try {
+    const created = await bridge.createSession({ cwd: cfg.defaultCwd });
+    const sid = created.sessionId;
+    const logDir = path.join(geminiRoot, "brain", sid, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    const logPath = path.join(logDir, "transcript_full.jsonl");
+
+    const events = [];
+    bridge.on("session_event", (e) => events.push(e));
+
+    const promptText = "0.5.0 and approved";
+    await bridge.sendPrompt(sid, { text: promptText });
+    await waitFor(() => Boolean(child._activePromptRpcId));
+
+    const thoughtText = "PermissionActionReceiver.kt already handles proper URL encoding for request identifiers.";
+    child.stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: thoughtText } },
+        },
+      }) + "\n",
+    );
+    await waitFor(() => events.some((e) => e.updateKind === "thinking"));
+
+    // Disk flushes the thinking + exit_plan_mode before ACP delivers tool_call
+    const planBody = "## Native Parity Implementation Plan\n1. Update BackNavigation.kt\n2. Add tests";
+    const rows = [
+      { type: "USER_INPUT", content: `<USER_REQUEST>\n${promptText}\n</USER_REQUEST>` },
+      {
+        type: "PLANNER_RESPONSE",
+        model: "gemini-pro-orchestrator-neon",
+        thinking: thoughtText,
+        tool_calls: [
+          {
+            name: "exit_plan_mode",
+            args: { plan: planBody },
+          },
+        ],
+      },
+      {
+        type: "GENERIC",
+        content: "Created At: 2026-12-07T19:14:44-08:00\nCompleted At: 2026-12-07T19:14:44-08:00\nPlan mode is off.",
+      },
+    ];
+    fs.writeFileSync(logPath, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const diskPage = readTranscriptPageFromDisk(sid, { cwd: cfg.defaultCwd, geminiRoot });
+    assert.equal(bridge.syncLiveDiskProgress(sid, diskPage), true);
+
+    const afterDiskBlocks = bridge.loadedSessions.get(sid).transcript.messages.at(-1).blocks;
+    assert.equal(afterDiskBlocks.filter((b) => b.type === "thinking").length, 1);
+    assert.equal(afterDiskBlocks.filter((b) => b.type === "plan_mode").length, 1);
+
+    // Late ACP exit_plan_mode (in_progress with empty args -> completed) must claim the disk-synced banner
+    const beforeLagCount = events.filter((e) => e.type === "session_update" && e.updateKind === "tool").length;
+    child.stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "acp-exit-1",
+            name: "exit_plan_mode",
+            status: "in_progress",
+            args: {},
+          },
+        },
+      }) +
+        "\n" +
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "acp-exit-1",
+              status: "completed",
+            },
+          },
+        }) +
+        "\n",
+    );
+    await waitFor(
+      () => events.filter((e) => e.type === "session_update" && e.updateKind === "tool").length >= beforeLagCount + 2,
+    );
+
+    const midBlocks = bridge.loadedSessions.get(sid).transcript.messages.at(-1).blocks;
+    assert.equal(midBlocks.filter((b) => b.type === "thinking").length, 1);
+    const midPlans = midBlocks.filter((b) => b.type === "plan_mode");
+    assert.equal(midPlans.length, 1);
+    assert.equal(midPlans[0].action, "exit");
+    assert.equal(midPlans[0].status, "done");
+    assert.equal(midPlans[0].body, planBody);
+
+    // Subsequent enter_plan_mode and genuine second exit_plan_mode in the same turn must still appear
+    const beforePhase2 = events.filter((e) => e.type === "session_update" && e.updateKind === "tool").length;
+    child.stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Need plan review." } },
+        },
+      }) +
+        "\n" +
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "acp-enter-1",
+              name: "enter_plan_mode",
+              status: "completed",
+              args: { reason: "Checkpoint reached" },
+            },
+          },
+        }) +
+        "\n" +
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "acp-exit-2",
+              name: "exit_plan_mode",
+              status: "completed",
+              args: { plan: "## Phase 2 Plan\nContinue execution" },
+            },
+          },
+        }) +
+        "\n",
+    );
+    await waitFor(
+      () => events.filter((e) => e.type === "session_update" && e.updateKind === "tool").length >= beforePhase2 + 2,
+    );
+
+    const finalBlocks = bridge.loadedSessions.get(sid).transcript.messages.at(-1).blocks;
+    assert.deepEqual(
+      finalBlocks.filter((b) => b.type === "plan_mode").map((b) => b.action),
+      ["exit", "enter", "exit"],
+    );
+  } finally {
+    await bridge.shutdown();
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});
+
 test("AcpBridge.sendPrompt persists arbitrary text/binary uploads under configDir/attachments, bounds large inline text, and avoids queued duplicates", async () => {
   const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-att-cfg-"));
   const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-att-gem-"));

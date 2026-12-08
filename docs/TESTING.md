@@ -1,6 +1,6 @@
 # AgyRemote Test Catalog & Verification Commands
 
-Complete test inventory across Root Node/Web (**31** files, **179** cases as of `v0.4.6`), Kotlin Multiplatform (**16** suites, **83** `@Test` cases as of `v0.5.0`), and Electron Desktop (**1** file, **6** cases as of `v0.5.0`).
+Complete test inventory across Root Node/Web (**31** files, **181** cases as of `v0.4.7`), Kotlin Multiplatform (**16** suites, **83** `@Test` cases as of `v0.5.0`), and Electron Desktop (**1** file, **6** cases as of `v0.5.0`).
 
 > [!IMPORTANT]
 > Run `npm test` and Gradle `:shared:desktopTest` **sequentially** (never concurrently on low-RAM hosts) so Gradle JVM workers do not starve timing-sensitive Node integration tests.
@@ -13,7 +13,7 @@ Complete test inventory across Root Node/Web (**31** files, **179** cases as of 
 # 1. Per-file JS syntax check
 for f in server.js lib/*.js public/*.js test/*.js; do node --check "$f" || exit 1; done
 
-# 2. Python PTY/ConPTY helper syntax + full zero-dep Node/UI test suite (31 files, 179 tests)
+# 2. Python PTY/ConPTY helper syntax + full zero-dep Node/UI test suite (31 files, 181 tests)
 python3 -m py_compile lib/pty_helper.py lib/win_conpty_helper.py
 npm test
 
@@ -34,16 +34,16 @@ cd native && ./gradlew -PenableAndroid=true :androidApp:assembleDebug :androidAp
 
 ---
 
-## 2. Node.js & Web SPA Test Catalog (`npm test` — 31 Files, 179 Cases)
+## 2. Node.js & Web SPA Test Catalog (`npm test` — 31 Files, 181 Cases)
 
 | File | Cases | Coverage Summary |
 | --- | --- | --- |
-| [test/acp_bridge.test.js](../test/acp_bridge.test.js) | 24 | `matchesAllowlist` shell-meta guard, `session/new`/`resume`/`fork`/delete, idle LRU eviction, sliding `session/prompt` watchdog + pending approval/question pause, Turbo & Plan implementation-plan approval guards, `--dangerously-skip-permissions`/`--disable-telemetry` idle-safe restarts, live `syncLiveDiskProgress()` backfill & `makeLiveMessageId()`, `6 MiB` attachment persistence, cold-boot `agy models` catalog |
+| [test/acp_bridge.test.js](../test/acp_bridge.test.js) | 25 | `matchesAllowlist` shell-meta guard, `session/new`/`resume`/`fork`/delete, idle LRU eviction, sliding `session/prompt` watchdog + pending approval/question pause, Turbo & Plan implementation-plan approval guards, `--dangerously-skip-permissions`/`--disable-telemetry` idle-safe restarts, live `syncLiveDiskProgress()` backfill & anti-duplicate thought/`plan_mode` reconciliation + `makeLiveMessageId()`, `6 MiB` attachment persistence, cold-boot `agy models` catalog |
 | [test/auth.test.js](../test/auth.test.js) | 4 | Bootstrap password, `scrypt` rotation, 30-day Bearer login/refresh, rate limiter & CSRF Origin check, `/ws/acp` Bearer upgrade |
 | [test/autostart.test.js](../test/autostart.test.js) | 3 | macOS plist, UTF-16LE BOM Windows XML + HKCU Run fallback, Linux systemd unit, `--auto-update` / `--lock-machine-config`, cross-OS path guards |
 | [test/chat_meta.test.js](../test/chat_meta.test.js) | 3 | Custom titles, archives, project ID overrides/resets, `/api/bootstrap` & `PATCH /api/sessions/:id/meta`, `StateStore` delegation |
 | [test/customizations_sync.test.js](../test/customizations_sync.test.js) | 5 | Hub bundle snapshot, `.md` cross-OS path rewriting, symlink/traversal rejection, spoke backup (`GEMINI.md.pre-sync.bak`) & manifest deletes |
-| [test/event_normalizer.test.js](../test/event_normalizer.test.js) | 8 | ACP/OpenCode event normalization, Patience/Myers/LCS 5000-line multi-hunk diffs, `args.Edits` multi-edit + `rawOutput` stat fallback, `plan_mode` & `ask_question` blocks |
+| [test/event_normalizer.test.js](../test/event_normalizer.test.js) | 9 | ACP/OpenCode event normalization, Patience/Myers/LCS 5000-line multi-hunk diffs, `args.Edits` multi-edit + `rawOutput` stat fallback, `plan_mode` & `ask_question` blocks, `reconcileDiskSyncedBlocks()` rebinding & late ACP claiming |
 | [test/frontend_syntax.test.js](../test/frontend_syntax.test.js) | 6 | Per-file syntax, CSS restraint regexes, HTML ID boot contract, VM mock-DOM SPA checks (Option A composer project picker, Move/Merge folderless pickers, WAAPI `.ctx-consumers` & Changes transitions, major-title Plan banners, Accent/Bg presets & custom hex vars/color-scheme, Command Palette, desktop physics, Swarm Graph/Playback) |
 | [test/handoff.test.js](../test/handoff.test.js) | 4 | Compact/balanced/deep briefs, fork briefs, `<agyremote_handoff>` wrap/strip, OpenCode `$0.00` estimates |
 | [test/math_renderer.test.js](../test/math_renderer.test.js) | 4 | Delimiter scanning, currency/shell false-positive rejection, mid-stream unclosed blocks, MathML Core DOM + depth/node budget fallback |

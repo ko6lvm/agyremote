@@ -7,6 +7,7 @@ import {
   formatModelIdLabel,
   parseAskQuestionOutput,
   parseCommandOutput,
+  reconcileDiskSyncedBlocks,
   serializeTranscript,
   sliceTranscriptPage,
   truncateOutput,
@@ -501,4 +502,154 @@ test("buildEditDiffData handles multi-edit args.Edits, preview truncation, ACP d
   assert.equal(blocks[3].addCount, 36);
   assert.equal(blocks[3].delCount, 22);
   assert.deepEqual(blocks[3].lines, []);
+});
+
+test("reconcileDiskSyncedBlocks rebinds live tools, claims late ACP plan_mode, and clears frontier on new text/tools", () => {
+  const tr = createTurnTranscript({
+    sessionId: "sess-disk-reconcile",
+    cwd: "/repo",
+    title: "Reconcile",
+  });
+
+  applySessionUpdate(tr, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Ship fix" } });
+  applySessionUpdate(tr, {
+    sessionUpdate: "agent_thought_chunk",
+    content: { type: "text", text: "Reading file first" },
+  });
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "acp-r1",
+    name: "read_file",
+    kind: "read",
+    status: "in_progress",
+    args: { Path: "/repo/package.json", StartLine: 1, EndLine: 20 },
+  });
+
+  const liveMsg = tr.messages[1];
+  const prevBlocks = liveMsg.blocks;
+
+  // Cloned disk blocks: includes the live read (now completed with synthetic disk ID) plus an unseen exit_plan_mode
+  const nextBlocks = [
+    { type: "thinking", text: "Reading file first" },
+    {
+      type: "reads",
+      open: false,
+      items: [
+        {
+          toolCallId: "t0-tc-1",
+          file: "package.json",
+          path: "/repo/package.json",
+          range: "L1–L20",
+          status: "completed",
+          duration: "12ms",
+        },
+      ],
+    },
+    {
+      type: "plan_mode",
+      toolCallId: "t0-tc-2",
+      action: "exit",
+      status: "done",
+      duration: "4.2s",
+      body: "## Approved Plan\n1. Fix live disk sync race\n2. Add regression tests",
+    },
+  ];
+
+  reconcileDiskSyncedBlocks(tr, prevBlocks, nextBlocks);
+  liveMsg.blocks = nextBlocks;
+
+  // 1. Existing live read entry was rebound onto cloned disk item while preserving ACP toolCallId
+  assert.equal(nextBlocks[1].items[0].toolCallId, "acp-r1");
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "acp-r1",
+    status: "completed",
+  });
+  assert.equal(liveMsg.blocks[1].items[0].status, "completed");
+  assert.equal(liveMsg.blocks[1].items[0].range, "L1–L20");
+
+  // 2. Lagged ACP exit_plan_mode (initially in_progress with empty args) claims the disk-synced plan_mode block
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "acp-pm-1",
+    name: "exit_plan_mode",
+    status: "in_progress",
+    args: {},
+  });
+  let planBlocks = liveMsg.blocks.filter((b) => b.type === "plan_mode");
+  assert.equal(planBlocks.length, 1);
+  assert.equal(planBlocks[0].status, "done");
+  assert.match(planBlocks[0].body, /Approved Plan/);
+
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "acp-pm-1",
+    status: "completed",
+    args: { plan: "## Approved Plan\n1. Fix live disk sync race\n2. Add regression tests" },
+  });
+  planBlocks = liveMsg.blocks.filter((b) => b.type === "plan_mode");
+  assert.equal(planBlocks.length, 1);
+  assert.equal(planBlocks[0].toolCallId, "acp-pm-1");
+  assert.equal(planBlocks[0].status, "done");
+
+  // 3. Re-sync another unclaimed disk command, then push past the frontier with a new thinking block + new tool
+  const prev2 = liveMsg.blocks;
+  const next2 = [
+    ...structuredClone(prev2),
+    {
+      type: "commands",
+      open: false,
+      items: [
+        {
+          toolCallId: "t0-tc-3",
+          command: "npm test",
+          exitCode: 0,
+          duration: "2.0s",
+          output: "ok",
+          status: "completed",
+        },
+      ],
+    },
+  ];
+  reconcileDiskSyncedBlocks(tr, prev2, next2);
+  liveMsg.blocks = next2;
+  assert.equal(tr._unclaimedDiskTools.length, 1);
+
+  // Pushing a new thinking block clears _unclaimedDiskTools so a subsequent identical command or exit_plan_mode is NOT swallowed
+  applySessionUpdate(tr, {
+    sessionUpdate: "agent_thought_chunk",
+    content: { type: "text", text: "Re-running tests after final edit" },
+  });
+  assert.equal(tr._unclaimedDiskTools.length, 0);
+
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "acp-cmd-2",
+    name: "run_command",
+    kind: "execute",
+    status: "completed",
+    args: { CommandLine: "npm test" },
+  });
+  const cmdBlocks = liveMsg.blocks.filter((b) => b.type === "commands");
+  assert.equal(cmdBlocks.length, 2);
+
+  // Also check genuine second exit_plan_mode after enter_plan_mode
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "acp-pm-enter",
+    name: "enter_plan_mode",
+    status: "completed",
+    args: { reason: "Review needed" },
+  });
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "acp-pm-2",
+    name: "exit_plan_mode",
+    status: "completed",
+    args: { plan: "## Phase 2 Plan\nProceed" },
+  });
+  assert.deepEqual(
+    liveMsg.blocks.filter((b) => b.type === "plan_mode").map((b) => b.action),
+    ["exit", "enter", "exit"],
+  );
 });

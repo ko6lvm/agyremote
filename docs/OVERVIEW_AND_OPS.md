@@ -2,7 +2,7 @@
 
 Local Claude-inspired workspace, Multi-ACP bridge (`agy acp` + optional `opencode acp`), multi-device Hub/Spoke federation, **Electron desktop wrapper** ([desktop/](../desktop/package.json)), and **native Android** Kotlin/Compose Multiplatform client ([native/](../native/androidApp/build.gradle.kts)) for Google Antigravity CLI and OpenCode/OpenRouter/xAI models.
 
-- **Root Backend & Web SPA**: `v0.4.6` (zero external `npm` dependencies; Node.js 22+ ESM + Python stdlib PTY + Windows ConPTY/PS helpers + vanilla HTML/CSS/ESM)
+- **Root Backend & Web SPA**: `v0.4.7` (zero external `npm` dependencies; Node.js 22+ ESM + Python stdlib PTY + Windows ConPTY/PS helpers + vanilla HTML/CSS/ESM)
 - **Electron Desktop**: `v0.5.0` (`electron ^45.6.1`, `electron-builder ^26.18.0`, zero runtime deps)
 - **Native Android**: `v0.5.0` (`versionCode 16`, `minSdk 26`, `targetSdk 35`, `compileSdk 36`)
 - **Documentation & Governance**: [AGENTS.md](../AGENTS.md) is the master index (`README.md` is intentionally kept blank). See [ARCHITECTURE.md](ARCHITECTURE.md), [API_AND_PROTOCOLS.md](API_AND_PROTOCOLS.md), [FEDERATION.md](FEDERATION.md), [USAGE_QUOTA_AND_STORAGE.md](USAGE_QUOTA_AND_STORAGE.md), [WEB_UI.md](WEB_UI.md), [NATIVE_AND_DESKTOP.md](NATIVE_AND_DESKTOP.md), and [TESTING.md](TESTING.md).
