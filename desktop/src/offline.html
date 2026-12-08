@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:;">
+  <title>AgyRemote — Server Offline</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="page-shell">
+    <section class="shell-card compact">
+      <header class="brand-header">
+        <div class="brand-title-wrap">
+          <div class="brand-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <path d="M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.5l-1.9-5.9L4 10.7l6.1-1.9L12 3z"/>
+            </svg>
+          </div>
+          <div>
+            <h1>Unable to reach server</h1>
+            <p id="offline-target" class="subtitle">Check your connection or server status</p>
+          </div>
+        </div>
+        <span id="app-version" class="version-pill">v0.5.0</span>
+      </header>
+
+      <div id="error-detail" class="error-detail">Connection failed.</div>
+
+      <div class="btn-row">
+        <button id="switch-btn" type="button">Switch Server…</button>
+        <button id="retry-btn" class="primary" type="button">Retry Connection</button>
+      </div>
+
+      <div class="shortcut-note">
+        <span><kbd>Ctrl/Cmd</kbd>+<kbd>R</kbd> retries</span>
+        <span><kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> switches server</span>
+      </div>
+    </section>
+  </main>
+  <script src="offline.js"></script>
+</body>
+</html>
