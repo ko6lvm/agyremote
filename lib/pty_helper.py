@@ -2,11 +2,13 @@
 """Minimal stdlib PTY helper using JSON-line framing for stdin/stdout."""
 
 import base64
+import errno
 import fcntl
 import json
 import os
 import pty
 import select
+import shutil
 import signal
 import struct
 import sys
@@ -24,15 +26,35 @@ def emit(obj: dict) -> None:
     sys.stdout.flush()
 
 
+def resolve_shell() -> str:
+    env_shell = (os.environ.get("SHELL") or "").strip()
+    candidates = []
+    if env_shell:
+        if os.path.isabs(env_shell):
+            candidates.append(env_shell)
+        else:
+            found = shutil.which(env_shell)
+            if found:
+                candidates.append(found)
+    if sys.platform == "darwin":
+        candidates.extend(["/bin/zsh", "/bin/bash", "/bin/sh"])
+    else:
+        candidates.extend(["/bin/bash", "/bin/zsh", "/bin/sh"])
+    for cand in candidates:
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return "/bin/sh"
+
+
 def main() -> int:
-    cwd = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
+    cwd = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~")
     cols = int(sys.argv[2]) if len(sys.argv) > 2 else 100
     rows = int(sys.argv[3]) if len(sys.argv) > 3 else 30
 
     if not os.path.isdir(cwd):
         cwd = os.path.expanduser("~")
 
-    shell = os.environ.get("SHELL") or "/bin/bash"
+    shell = resolve_shell()
     master_fd, slave_fd = pty.openpty()
     set_winsize(master_fd, rows, cols)
 
@@ -61,6 +83,7 @@ def main() -> int:
     os.set_blocking(master_fd, False)
 
     stdin_buf = b""
+    master_write_buf = bytearray()
     stdin_eof = False
     exit_code = 0
 
@@ -69,7 +92,8 @@ def main() -> int:
             watch_fds = [master_fd]
             if not stdin_eof:
                 watch_fds.append(stdin_fd)
-            rlist, _, _ = select.select(watch_fds, [], [], 0.25)
+            write_fds = [master_fd] if master_write_buf else []
+            rlist, wlist, _ = select.select(watch_fds, write_fds, [], 0.25)
 
             if stdin_fd in rlist:
                 try:
@@ -92,10 +116,7 @@ def main() -> int:
                     if mtype == "input":
                         data = msg.get("data", "")
                         if isinstance(data, str) and data:
-                            try:
-                                os.write(master_fd, data.encode("utf-8"))
-                            except OSError:
-                                pass
+                            master_write_buf.extend(data.encode("utf-8"))
                     elif mtype == "resize":
                         try:
                             set_winsize(
@@ -107,16 +128,34 @@ def main() -> int:
                             pass
                     elif mtype == "signal":
                         sig_name = msg.get("sig", "SIGINT")
-                        sig = signal.SIGINT if sig_name == "SIGINT" else signal.SIGTERM
-                        try:
-                            os.killpg(pid, sig)
-                        except OSError:
-                            pass
+                        if sig_name == "SIGINT":
+                            # Send ETX (^C) to the PTY line discipline so foreground job groups receive SIGINT
+                            master_write_buf.extend(b"\x03")
+                        else:
+                            sig = signal.SIGTERM if sig_name == "SIGTERM" else signal.SIGHUP
+                            try:
+                                os.killpg(pid, sig)
+                            except OSError:
+                                pass
+
+            if master_fd in wlist and master_write_buf:
+                try:
+                    written = os.write(master_fd, master_write_buf)
+                    if written > 0:
+                        del master_write_buf[:written]
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    master_write_buf.clear()
 
             if master_fd in rlist:
                 try:
                     out = os.read(master_fd, 65536)
-                except OSError:
+                except BlockingIOError:
+                    continue
+                except OSError as exc:
+                    if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                        continue
                     out = b""
                 if not out:
                     break

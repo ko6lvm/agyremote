@@ -1,0 +1,202 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const {
+  ProfileStore,
+  clampWindowBounds,
+  formatHeadersText,
+  getSafeStorageStatus,
+  isMatchingServerOrigin,
+  normalizeServerUrl,
+  parseCustomHeaders,
+} = require("../src/config");
+
+test("normalizeServerUrl normalizes valid URLs and prepends appropriate schemes", () => {
+  assert.equal(normalizeServerUrl("https://agy.ko6lvm.org/"), "https://agy.ko6lvm.org");
+  assert.equal(normalizeServerUrl("agy.ko6lvm.org"), "https://agy.ko6lvm.org");
+  assert.equal(normalizeServerUrl("localhost:3456/"), "http://localhost:3456");
+  assert.equal(normalizeServerUrl("127.0.0.1:8080"), "http://127.0.0.1:8080");
+  assert.equal(normalizeServerUrl("https://example.com:8443/sub/"), "https://example.com:8443/sub");
+
+  assert.throws(() => normalizeServerUrl(""), /required/i);
+  assert.throws(() => normalizeServerUrl("file:///etc/passwd"), /http/i);
+  assert.throws(() => normalizeServerUrl("javascript:alert(1)"), /http/i);
+  assert.throws(() => normalizeServerUrl("https://user:pass@agy.ko6lvm.org"), /credentials/i);
+  assert.throws(() => normalizeServerUrl("https://agy.ko6lvm.org\r\n"), /control/i);
+  assert.throws(() => normalizeServerUrl("https://agy.ko6lvm.org/\nfoo"), /control/i);
+});
+
+test("parseCustomHeaders parses valid headers and blocks CR/LF and unsafe transport headers", () => {
+  const parsed = parseCustomHeaders("CF-Access-Client-Id: abc123\nCF-Access-Client-Secret: xyz:999\n");
+  assert.deepEqual(parsed, [
+    { name: "CF-Access-Client-Id", value: "abc123" },
+    { name: "CF-Access-Client-Secret", value: "xyz:999" },
+  ]);
+  assert.equal(
+    formatHeadersText(parsed),
+    "CF-Access-Client-Id: abc123\nCF-Access-Client-Secret: xyz:999",
+  );
+
+  // Deduplicates case-insensitively
+  const deduped = parseCustomHeaders([
+    { name: "X-Custom", value: "one" },
+    { name: "x-custom", value: "two" },
+  ]);
+  assert.deepEqual(deduped, [{ name: "x-custom", value: "two" }]);
+
+  // Rejects CR/LF/NUL injection
+  assert.throws(() => parseCustomHeaders([{ name: "X-Test", value: "a\r\nEvil: 1" }]), /CR, LF/i);
+  assert.throws(() => parseCustomHeaders([{ name: "X-Test\n", value: "a" }]), /CR, LF/i);
+
+  // Rejects unsafe transport headers
+  for (const unsafe of ["Host", "content-length", "Transfer-Encoding", "Connection", "Upgrade", "Origin", "Cookie"]) {
+    assert.throws(
+      () => parseCustomHeaders(`${unsafe}: bad`),
+      /restricted/i,
+      `Expected ${unsafe} to be rejected`,
+    );
+  }
+});
+
+test("isMatchingServerOrigin matches http(s) and ws(s) strictly by scheme family, host, and port", () => {
+  assert.equal(isMatchingServerOrigin("https://agy.ko6lvm.org/api/health", "https://agy.ko6lvm.org"), true);
+  assert.equal(isMatchingServerOrigin("wss://agy.ko6lvm.org:443/ws/acp", "https://agy.ko6lvm.org"), true);
+  assert.equal(isMatchingServerOrigin("ws://localhost:3456/ws/acp", "http://localhost:3456"), true);
+  assert.equal(isMatchingServerOrigin("http://127.0.0.1:80/api/health", "http://127.0.0.1"), true);
+
+  // Rejects scheme downgrade, host mismatch, subdomain mismatch, port mismatch
+  assert.equal(isMatchingServerOrigin("http://agy.ko6lvm.org/api/health", "https://agy.ko6lvm.org"), false);
+  assert.equal(isMatchingServerOrigin("ws://agy.ko6lvm.org/ws/acp", "https://agy.ko6lvm.org"), false);
+  assert.equal(isMatchingServerOrigin("https://evil.ko6lvm.org/", "https://agy.ko6lvm.org"), false);
+  assert.equal(isMatchingServerOrigin("https://agy.ko6lvm.org:8443/", "https://agy.ko6lvm.org"), false);
+  assert.equal(isMatchingServerOrigin("file:///tmp/x", "https://agy.ko6lvm.org"), false);
+});
+
+test("clampWindowBounds clamps oversized, undersized, and off-screen bounds", () => {
+  const workArea = { x: 0, y: 0, width: 1440, height: 900 };
+
+  assert.deepEqual(clampWindowBounds({ width: 3000, height: 2000, x: 1200, y: 800 }, workArea), {
+    width: 1440,
+    height: 900,
+    x: 0,
+    y: 0,
+  });
+
+  assert.deepEqual(clampWindowBounds({ width: 200, height: 100, x: -50, y: -20 }, workArea), {
+    width: 640,
+    height: 480,
+    x: 0,
+    y: 0,
+  });
+
+  assert.deepEqual(clampWindowBounds({ width: 1200, height: 800 }, workArea), {
+    width: 1200,
+    height: 800,
+  });
+});
+
+test("getSafeStorageStatus detects Linux basic_text plaintext fallback", () => {
+  const linuxBasicText = {
+    isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => "basic_text",
+  };
+  const basicStatus = getSafeStorageStatus(linuxBasicText, "linux");
+  assert.equal(basicStatus.encrypted, false);
+  assert.equal(basicStatus.backend, "basic_text");
+  assert.match(basicStatus.warning, /basic_text/i);
+
+  const linuxLibsecret = {
+    isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => "gnome_libsecret",
+  };
+  const secretStatus = getSafeStorageStatus(linuxLibsecret, "linux");
+  assert.equal(secretStatus.encrypted, true);
+  assert.equal(secretStatus.backend, "gnome_libsecret");
+  assert.equal(secretStatus.warning, null);
+
+  const unavailable = getSafeStorageStatus({ isEncryptionAvailable: () => false }, "win32");
+  assert.equal(unavailable.encrypted, false);
+});
+
+test("ProfileStore persists encrypted and plaintext fallback profiles atomically with 0600 mode", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-desktop-test-"));
+  try {
+    const configPath = path.join(tmpDir, "desktop_config.json");
+    const xorKey = 0x5a;
+    const mockSafeStorage = {
+      isEncryptionAvailable: () => true,
+      getSelectedStorageBackend: () => "gnome_libsecret",
+      encryptString: (text) => Buffer.from(Buffer.from(text, "utf8").map((b) => b ^ xorKey)),
+      decryptString: (buf) => Buffer.from(buf.map((b) => b ^ xorKey)).toString("utf8"),
+    };
+
+    const store = new ProfileStore({ configPath, safeStorage: mockSafeStorage, platform: "linux" });
+    const created = store.upsertProfile({
+      name: "Prod",
+      url: "https://agy.ko6lvm.org/",
+      headers: "CF-Access-Client-Id: id-1\nCF-Access-Client-Secret: sec-1",
+    });
+
+    assert.equal(created.url, "https://agy.ko6lvm.org");
+    assert.equal(created.headersEncryptedOnDisk, true);
+    assert.equal(created.headerCount, 2);
+
+    const rawOnDisk = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    assert.equal(typeof rawOnDisk.profiles[0].headersEncrypted, "string");
+    assert.equal(rawOnDisk.profiles[0].headersPlain, undefined);
+    if (process.platform !== "win32") {
+      const mode = fs.statSync(configPath).mode & 0o777;
+      assert.equal(mode, 0o600);
+    }
+
+    // Reload with same decryptor
+    const reloaded = new ProfileStore({ configPath, safeStorage: mockSafeStorage, platform: "linux" });
+    const active = reloaded.getActiveProfile();
+    assert.equal(active.id, created.id);
+    assert.deepEqual(active.headers, [
+      { name: "CF-Access-Client-Id", value: "id-1" },
+      { name: "CF-Access-Client-Secret", value: "sec-1" },
+    ]);
+
+    // Window bounds persistence
+    reloaded.setWindowBounds({ width: 1100, height: 720, x: 40, y: 50, isMaximized: true });
+    const reloaded2 = new ProfileStore({ configPath, safeStorage: mockSafeStorage, platform: "linux" });
+    assert.deepEqual(reloaded2.getWindowBounds(), {
+      width: 1100,
+      height: 720,
+      x: 40,
+      y: 50,
+      isMaximized: true,
+    });
+
+    // Plaintext fallback on Linux basic_text stores headersPlain instead of claiming encryption
+    const fallbackPath = path.join(tmpDir, "fallback_config.json");
+    const basicStorage = {
+      isEncryptionAvailable: () => true,
+      getSelectedStorageBackend: () => "basic_text",
+      encryptString: () => {
+        throw new Error("Should not encrypt under basic_text");
+      },
+    };
+    const fallbackStore = new ProfileStore({
+      configPath: fallbackPath,
+      safeStorage: basicStorage,
+      platform: "linux",
+    });
+    const fallbackProfile = fallbackStore.upsertProfile({
+      name: "PlaintextFallback",
+      url: "http://127.0.0.1:3456",
+      headers: "X-Proxy-Token: tok",
+    });
+    assert.equal(fallbackProfile.headersEncryptedOnDisk, false);
+    const fallbackDisk = JSON.parse(fs.readFileSync(fallbackPath, "utf8"));
+    assert.deepEqual(fallbackDisk.profiles[0].headersPlain, [{ name: "X-Proxy-Token", value: "tok" }]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

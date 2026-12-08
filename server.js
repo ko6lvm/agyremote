@@ -1,5 +1,7 @@
+import crypto from "node:crypto";
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -7,24 +9,47 @@ import zlib from "node:zlib";
 import {
   AuthStore,
   LoginRateLimiter,
+  NATIVE_SESSION_TTL_SECONDS,
   SESSION_TTL_SECONDS,
   buildSessionCookie,
   getClientIp,
   isOriginAllowed,
 } from "./lib/auth.js";
-import { handleProxyRequest, listLocalListeners } from "./lib/browser_proxy.js";
 import { ChatMetaStore } from "./lib/chat_meta.js";
 import {
+  SHARED_SETTINGS_KEYS,
+  contractHome,
   expandHome,
+  extractSharedSettings,
   extractUsageQuotaConfig,
+  getConfigDir,
+  isExecutableFile,
   loadConfig,
   resetConfig,
+  resolveOpenCodeBinary,
   saveConfig,
+  syncCliSettingsFile,
   toPublicConfig,
 } from "./lib/config.js";
+import { CompositeUsageStore } from "./lib/composite_usage.js";
 import { LiveQuotaStore, normalizeQuotaPayload } from "./lib/quota.js";
-import { AntigravityProjectStore } from "./lib/projects.js";
+import {
+  GlobalCustomizationsWatcher,
+  collectGlobalCustomizationsSnapshot,
+} from "./lib/customizations_sync.js";
+import { NodeRegistry } from "./lib/node_registry.js";
+import { formatNodeScopedId, parseNodeScopedId } from "./lib/node_tunnel.js";
+import { installSpokeAutostart, uninstallSpokeAutostart } from "./lib/autostart.js";
+import { runPairCli, runSpokeCli } from "./lib/spoke_agent.js";
+import { AntigravityProjectStore, isGenericSessionTitle, isWithinDir, pathLookupKey } from "./lib/projects.js";
 import { createDefaultProviderRegistry } from "./lib/provider_registry.js";
+import { StateStore } from "./lib/state_store.js";
+import {
+  applyAutoArchive,
+  inspectStorageUsage,
+  runConversationCompact,
+  runStorageCleanup,
+} from "./lib/storage_retention.js";
 import { DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT } from "./lib/model_state.js";
 import { pickModelRates } from "./lib/pricing.js";
 import {
@@ -41,6 +66,7 @@ import { readTranscriptPageFromDisk } from "./lib/transcript_reader.js";
 import { TranscriptWatcher } from "./lib/transcript_watcher.js";
 import { TerminalManager } from "./lib/terminal.js";
 import {
+  SAFETY_MONITOR_UNATTRIBUTED_CID,
   TranscriptUsageStore,
   formatUsageCsv,
   getChatDetail,
@@ -55,9 +81,11 @@ import {
   getFileTree,
   getGitChanges,
   getGitSummary,
+  listSubdirectories,
   listWorkspaces,
   parseSessionTranscriptUsage,
   readWorkspaceFile,
+  readWorkspaceImageRaw,
 } from "./lib/workspace.js";
 import { attachWebSocketServer } from "./lib/ws.js";
 
@@ -79,7 +107,7 @@ const APP_VERSION = readPackageVersion();
 
 const AUTH_BODY_LIMIT = 4096;
 const JSON_BODY_LIMIT = 128 * 1024;
-const PROMPT_BODY_LIMIT = 10 * 1024 * 1024;
+const PROMPT_BODY_LIMIT = 16 * 1024 * 1024;
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -215,29 +243,91 @@ function servePublicFile(res, relFile) {
 export function createAppServer(opts = {}) {
   const host = opts.host || process.env.HOST || "127.0.0.1";
   const port = opts.port !== undefined ? Number(opts.port) : Number(process.env.PORT || 5003);
-  const configOpts = opts.configDir ? { configDir: opts.configDir } : {};
+  const configOpts = {
+    ...(opts.configDir ? { configDir: opts.configDir } : {}),
+    ...(opts.geminiRoot ? { geminiRoot: opts.geminiRoot } : {}),
+  };
+  const spokeMode = Boolean(opts.spokeMode);
+  const internalToken = spokeMode ? String(opts.internalToken || "") : null;
+  const noTerminal = Boolean(opts.noTerminal);
+  const lockMachineConfig = Boolean(opts.lockMachineConfig);
 
   let currentConfig = loadConfig(configOpts);
-  const auth = opts.auth || new AuthStore({ ...configOpts, authPath: opts.authPath });
-  const chatMetaStore = opts.chatMetaStore || new ChatMetaStore({ ...configOpts, metaPath: opts.metaPath });
+  const auth = spokeMode ? null : opts.auth || new AuthStore({ ...configOpts, authPath: opts.authPath });
+  const stateStore = spokeMode
+    ? opts.stateStore || null
+    : opts.stateStore ||
+      new StateStore({
+        configDir: configOpts.configDir,
+        stateDbPath: opts.stateDbPath,
+      });
+  if (!spokeMode && stateStore && !opts.chatMetaStore) {
+    stateStore.migrateLegacyChatMeta(
+      opts.metaPath || path.join(getConfigDir(configOpts), "chat_meta.json"),
+    );
+  }
+  const chatMetaStore =
+    opts.chatMetaStore ||
+    (spokeMode
+      ? {
+          get: () => ({ title: null, customTitle: null, archived: false, archivedAt: null, updatedAt: null }),
+          update: () => ({}),
+        }
+      : new ChatMetaStore({ ...configOpts, metaPath: opts.metaPath, stateStore }));
   const threadStore = opts.threadStore || new ThreadStore(configOpts);
   const projectStore =
     opts.projectStore ||
     new AntigravityProjectStore({
       geminiRoot: opts.geminiRoot,
       projectsDir: opts.projectsDir,
+      homeDir: opts.homeDir,
+      stateStore,
+      localNodeLabel: opts.localLabel || os.hostname(),
     });
-  const usageStore =
+  const rawUsageStore =
     opts.usageStore ||
     new TranscriptUsageStore({
       geminiRoot: opts.geminiRoot,
       projectsDir: opts.projectsDir,
       chatMetaStore,
+      stateStore: spokeMode ? null : stateStore,
+      localLabel: opts.localLabel || os.hostname(),
     });
+  const registry =
+    opts.providerRegistry ||
+    createDefaultProviderRegistry(() => currentConfig, {
+      ...opts,
+      configDir: getConfigDir(configOpts),
+    });
+  const acp = registry.getPrimary();
+  const nodeRegistry = spokeMode
+    ? null
+    : opts.nodeRegistry ||
+      new NodeRegistry({
+        configDir: configOpts.configDir,
+        hmacSecret: auth.state.hmacSecret,
+        appVersion: APP_VERSION,
+        stateStore,
+        onBeforeRevokeArchive: (nodeId, nodeLabel, cache) =>
+          stateStore.promoteSpokeUsageToHub(nodeId, nodeLabel, cache),
+        getSharedSettings: () => extractSharedSettings(currentConfig),
+        isLocalSessionFn: (sid) => isLocalSessionId(sid),
+      });
+  const usageStore =
+    spokeMode || opts.usageStore
+      ? rawUsageStore
+      : new CompositeUsageStore({
+          localStore: rawUsageStore,
+          nodeRegistry,
+          chatMetaStore,
+          stateStore,
+        });
   const liveQuotaStore =
     opts.liveQuotaStore ||
     new LiveQuotaStore({
       configDir: configOpts.configDir,
+      statuslinePaths: opts.statuslinePaths,
+      disableCliPolling: spokeMode,
       getAgyBin: () => currentConfig.agyBin,
       getTtlSeconds: () => {
         const n = Number(currentConfig.quotaTtl);
@@ -245,17 +335,269 @@ export function createAppServer(opts = {}) {
       },
     });
   const rateLimiter = new LoginRateLimiter();
-  const registry = opts.providerRegistry || createDefaultProviderRegistry(() => currentConfig, opts);
-  const acp = registry.getPrimary();
-  const terminals = opts.terminalManager || new TerminalManager();
-  const transcriptWatcher = opts.transcriptWatcher || new TranscriptWatcher();
+  const nodeRateLimiter = new LoginRateLimiter();
+
+  function verifyInternalRequest(req) {
+    if (!internalToken) return { authenticated: false };
+    const provided = String(req?.headers?.["x-spoke-internal"] || "");
+    const a = Buffer.from(provided, "utf8");
+    const b = Buffer.from(internalToken, "utf8");
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { authenticated: false };
+    }
+    return { authenticated: true, sid: "spoke-internal", authMethod: "internal" };
+  }
+
+  function isLocalSessionId(sid) {
+    const clean = String(sid || "").trim();
+    if (!clean || clean === SAFETY_MONITOR_UNATTRIBUTED_CID) return false;
+    if (threadStore.getThread(clean) || threadStore.getFork(clean)) return true;
+    if (registry.sessionProviders?.has(clean)) return true;
+    for (const bridge of registry.providers.values()) {
+      if (bridge?.loadedSessions?.has?.(clean)) return true;
+    }
+    try {
+      if (typeof rawUsageStore.hasLocalTranscript === "function") {
+        if (rawUsageStore.hasLocalTranscript(clean)) return true;
+      } else if (rawUsageStore.getRawState?.().rawTranscripts?.has?.(clean)) {
+        return true;
+      }
+    } catch {
+      // Ignore early lookup failure
+    }
+    return false;
+  }
+
+  function isMultiNodeRequest(req, urlObj) {
+    return (
+      !spokeMode &&
+      Boolean(nodeRegistry) &&
+      (req.headers["x-agyremote-multinode"] === "1" || urlObj.searchParams.get("nodes") === "1")
+    );
+  }
+
+  function resolveTargetNodeId(_req, urlObj, { sessionId = null, explicitNodeId = null } = {}) {
+    if (spokeMode || !nodeRegistry) return null;
+    for (const raw of [explicitNodeId, urlObj?.searchParams?.get("nodeId")]) {
+      const clean = typeof raw === "string" ? raw.trim() : "";
+      if (clean && clean !== "local") return clean;
+    }
+    if (sessionId) {
+      return nodeRegistry.resolveSessionNode(sessionId);
+    }
+    return null;
+  }
+
+  function stripNodeIdFromQuery(urlObj) {
+    const qs = new URLSearchParams(urlObj.search);
+    qs.delete("nodeId");
+    const q = qs.toString();
+    return q ? `${urlObj.pathname}?${q}` : urlObj.pathname;
+  }
+
+  function getLocalHomeDir() {
+    return opts.homeDir ? path.resolve(opts.homeDir) : os.homedir();
+  }
+
+  function isFolderlessSqlProject(proj) {
+    return Boolean(
+      proj &&
+        !proj.primaryCwd &&
+        !(Array.isArray(proj.workspacePaths) && proj.workspacePaths.length),
+    );
+  }
+
+  function resolveSqlProjectForNode(
+    rawPid,
+    nodeId = "local",
+    { allowInactive = false, refreshLocal = true } = {},
+  ) {
+    if (!stateStore) return null;
+    const clean = typeof rawPid === "string" ? rawPid.trim() : "";
+    if (!clean) return null;
+    const effNodeId = nodeId || "local";
+    if (refreshLocal && effNodeId === "local") {
+      try {
+        projectStore.refresh();
+      } catch {
+        // Ignore transient scan error
+      }
+    }
+    let resolvedId =
+      stateStore.resolveCanonicalProjectId(clean, { nodeId: effNodeId }) ||
+      stateStore.resolveProjectForLookup({
+        nodeId: effNodeId,
+        projectId: clean,
+        projectKey: clean,
+      })?.project?.id ||
+      "";
+    if (!resolvedId) {
+      const direct = stateStore.getProject(clean);
+      if (direct && direct.nodeId === effNodeId) {
+        resolvedId = direct.id;
+      }
+    }
+    const proj = resolvedId ? stateStore.getProject(resolvedId) : null;
+    if (!proj || proj.nodeId !== effNodeId) return null;
+    if (!allowInactive && (proj.hidden || proj.mergedIntoId)) return null;
+    return proj;
+  }
+
+  function enrichSingleRemoteSession(nodeId, node, obj) {
+    if (!obj || typeof obj !== "object") return obj;
+    const sid = obj.sessionId ? String(obj.sessionId) : "";
+    const meta = sid ? chatMetaStore.get(sid) : null;
+    const out = {
+      ...obj,
+      nodeId,
+      nodeLabel: node?.label || nodeId,
+      nodeOnline: Boolean(node?.online),
+      offline: !node?.online,
+    };
+    const rawKey =
+      obj.projectKey ||
+      (obj.projectId ? `id:${obj.projectId}` : obj.cwd ? `cwd:${obj.cwd}` : "__unassigned__");
+    out.projectKey = String(rawKey).startsWith(`node:${nodeId}:`)
+      ? String(rawKey)
+      : formatNodeScopedId(nodeId, rawKey);
+    const ovProjId =
+      meta?.projectOverrideId || (sid && stateStore?.getChatOverride?.(sid)?.projectOverrideId) || "";
+    if (ovProjId && stateStore) {
+      const proj = resolveSqlProjectForNode(ovProjId, nodeId, { refreshLocal: false });
+      if (proj) {
+        const spokePrefix = `node:${nodeId}:`;
+        const displayId =
+          proj.externalId && proj.id === `${spokePrefix}${proj.externalId}`
+            ? proj.externalId
+            : proj.id;
+        const projWsPaths =
+          Array.isArray(proj.workspacePaths) && proj.workspacePaths.length
+            ? [...proj.workspacePaths]
+            : proj.primaryCwd
+              ? [proj.primaryCwd]
+              : [];
+        const projCwd = proj.primaryCwd || projWsPaths[0] || "";
+        const spokeHome = nodeRegistry?.getNodeHomeDir?.(nodeId) || "";
+        if (
+          !projCwd &&
+          projWsPaths.length === 0 &&
+          spokeHome &&
+          out.cwd &&
+          pathLookupKey(out.cwd, node?.platform) === pathLookupKey(spokeHome, node?.platform)
+        ) {
+          out.cwd = "";
+        }
+        out.projectId = displayId;
+        out.projectName = proj.name;
+        out.projectCwd = projCwd;
+        out.projectWorkspacePaths = projWsPaths;
+        const rawProjKey = displayId.startsWith(spokePrefix)
+          ? displayId.slice(spokePrefix.length)
+          : displayId;
+        out.projectKey = formatNodeScopedId(nodeId, rawProjKey);
+      }
+    }
+    if (meta?.customTitle) {
+      out.title = meta.customTitle;
+      out.hasCustomTitle = true;
+    }
+    if (meta) {
+      out.archived = Boolean(meta.archived);
+      out.archivedAt = meta.archivedAt || null;
+    }
+    if (Array.isArray(obj.pendingPermissions)) {
+      out.pendingPermissions = obj.pendingPermissions.map((p) =>
+        p && typeof p === "object" && p.requestId && !parseNodeScopedId(p.requestId)
+          ? { ...p, requestId: formatNodeScopedId(nodeId, p.requestId) }
+          : p,
+      );
+    }
+    if (Array.isArray(obj.pendingQuestions)) {
+      out.pendingQuestions = obj.pendingQuestions.map((q) =>
+        q && typeof q === "object" && q.requestId && !parseNodeScopedId(q.requestId)
+          ? { ...q, requestId: formatNodeScopedId(nodeId, q.requestId) }
+          : q,
+      );
+    }
+    return out;
+  }
+
+  function enrichRemoteSessionPayload(nodeId, data) {
+    if (!data || typeof data !== "object") return data;
+    const node = nodeRegistry?.getNode?.(nodeId) || null;
+    const out = data.sessionId ? enrichSingleRemoteSession(nodeId, node, data) : { ...data };
+    if (data.session && typeof data.session === "object") {
+      out.session = enrichSingleRemoteSession(nodeId, node, data.session);
+    }
+    return out;
+  }
+
+  function isUsingDefaultPassword() {
+    return Boolean(auth?.usingDefaultPassword?.());
+  }
+  const terminals = opts.terminalManager || new TerminalManager({ configDir: opts.configDir });
+  const transcriptWatcher = opts.transcriptWatcher || new TranscriptWatcher({ geminiRoot: opts.geminiRoot });
   const swarmWatcher = opts.swarmWatcher || new SwarmWatcher({ geminiRoot: opts.geminiRoot });
   const acpClients = new Set();
+  const terminalClients = new Set();
+
+  function closeClientsForSession({ targetSid = null, excludeSid = null } = {}) {
+    for (const group of [acpClients, terminalClients]) {
+      for (const client of group) {
+        if (!client?.ws || client.ws.closed) continue;
+        if (targetSid && client.sid !== targetSid) continue;
+        if (excludeSid && (!client.sid || client.sid === excludeSid)) continue;
+        try {
+          client.ws.close(4401, "Session revoked");
+        } catch {
+          // Ignore close error
+        }
+      }
+    }
+  }
+  function resolveUserPath(rawPath) {
+    const trimmed = String(rawPath || "").trim();
+    if (!trimmed) return "";
+    if (opts.homeDir && (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\"))) {
+      return path.resolve(expandHome(opts.homeDir), trimmed.slice(2));
+    }
+    return expandHome(trimmed);
+  }
+
   const createdWorkspaces = new Set();
   const workspaceListOpts = () => ({
     homeDir: opts.homeDir,
     extraPaths: [...createdWorkspaces],
+    registeredPaths: stateStore
+      ? stateStore.listProjects({ nodeId: "local" }).flatMap((p) => p.workspacePaths || [])
+      : [],
+    hiddenPaths: stateStore ? stateStore.getHiddenWorkspacePaths("local") : new Set(),
   });
+  const defaultParentDirLabel = () =>
+    currentConfig.defaultProjectsDir
+      ? contractHome(currentConfig.defaultProjectsDir, { homeDir: opts.homeDir })
+      : "~/Projects";
+  function broadcastProjectsUpdated() {
+    for (const client of acpClients) {
+      if (!client.ws.closed) {
+        client.ws.sendJson({ type: "projects_updated" });
+      }
+    }
+  }
+  function collectBusyAndLoadedIds() {
+    const busySessionIds = new Set();
+    const loadedSessionIds = new Set();
+    for (const bridge of registry.providers?.values?.() || []) {
+      for (const sid of bridge?.loadedSessions?.keys?.() || []) {
+        const clean = sid ? String(sid).trim() : "";
+        if (!clean) continue;
+        loadedSessionIds.add(clean);
+        const loaded = bridge?.getLoadedSession?.(clean) || bridge?.loadedSessions?.get?.(clean);
+        if (loaded?.busy) busySessionIds.add(clean);
+      }
+    }
+    return { busySessionIds, loadedSessionIds };
+  }
   const serverInfo = {
     version: APP_VERSION,
     startedAt: new Date().toISOString(),
@@ -279,6 +621,105 @@ export function createAppServer(opts = {}) {
     }
   }
 
+  function resolveSessionProject(session, _visited = null) {
+    const sid = session?.sessionId ? String(session.sessionId) : "";
+    const ovId = sid ? stateStore?.getChatOverride?.(sid)?.projectOverrideId || "" : "";
+    const forkRec = sid ? threadStore.getFork(sid) : null;
+    if (ovId && (!forkRec || ovId !== (forkRec.projectId || ""))) {
+      return projectStore.resolveForSession(session);
+    }
+    if (forkRec && (!_visited || !_visited.has(sid))) {
+      const visited = _visited || new Set();
+      visited.add(sid);
+      const storedKey = forkRec.projectKey || forkRec.projectId || "";
+      if (storedKey === "__unassigned__") {
+        return {
+          cwd: "",
+          projectId: "",
+          projectName: "",
+          projectKey: "__unassigned__",
+          projectCwd: "",
+          projectWorkspacePaths: [],
+        };
+      }
+      if (forkRec.projectId) {
+        const liveProj = projectStore.getProjectById?.(forkRec.projectId) || null;
+        const wsPaths = liveProj
+          ? [...liveProj.workspacePaths]
+          : [...(forkRec.projectWorkspacePaths || [])];
+        const projectCwd = wsPaths[0] || (liveProj ? "" : forkRec.projectCwd || "");
+        const cwd = wsPaths.length === 0 && !projectCwd ? "" : forkRec.cwd || projectCwd || "";
+        const canonicalId = liveProj?.id || forkRec.projectId;
+        return {
+          cwd,
+          projectId: canonicalId,
+          projectName: liveProj?.name || forkRec.projectName || "",
+          projectKey: canonicalId,
+          projectCwd,
+          projectWorkspacePaths: wsPaths,
+        };
+      }
+      if (storedKey) {
+        const forkCwd = forkRec.cwd || forkRec.projectCwd || "";
+        const byCwd = projectStore.resolveForSession({
+          sessionId: "",
+          cwd: forkCwd,
+          provider: forkRec.provider || session?.provider || "agy",
+        });
+        if (byCwd.projectKey && byCwd.projectKey !== "__unassigned__") {
+          return {
+            ...byCwd,
+            cwd: forkCwd || byCwd.cwd || "",
+          };
+        }
+        return {
+          cwd: forkCwd,
+          projectId: "",
+          projectName: forkRec.projectName || "",
+          projectKey: storedKey,
+          projectCwd: forkRec.projectCwd || "",
+          projectWorkspacePaths: [...(forkRec.projectWorkspacePaths || [])],
+        };
+      }
+
+      if (forkRec.parentSessionId && !visited.has(forkRec.parentSessionId)) {
+        const parentThread = threadStore.getThread(forkRec.parentSessionId);
+        const parentRootId = parentThread ? parentThread.threadId : forkRec.parentSessionId;
+        if (!visited.has(parentRootId)) {
+          const parentProvider = parentThread
+            ? parentThread.segments[0]?.provider || "agy"
+            : forkRec.parentProvider || session?.provider || "agy";
+          const parentProj = resolveSessionProject(
+            {
+              sessionId: parentRootId,
+              cwd: forkRec.cwd || parentThread?.cwd || "",
+              provider: parentProvider,
+            },
+            visited,
+          );
+          if (parentProj.projectKey === "__unassigned__") {
+            return {
+              cwd: "",
+              projectId: "",
+              projectName: "",
+              projectKey: "__unassigned__",
+              projectCwd: "",
+              projectWorkspacePaths: [],
+            };
+          }
+          const hasParentFolder = Boolean(
+            parentProj.projectWorkspacePaths?.length || parentProj.projectCwd,
+          );
+          return {
+            ...parentProj,
+            cwd: hasParentFolder ? forkRec.cwd || parentProj.cwd || "" : "",
+          };
+        }
+      }
+    }
+    return projectStore.resolveForSession(session);
+  }
+
   function applyChatMetaToSession(s) {
     if (!s || !s.sessionId) return s;
     const thread = threadStore.getThread(s.sessionId);
@@ -287,16 +728,54 @@ export function createAppServer(opts = {}) {
     const provider = activeSeg?.provider || s.provider || registry.resolveProviderId(rootId);
     const rootProvider = thread ? thread.segments[0]?.provider || "agy" : provider;
     const meta = chatMetaStore.get(rootId);
-    const proj = projectStore.resolveForSession({
+    const proj = resolveSessionProject({
       ...s,
       sessionId: rootId,
       cwd: s.cwd || thread?.cwd || "",
       provider: rootProvider,
     });
+    const forkRec = threadStore.getFork(rootId);
+    const activeSid = activeSeg?.sessionId || rootId;
+    const liveLoaded = registry.getLoadedSession(activeSid, provider);
+    const pendingCounts = registry.getSessionPendingCounts?.(activeSid, provider) || {
+      pendingPermissionCount: 0,
+      pendingQuestionCount: 0,
+    };
+    const effBusy = typeof s.busy === "boolean" ? s.busy : Boolean(liveLoaded?.busy);
+    const effBusyStartedAt = effBusy ? (s.busyStartedAt ?? liveLoaded?.busyStartedAt ?? null) : null;
+    const rawTitle = typeof s.title === "string" ? s.title.trim() : "";
+    const dbTitle = rootProvider === "agy" ? projectStore.getSessionTitle(rootId) : "";
+    const loadedTitle =
+      typeof liveLoaded?.title === "string" && !isGenericSessionTitle(liveLoaded.title)
+        ? liveLoaded.title.trim()
+        : "";
+    const resolvedAcpTitle = !isGenericSessionTitle(rawTitle)
+      ? rawTitle
+      : !isGenericSessionTitle(dbTitle)
+        ? dbTitle
+        : loadedTitle || s.acpTitle || rawTitle || "Conversation";
     return {
       ...s,
       sessionId: rootId,
       provider,
+      busy: effBusy,
+      busyStartedAt: effBusyStartedAt,
+      pendingPermissionCount: Number(pendingCounts.pendingPermissionCount || 0),
+      pendingQuestionCount: Number(pendingCounts.pendingQuestionCount || 0),
+      ...(forkRec
+        ? {
+            forkMode: forkRec.forkMode,
+            forkedFrom: {
+              sessionId: forkRec.parentSessionId,
+              title: forkRec.parentTitle,
+              provider: forkRec.parentProvider,
+              forkMode: forkRec.forkMode,
+              estTokens: forkRec.estTokens || 0,
+              seedConsumed: Boolean(forkRec.seedConsumed),
+              forkedAt: forkRec.forkedAt,
+            },
+          }
+        : {}),
       ...(thread
         ? {
             activeSessionId: activeSeg?.sessionId || rootId,
@@ -313,12 +792,16 @@ export function createAppServer(opts = {}) {
       projectKey: proj.projectKey,
       projectCwd: proj.projectCwd,
       projectWorkspacePaths: proj.projectWorkspacePaths,
-      acpTitle: s.acpTitle || s.title,
-      title: meta.customTitle || s.title,
+      acpTitle: resolvedAcpTitle,
+      title: meta.customTitle || resolvedAcpTitle,
       hasCustomTitle: Boolean(meta.customTitle),
       archived: Boolean(meta.archived),
       archivedAt: meta.archivedAt || null,
     };
+  }
+
+  function compareSessionsByUpdatedAtDesc(a, b) {
+    return (Date.parse(b?.updatedAt || 0) || 0) - (Date.parse(a?.updatedAt || 0) || 0);
   }
 
   async function listCollapsedSessions() {
@@ -327,7 +810,7 @@ export function createAppServer(opts = {}) {
   }
 
   function resolveSessionModelDisplay({ loaded, provider, modelState } = {}) {
-    const optsList = loaded?.transcript?.configOptions || [];
+    const optsList = loaded?.transcript?.configOptions || loaded?.configOptions || [];
     const modelOpt = optsList.find((o) => o.category === "model" || o.id === "model");
     const thoughtOpt = optsList.find(
       (o) => o.category === "thought_level" || o.id === "thought_level" || o.id === "effort",
@@ -602,6 +1085,45 @@ export function createAppServer(opts = {}) {
     };
   }
 
+  function formatForkTitle(sourceTitle = "") {
+    const base = String(sourceTitle || "").trim() || "Conversation";
+    const out = /\(fork\)$/i.test(base) ? base : `${base} (fork)`;
+    return out.slice(0, 160);
+  }
+
+  function prependForkHistoryIfAny(sessionId, page, { hasBefore = false } = {}) {
+    if (!page || !sessionId) return page;
+    const forkRec = threadStore.getFork(sessionId);
+    if (!forkRec) return page;
+    const forkedFrom = {
+      sessionId: forkRec.parentSessionId,
+      title: forkRec.parentTitle,
+      provider: forkRec.parentProvider,
+      forkMode: forkRec.forkMode,
+      estTokens: forkRec.estTokens || 0,
+      seedConsumed: Boolean(forkRec.seedConsumed),
+      forkedAt: forkRec.forkedAt,
+    };
+    if (forkRec.forkMode !== "context_seeded" || hasBefore) {
+      return { ...page, forkMode: forkRec.forkMode, forkedFrom };
+    }
+    const existing = Array.isArray(page.messages) ? page.messages : [];
+    if (existing.length && String(existing[0]?.id || "").startsWith("fork:")) {
+      return { ...page, forkMode: forkRec.forkMode, forkedFrom };
+    }
+    const snap = threadStore.readForkSnapshot(sessionId);
+    const banner = threadStore.buildForkBannerMessage(forkRec);
+    const prefix = banner ? [...snap, banner] : [...snap];
+    const combined = [...prefix, ...existing];
+    return {
+      ...page,
+      messages: combined,
+      totalMessages: Math.max(Number(page.totalMessages || 0), combined.length),
+      forkMode: forkRec.forkMode,
+      forkedFrom,
+    };
+  }
+
   async function buildUnifiedHistoryPage(thread, { rawCwd = "", limit = DEFAULT_PAGE_LIMIT } = {}) {
     const activeSeg = threadStore.getActiveSegment(thread.threadId);
     const stitchedMessages = [];
@@ -622,7 +1144,7 @@ export function createAppServer(opts = {}) {
 
     const activeLoaded = registry.getLoadedSession(activeSeg.sessionId, activeSeg.provider);
     const rootProvider = thread.segments[0]?.provider || "agy";
-    const proj = projectStore.resolveForSession({
+    const proj = resolveSessionProject({
       sessionId: thread.threadId,
       cwd: rawCwd || thread.cwd || "",
       provider: rootProvider,
@@ -649,35 +1171,37 @@ export function createAppServer(opts = {}) {
         }))
       : [];
 
-    return applyChatMetaToSession({
-      source: activeLoaded ? "memory" : "stitched",
-      hasDiskHistory: true,
-      acpAttached: Boolean(activeLoaded),
-      sessionId: thread.threadId,
-      activeSessionId: activeSeg.sessionId,
-      provider: activeSeg.provider,
-      activeProvider: activeSeg.provider,
-      activeModelId: activeSeg.modelId || null,
-      cwd: proj.cwd,
-      title: activeLoaded?.transcript?.title || "Conversation",
-      messages: stitchedMessages,
-      totalMessages: stitchedMessages.length,
-      startIndex: 0,
-      endIndex: stitchedMessages.length,
-      nextBefore: 0,
-      hasMore: false,
-      configOptions: activeLoaded?.transcript?.configOptions || [],
-      availableCommands: activeLoaded?.transcript?.availableCommands || [],
-      usage: activeLoaded?.transcript?.usage || null,
-      modelState: activeModelState,
-      awaitingProceed: Boolean(activeLoaded?.awaitingProceed),
-      busy: Boolean(activeLoaded?.busy),
-      busyStartedAt: activeLoaded?.busy ? activeLoaded.busyStartedAt : null,
-      pendingPermissions,
-      pendingQuestions,
-      queuedMessages,
-      thread: threadStore.serializePublicThread(thread),
-    });
+    return applyChatMetaToSession(
+      prependForkHistoryIfAny(thread.threadId, {
+        source: activeLoaded ? "memory" : "stitched",
+        hasDiskHistory: true,
+        acpAttached: Boolean(activeLoaded),
+        sessionId: thread.threadId,
+        activeSessionId: activeSeg.sessionId,
+        provider: activeSeg.provider,
+        activeProvider: activeSeg.provider,
+        activeModelId: activeSeg.modelId || null,
+        cwd: proj.cwd,
+        title: activeLoaded?.transcript?.title || "Conversation",
+        messages: stitchedMessages,
+        totalMessages: stitchedMessages.length,
+        startIndex: 0,
+        endIndex: stitchedMessages.length,
+        nextBefore: 0,
+        hasMore: false,
+        configOptions: activeLoaded?.transcript?.configOptions || [],
+        availableCommands: activeLoaded?.transcript?.availableCommands || [],
+        usage: activeLoaded?.transcript?.usage || null,
+        modelState: activeModelState,
+        awaitingProceed: Boolean(activeLoaded?.awaitingProceed),
+        busy: Boolean(activeLoaded?.busy),
+        busyStartedAt: activeLoaded?.busy ? activeLoaded.busyStartedAt : null,
+        pendingPermissions,
+        pendingQuestions,
+        queuedMessages,
+        thread: threadStore.serializePublicThread(thread),
+      }),
+    );
   }
 
   function computeAgyStepCostForHandoff(sessionId, evt, seg, loaded) {
@@ -701,12 +1225,150 @@ export function createAppServer(opts = {}) {
     };
   }
 
+  const titleWatchTimers = new Map();
+  const lastBroadcastTitles = new Map();
+  let serverShuttingDown = false;
+
+  function clearTitleWatch(rootId) {
+    const entry = titleWatchTimers.get(rootId);
+    if (entry?.timer) clearTimeout(entry.timer);
+    titleWatchTimers.delete(rootId);
+  }
+
+  function clearAllTitleWatches() {
+    for (const entry of titleWatchTimers.values()) {
+      if (entry?.timer) clearTimeout(entry.timer);
+    }
+    titleWatchTimers.clear();
+  }
+
+  function broadcastSessionTitleUpdate(rootId, activeSessionId, provider, title) {
+    const clean = String(title || "").trim();
+    if (!clean || isGenericSessionTitle(clean)) return false;
+    if (chatMetaStore.get(rootId).customTitle) {
+      clearTitleWatch(rootId);
+      return true;
+    }
+    const prevBroadcast = lastBroadcastTitles.get(rootId);
+    const liveLoaded = registry.getLoadedSession(activeSessionId, provider);
+    const prevLocal = liveLoaded?.title || "";
+    if (prevBroadcast === clean && prevLocal === clean) {
+      clearTitleWatch(rootId);
+      return true;
+    }
+    registry.setSessionLocalTitle(activeSessionId, clean, provider);
+    lastBroadcastTitles.set(rootId, clean);
+    clearTitleWatch(rootId);
+    const payload = {
+      type: "session_update",
+      updateKind: "session_info",
+      sessionId: rootId,
+      ...(activeSessionId !== rootId ? { segmentSessionId: activeSessionId } : {}),
+      provider,
+      title: clean,
+      busy: Boolean(liveLoaded?.busy),
+      busyStartedAt: liveLoaded?.busy ? (liveLoaded.busyStartedAt || null) : null,
+    };
+    for (const client of acpClients) {
+      if (!client.ws.closed) {
+        client.ws.sendJson(payload);
+      }
+    }
+    return true;
+  }
+
+  function checkAndBroadcastSessionTitle(rootId, activeSessionId, provider) {
+    if (!rootId || serverShuttingDown) return false;
+    if (chatMetaStore.get(rootId).customTitle) {
+      clearTitleWatch(rootId);
+      return true;
+    }
+    if (provider === "agy") {
+      const dbTitle = projectStore.getSessionTitle(rootId);
+      if (!isGenericSessionTitle(dbTitle)) {
+        return broadcastSessionTitleUpdate(rootId, activeSessionId, "agy", dbTitle);
+      }
+    }
+    return false;
+  }
+
+  function scheduleTitleWatch(rootId, activeSessionId, provider) {
+    if (!rootId || serverShuttingDown) return;
+    if (chatMetaStore.get(rootId).customTitle) {
+      clearTitleWatch(rootId);
+      return;
+    }
+    if (checkAndBroadcastSessionTitle(rootId, activeSessionId, provider)) return;
+    if (titleWatchTimers.has(rootId)) return;
+
+    const delays = provider === "agy" ? [1500, 4000, 9000, 16000] : [1500];
+    let step = 0;
+
+    const scheduleNext = () => {
+      if (serverShuttingDown || step >= delays.length) {
+        titleWatchTimers.delete(rootId);
+        return;
+      }
+      const waitMs = delays[step++];
+      const timer = setTimeout(() => {
+        if (serverShuttingDown) {
+          titleWatchTimers.delete(rootId);
+          return;
+        }
+        if (chatMetaStore.get(rootId).customTitle) {
+          titleWatchTimers.delete(rootId);
+          return;
+        }
+        if (provider === "agy") {
+          if (checkAndBroadcastSessionTitle(rootId, activeSessionId, "agy")) return;
+          scheduleNext();
+          return;
+        }
+        titleWatchTimers.delete(rootId);
+        const bridge = registry.getProvider?.(provider);
+        if (bridge && typeof bridge.listSessions === "function") {
+          bridge
+            .listSessions()
+            .then((list) => {
+              if (serverShuttingDown) return;
+              const match = (list || []).find((item) => item?.sessionId === activeSessionId);
+              if (match && !isGenericSessionTitle(match.title)) {
+                broadcastSessionTitleUpdate(rootId, activeSessionId, provider, match.title);
+              }
+            })
+            .catch(() => {});
+        }
+      }, waitMs);
+      timer.unref?.();
+      titleWatchTimers.set(rootId, { timer, step });
+    };
+
+    scheduleNext();
+  }
+
   registry.on("session_event", (evt) => {
     const thread = evt?.sessionId ? threadStore.getThread(evt.sessionId) : null;
     if (!thread) {
+      const evtSid = evt?.sessionId || "";
+      const evtProv = evt?.provider || (evtSid ? registry.resolveProviderId(evtSid) : "agy");
+      if (evtSid && evt.updateKind === "session_info" && !isGenericSessionTitle(evt.title)) {
+        lastBroadcastTitles.set(evtSid, String(evt.title).trim());
+        clearTitleWatch(evtSid);
+      }
       for (const client of acpClients) {
         if (client.ws.closed) continue;
         client.ws.sendJson(evt);
+      }
+      if (
+        evtSid &&
+        ((evt.type === "session_update" && evt.updateKind === "user_message") || evt.type === "turn_done")
+      ) {
+        const curTitle = evt.title || registry.getLoadedSession(evtSid, evtProv)?.title || "";
+        if (isGenericSessionTitle(curTitle) && !chatMetaStore.get(evtSid).customTitle) {
+          if (evtProv === "agy" || evt.type === "turn_done") {
+            scheduleTitleWatch(evtSid, evtSid, evtProv);
+          }
+        }
       }
       return;
     }
@@ -714,8 +1376,14 @@ export function createAppServer(opts = {}) {
     const segIdx = threadStore.getSegmentIndex(evt.sessionId);
     const seg = thread.segments[segIdx];
     const segProvider = evt.provider || seg?.provider || "agy";
+    const rootProv = thread.segments[0]?.provider || segProvider;
     let updatedBanner = null;
     let updatedThreadPublic = null;
+
+    if (evt.updateKind === "session_info" && !isGenericSessionTitle(evt.title)) {
+      lastBroadcastTitles.set(thread.threadId, String(evt.title).trim());
+      clearTitleWatch(thread.threadId);
+    }
 
     if (evt.type === "turn_done") {
       const loaded = registry.getLoadedSession(evt.sessionId, segProvider);
@@ -756,14 +1424,21 @@ export function createAppServer(opts = {}) {
       segmentSessionId: evt.sessionId,
       activeProvider: segProvider,
     };
-    if (segIdx > 0 && evt.tailMessage && typeof evt.tailMessage === "object") {
-      const rawTailId = String(evt.tailMessage.id || "tail");
+    if (segIdx > 0) {
       const pref = `seg${segIdx}:`;
-      outEvt.tailMessage = {
-        ...evt.tailMessage,
-        id: rawTailId.startsWith(pref) ? rawTailId : `${pref}${rawTailId}`,
-        segmentIndex: segIdx,
-      };
+      outEvt.segmentPrefix = pref;
+      if (evt.tailMessage && typeof evt.tailMessage === "object") {
+        const rawTailId = String(evt.tailMessage.id || "tail");
+        outEvt.tailMessage = {
+          ...evt.tailMessage,
+          id: rawTailId.startsWith(pref) ? rawTailId : `${pref}${rawTailId}`,
+          segmentIndex: segIdx,
+        };
+      }
+      if (evt.messagesReconciled && Array.isArray(evt.reconciledMessages)) {
+        const sliced = threadStore.sliceSegmentMessages(evt.reconciledMessages, seg);
+        outEvt.reconciledMessages = threadStore.prefixSegmentMessages(sliced, segIdx);
+      }
     }
 
     for (const client of acpClients) {
@@ -778,10 +1453,27 @@ export function createAppServer(opts = {}) {
         });
       }
     }
+    if (segProvider === "agy" && (evt.swarmTool || evt.type === "turn_done")) {
+      swarmWatcher.checkNow?.(evt.sessionId);
+      if (evt.swarmTool) {
+        swarmWatcher.scheduleCheck?.(evt.sessionId, 300);
+      }
+    }
+
+    if ((evt.type === "session_update" && evt.updateKind === "user_message") || evt.type === "turn_done") {
+      const curTitle = evt.title || registry.getLoadedSession(evt.sessionId, segProvider)?.title || "";
+      if (isGenericSessionTitle(curTitle) && !chatMetaStore.get(thread.threadId).customTitle) {
+        if (rootProv === "agy") {
+          scheduleTitleWatch(thread.threadId, thread.threadId, "agy");
+        } else if (evt.type === "turn_done") {
+          scheduleTitleWatch(thread.threadId, evt.sessionId, segProvider);
+        }
+      }
+    }
   });
 
   transcriptWatcher.on("disk_update", ({ sessionId, page }) => {
-    // Live streaming ACP turn owns main text/tool stream, but sync mid-turn compactions & usage from disk
+    // Live streaming ACP turn owns main text/tool stream, but sync mid-turn compactions, titles & usage from disk
     const thread = threadStore.getThread(sessionId);
     const activeSeg = thread ? threadStore.getActiveSegment(thread.threadId) : null;
     if (thread && activeSeg && activeSeg.sessionId !== sessionId) {
@@ -789,6 +1481,7 @@ export function createAppServer(opts = {}) {
     }
     const segIdx = activeSeg ? activeSeg.segmentIndex : 0;
     const outSessionId = thread ? thread.threadId : sessionId;
+    checkAndBroadcastSessionTitle(outSessionId, sessionId, "agy");
     const liveSess = acp.getLoadedSession(sessionId);
     if (liveSess?.busy) {
       acp.syncLiveDiskProgress(sessionId, page);
@@ -797,11 +1490,23 @@ export function createAppServer(opts = {}) {
     acp.syncTranscriptFromDiskPage(sessionId, page);
     const resolvedModelState =
       liveSess?.modelState ||
-      acp.chatModelStore.resolve(sessionId, page?.modelHints || null, {
+      acp.chatModelStore?.resolve?.(sessionId, page?.modelHints || null, {
         defaultCfg: currentConfig,
-      });
+      }) ||
+      null;
     const meta = chatMetaStore.get(outSessionId);
-    const proj = projectStore.resolveForSession({ sessionId: outSessionId, cwd: page?.cwd || thread?.cwd || "", provider: "agy" });
+    const proj = resolveSessionProject({ sessionId: outSessionId, cwd: page?.cwd || thread?.cwd || "", provider: "agy" });
+    const dbTitle = projectStore.getSessionTitle(outSessionId);
+    const resolvedTitle =
+      meta.customTitle ||
+      (!isGenericSessionTitle(dbTitle)
+        ? dbTitle
+        : !isGenericSessionTitle(liveSess?.title)
+          ? liveSess.title
+          : page?.title || "Conversation");
+    if (!meta.customTitle && !isGenericSessionTitle(dbTitle)) {
+      acp.setSessionLocalTitle(sessionId, dbTitle);
+    }
     const rawPageMessages =
       acp.applyLiveTurnDurations?.(sessionId, Array.isArray(page?.messages) ? page.messages : []) ||
       (Array.isArray(page?.messages) ? page.messages : []);
@@ -820,7 +1525,7 @@ export function createAppServer(opts = {}) {
           projectKey: proj.projectKey,
           projectCwd: proj.projectCwd,
           projectWorkspacePaths: proj.projectWorkspacePaths,
-          title: meta.customTitle || page.title,
+          title: resolvedTitle,
           hasCustomTitle: Boolean(meta.customTitle),
           archived: Boolean(meta.archived),
           archivedAt: meta.archivedAt || null,
@@ -829,28 +1534,211 @@ export function createAppServer(opts = {}) {
       : page;
     for (const client of acpClients) {
       if (client.ws.closed) continue;
-      if (client.sessionId === sessionId) {
-        client.ws.sendJson({ type: "disk_update", sessionId: outSessionId, page: enrichedPage });
+      const match = getClientSubscribedMatch(client, sessionId);
+      if (match) {
+        client.ws.sendJson({ type: "disk_update", sessionId: match.threadId || outSessionId, page: enrichedPage });
       }
     }
   });
 
   registry.on("status", ({ primary, providers }) => {
+    const providerCatalogs =
+      typeof registry.getCachedCatalogsMap === "function" ? registry.getCachedCatalogsMap() : {};
     for (const client of acpClients) {
       if (!client.ws.closed) {
-        client.ws.sendJson({ type: "acp_status", status: primary, providers, server: serverInfo });
+        client.ws.sendJson({
+          type: "acp_status",
+          status: primary,
+          providers,
+          providerCatalogs,
+          server: serverInfo,
+        });
       }
     }
   });
 
   swarmWatcher.on("swarm_update", ({ sessionId, swarm }) => {
+    const thread = threadStore.getThread(sessionId);
+    const activeSeg = thread ? threadStore.getActiveSegment(thread.threadId) : null;
+    if (thread && activeSeg && activeSeg.sessionId !== sessionId) {
+      return;
+    }
+    const outSessionId = thread ? thread.threadId : sessionId;
     for (const client of acpClients) {
       if (client.ws.closed) continue;
-      if (client.sessionId === sessionId) {
-        client.ws.sendJson({ type: "swarm_update", sessionId, swarm });
+      const match = getClientSubscribedMatch(client, sessionId) || getClientSubscribedMatch(client, outSessionId);
+      if (match) {
+        client.ws.sendJson({ type: "swarm_update", sessionId: match.threadId || outSessionId, swarm });
       }
     }
   });
+
+  const remoteSubCounts = new Map();
+
+  function releaseRemoteSub(client) {
+    if (!client?.remoteSub) return;
+    const { nodeId, sessionId } = client.remoteSub;
+    client.remoteSub = null;
+    const key = `${nodeId}\0${sessionId}`;
+    const entry = remoteSubCounts.get(key);
+    if (!entry) return;
+    entry.count -= 1;
+    if (entry.count <= 0) {
+      remoteSubCounts.delete(key);
+      nodeRegistry?.sendNodeSubscribe?.(nodeId, { action: "remove", sessionId });
+    }
+  }
+
+  function acquireRemoteSub(client, nodeId, sessionId, cwd = "", provider = null) {
+    if (!client || !nodeId || !sessionId) return;
+    if (
+      client.remoteSub?.nodeId === nodeId &&
+      client.remoteSub?.sessionId === sessionId &&
+      (client.remoteSub?.provider || null) === (provider || null)
+    ) {
+      return;
+    }
+    releaseRemoteSub(client);
+    client.remoteSub = { nodeId, sessionId, provider: provider || null };
+    const key = `${nodeId}\0${sessionId}`;
+    const existing = remoteSubCounts.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      remoteSubCounts.set(key, { count: 1 });
+      nodeRegistry?.sendNodeSubscribe?.(nodeId, {
+        action: "add",
+        sessionId,
+        cwd: cwd || "",
+        provider: provider || null,
+      });
+    }
+  }
+
+  let customizationsWatcher = null;
+
+  function getCustomizationsSummary() {
+    try {
+      const snap = collectGlobalCustomizationsSnapshot({
+        homeDir: opts.homeDir,
+        geminiRoot: opts.geminiRoot,
+        includeContent: false,
+      });
+      return {
+        enabled: Boolean(currentConfig.syncGlobalCustomizations),
+        bundleHash: snap.bundleHash,
+        counts: snap.counts,
+        truncated: Boolean(snap.truncated),
+        skippedCount: Number(snap.skippedCount || 0),
+        generatedAt: snap.generatedAt,
+      };
+    } catch {
+      return {
+        enabled: Boolean(currentConfig.syncGlobalCustomizations),
+        bundleHash: "",
+        counts: { hasGeminiMd: false, ruleFiles: 0, skills: 0, skillNames: [], files: 0, totalBytes: 0 },
+        truncated: false,
+        skippedCount: 0,
+        generatedAt: new Date().toISOString(),
+      };
+    }
+  }
+
+  function syncCustomizationsWatcherState({ pushIfEnabled = false } = {}) {
+    if (spokeMode || !nodeRegistry) return;
+    if (currentConfig.syncGlobalCustomizations) {
+      if (!customizationsWatcher) {
+        customizationsWatcher = new GlobalCustomizationsWatcher({
+          homeDir: opts.homeDir,
+          geminiRoot: opts.geminiRoot,
+        });
+        customizationsWatcher.on("changed", (snapshot) => {
+          if (!currentConfig.syncGlobalCustomizations || serverShuttingDown) return;
+          try {
+            nodeRegistry.broadcastCustomizationsSync(snapshot, { force: false });
+          } catch {
+            // Ignore broadcast errors
+          }
+        });
+        customizationsWatcher.start();
+      }
+      if (pushIfEnabled) {
+        try {
+          const snapshot = collectGlobalCustomizationsSnapshot({
+            homeDir: opts.homeDir,
+            geminiRoot: opts.geminiRoot,
+            includeContent: true,
+          });
+          nodeRegistry.broadcastCustomizationsSync(snapshot, { force: false });
+        } catch {
+          // Ignore push errors
+        }
+      }
+    } else if (customizationsWatcher) {
+      customizationsWatcher.close();
+      customizationsWatcher = null;
+    }
+  }
+
+  if (nodeRegistry) {
+    nodeRegistry.on("quota_push", ({ nodeId, snapshot }) => {
+      liveQuotaStore.ingestRemoteStatusline(nodeId, snapshot);
+    });
+    nodeRegistry.on("node_revoked", ({ nodeId }) => {
+      liveQuotaStore.removeRemoteStatusline(nodeId);
+    });
+    nodeRegistry.on("node_status", (evt) => {
+      for (const client of acpClients) {
+        if (!client.ws.closed) {
+          client.ws.sendJson({ type: "node_status", ...evt });
+        }
+      }
+    });
+    nodeRegistry.on("node_hello", ({ nodeId }) => {
+      if (!currentConfig.syncGlobalCustomizations || serverShuttingDown) return;
+      try {
+        const snapshot = collectGlobalCustomizationsSnapshot({
+          homeDir: opts.homeDir,
+          geminiRoot: opts.geminiRoot,
+          includeContent: true,
+        });
+        nodeRegistry.syncNodeCustomizations(nodeId, snapshot, { force: false });
+      } catch {
+        // Ignore expected skips (locked/unsupported/offline)
+      }
+    });
+    nodeRegistry.on("node_event", ({ nodeId, event }) => {
+      if (!event || typeof event !== "object") return;
+      let outEvent = event;
+      if (event.updateKind === "session_info" && event.sessionId) {
+        const meta = chatMetaStore.get(event.sessionId);
+        if (meta?.customTitle) {
+          outEvent = { ...event, title: meta.customTitle };
+        }
+      }
+      for (const client of acpClients) {
+        if (client.ws.closed || !client.multiNode) continue;
+        if (outEvent.type === "disk_update" || outEvent.type === "swarm_update") {
+          if (
+            client.remoteSub?.nodeId === nodeId &&
+            client.remoteSub?.sessionId === outEvent.sessionId
+          ) {
+            client.ws.sendJson(outEvent);
+          }
+        } else {
+          client.ws.sendJson(outEvent);
+        }
+      }
+    });
+    nodeRegistry.on("inventory_updated", ({ nodeId, label, online }) => {
+      for (const client of acpClients) {
+        if (!client.ws.closed && client.multiNode) {
+          client.ws.sendJson({ type: "inventory_updated", nodeId, label, online });
+        }
+      }
+    });
+    syncCustomizationsWatcherState({ pushIfEnabled: false });
+  }
 
   const server = http.createServer(async (req, res) => {
     const method = (req.method || "GET").toUpperCase();
@@ -878,6 +1766,10 @@ export function createAppServer(opts = {}) {
     }
 
     if (method === "GET" && pathname === "/login") {
+      if (spokeMode) {
+        sendJson(res, 404, { error: "Not Found" });
+        return;
+      }
       if (auth.verifyRequest(req).authenticated) {
         sendRedirect(res, "/");
         return;
@@ -893,7 +1785,49 @@ export function createAppServer(opts = {}) {
       }
     }
 
+    if (!spokeMode && method === "POST" && pathname === "/api/nodes/pair") {
+      const clientIp = getClientIp(req);
+      const rl = nodeRateLimiter.check(clientIp);
+      if (!rl.allowed) {
+        sendJson(
+          res,
+          429,
+          { error: `Too many pairing attempts. Retry in ${rl.retryAfterSeconds}s.` },
+          { "Retry-After": String(rl.retryAfterSeconds) },
+        );
+        return;
+      }
+
+      let rawBody;
+      try {
+        rawBody = await readBodyLimited(req, AUTH_BODY_LIMIT);
+      } catch (err) {
+        sendJson(res, err.statusCode || 400, { error: err.message || "Invalid request" });
+        return;
+      }
+      let parsed;
+      try {
+        parsed = rawBody ? JSON.parse(rawBody) : {};
+      } catch {
+        sendJson(res, 400, { error: "Malformed JSON body" });
+        return;
+      }
+      try {
+        const result = nodeRegistry.redeemPairCode(parsed);
+        nodeRateLimiter.reset(clientIp);
+        sendJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        nodeRateLimiter.recordFailure(clientIp);
+        sendJson(res, err.statusCode || 401, { error: err.message || "Invalid pairing code" });
+      }
+      return;
+    }
+
     if (method === "POST" && pathname === "/api/login") {
+      if (spokeMode) {
+        sendJson(res, 404, { error: "Not Found" });
+        return;
+      }
       const clientIp = getClientIp(req);
       const rl = rateLimiter.check(clientIp);
       if (!rl.allowed) {
@@ -915,6 +1849,8 @@ export function createAppServer(opts = {}) {
       }
 
       let password = "";
+      let returnToken = false;
+      let deviceName = "";
       const ct = (req.headers["content-type"] || "").toLowerCase();
       if (ct.includes("application/x-www-form-urlencoded")) {
         password = new URLSearchParams(rawBody).get("password") ?? "";
@@ -922,6 +1858,8 @@ export function createAppServer(opts = {}) {
         try {
           const parsed = JSON.parse(rawBody || "{}");
           password = typeof parsed?.password === "string" ? parsed.password : "";
+          returnToken = parsed?.returnToken === true;
+          deviceName = typeof parsed?.deviceName === "string" ? parsed.deviceName : "";
         } catch {
           sendJson(res, 400, { error: "Malformed JSON body" });
           return;
@@ -935,6 +1873,25 @@ export function createAppServer(opts = {}) {
       }
 
       rateLimiter.reset(clientIp);
+      if (returnToken) {
+        const sess = auth.createSession({
+          ip: clientIp,
+          userAgent: req.headers["user-agent"] || "",
+          deviceName,
+          authType: "bearer",
+          ttlSeconds: NATIVE_SESSION_TTL_SECONDS,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          usingDefaultPassword: isUsingDefaultPassword(),
+          token: sess.token,
+          sid: sess.sid,
+          expiresAt: sess.expSeconds,
+          authType: "bearer",
+        });
+        return;
+      }
+
       const sess = auth.createSession({
         ip: clientIp,
         userAgent: req.headers["user-agent"] || "",
@@ -943,17 +1900,22 @@ export function createAppServer(opts = {}) {
       sendJson(
         res,
         200,
-        { ok: true, usingDefaultPassword: auth.usingDefaultPassword() },
+        { ok: true, usingDefaultPassword: isUsingDefaultPassword() },
         { "Set-Cookie": cookie },
       );
       return;
     }
 
-    const authRes = auth.verifyRequest(req);
+    const authRes = spokeMode ? verifyInternalRequest(req) : auth.verifyRequest(req);
 
     if (method === "POST" && pathname === "/api/logout") {
+      if (spokeMode) {
+        sendJson(res, 404, { error: "Not Found" });
+        return;
+      }
       if (authRes.authenticated && authRes.sid) {
         auth.revokeSession(authRes.sid);
+        closeClientsForSession({ targetSid: authRes.sid });
       }
       const clearCookie = buildSessionCookie("", 0, req);
       sendJson(res, 200, { ok: true }, { "Set-Cookie": clearCookie });
@@ -961,15 +1923,17 @@ export function createAppServer(opts = {}) {
     }
 
     if (!authRes.authenticated) {
-      const accept = (req.headers.accept || "").toLowerCase();
-      const isHtmlEntry =
-        pathname === "/" ||
-        pathname === "/index.html" ||
-        (!pathname.startsWith("/api/") && !path.extname(pathname) && accept.includes("text/html"));
+      if (!spokeMode) {
+        const accept = (req.headers.accept || "").toLowerCase();
+        const isHtmlEntry =
+          pathname === "/" ||
+          pathname === "/index.html" ||
+          (!pathname.startsWith("/api/") && !path.extname(pathname) && accept.includes("text/html"));
 
-      if (isHtmlEntry) {
-        sendRedirect(res, "/login");
-        return;
+        if (isHtmlEntry) {
+          sendRedirect(res, "/login");
+          return;
+        }
       }
       if (pathname.startsWith("/api/")) {
         sendJson(res, 401, { error: "Authentication required" });
@@ -980,12 +1944,8 @@ export function createAppServer(opts = {}) {
       return;
     }
 
-    // Authenticated Loopback Browser Proxy: /api/proxy/:port(/*)?
-    const proxyMatch = /^\/api\/proxy\/(\d+)(\/.*)?$/.exec(pathname);
-    if (proxyMatch) {
-      const targetPort = proxyMatch[1];
-      const restPath = `${proxyMatch[2] || "/"}${urlObj.search || ""}`;
-      handleProxyRequest(req, res, targetPort, restPath, effectivePort);
+    if (spokeMode && (pathname.startsWith("/api/auth/") || pathname === "/api/nodes" || pathname.startsWith("/api/nodes/"))) {
+      sendJson(res, 404, { error: "Not Found" });
       return;
     }
 
@@ -998,13 +1958,39 @@ export function createAppServer(opts = {}) {
         } catch {
           sessions = [];
         }
-        const workspaces = listWorkspaces(currentConfig, sessions, workspaceListOpts());
-        const projects = projectStore.listProjects(sessions);
+        let workspaces = listWorkspaces(currentConfig, sessions, workspaceListOpts());
+        let projects = projectStore.listProjects(sessions);
         const skillCommands = discoverSkillCommands({
           cwd: "",
           homeDir: opts.homeDir,
           geminiRoot: opts.geminiRoot,
         });
+        const includeNodes = isMultiNodeRequest(req, urlObj);
+        let extraBootstrap = {};
+        if (includeNodes && nodeRegistry) {
+          const remote = nodeRegistry.listRemoteInventory({ chatMetaStore });
+          sessions = [...sessions, ...remote.sessions].sort(compareSessionsByUpdatedAtDesc);
+          workspaces = [...workspaces, ...remote.workspaces];
+          projects = [...projects, ...remote.projects];
+          extraBootstrap = {
+            localNodeLabel: nodeRegistry.getLocalLabel(),
+            nodes: nodeRegistry.listNodes(),
+            nodeDefaults: {
+              local: {
+                label: nodeRegistry.getLocalLabel(),
+                online: true,
+                platform: process.platform,
+                defaultParentDir: defaultParentDirLabel(),
+                pathSep: path.sep,
+              },
+              ...remote.nodeDefaults,
+            },
+            skillCommandsByNode: {
+              local: skillCommands,
+              ...remote.skillCommandsByNode,
+            },
+          };
+        }
         sendJson(
           res,
           200,
@@ -1014,13 +2000,16 @@ export function createAppServer(opts = {}) {
             bindAddr: `${host}:${effectivePort}`,
             acp: registry.getPrimaryStatus(),
             providers: registry.getProvidersStatusMap(),
-            usingDefaultPassword: auth.usingDefaultPassword(),
+            providerCatalogs:
+              typeof registry.getCachedCatalogsMap === "function" ? registry.getCachedCatalogsMap() : {},
+            usingDefaultPassword: isUsingDefaultPassword(),
             currentSessionSid: authRes.sid,
-            settings: toPublicConfig(currentConfig),
+            settings: toPublicConfig(currentConfig, configOpts),
             workspaces,
             projects,
             skillCommands,
             sessions,
+            ...extraBootstrap,
           },
           {},
           req,
@@ -1030,6 +2019,15 @@ export function createAppServer(opts = {}) {
 
       const providerCatalogMatch = /^\/api\/providers\/([^/]+)\/catalog$/.exec(pathname);
       if (providerCatalogMatch && method === "GET") {
+        const targetNodeId = resolveTargetNodeId(req, urlObj);
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
         const providerId = decodeURIComponent(providerCatalogMatch[1]);
         const rawCwd = urlObj.searchParams.get("cwd") || "";
         const cwd = rawCwd && fs.existsSync(rawCwd) ? rawCwd : currentConfig.defaultCwd;
@@ -1039,16 +2037,48 @@ export function createAppServer(opts = {}) {
       }
 
       if (method === "GET" && pathname === "/api/sessions") {
-        const sessions = await listCollapsedSessions();
-        const projects = projectStore.listProjects(sessions);
-        sendJson(res, 200, { sessions, projects });
+        let sessions = await listCollapsedSessions();
+        let projects = projectStore.listProjects(sessions);
+        if (isMultiNodeRequest(req, urlObj)) {
+          const remote = nodeRegistry.listRemoteInventory({ chatMetaStore });
+          sessions = [...sessions, ...remote.sessions].sort(compareSessionsByUpdatedAtDesc);
+          projects = [...projects, ...remote.projects];
+        }
+        sendJson(res, 200, { sessions, projects }, {}, req);
         return;
       }
 
       const sessDeleteMatch = /^\/api\/sessions\/([^/]+)$/.exec(pathname);
       if (sessDeleteMatch && method === "DELETE") {
         const sessionId = decodeURIComponent(sessDeleteMatch[1]);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "DELETE",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          if (forwarded.status < 400) {
+            nodeRegistry.unregisterSessionIds(targetNodeId, [sessionId]);
+            nodeRegistry.deleteCachedSession(targetNodeId, sessionId);
+            try {
+              clearTitleWatch(sessionId);
+              lastBroadcastTitles.delete(sessionId);
+              chatMetaStore.update(sessionId, { title: null, archived: false });
+            } catch {
+              // Ignore metadata cleanup failure
+            }
+          }
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
         const hintProvider = urlObj.searchParams.get("provider") || null;
+        if (!spokeMode) {
+          try {
+            rawUsageStore?.refresh?.({ force: true });
+          } catch {
+            // Non-fatal pre-delete ledger refresh
+          }
+        }
         const thread = threadStore.getThread(sessionId);
         let result;
         if (thread) {
@@ -1066,8 +2096,19 @@ export function createAppServer(opts = {}) {
         } else {
           result = await registry.deleteSession(sessionId, hintProvider);
         }
+        if (!spokeMode) {
+          try {
+            rawUsageStore?.refresh?.({ force: true });
+          } catch {
+            // Non-fatal post-delete ledger refresh
+          }
+        }
         try {
-          chatMetaStore.update(thread?.threadId || sessionId, { title: null, archived: false });
+          const cleanId = thread?.threadId || sessionId;
+          clearTitleWatch(cleanId);
+          lastBroadcastTitles.delete(cleanId);
+          chatMetaStore.update(cleanId, { title: null, archived: false });
+          threadStore.deleteFork(cleanId);
         } catch {
           // Ignore if no AgyRemote metadata entry or ID format differs
         }
@@ -1079,14 +2120,50 @@ export function createAppServer(opts = {}) {
       if (sessMetaMatch && method === "PATCH") {
         const sessionId = decodeURIComponent(sessMetaMatch[1]);
         const body = await readJsonBody(req);
-        const meta = chatMetaStore.update(sessionId, body);
+        const patch = { ...(body && typeof body === "object" ? body : {}) };
+        const hasProjectPatch = Object.hasOwn(patch, "projectId");
+        const reqNodeId =
+          resolveTargetNodeId(req, urlObj, {
+            sessionId,
+            explicitNodeId: typeof patch.nodeId === "string" ? patch.nodeId : null,
+          }) || "local";
+        if (hasProjectPatch) {
+          const rawPid = patch.projectId;
+          if (rawPid === null || rawPid === "") {
+            patch.projectId = null;
+          } else {
+            const targetPid = String(rawPid).trim();
+            const proj = resolveSqlProjectForNode(targetPid, reqNodeId);
+            if (!stateStore || !proj) {
+              sendJson(res, 400, { error: `Unknown or inactive project: ${targetPid}` });
+              return;
+            }
+            patch.projectId = proj.id;
+            patch.nodeId = reqNodeId;
+          }
+        }
+        const meta = chatMetaStore.update(sessionId, patch);
+        if (hasProjectPatch && !chatMetaStore.stateStore && stateStore) {
+          stateStore.updateChatOverride(sessionId, {
+            projectId: patch.projectId,
+            nodeId: reqNodeId,
+          });
+        }
         if (meta.customTitle) {
           registry.setSessionLocalTitle(sessionId, meta.customTitle);
         }
         for (const client of acpClients) {
           if (!client.ws.closed) {
-            client.ws.sendJson({ type: "session_meta_updated", sessionId, meta });
+            client.ws.sendJson({
+              type: "session_meta_updated",
+              sessionId,
+              meta,
+              ...(hasProjectPatch ? { projectUpdated: true } : {}),
+            });
           }
+        }
+        if (hasProjectPatch) {
+          broadcastProjectsUpdated();
         }
         sendJson(res, 200, { ok: true, sessionId, meta });
         return;
@@ -1094,10 +2171,83 @@ export function createAppServer(opts = {}) {
 
       if (method === "POST" && pathname === "/api/sessions") {
         const body = await readJsonBody(req);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+        const requestedProjectId =
+          typeof body.projectId === "string" ? body.projectId.trim() : "";
+        const effNodeId = targetNodeId || "local";
+        let validSqlProj = null;
+        if (stateStore && requestedProjectId) {
+          validSqlProj = resolveSqlProjectForNode(requestedProjectId, effNodeId);
+          if (!validSqlProj) {
+            sendJson(res, 400, { error: `Unknown or inactive project: ${requestedProjectId}` });
+            return;
+          }
+        }
+        if (targetNodeId) {
+          const forwardBody = { ...body };
+          delete forwardBody.nodeId;
+          delete forwardBody.projectId;
+          if (!forwardBody.cwd && validSqlProj) {
+            forwardBody.cwd = validSqlProj.primaryCwd || "~";
+          }
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: "/api/sessions",
+            body: forwardBody,
+          });
+          if (forwarded.status < 400 && forwarded.data?.sessionId) {
+            nodeRegistry.registerSessionIds(targetNodeId, [forwarded.data.sessionId]);
+            let outData = enrichRemoteSessionPayload(targetNodeId, forwarded.data);
+            if (validSqlProj) {
+              const spokePrefix = `node:${targetNodeId}:`;
+              const rawKey =
+                validSqlProj.externalId && validSqlProj.id === `${spokePrefix}${validSqlProj.externalId}`
+                  ? validSqlProj.externalId
+                  : validSqlProj.id.startsWith(spokePrefix)
+                    ? validSqlProj.id.slice(spokePrefix.length)
+                    : validSqlProj.id;
+              const expectedKey = formatNodeScopedId(targetNodeId, rawKey);
+              if (
+                isFolderlessSqlProject(validSqlProj) ||
+                validSqlProj.source === "manual" ||
+                outData?.projectKey !== expectedKey
+              ) {
+                chatMetaStore.update(forwarded.data.sessionId, {
+                  projectId: validSqlProj.id,
+                  nodeId: targetNodeId,
+                });
+                if (!chatMetaStore.stateStore && stateStore) {
+                  stateStore.updateChatOverride(forwarded.data.sessionId, {
+                    projectId: validSqlProj.id,
+                    nodeId: targetNodeId,
+                  });
+                }
+                outData = enrichRemoteSessionPayload(targetNodeId, forwarded.data);
+                broadcastProjectsUpdated();
+              }
+              if (isFolderlessSqlProject(validSqlProj) && !body.cwd) {
+                outData.cwd = "";
+                outData.projectCwd = "";
+                outData.projectWorkspacePaths = [];
+              }
+            }
+            sendJson(res, forwarded.status, outData);
+          } else {
+            sendJson(res, forwarded.status, forwarded.data);
+          }
+          return;
+        }
         const provider = typeof body.provider === "string" && body.provider.trim()
           ? body.provider.trim()
           : "agy";
-        const rawCwd = typeof body.cwd === "string" && body.cwd.trim() ? expandHome(body.cwd) : undefined;
+        let rawCwd = typeof body.cwd === "string" && body.cwd.trim() ? expandHome(body.cwd) : undefined;
+        if (validSqlProj) {
+          if (!rawCwd && validSqlProj.primaryCwd && fs.existsSync(validSqlProj.primaryCwd)) {
+            rawCwd = validSqlProj.primaryCwd;
+          } else if (!rawCwd || !fs.existsSync(rawCwd)) {
+            rawCwd = getLocalHomeDir();
+          }
+        }
         const rawExtraDirs = Array.isArray(body.additionalDirectories)
           ? body.additionalDirectories
               .filter((d) => typeof d === "string" && d.trim())
@@ -1115,6 +2265,23 @@ export function createAppServer(opts = {}) {
         if (provider === "opencode" && typeof body.model === "string" && body.model.trim()) {
           recordOpenCodeModelSelection(body.model);
         }
+        if (validSqlProj) {
+          const resolvedMeta = applyChatMetaToSession(session);
+          if (
+            isFolderlessSqlProject(validSqlProj) ||
+            validSqlProj.source === "manual" ||
+            resolvedMeta?.projectId !== validSqlProj.id
+          ) {
+            chatMetaStore.update(session.sessionId, { projectId: validSqlProj.id, nodeId: "local" });
+            if (!chatMetaStore.stateStore && stateStore) {
+              stateStore.updateChatOverride(session.sessionId, {
+                projectId: validSqlProj.id,
+                nodeId: "local",
+              });
+            }
+            broadcastProjectsUpdated();
+          }
+        }
         sendJson(res, 201, applyChatMetaToSession(session));
         return;
       }
@@ -1127,6 +2294,42 @@ export function createAppServer(opts = {}) {
         const limit = Number(urlObj.searchParams.get("limit") || DEFAULT_PAGE_LIMIT);
         const before = urlObj.searchParams.get("before");
         const hasBefore = before !== null && before !== "";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId });
+        if (targetNodeId) {
+          const node = nodeRegistry.getNode(targetNodeId);
+          if (node?.online) {
+            try {
+              const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+                method: "GET",
+                path: stripNodeIdFromQuery(urlObj),
+              });
+              if (forwarded.status === 200 && forwarded.data && !hasBefore) {
+                nodeRegistry.saveTranscriptCache(targetNodeId, sessionId, forwarded.data);
+              }
+              const outData =
+                forwarded.status < 400
+                  ? enrichRemoteSessionPayload(targetNodeId, forwarded.data)
+                  : forwarded.data;
+              sendJson(res, forwarded.status, outData, {}, req);
+              return;
+            } catch (err) {
+              const status = err?.statusCode || 502;
+              if (status !== 502 && status !== 503 && status !== 504) throw err;
+            }
+          }
+          const cached = nodeRegistry.getCachedTranscript(targetNodeId, sessionId, { chatMetaStore });
+          if (cached) {
+            sendJson(res, 200, cached, {}, req);
+            return;
+          }
+          const err = new Error(
+            `${node?.label || targetNodeId} is offline — no cached transcript available`,
+          );
+          err.statusCode = 503;
+          err.offline = true;
+          err.nodeId = targetNodeId;
+          throw err;
+        }
         const thread = threadStore.getThread(sessionId);
         if (thread) {
           const unifiedPage = await buildUnifiedHistoryPage(thread, { rawCwd, limit });
@@ -1134,7 +2337,7 @@ export function createAppServer(opts = {}) {
           return;
         }
         const provider = registry.resolveProviderId(sessionId, hintProvider);
-        const proj = projectStore.resolveForSession({ sessionId, cwd: rawCwd, provider });
+        const proj = resolveSessionProject({ sessionId, cwd: rawCwd, provider });
         const cwd = proj.cwd;
 
         if (!hasBefore || provider !== "agy") {
@@ -1147,12 +2350,18 @@ export function createAppServer(opts = {}) {
             sendJson(
               res,
               200,
-              applyChatMetaToSession({
-                source: "memory",
-                hasDiskHistory: true,
-                provider,
-                ...memPage,
-              }),
+              applyChatMetaToSession(
+                prependForkHistoryIfAny(
+                  sessionId,
+                  {
+                    source: "memory",
+                    hasDiskHistory: true,
+                    provider,
+                    ...memPage,
+                  },
+                  { hasBefore },
+                ),
+              ),
               {},
               req,
             );
@@ -1165,36 +2374,56 @@ export function createAppServer(opts = {}) {
           sendJson(
             res,
             200,
-            applyChatMetaToSession({
-              source: "missing",
-              provider,
-              acpAttached: Boolean(loadedOther),
-              hasDiskHistory: false,
-              sessionId,
-              cwd,
-              messages: [],
-              totalMessages: 0,
-              startIndex: 0,
-              endIndex: 0,
-              nextBefore: 0,
-              hasMore: false,
-              modelState: null,
-              awaitingProceed: false,
-            }),
+            applyChatMetaToSession(
+              prependForkHistoryIfAny(
+                sessionId,
+                {
+                  source: "missing",
+                  provider,
+                  acpAttached: Boolean(loadedOther),
+                  hasDiskHistory: false,
+                  sessionId,
+                  cwd,
+                  messages: [],
+                  totalMessages: 0,
+                  startIndex: 0,
+                  endIndex: 0,
+                  nextBefore: 0,
+                  hasMore: false,
+                  modelState: null,
+                  awaitingProceed: false,
+                },
+                { hasBefore },
+              ),
+            ),
             {},
             req,
           );
           return;
         }
 
-        const diskPage = readTranscriptPageFromDisk(sessionId, { cwd, limit, before });
+        const loadedBeforeDisk = acp.getLoadedSession(sessionId);
+        const diskDbTitle = projectStore.getSessionTitle(sessionId);
+        const resolvedDiskTitle = !isGenericSessionTitle(diskDbTitle)
+          ? diskDbTitle
+          : !isGenericSessionTitle(loadedBeforeDisk?.title)
+            ? loadedBeforeDisk.title
+            : undefined;
+        const diskPage = readTranscriptPageFromDisk(sessionId, {
+          cwd,
+          ...(resolvedDiskTitle ? { title: resolvedDiskTitle } : {}),
+          geminiRoot: opts.geminiRoot,
+          limit,
+          before,
+        });
         if (diskPage) {
-          const loaded = acp.getLoadedSession(sessionId);
+          const loaded = loadedBeforeDisk;
           const modelState =
             loaded?.modelState ||
-            acp.chatModelStore.resolve(sessionId, diskPage.modelHints || null, {
+            acp.chatModelStore?.resolve?.(sessionId, diskPage.modelHints || null, {
               defaultCfg: currentConfig,
-            });
+            }) ||
+            null;
           const diskMessages =
             acp.applyLiveTurnDurations?.(sessionId, diskPage.messages || []) ||
             diskPage.messages ||
@@ -1202,14 +2431,20 @@ export function createAppServer(opts = {}) {
           sendJson(
             res,
             200,
-            applyChatMetaToSession({
-              ...diskPage,
-              messages: diskMessages,
-              provider: "agy",
-              acpAttached: Boolean(loaded),
-              modelState,
-              awaitingProceed: Boolean(loaded?.awaitingProceed),
-            }),
+            applyChatMetaToSession(
+              prependForkHistoryIfAny(
+                sessionId,
+                {
+                  ...diskPage,
+                  messages: diskMessages,
+                  provider: "agy",
+                  acpAttached: Boolean(loaded),
+                  modelState,
+                  awaitingProceed: Boolean(loaded?.awaitingProceed),
+                },
+                { hasBefore },
+              ),
+            ),
             {},
             req,
           );
@@ -1219,26 +2454,33 @@ export function createAppServer(opts = {}) {
         const loadedMissing = acp.getLoadedSession(sessionId);
         const missingModelState =
           loadedMissing?.modelState ||
-          acp.chatModelStore.resolve(sessionId, null, { defaultCfg: currentConfig });
+          acp.chatModelStore?.resolve?.(sessionId, null, { defaultCfg: currentConfig }) ||
+          null;
         sendJson(
           res,
           200,
-          applyChatMetaToSession({
-            source: "missing",
-            provider: "agy",
-            acpAttached: Boolean(loadedMissing),
-            hasDiskHistory: false,
-            sessionId,
-            cwd,
-            messages: [],
-            totalMessages: 0,
-            startIndex: 0,
-            endIndex: 0,
-            nextBefore: 0,
-            hasMore: false,
-            modelState: missingModelState,
-            awaitingProceed: Boolean(loadedMissing?.awaitingProceed),
-          }),
+          applyChatMetaToSession(
+            prependForkHistoryIfAny(
+              sessionId,
+              {
+                source: "missing",
+                provider: "agy",
+                acpAttached: Boolean(loadedMissing),
+                hasDiskHistory: false,
+                sessionId,
+                cwd,
+                messages: [],
+                totalMessages: 0,
+                startIndex: 0,
+                endIndex: 0,
+                nextBefore: 0,
+                hasMore: false,
+                modelState: missingModelState,
+                awaitingProceed: Boolean(loadedMissing?.awaitingProceed),
+              },
+              { hasBefore },
+            ),
+          ),
         );
         return;
       }
@@ -1247,14 +2489,37 @@ export function createAppServer(opts = {}) {
       if (handoffPreviewMatch && method === "POST") {
         const reqSessionId = decodeURIComponent(handoffPreviewMatch[1]);
         const body = await readJsonBody(req);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, {
+          sessionId: reqSessionId,
+          explicitNodeId: body.nodeId,
+        });
+        if (targetNodeId) {
+          const forwardBody = { ...body };
+          delete forwardBody.nodeId;
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: stripNodeIdFromQuery(urlObj),
+            body: forwardBody,
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
         const target = threadStore.resolveTarget(reqSessionId, body.fromProvider || null);
         const existingThread = target.thread;
         const activeSeg = existingThread ? threadStore.getActiveSegment(existingThread.threadId) : null;
         const fromProvider = activeSeg?.provider || registry.resolveProviderId(target.activeSessionId, body.fromProvider || null);
         const targetProvider = body.targetProvider === "opencode" ? "opencode" : "agy";
+        const targetBridge = registry.getProvider(targetProvider);
+        if (!targetBridge || (typeof targetBridge.isEnabled === "function" && !targetBridge.isEnabled())) {
+          const err = new Error(
+            `${targetProvider === "opencode" ? "OpenCode" : "Antigravity"} ACP is not available on this host`,
+          );
+          err.statusCode = 503;
+          throw err;
+        }
         const mode = typeof body.mode === "string" && body.mode.trim() ? body.mode.trim() : "balanced";
         const rawCwd = typeof body.cwd === "string" && body.cwd.trim() ? expandHome(body.cwd) : "";
-        const proj = projectStore.resolveForSession({
+        const proj = resolveSessionProject({
           sessionId: target.threadId,
           cwd: rawCwd || existingThread?.cwd || "",
           provider: existingThread ? existingThread.segments[0]?.provider || "agy" : fromProvider,
@@ -1365,6 +2630,47 @@ export function createAppServer(opts = {}) {
       const swarmMatch = /^\/api\/sessions\/([^/]+)\/swarm$/.exec(pathname);
       if (swarmMatch && method === "GET") {
         const sessionId = decodeURIComponent(swarmMatch[1]);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId });
+        if (targetNodeId) {
+          const node = nodeRegistry.getNode(targetNodeId);
+          if (!node?.online) {
+            sendJson(
+              res,
+              200,
+              { active: false, sessionId, offline: true, nodeId: targetNodeId, members: [], messages: [] },
+              {},
+              req,
+            );
+            return;
+          }
+          try {
+            const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+              method: "GET",
+              path: stripNodeIdFromQuery(urlObj),
+            });
+            if (forwarded.status < 400 && Array.isArray(forwarded.data?.members)) {
+              nodeRegistry.registerSessionIds(
+                targetNodeId,
+                forwarded.data.members.map((m) => m?.conversationId).filter(Boolean),
+              );
+            }
+            sendJson(res, forwarded.status, forwarded.data, {}, req);
+            return;
+          } catch (err) {
+            const status = err?.statusCode || 502;
+            if (status === 502 || status === 503 || status === 504) {
+              sendJson(
+                res,
+                200,
+                { active: false, sessionId, offline: true, nodeId: targetNodeId, members: [], messages: [] },
+                {},
+                req,
+              );
+              return;
+            }
+            throw err;
+          }
+        }
         const hintProvider = urlObj.searchParams.get("provider") || null;
         const latestAgy = threadStore.getLatestSegmentForProvider(sessionId, "agy");
         if (latestAgy) {
@@ -1381,16 +2687,66 @@ export function createAppServer(opts = {}) {
         return;
       }
 
-      const sessMatch = /^\/api\/sessions\/([^/]+)\/(resume|load|config|model-state|proceed|prompt|cancel|close)$/.exec(pathname);
+      const sessMatch = /^\/api\/sessions\/([^/]+)\/(resume|load|config|model-state|proceed|prompt|cancel|close|fork)$/.exec(pathname);
       if (sessMatch && method === "POST") {
         const reqSessionId = decodeURIComponent(sessMatch[1]);
         const action = sessMatch[2];
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId: reqSessionId });
+        if (targetNodeId) {
+          const body = await readJsonBody(req, action === "prompt" ? PROMPT_BODY_LIMIT : JSON_BODY_LIMIT);
+          const forwardBody = { ...body };
+          delete forwardBody.nodeId;
+          const hasBody = Object.keys(forwardBody).length > 0;
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: stripNodeIdFromQuery(urlObj),
+            ...(hasBody ? { body: forwardBody } : {}),
+          });
+          if (forwarded.status < 400 && forwarded.data && typeof forwarded.data === "object") {
+            if (action === "fork") {
+              nodeRegistry.registerSessionIds(
+                targetNodeId,
+                [forwarded.data.sessionId, forwarded.data.session?.sessionId].filter(Boolean),
+              );
+            } else if (action === "load") {
+              nodeRegistry.saveTranscriptCache(targetNodeId, reqSessionId, forwarded.data);
+            } else if (action === "prompt" && forwarded.data.switched) {
+              nodeRegistry.registerSessionIds(
+                targetNodeId,
+                [forwarded.data.sessionId, forwarded.data.activeSessionId].filter(Boolean),
+              );
+            }
+            sendJson(res, forwarded.status, enrichRemoteSessionPayload(targetNodeId, forwarded.data), {}, req);
+          } else {
+            sendJson(res, forwarded.status, forwarded.data, {}, req);
+          }
+          return;
+        }
         const target = threadStore.resolveTarget(reqSessionId, null);
         const sessionId = target.activeSessionId;
+        const resolveActionCwd = (explicitCwd, targetObj, provider = "agy") => {
+          const cleanExplicit =
+            typeof explicitCwd === "string" && explicitCwd.trim() ? expandHome(explicitCwd) : "";
+          if (cleanExplicit) return cleanExplicit;
+          if (targetObj.thread?.cwd) return targetObj.thread.cwd;
+          const proj = resolveSessionProject({
+            sessionId: targetObj.threadId,
+            cwd: "",
+            provider: targetObj.thread ? targetObj.thread.segments[0]?.provider || "agy" : provider,
+          });
+          if (proj.cwd) return proj.cwd;
+          if (
+            proj.projectKey === "__unassigned__" ||
+            (Boolean(proj.projectId) && !proj.projectCwd && !(proj.projectWorkspacePaths?.length))
+          ) {
+            return getLocalHomeDir();
+          }
+          return undefined;
+        };
         if (action === "resume") {
           const body = await readJsonBody(req);
           const resolvedProv = target.activeProvider || body.provider || registry.resolveProviderId(sessionId, null);
-          const resumeCwd = body.cwd || target.thread?.cwd;
+          const resumeCwd = resolveActionCwd(body.cwd, target, resolvedProv);
           if (resolvedProv !== "agy" && !registry.getLoadedSession(sessionId, resolvedProv)) {
             await registry.loadSession({
               sessionId,
@@ -1415,9 +2771,10 @@ export function createAppServer(opts = {}) {
         if (action === "load") {
           const body = await readJsonBody(req);
           const resolvedProv = target.activeProvider || body.provider || null;
+          const loadCwd = resolveActionCwd(body.cwd, target, resolvedProv || "agy");
           const session = await registry.loadSession({
             sessionId,
-            cwd: body.cwd || target.thread?.cwd,
+            cwd: loadCwd,
             force: Boolean(body.force),
             limit: Number(body.limit || DEFAULT_PAGE_LIMIT),
             provider: resolvedProv,
@@ -1439,7 +2796,7 @@ export function createAppServer(opts = {}) {
           if (resolvedProv !== "agy" && !registry.getLoadedSession(sessionId, resolvedProv)) {
             await registry.loadSession({
               sessionId,
-              cwd: body.cwd || target.thread?.cwd,
+              cwd: resolveActionCwd(body.cwd, target, resolvedProv),
               limit: MAX_PAGE_LIMIT,
               provider: resolvedProv,
             });
@@ -1473,10 +2830,11 @@ export function createAppServer(opts = {}) {
         }
         if (action === "proceed") {
           const body = await readJsonBody(req);
+          const proceedProv = target.activeProvider || body.provider || null;
           const result = await registry.proceedWithExecutor(
             sessionId,
-            { cwd: body.cwd || target.thread?.cwd },
-            target.activeProvider || body.provider || null,
+            { cwd: resolveActionCwd(body.cwd, target, proceedProv || "agy") },
+            proceedProv,
           );
           sendJson(res, 202, result);
           return;
@@ -1487,6 +2845,14 @@ export function createAppServer(opts = {}) {
           if (pendingSwitch) {
             const curProv = target.activeProvider || registry.resolveProviderId(sessionId, body.provider || null);
             const targetProv = pendingSwitch.targetProvider === "opencode" ? "opencode" : "agy";
+            const targetBridge = registry.getProvider(targetProv);
+            if (!targetBridge || (typeof targetBridge.isEnabled === "function" && !targetBridge.isEnabled())) {
+              const err = new Error(
+                `${targetProv === "opencode" ? "OpenCode" : "Antigravity"} ACP is not available on this host`,
+              );
+              err.statusCode = 503;
+              throw err;
+            }
             const curLoaded = registry.getLoadedSession(sessionId, curProv);
             if (curLoaded?.busy) {
               const err = new Error("Wait for the active turn to finish before switching backends");
@@ -1495,7 +2861,7 @@ export function createAppServer(opts = {}) {
             }
 
             const existingThread = target.thread;
-            const rootProj = projectStore.resolveForSession({
+            const rootProj = resolveSessionProject({
               sessionId: target.threadId,
               cwd: pendingSwitch.cwd || existingThread?.cwd || "",
               provider: existingThread ? existingThread.segments[0]?.provider || "agy" : curProv,
@@ -1707,8 +3073,21 @@ export function createAppServer(opts = {}) {
               },
               targetProv,
             );
+            const outPromptRes =
+              newSegIdx > 0 && promptRes?.userMessage && typeof promptRes.userMessage === "object"
+                ? {
+                    ...promptRes,
+                    userMessage: {
+                      ...promptRes.userMessage,
+                      id: String(promptRes.userMessage.id || "").startsWith(`seg${newSegIdx}:`)
+                        ? promptRes.userMessage.id
+                        : `seg${newSegIdx}:${promptRes.userMessage.id || "tail"}`,
+                      segmentIndex: newSegIdx,
+                    },
+                  }
+                : promptRes;
             sendJson(res, 202, {
-              ...promptRes,
+              ...outPromptRes,
               switched: true,
               reusedSession,
               sessionId: updatedThread.threadId,
@@ -1723,6 +3102,17 @@ export function createAppServer(opts = {}) {
             return;
           }
 
+          const forkRec = threadStore.getFork(sessionId);
+          let forkEnvelope = null;
+          if (forkRec && forkRec.forkMode === "context_seeded" && !forkRec.seedConsumed) {
+            const brief = threadStore.readForkBrief(sessionId);
+            if (brief) {
+              forkEnvelope = wrapHandoffEnvelope(brief, {
+                fromProvider: forkRec.parentProvider || "agy",
+                toProvider: forkRec.provider || "agy",
+              });
+            }
+          }
           const result = await registry.sendPrompt(
             sessionId,
             {
@@ -1730,10 +3120,240 @@ export function createAppServer(opts = {}) {
               attachments: Array.isArray(body.attachments) ? body.attachments : [],
               forcePhase: body.forcePhase || null,
               queueIfBusy: Boolean(body.queueIfBusy),
+              ...(forkEnvelope ? { handoffEnvelope: forkEnvelope } : {}),
             },
             target.activeProvider || body.provider || null,
           );
+          if (forkEnvelope) {
+            threadStore.consumeForkSeed(sessionId);
+          }
           sendJson(res, 202, result);
+          return;
+        }
+        if (action === "fork") {
+          const body = await readJsonBody(req);
+          const existingThread = target.thread;
+          const activeSeg = existingThread ? threadStore.getActiveSegment(existingThread.threadId) : null;
+          const sourceProv =
+            activeSeg?.provider ||
+            body.provider ||
+            registry.resolveProviderId(sessionId, null);
+          const loadedSrc = registry.getLoadedSession(sessionId, sourceProv);
+          if (loadedSrc?.busy) {
+            sendJson(res, 409, { error: "Wait for the current turn to finish before forking" });
+            return;
+          }
+
+          const rawCwd = typeof body.cwd === "string" && body.cwd.trim() ? expandHome(body.cwd) : "";
+          const proj = resolveSessionProject({
+            sessionId: target.threadId,
+            cwd: rawCwd || existingThread?.cwd || loadedSrc?.cwd || "",
+            provider: existingThread ? existingThread.segments[0]?.provider || "agy" : sourceProv,
+          });
+          const isFolderlessParent =
+            !rawCwd &&
+            !proj.cwd &&
+            (proj.projectKey === "__unassigned__" ||
+              (Boolean(proj.projectId) && !proj.projectCwd && !(proj.projectWorkspacePaths?.length)));
+          const forkCwd = isFolderlessParent
+            ? ""
+            : rawCwd || proj.cwd || existingThread?.cwd || loadedSrc?.cwd || "";
+          const srcMeta = chatMetaStore.get(target.threadId);
+          const rawSrcTitle =
+            srcMeta.customTitle ||
+            loadedSrc?.title ||
+            loadedSrc?.transcript?.title ||
+            (typeof body.sourceTitle === "string" ? body.sourceTitle.trim() : "");
+          const sourceTitle = rawSrcTitle || "Conversation";
+          const forkTitle =
+            typeof body.title === "string" && body.title.trim()
+              ? body.title.trim().slice(0, 160)
+              : formatForkTitle(sourceTitle);
+          const extraDirs = Array.isArray(existingThread?.additionalDirectories)
+            ? existingThread.additionalDirectories
+            : Array.isArray(loadedSrc?.additionalDirectories)
+              ? loadedSrc.additionalDirectories
+              : [];
+          const spawnForkCwd = isFolderlessParent ? getLocalHomeDir() : forkCwd || undefined;
+          const forkSqlProj =
+            isFolderlessParent && proj.projectId
+              ? resolveSqlProjectForNode(proj.projectId, "local", { refreshLocal: false })
+              : null;
+          const forkMetaPatch = {
+            title: forkTitle,
+            ...(forkSqlProj ? { projectId: forkSqlProj.id, nodeId: "local" } : {}),
+          };
+
+          if (!existingThread && registry.canProviderFork(sourceProv)) {
+            const forked = await registry.forkSession({
+              sessionId,
+              cwd: spawnForkCwd,
+              provider: sourceProv,
+            });
+            chatMetaStore.update(forked.sessionId, forkMetaPatch);
+            if (!chatMetaStore.stateStore && stateStore && forkSqlProj) {
+              stateStore.updateChatOverride(forked.sessionId, {
+                projectId: forkSqlProj.id,
+                nodeId: "local",
+              });
+            }
+            registry.setSessionLocalTitle(forked.sessionId, forkTitle, sourceProv);
+            const effSrcTitle = rawSrcTitle || forked.title || "Conversation";
+            const savedForkCwd = isFolderlessParent ? "" : forkCwd || forked.cwd || "";
+            threadStore.saveFork({
+              sessionId: forked.sessionId,
+              provider: sourceProv,
+              parentSessionId: target.threadId,
+              parentTitle: effSrcTitle,
+              parentProvider: sourceProv,
+              cwd: savedForkCwd,
+              projectId: proj.projectId,
+              projectName: proj.projectName,
+              projectKey: proj.projectKey,
+              projectCwd: proj.projectCwd,
+              projectWorkspacePaths: proj.projectWorkspacePaths,
+              forkMode: "native",
+            });
+            sendJson(
+              res,
+              201,
+              applyChatMetaToSession(
+                prependForkHistoryIfAny(forked.sessionId, {
+                  ...forked,
+                  cwd: savedForkCwd,
+                  title: forkTitle,
+                  provider: sourceProv,
+                  forkMode: "native",
+                }),
+              ),
+            );
+            return;
+          }
+
+          let sourceMessages = [];
+          if (existingThread) {
+            const rawCache = new Map();
+            for (let i = 0; i < existingThread.segments.length; i++) {
+              const seg = existingThread.segments[i];
+              if (i > 0) {
+                const banner = threadStore.buildSwitchBannerMessage(seg, i);
+                if (banner) sourceMessages.push(banner);
+              }
+              const { messages: segMsgs } = await fetchSlicedSegment(seg, {
+                limit: MAX_PAGE_LIMIT,
+                loadIfMissing: true,
+                rawCache,
+              });
+              sourceMessages.push(...segMsgs);
+            }
+          } else {
+            const collected = await collectSegmentMessages(
+              { sessionId, provider: sourceProv, cwd: forkCwd },
+              { limit: MAX_PAGE_LIMIT, loadIfMissing: true },
+            );
+            sourceMessages = collected.messages || [];
+          }
+
+          if (!sourceMessages.length) {
+            sendJson(res, 400, { error: "Cannot fork an empty conversation" });
+            return;
+          }
+
+          let sourceModelState = null;
+          let sourceOpenCodeModel;
+          let sourceOpenCodeEffort;
+          let sourceOpenCodeMode;
+          if (sourceProv === "agy") {
+            sourceModelState =
+              loadedSrc?.modelState ||
+              acp.chatModelStore?.resolve?.(sessionId, null, { defaultCfg: currentConfig }) ||
+              null;
+          } else {
+            const ocOpts = loadedSrc?.transcript?.configOptions || loadedSrc?.configOptions || [];
+            const findOpt = (cat, alt) =>
+              ocOpts.find((o) => o.category === cat || o.id === cat || (alt && o.id === alt))?.currentValue;
+            sourceOpenCodeModel = findOpt("model") || undefined;
+            sourceOpenCodeEffort = findOpt("thought_level", "effort") || undefined;
+            sourceOpenCodeMode = findOpt("mode") || undefined;
+          }
+
+          const latestAgySeg = existingThread
+            ? threadStore.getLatestSegmentForProvider(existingThread.threadId, "agy")
+            : sourceProv === "agy"
+              ? { sessionId }
+              : null;
+          const artifacts = latestAgySeg
+            ? discoverSessionArtifacts(latestAgySeg.sessionId, { geminiRoot: opts.geminiRoot })
+            : [];
+          const defaultArtNames = artifacts.filter((a) => a.defaultSelected).map((a) => a.name);
+          const artContents = latestAgySeg
+            ? readSessionArtifactsContent(latestAgySeg.sessionId, defaultArtNames, { geminiRoot: opts.geminiRoot })
+            : [];
+          const gitSummary = forkCwd ? await getGitSummary(forkCwd) : null;
+          const fromModelLabel = resolveSessionModelDisplay({
+            loaded: loadedSrc,
+            provider: sourceProv,
+            modelState: sourceModelState,
+          });
+          const mode = typeof body.mode === "string" && body.mode.trim() ? body.mode.trim() : "balanced";
+          const built = buildHandoffBrief({
+            fromProvider: sourceProv,
+            toProvider: sourceProv,
+            fromModelLabel,
+            toModelLabel: fromModelLabel,
+            cwd: forkCwd,
+            additionalDirectories: extraDirs,
+            gitSummary,
+            messages: sourceMessages,
+            artifacts: artContents,
+            mode,
+            isFork: true,
+            sourceTitle,
+          });
+
+          const created = await registry.createSession({
+            provider: sourceProv,
+            cwd: spawnForkCwd,
+            additionalDirectories: extraDirs,
+            modelState: sourceModelState,
+            model: sourceOpenCodeModel,
+            effort: sourceOpenCodeEffort,
+            mode: sourceOpenCodeMode,
+          });
+          chatMetaStore.update(created.sessionId, forkMetaPatch);
+          if (!chatMetaStore.stateStore && stateStore && forkSqlProj) {
+            stateStore.updateChatOverride(created.sessionId, {
+              projectId: forkSqlProj.id,
+              nodeId: "local",
+            });
+          }
+          registry.setSessionLocalTitle(created.sessionId, forkTitle, sourceProv);
+          threadStore.saveFork({
+            sessionId: created.sessionId,
+            provider: sourceProv,
+            parentSessionId: target.threadId,
+            parentTitle: sourceTitle,
+            parentProvider: sourceProv,
+            cwd: forkCwd,
+            projectId: proj.projectId,
+            projectName: proj.projectName,
+            projectKey: proj.projectKey,
+            projectCwd: proj.projectCwd,
+            projectWorkspacePaths: proj.projectWorkspacePaths,
+            mode,
+            forkMode: "context_seeded",
+            briefMarkdown: built.markdown,
+            snapshotMessages: sourceMessages,
+            estTokens: built.stats.estTokens,
+          });
+          const combinedPage = prependForkHistoryIfAny(created.sessionId, {
+            ...created,
+            cwd: isFolderlessParent ? "" : forkCwd || created.cwd,
+            title: forkTitle,
+            provider: sourceProv,
+            forkMode: "context_seeded",
+          });
+          sendJson(res, 201, applyChatMetaToSession(combinedPage));
           return;
         }
         if (action === "cancel") {
@@ -1752,6 +3372,15 @@ export function createAppServer(opts = {}) {
       if (queueItemSendMatch && method === "POST") {
         const reqSessionId = decodeURIComponent(queueItemSendMatch[1]);
         const itemId = decodeURIComponent(queueItemSendMatch[2]);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId: reqSessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
         const target = threadStore.resolveTarget(reqSessionId, null);
         const result = await registry.sendQueuedMessageNow(target.activeSessionId, itemId, target.activeProvider);
         sendJson(res, 202, result);
@@ -1762,6 +3391,15 @@ export function createAppServer(opts = {}) {
       if (queueItemMatch && method === "DELETE") {
         const reqSessionId = decodeURIComponent(queueItemMatch[1]);
         const itemId = decodeURIComponent(queueItemMatch[2]);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId: reqSessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "DELETE",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
         const target = threadStore.resolveTarget(reqSessionId, null);
         const result = registry.removeQueuedMessage(target.activeSessionId, itemId, target.activeProvider);
         sendJson(res, 200, result);
@@ -1771,6 +3409,15 @@ export function createAppServer(opts = {}) {
       const queueMatch = /^\/api\/sessions\/([^/]+)\/queue$/.exec(pathname);
       if (queueMatch && method === "DELETE") {
         const reqSessionId = decodeURIComponent(queueMatch[1]);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId: reqSessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "DELETE",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
         const target = threadStore.resolveTarget(reqSessionId, null);
         const result = registry.clearQueuedMessages(target.activeSessionId, target.activeProvider);
         sendJson(res, 200, result);
@@ -1779,8 +3426,24 @@ export function createAppServer(opts = {}) {
 
       const permMatch = /^\/api\/permissions\/([^/]+)$/.exec(pathname);
       if (permMatch && method === "POST") {
+        const rawReqId = decodeURIComponent(permMatch[1]);
         const body = await readJsonBody(req);
-        const result = registry.resolvePermission(decodeURIComponent(permMatch[1]), {
+        const scoped = !spokeMode && nodeRegistry ? parseNodeScopedId(rawReqId) : null;
+        const targetNodeId =
+          scoped?.nodeId || resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+        if (targetNodeId) {
+          const innerReqId = scoped ? scoped.innerId : rawReqId;
+          const forwardBody = { ...body };
+          delete forwardBody.nodeId;
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: `/api/permissions/${encodeURIComponent(innerReqId)}`,
+            body: forwardBody,
+          });
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
+        const result = registry.resolvePermission(rawReqId, {
           optionId: body.optionId,
           cancelled: Boolean(body.cancelled),
         });
@@ -1790,8 +3453,24 @@ export function createAppServer(opts = {}) {
 
       const qMatch = /^\/api\/questions\/([^/]+)$/.exec(pathname);
       if (qMatch && method === "POST") {
+        const rawReqId = decodeURIComponent(qMatch[1]);
         const body = await readJsonBody(req);
-        const result = registry.resolveQuestion(decodeURIComponent(qMatch[1]), {
+        const scoped = !spokeMode && nodeRegistry ? parseNodeScopedId(rawReqId) : null;
+        const targetNodeId =
+          scoped?.nodeId || resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+        if (targetNodeId) {
+          const innerReqId = scoped ? scoped.innerId : rawReqId;
+          const forwardBody = { ...body };
+          delete forwardBody.nodeId;
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: `/api/questions/${encodeURIComponent(innerReqId)}`,
+            body: forwardBody,
+          });
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
+        const result = registry.resolveQuestion(rawReqId, {
           action: body.action,
           content: body.content,
           answers: body.answers,
@@ -1837,8 +3516,9 @@ export function createAppServer(opts = {}) {
 
       if (method === "GET" && pathname === "/api/usage/overview") {
         const group = urlObj.searchParams.get("group") || "grouped";
+        const device = urlObj.searchParams.get("device") || "all";
         const usageCfg = extractUsageQuotaConfig(currentConfig);
-        const overview = runUsageOp(() => queryOverview(usageStore, { group, config: usageCfg }));
+        const overview = runUsageOp(() => queryOverview(usageStore, { group, device, config: usageCfg }));
         sendJson(res, 200, overview, {}, req);
         return;
       }
@@ -1852,6 +3532,7 @@ export function createAppServer(opts = {}) {
             group: urlObj.searchParams.get("group") || "grouped",
             pool: urlObj.searchParams.get("pool") || "all",
             project: urlObj.searchParams.get("project") || "all",
+            device: urlObj.searchParams.get("device") || "all",
             query: urlObj.searchParams.get("q") || "",
             sortBy: urlObj.searchParams.get("sort") || "cost",
             sortDir: urlObj.searchParams.get("dir") || "desc",
@@ -1883,6 +3564,7 @@ export function createAppServer(opts = {}) {
             until: urlObj.searchParams.get("until") || null,
             includeSubagents: group !== "flat",
             pool: urlObj.searchParams.get("pool") || "all",
+            device: urlObj.searchParams.get("device") || "all",
             config: usageCfg,
           }),
         );
@@ -1909,6 +3591,7 @@ export function createAppServer(opts = {}) {
             group: urlObj.searchParams.get("group") || "grouped",
             pool: urlObj.searchParams.get("pool") || "all",
             project: urlObj.searchParams.get("project") || "all",
+            device: urlObj.searchParams.get("device") || "all",
             query: urlObj.searchParams.get("q") || "",
             sortBy: urlObj.searchParams.get("sort") || "cost",
             sortDir: urlObj.searchParams.get("dir") || "desc",
@@ -1938,6 +3621,64 @@ export function createAppServer(opts = {}) {
         return;
       }
 
+      if (method === "POST" && pathname === "/api/usage/snapshot") {
+        if (spokeMode || !stateStore) {
+          sendJson(res, 404, { error: "Not Found" });
+          return;
+        }
+        runUsageOp(() => usageStore.refresh({ force: true }));
+        sendJson(res, 200, { ok: true, ledger: stateStore.getLedgerStats() });
+        return;
+      }
+
+      if (method === "DELETE" && pathname === "/api/usage/ledger") {
+        if (spokeMode || !stateStore) {
+          sendJson(res, 404, { error: "Not Found" });
+          return;
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const confirmed = body?.confirm === true || urlObj.searchParams.get("confirm") === "1";
+        if (!confirmed) {
+          sendJson(res, 400, {
+            error: "Explicit confirmation (confirm: true) is required to purge deleted usage history",
+          });
+          return;
+        }
+        const cid =
+          (typeof body?.cid === "string" && body.cid.trim()) ||
+          urlObj.searchParams.get("cid") ||
+          null;
+        const projectId =
+          (typeof body?.projectId === "string" && body.projectId.trim()) ||
+          urlObj.searchParams.get("projectId") ||
+          null;
+        const targetNodeId =
+          (typeof body?.nodeId === "string" && body.nodeId.trim()) ||
+          urlObj.searchParams.get("nodeId") ||
+          null;
+
+        const hubPurge = stateStore.purgeDeletedUsage({ cid, projectId });
+        let nodePurged = 0;
+        if (nodeRegistry && targetNodeId !== "local") {
+          const targetNodes =
+            targetNodeId && targetNodeId !== "all"
+              ? [targetNodeId]
+              : nodeRegistry.listNodes().map((n) => n.id);
+          for (const nid of targetNodes) {
+            const nRes = nodeRegistry.purgeNodeDeletedUsage(nid, { cid, projectId });
+            nodePurged += Number(nRes?.purgedTranscripts || 0);
+          }
+        }
+        broadcastProjectsUpdated();
+        sendJson(res, 200, {
+          ok: true,
+          ...hubPurge,
+          nodePurged,
+          ledger: stateStore.getLedgerStats(),
+        });
+        return;
+      }
+
       if (pathname === "/api/usage/config") {
         if (method === "GET") {
           sendJson(res, 200, extractUsageQuotaConfig(currentConfig));
@@ -1958,12 +3699,29 @@ export function createAppServer(opts = {}) {
         } catch {
           sessions = [];
         }
+        let workspaces = listWorkspaces(currentConfig, sessions, workspaceListOpts());
+        let extraNodeDefaults = null;
+        if (isMultiNodeRequest(req, urlObj)) {
+          const remote = nodeRegistry.listRemoteInventory({ chatMetaStore });
+          workspaces = [...workspaces, ...remote.workspaces];
+          extraNodeDefaults = {
+            local: {
+              label: nodeRegistry.getLocalLabel(),
+              online: true,
+              platform: process.platform,
+              defaultParentDir: defaultParentDirLabel(),
+              pathSep: path.sep,
+            },
+            ...remote.nodeDefaults,
+          };
+        }
         sendJson(
           res,
           200,
           {
-            workspaces: listWorkspaces(currentConfig, sessions, workspaceListOpts()),
-            defaultParentDir: "~/Projects",
+            workspaces,
+            defaultParentDir: defaultParentDirLabel(),
+            ...(extraNodeDefaults ? { nodeDefaults: extraNodeDefaults } : {}),
           },
           {},
           req,
@@ -1973,6 +3731,76 @@ export function createAppServer(opts = {}) {
 
       if (method === "POST" && pathname === "/api/workspaces") {
         const body = await readJsonBody(req);
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: "/api/workspaces",
+            body: {
+              parentDir: body.parentDir,
+              name: body.name,
+              initGit: Boolean(body.initGit),
+            },
+          });
+          if (forwarded.status >= 400) {
+            sendJson(res, forwarded.status, forwarded.data);
+            return;
+          }
+          const node = nodeRegistry.getNode(targetNodeId);
+          const createdWs = forwarded.data?.workspace
+            ? {
+                ...forwarded.data.workspace,
+                nodeId: targetNodeId,
+                nodeLabel: node?.label || targetNodeId,
+                nodeOnline: true,
+              }
+            : null;
+          if (stateStore && (createdWs?.path || createdWs?.cwd)) {
+            const fp = createdWs.path || createdWs.cwd;
+            stateStore.registerProject({
+              nodeId: targetNodeId,
+              nodeLabel: node?.label || targetNodeId,
+              name:
+                (typeof body.name === "string" && body.name.trim()) ||
+                createdWs.name ||
+                path.basename(fp),
+              workspacePaths: [fp],
+              source: "manual",
+              allowExisting: true,
+            });
+            broadcastProjectsUpdated();
+          }
+          let localSessions = [];
+          try {
+            localSessions = await listCollapsedSessions();
+          } catch {
+            localSessions = [];
+          }
+          const localWorkspaces = listWorkspaces(currentConfig, localSessions, workspaceListOpts());
+          const remote = nodeRegistry.listRemoteInventory({ chatMetaStore });
+          const mergedWorkspaces = [...localWorkspaces, ...remote.workspaces];
+          if (
+            createdWs?.cwd &&
+            !mergedWorkspaces.some((w) => (w.nodeId || "local") === targetNodeId && w.cwd === createdWs.cwd)
+          ) {
+            mergedWorkspaces.unshift({
+              cwd: createdWs.cwd,
+              name: createdWs.name || path.basename(createdWs.path || createdWs.cwd),
+              path: createdWs.path || createdWs.cwd,
+              sessionCount: 0,
+              lastUsed: new Date().toISOString(),
+              nodeId: targetNodeId,
+              nodeLabel: node?.label || targetNodeId,
+              nodeOnline: true,
+            });
+          }
+          sendJson(res, forwarded.status, {
+            ok: true,
+            workspace: createdWs,
+            workspaces: mergedWorkspaces,
+          });
+          return;
+        }
         const created = await createWorkspaceFolder(
           {
             parentDir: body.parentDir,
@@ -1982,6 +3810,17 @@ export function createAppServer(opts = {}) {
           { homeDir: opts.homeDir },
         );
         createdWorkspaces.add(created.path);
+        if (stateStore) {
+          stateStore.registerProject({
+            nodeId: "local",
+            nodeLabel: nodeRegistry?.getLocalLabel?.() || opts.localLabel || os.hostname(),
+            name: (typeof body.name === "string" && body.name.trim()) || path.basename(created.path),
+            workspacePaths: [created.path],
+            source: "manual",
+            allowExisting: true,
+          });
+          broadcastProjectsUpdated();
+        }
         let sessions = [];
         try {
           sessions = await listCollapsedSessions();
@@ -1993,9 +3832,625 @@ export function createAppServer(opts = {}) {
         return;
       }
 
+      // Hub-verified remote cleanup helper shared by /api/storage/cleanup and DELETE /api/projects/:id
+      async function runRemoteVerifiedCleanup(targetNodeId, cleanupBody = {}) {
+        const cleanBody = { ...(cleanupBody && typeof cleanupBody === "object" ? cleanupBody : {}) };
+        delete cleanBody.nodeId;
+        const previewRes = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+          method: "POST",
+          path: "/api/storage/cleanup",
+          body: { ...cleanBody, dryRun: true },
+        });
+        if (previewRes.status >= 400) {
+          return { status: previewRes.status, data: previewRes.data };
+        }
+        const previewData = previewRes.data || {};
+        const manifest = nodeRegistry.getUsageManifest(targetNodeId) || {};
+        const skippedUncommitted = [];
+        const hubVerifiedConversationIds = [];
+
+        for (const cand of previewData.agyCandidates || []) {
+          if (cand.hasDiskTranscript && !Object.hasOwn(manifest, cand.sessionId)) {
+            skippedUncommitted.push({ sessionId: cand.sessionId, reason: "uncommitted_transcript" });
+          } else {
+            hubVerifiedConversationIds.push(cand.sessionId);
+          }
+        }
+        for (const oc of previewData.opencodeCandidates || []) {
+          hubVerifiedConversationIds.push(oc.sessionId);
+        }
+
+        const hasScratchWork = (previewData.scratchCandidates || []).length > 0;
+        const hasConvWork = hubVerifiedConversationIds.length > 0;
+        if (!hasScratchWork && !hasConvWork) {
+          return {
+            status: 200,
+            data: {
+              dryRun: false,
+              removedScratch: [],
+              freedScratchBytes: 0,
+              deletedAgy: [],
+              deletedOpencode: [],
+              skippedBusy: previewData.skippedBusy || [],
+              skippedProtected: previewData.skippedProtected || [],
+              skippedUncommitted,
+              errors: [],
+              totalFreedBytes: 0,
+            },
+          };
+        }
+
+        const execRes = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+          method: "POST",
+          path: "/api/storage/cleanup",
+          body: {
+            ...cleanBody,
+            dryRun: false,
+            sessionIds: hasScratchWork
+              ? cleanBody.sessionIds
+              : hubVerifiedConversationIds,
+            includeConversations: hasConvWork,
+            hubLedgerVerified: true,
+            hubVerifiedConversationIds,
+          },
+        });
+        if (execRes.status < 400 && execRes.data && typeof execRes.data === "object") {
+          execRes.data.skippedUncommitted = [
+            ...(execRes.data.skippedUncommitted || []),
+            ...skippedUncommitted,
+          ];
+        }
+        return execRes;
+      }
+
+      // Explicit SQLite Project Registry & Browser routes
+      if (method === "GET" && pathname === "/api/projects") {
+        if (spokeMode || !stateStore) {
+          sendJson(res, 404, { error: "Not Found" });
+          return;
+        }
+        try {
+          projectStore.refresh();
+        } catch {
+          // Ignore transient scan error
+        }
+        const filterNodeId = urlObj.searchParams.get("nodeId") || null;
+        const includeHidden = urlObj.searchParams.get("includeHidden") === "1";
+        const includeMerged = urlObj.searchParams.get("includeMerged") === "1";
+        const projects = stateStore.listProjects({
+          nodeId: filterNodeId,
+          includeHidden,
+          includeMerged,
+        });
+        sendJson(res, 200, {
+          projects,
+          defaultParentDir: defaultParentDirLabel(),
+        }, {}, req);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/projects") {
+        if (spokeMode || !stateStore) {
+          sendJson(res, 404, { error: "Not Found" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const mode =
+          body.mode === "create" ? "create" : body.mode === "folderless" ? "folderless" : "existing";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId }) || "local";
+        const nodeLabel =
+          targetNodeId === "local"
+            ? nodeRegistry?.getLocalLabel?.() || opts.localLabel || os.hostname()
+            : nodeRegistry?.getNode?.(targetNodeId)?.label || targetNodeId;
+
+        if (mode === "folderless") {
+          const cleanName = typeof body.name === "string" ? body.name.trim() : "";
+          if (!cleanName) {
+            sendJson(res, 400, { error: "Project name is required" });
+            return;
+          }
+          const reg = stateStore.registerProject({
+            nodeId: targetNodeId,
+            nodeLabel,
+            name: cleanName,
+            workspacePaths: [],
+            source: "manual",
+            allowExisting: true,
+          });
+          broadcastProjectsUpdated();
+          sendJson(res, reg.created ? 201 : 200, {
+            ok: true,
+            project: reg.project,
+            created: reg.created,
+            restored: reg.restored,
+            workspacePath: "",
+          });
+          return;
+        }
+
+        let folderPath = "";
+        if (mode === "create") {
+          if (targetNodeId !== "local") {
+            const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+              method: "POST",
+              path: "/api/workspaces",
+              body: {
+                parentDir: body.parentDir,
+                name: body.name,
+                initGit: Boolean(body.initGit),
+              },
+            });
+            if (forwarded.status >= 400) {
+              sendJson(res, forwarded.status, forwarded.data);
+              return;
+            }
+            folderPath = forwarded.data?.workspace?.path || forwarded.data?.workspace?.cwd || "";
+          } else {
+            const created = await createWorkspaceFolder(
+              {
+                parentDir: body.parentDir,
+                name: body.name,
+                initGit: Boolean(body.initGit),
+              },
+              { homeDir: opts.homeDir },
+            );
+            createdWorkspaces.add(created.path);
+            folderPath = created.path;
+          }
+        } else {
+          const rawPath = typeof body.path === "string" ? body.path.trim() : "";
+          if (!rawPath) {
+            sendJson(res, 400, { error: "Project folder path is required" });
+            return;
+          }
+          if (targetNodeId !== "local") {
+            const check = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+              method: "GET",
+              path: `/api/fs/browse?path=${encodeURIComponent(rawPath)}`,
+            });
+            if (check.status >= 400) {
+              sendJson(res, check.status, check.data);
+              return;
+            }
+            folderPath = check.data?.path || rawPath;
+          } else {
+            const expanded = resolveUserPath(rawPath);
+            let realTarget;
+            try {
+              realTarget = fs.realpathSync(expanded);
+            } catch (err) {
+              const e = new Error(
+                err?.code === "ENOENT"
+                  ? `Directory not found: ${rawPath}`
+                  : err?.message || "Invalid directory",
+              );
+              e.statusCode = err?.code === "ENOENT" ? 404 : 400;
+              throw e;
+            }
+            if (!fs.statSync(realTarget).isDirectory()) {
+              const e = new Error(`Path is not a directory: ${rawPath}`);
+              e.statusCode = 400;
+              throw e;
+            }
+            const homeBase = opts.homeDir ? resolveUserPath(opts.homeDir) : os.homedir();
+            const homeReal = fs.existsSync(homeBase) ? fs.realpathSync(homeBase) : path.resolve(homeBase);
+            const geminiBase = path.join(homeReal, ".gemini");
+            const geminiReal = fs.existsSync(geminiBase) ? fs.realpathSync(geminiBase) : geminiBase;
+            if (!isWithinDir(realTarget, homeReal) || isWithinDir(realTarget, geminiReal)) {
+              const e = new Error(
+                "Project folder must be inside your home directory and outside ~/.gemini",
+              );
+              e.statusCode = 403;
+              throw e;
+            }
+            folderPath = realTarget;
+          }
+        }
+
+        const reg = stateStore.registerProject({
+          nodeId: targetNodeId,
+          nodeLabel,
+          name: (typeof body.name === "string" && body.name.trim()) || path.basename(folderPath),
+          workspacePaths: [folderPath],
+          source: "manual",
+          allowExisting: true,
+        });
+        broadcastProjectsUpdated();
+        sendJson(res, reg.created ? 201 : 200, {
+          ok: true,
+          project: reg.project,
+          created: reg.created,
+          restored: reg.restored,
+          workspacePath: folderPath,
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/projects/merge") {
+        if (spokeMode || !stateStore) {
+          sendJson(res, 404, { error: "Not Found" });
+          return;
+        }
+        try {
+          projectStore.refresh();
+        } catch {
+          // Ignore transient scan error
+        }
+        const body = await readJsonBody(req);
+        const rawSources = Array.isArray(body.sourceIds) ? body.sourceIds : [];
+        const rawTarget = typeof body.targetId === "string" ? body.targetId.trim() : "";
+
+        const resolveSqlProjectId = (rawId, hintNodeId = null) => {
+          const clean = String(rawId || "").trim();
+          if (!clean) return "";
+          const hint = hintNodeId || null;
+          const byNode = hint ? stateStore.resolveCanonicalProjectId(clean, { nodeId: hint }) : "";
+          if (byNode && stateStore.getProject(byNode)) return byNode;
+          const localCanon = stateStore.resolveCanonicalProjectId(clean, { nodeId: "local" });
+          if (localCanon && stateStore.getProject(localCanon)) return localCanon;
+          const anyCanon = stateStore.resolveCanonicalProjectId(clean);
+          if (anyCanon && stateStore.getProject(anyCanon)) return anyCanon;
+          const lookup = stateStore.resolveProjectForLookup({
+            nodeId: hint || "local",
+            projectId: clean,
+            projectKey: clean,
+          });
+          if (lookup?.project?.id) return lookup.project.id;
+          const direct = stateStore.getProject(clean);
+          if (direct) return direct.id;
+          return clean;
+        };
+
+        const localSessions = await listCollapsedSessions().catch(() => []);
+        const remoteSessions = nodeRegistry
+          ? nodeRegistry.listRemoteInventory({ chatMetaStore }).sessions
+          : [];
+        const liveSessionCountsByProject = new Map();
+        for (const s of [...localSessions, ...remoteSessions]) {
+          const nid = s.nodeId || "local";
+          const ovId = stateStore.getChatOverride(s.sessionId)?.projectOverrideId;
+          let proj = ovId ? stateStore.getProject(ovId) : null;
+          if (!proj) {
+            proj =
+              stateStore.resolveProjectForLookup({
+                nodeId: nid,
+                projectId: s.projectId,
+                projectKey: s.projectKey,
+                cwd: s.cwd || s.projectCwd,
+              })?.project || null;
+          }
+          if (proj?.id) {
+            liveSessionCountsByProject.set(
+              proj.id,
+              (liveSessionCountsByProject.get(proj.id) || 0) + 1,
+            );
+          }
+        }
+
+        const sourceIds = rawSources.map((id) => resolveSqlProjectId(id, body.sourceNodeId));
+        const targetId = resolveSqlProjectId(rawTarget, body.targetNodeId || body.nodeId);
+        const merged = stateStore.mergeProjects({
+          sourceIds,
+          targetId,
+          targetName: typeof body.targetName === "string" ? body.targetName : null,
+          liveSessionCountsByProject,
+        });
+        broadcastProjectsUpdated();
+        sendJson(res, 200, { ok: true, project: merged });
+        return;
+      }
+
+      const projectItemMatch = /^\/api\/projects\/([^/]+)$/.exec(pathname);
+      if (projectItemMatch && (method === "PATCH" || method === "DELETE")) {
+        if (spokeMode || !stateStore) {
+          sendJson(res, 404, { error: "Not Found" });
+          return;
+        }
+        try {
+          projectStore.refresh();
+        } catch {
+          // Ignore transient scan error
+        }
+        const rawPid = decodeURIComponent(projectItemMatch[1]);
+        const targetNodeHint = resolveTargetNodeId(req, urlObj) || "local";
+        const resolvedId =
+          stateStore.resolveCanonicalProjectId(rawPid, { nodeId: targetNodeHint }) ||
+          stateStore.resolveCanonicalProjectId(rawPid, { nodeId: "local" }) ||
+          stateStore.resolveCanonicalProjectId(rawPid) ||
+          stateStore.resolveProjectForLookup({
+            nodeId: targetNodeHint,
+            projectId: rawPid,
+            projectKey: rawPid,
+          })?.project?.id ||
+          stateStore.getProject(rawPid)?.id ||
+          rawPid;
+        const proj = stateStore.getProject(resolvedId);
+        if (!proj) {
+          sendJson(res, 404, { error: `Project not found: ${rawPid}` });
+          return;
+        }
+
+        if (method === "PATCH") {
+          const body = await readJsonBody(req);
+          const updated = stateStore.updateProject(proj.id, body || {});
+          broadcastProjectsUpdated();
+          sendJson(res, 200, { ok: true, project: updated });
+          return;
+        }
+
+        // DELETE /api/projects/:id -> hide project, optionally archive/clean chats, keep token history
+        const body = await readJsonBody(req).catch(() => ({}));
+        const archiveChats = body?.archiveChats !== false;
+        const cleanConversations = body?.cleanConversations === true;
+
+        const allSessions =
+          proj.nodeId === "local"
+            ? await listCollapsedSessions().catch(() => [])
+            : nodeRegistry
+              ? nodeRegistry.listRemoteInventory({ chatMetaStore }).sessions.filter((s) => s.nodeId === proj.nodeId)
+              : [];
+
+        const matchingIds = [];
+        for (const s of allSessions) {
+          if ((s.nodeId || "local") !== proj.nodeId) continue;
+          const ovId = stateStore.getChatOverride(s.sessionId)?.projectOverrideId;
+          let matchedId = ovId ? stateStore.getProject(ovId)?.id : null;
+          if (!matchedId) {
+            matchedId =
+              stateStore.resolveProjectForLookup({
+                nodeId: proj.nodeId,
+                projectId: s.projectId,
+                projectKey: s.projectKey,
+                cwd: s.cwd || s.projectCwd,
+              })?.project?.id || null;
+          }
+          if (
+            matchedId === proj.id ||
+            s.projectId === proj.id ||
+            (proj.externalId && s.projectId === proj.externalId)
+          ) {
+            matchingIds.push(s.sessionId);
+          }
+        }
+
+        const archiveIds = archiveChats ? matchingIds : [];
+        const removed = stateStore.removeProject(proj.id, {
+          archiveSessionIds: archiveIds,
+          markDeletedOnDisk: cleanConversations,
+        });
+
+        let cleanup = null;
+        if (cleanConversations && matchingIds.length > 0) {
+          if (proj.nodeId === "local") {
+            const { busySessionIds, loadedSessionIds } = collectBusyAndLoadedIds();
+            cleanup = await runStorageCleanup({
+              geminiRoot: opts.geminiRoot,
+              projectsDir: opts.projectsDir,
+              configDir: configOpts.configDir,
+              homeDir: opts.homeDir,
+              config: currentConfig,
+              stateStore,
+              usageStore: rawUsageStore,
+              registry,
+              sessions: allSessions,
+              chatMetaStore,
+              threadStore,
+              busySessionIds,
+              loadedSessionIds,
+              agyBin: currentConfig.agyBin,
+              execFileFn: opts.execFileFn,
+              options: {
+                dryRun: false,
+                includeScratch: false,
+                includeConversations: true,
+                protectUnarchived: false,
+                sessionIds: matchingIds,
+              },
+            });
+          } else if (nodeRegistry) {
+            const remoteCleanup = await runRemoteVerifiedCleanup(proj.nodeId, {
+              dryRun: false,
+              includeScratch: false,
+              includeConversations: true,
+              protectUnarchived: false,
+              sessionIds: matchingIds,
+            });
+            cleanup = remoteCleanup.data || null;
+          }
+        }
+
+        broadcastProjectsUpdated();
+        sendJson(res, 200, {
+          ok: true,
+          project: removed,
+          archivedSessionIds: archiveIds,
+          cleanup,
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/fs/browse") {
+        const targetNodeId = resolveTargetNodeId(req, urlObj);
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
+        const listing = listSubdirectories(urlObj.searchParams.get("path") || "", {
+          homeDir: opts.homeDir,
+        });
+        sendJson(res, 200, listing, {}, req);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/storage/stats") {
+        const targetNodeId = resolveTargetNodeId(req, urlObj);
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
+        const stats = inspectStorageUsage({
+          geminiRoot: opts.geminiRoot,
+          projectsDir: opts.projectsDir,
+          configDir: configOpts.configDir,
+          homeDir: opts.homeDir,
+          stateStore,
+        });
+        sendJson(res, 200, stats, {}, req);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/storage/cleanup") {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+        if (targetNodeId) {
+          if (body.dryRun !== false) {
+            const cleanBody = { ...body };
+            delete cleanBody.nodeId;
+            const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+              method: "POST",
+              path: "/api/storage/cleanup",
+              body: { ...cleanBody, dryRun: true },
+            });
+            sendJson(res, forwarded.status, forwarded.data);
+            return;
+          }
+          const remoteRes = await runRemoteVerifiedCleanup(targetNodeId, body);
+          sendJson(res, remoteRes.status, remoteRes.data);
+          return;
+        }
+
+        let effectiveStateStore = stateStore;
+        if (spokeMode) {
+          if (body.hubLedgerVerified === true && Array.isArray(body.hubVerifiedConversationIds)) {
+            const verifiedSet = new Set(body.hubVerifiedConversationIds.map((x) => String(x || "").trim()));
+            effectiveStateStore = {
+              hasCommittedTranscript: (cid) => verifiedSet.has(String(cid || "").trim()),
+            };
+          } else {
+            effectiveStateStore = null;
+          }
+        }
+        const sessions = await listCollapsedSessions().catch(() => []);
+        const { busySessionIds, loadedSessionIds } = collectBusyAndLoadedIds();
+        const result = await runStorageCleanup({
+          geminiRoot: opts.geminiRoot,
+          projectsDir: opts.projectsDir,
+          configDir: configOpts.configDir,
+          homeDir: opts.homeDir,
+          config: currentConfig,
+          stateStore: effectiveStateStore,
+          usageStore: rawUsageStore,
+          registry,
+          sessions,
+          chatMetaStore,
+          threadStore,
+          busySessionIds,
+          loadedSessionIds,
+          agyBin: currentConfig.agyBin,
+          execFileFn: opts.execFileFn,
+          options: body,
+        });
+        if (!spokeMode && result.dryRun === false && ((result.deletedAgy?.length || 0) > 0 || (result.deletedOpencode?.length || 0) > 0)) {
+          broadcastProjectsUpdated();
+        }
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/storage/compact") {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "POST",
+            path: "/api/storage/compact",
+            body: {
+              dryRun: body.dryRun !== false,
+              deleteBackups: Boolean(body.deleteBackups),
+            },
+          });
+          sendJson(res, forwarded.status, forwarded.data);
+          return;
+        }
+        const result = await runConversationCompact({
+          agyBin: currentConfig.agyBin,
+          config: currentConfig,
+          homeDir: opts.homeDir,
+          dryRun: body.dryRun !== false,
+          deleteBackups: Boolean(body.deleteBackups),
+          execFileFn: opts.execFileFn,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
       // Workspace inspection routes
       if (method === "GET" && pathname === "/api/workspace/environment") {
         const reqSessionId = urlObj.searchParams.get("sessionId") || "";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId: reqSessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          if (forwarded.status < 400 && forwarded.data && typeof forwarded.data === "object") {
+            const node = nodeRegistry.getNode(targetNodeId);
+            const out = {
+              ...forwarded.data,
+              nodeId: targetNodeId,
+              nodeLabel: node?.label || targetNodeId,
+              nodeOnline: Boolean(node?.online),
+            };
+            if (reqSessionId) {
+              const hubUsage = getSessionEnvUsageSummary(usageStore, reqSessionId, {
+                config: extractUsageQuotaConfig(currentConfig),
+              });
+              if (hubUsage) out.usageSummary = hubUsage;
+              const ovId =
+                chatMetaStore.get(reqSessionId)?.projectOverrideId ||
+                stateStore?.getChatOverride?.(reqSessionId)?.projectOverrideId ||
+                "";
+              const ovProj = ovId
+                ? resolveSqlProjectForNode(ovId, targetNodeId, { refreshLocal: false })
+                : null;
+              if (ovProj) {
+                const envRows = Array.isArray(out.environment) ? [...out.environment] : [];
+                const projIdx = envRows.findIndex((r) => Array.isArray(r) && r[0] === "Project");
+                if (projIdx >= 0) {
+                  envRows[projIdx] = ["Project", ovProj.name];
+                } else {
+                  const runtimeIdx = envRows.findIndex((r) => Array.isArray(r) && r[0] === "Runtime");
+                  envRows.splice(runtimeIdx >= 0 ? runtimeIdx + 1 : 0, 0, ["Project", ovProj.name]);
+                }
+                if (isFolderlessSqlProject(ovProj)) {
+                  const wsIdx = envRows.findIndex((r) => Array.isArray(r) && r[0] === "Workspace");
+                  const spokeHome = nodeRegistry?.getNodeHomeDir?.(targetNodeId) || "";
+                  if (
+                    wsIdx >= 0 &&
+                    spokeHome &&
+                    pathLookupKey(urlObj.searchParams.get("cwd") || "", node?.platform) ===
+                      pathLookupKey(spokeHome, node?.platform)
+                  ) {
+                    envRows[wsIdx] = ["Workspace", "None"];
+                  }
+                }
+                out.environment = envRows;
+              }
+            }
+            sendJson(res, forwarded.status, out, {}, req);
+          } else {
+            sendJson(res, forwarded.status, forwarded.data, {}, req);
+          }
+          return;
+        }
         const hintProvider = urlObj.searchParams.get("provider") || null;
         const target = reqSessionId
           ? threadStore.resolveTarget(reqSessionId, hintProvider)
@@ -2010,7 +4465,7 @@ export function createAppServer(opts = {}) {
         let projectLabel = "";
         let noWorkspace = hasCwdParam && !rawCwd;
         if (target.threadId) {
-          const proj = projectStore.resolveForSession({
+          const proj = resolveSessionProject({
             sessionId: target.threadId,
             cwd: rawCwd || target.thread?.cwd || "",
             provider: target.thread ? target.thread.segments[0]?.provider || "agy" : provider,
@@ -2033,6 +4488,7 @@ export function createAppServer(opts = {}) {
           serverInfo,
           provider,
           threadSummary: target.thread ? threadStore.serializePublicThread(target.thread) : null,
+          forkInfo: target.threadId ? threadStore.getFork(target.threadId) : null,
         });
         env.usageSummary =
           sessionId && provider === "agy"
@@ -2045,6 +4501,16 @@ export function createAppServer(opts = {}) {
       }
 
       if (method === "GET" && pathname === "/api/workspace/changes") {
+        const reqSessionId = urlObj.searchParams.get("sessionId") || "";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId: reqSessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
         const hasCwdParam = urlObj.searchParams.has("cwd");
         const rawCwd = urlObj.searchParams.get("cwd") || "";
         if (hasCwdParam && !rawCwd) {
@@ -2058,36 +4524,88 @@ export function createAppServer(opts = {}) {
       }
 
       if (method === "GET" && pathname === "/api/workspace/tree") {
+        const sessionId = urlObj.searchParams.get("sessionId") || "";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
         const hasCwdParam = urlObj.searchParams.has("cwd");
         const cwd = hasCwdParam ? urlObj.searchParams.get("cwd") || "" : currentConfig.defaultCwd;
-        const sessionId = urlObj.searchParams.get("sessionId") || "";
         const relDir = urlObj.searchParams.get("path") || "";
-        const tree = await getFileTree(cwd, sessionId, relDir);
+        const tree = await getFileTree(cwd, sessionId, relDir, { geminiRoot: opts.geminiRoot });
         sendJson(res, 200, tree);
         return;
       }
 
       if (method === "GET" && pathname === "/api/workspace/file") {
+        const sessionId = urlObj.searchParams.get("sessionId") || "";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId });
+        if (targetNodeId) {
+          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+          });
+          sendJson(res, forwarded.status, forwarded.data, {}, req);
+          return;
+        }
         const hasCwdParam = urlObj.searchParams.has("cwd");
         const cwd = hasCwdParam ? urlObj.searchParams.get("cwd") || "" : currentConfig.defaultCwd;
-        const sessionId = urlObj.searchParams.get("sessionId") || "";
         const relPath = urlObj.searchParams.get("path") || "";
         const source = urlObj.searchParams.get("source") || "workspace";
-        const fileData = readWorkspaceFile(cwd, sessionId, relPath, source);
+        const fileData = readWorkspaceFile(cwd, sessionId, relPath, source, {
+          geminiRoot: opts.geminiRoot,
+        });
         sendJson(res, 200, fileData);
         return;
       }
 
-      if (method === "GET" && pathname === "/api/browser/listeners") {
-        sendJson(res, 200, { listeners: listLocalListeners(effectivePort) });
+      if (method === "GET" && pathname === "/api/workspace/raw") {
+        const sessionId = urlObj.searchParams.get("sessionId") || "";
+        const targetNodeId = resolveTargetNodeId(req, urlObj, { sessionId });
+        if (targetNodeId) {
+          await nodeRegistry.forwardHttpRequest(targetNodeId, {
+            method: "GET",
+            path: stripNodeIdFromQuery(urlObj),
+            headers: req.headers,
+            res,
+          });
+          return;
+        }
+        const hasCwdParam = urlObj.searchParams.has("cwd");
+        const cwd = hasCwdParam ? urlObj.searchParams.get("cwd") || "" : currentConfig.defaultCwd;
+        const relPath = urlObj.searchParams.get("path") || "";
+        const source = urlObj.searchParams.get("source") || "workspace";
+        const thread = sessionId ? threadStore.getThread(sessionId) : null;
+        const artSessionId = thread
+          ? threadStore.getLatestSegmentForProvider(thread.threadId, "agy")?.sessionId || sessionId
+          : sessionId;
+        const img = readWorkspaceImageRaw(cwd, artSessionId, relPath, source, {
+          geminiRoot: opts.geminiRoot,
+        });
+        const headers = {
+          "Content-Type": img.mimeType,
+          "Content-Length": img.data.length,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        };
+        if (img.mimeType === "image/svg+xml") {
+          headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
+        }
+        res.writeHead(200, headers);
+        res.end(img.data);
         return;
       }
 
       // Settings routes
       if (method === "GET" && pathname === "/api/settings") {
         sendJson(res, 200, {
-          ...toPublicConfig(currentConfig),
-          usingDefaultPassword: auth.usingDefaultPassword(),
+          ...toPublicConfig(currentConfig, configOpts),
+          usingDefaultPassword: isUsingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
         });
         return;
@@ -2095,11 +4613,39 @@ export function createAppServer(opts = {}) {
 
       if (method === "PUT" && pathname === "/api/settings") {
         const body = await readJsonBody(req);
+        if (spokeMode && lockMachineConfig && body && typeof body === "object") {
+          delete body.agyBin;
+          delete body.opencodeBin;
+          delete body.defaultCwd;
+          delete body.sandbox;
+          delete body.opencodeEnabled;
+          delete body.cliToolPermission;
+          delete body.useG1Credits;
+          delete body.disableTelemetry;
+          delete body.dangerouslySkipPermissions;
+        }
+        const prevSyncCustom = Boolean(currentConfig.syncGlobalCustomizations);
         currentConfig = saveConfig(body, configOpts);
-        await registry.restartIfNeeded(currentConfig).catch(() => {});
+        const cliSettingsSync =
+          !spokeMode || !lockMachineConfig
+            ? syncCliSettingsFile(currentConfig, configOpts)
+            : { ok: true, changed: false, skipped: true };
+        await registry
+          .restartIfNeeded(currentConfig, {
+            forceAgyRestart: Boolean(cliSettingsSync.changed),
+            deferIfBusy: true,
+          })
+          .catch(() => {});
+        if (!spokeMode && nodeRegistry) {
+          nodeRegistry.broadcastSharedSettings(extractSharedSettings(currentConfig));
+          syncCustomizationsWatcherState({
+            pushIfEnabled: Boolean(currentConfig.syncGlobalCustomizations) && !prevSyncCustom,
+          });
+        }
         sendJson(res, 200, {
-          ...toPublicConfig(currentConfig),
-          usingDefaultPassword: auth.usingDefaultPassword(),
+          ...toPublicConfig(currentConfig, configOpts),
+          cliSettingsSync,
+          usingDefaultPassword: isUsingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
           acp: registry.getPrimaryStatus(),
           providers: registry.getProvidersStatusMap(),
@@ -2108,11 +4654,18 @@ export function createAppServer(opts = {}) {
       }
 
       if (method === "POST" && pathname === "/api/settings/reset") {
+        const prevSyncCustom = Boolean(currentConfig.syncGlobalCustomizations);
         currentConfig = resetConfig(configOpts);
-        await registry.restartIfNeeded(currentConfig).catch(() => {});
+        await registry.restartIfNeeded(currentConfig, { deferIfBusy: true }).catch(() => {});
+        if (!spokeMode && nodeRegistry) {
+          nodeRegistry.broadcastSharedSettings(extractSharedSettings(currentConfig));
+          syncCustomizationsWatcherState({
+            pushIfEnabled: Boolean(currentConfig.syncGlobalCustomizations) && !prevSyncCustom,
+          });
+        }
         sendJson(res, 200, {
-          ...toPublicConfig(currentConfig),
-          usingDefaultPassword: auth.usingDefaultPassword(),
+          ...toPublicConfig(currentConfig, configOpts),
+          usingDefaultPassword: isUsingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
           acp: registry.getPrimaryStatus(),
           providers: registry.getProvidersStatusMap(),
@@ -2120,14 +4673,153 @@ export function createAppServer(opts = {}) {
         return;
       }
 
+      if (method === "POST" && pathname === "/api/acp/restart") {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const targetProv =
+          body?.provider === "agy" || body?.provider === "opencode" ? body.provider : "all";
+        const force = Boolean(body?.force);
+        await registry.restartIfNeeded(currentConfig, {
+          provider: targetProv,
+          force: true,
+          deferIfBusy: !force,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          provider: targetProv,
+          acp: registry.getPrimaryStatus(),
+          providers: registry.getProvidersStatusMap(),
+        });
+        return;
+      }
+
+      // Paired Nodes (Hub Devices) routes
+      if (nodeRegistry && method === "GET" && pathname === "/api/nodes") {
+        sendJson(res, 200, {
+          localLabel: nodeRegistry.getLocalLabel(),
+          nodes: nodeRegistry.listNodes(),
+          customizationsSummary: getCustomizationsSummary(),
+        });
+        return;
+      }
+
+      if (nodeRegistry && method === "POST" && pathname === "/api/nodes/pair-code") {
+        const body = await readJsonBody(req, AUTH_BODY_LIMIT);
+        const created = nodeRegistry.createPairCode({
+          label: typeof body?.label === "string" ? body.label : "",
+          nodeId: typeof body?.nodeId === "string" ? body.nodeId : "",
+        });
+        sendJson(res, 201, created);
+        return;
+      }
+
+      if (nodeRegistry && method === "POST" && pathname === "/api/nodes/sync-customizations") {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const force = body?.force !== false;
+        const targetNodeId = typeof body?.nodeId === "string" ? body.nodeId.trim() : "";
+        const snapshot = collectGlobalCustomizationsSnapshot({
+          homeDir: opts.homeDir,
+          geminiRoot: opts.geminiRoot,
+          includeContent: true,
+        });
+        const result = targetNodeId
+          ? nodeRegistry.syncNodeCustomizations(targetNodeId, snapshot, { force })
+          : nodeRegistry.broadcastCustomizationsSync(snapshot, { force });
+        sendJson(res, 202, {
+          ...result,
+          customizationsSummary: getCustomizationsSummary(),
+        });
+        return;
+      }
+
+      const nodeUpdateMatch = /^\/api\/nodes\/([^/]+)\/update$/.exec(pathname);
+      if (nodeRegistry && nodeUpdateMatch && method === "POST") {
+        const targetNodeId = decodeURIComponent(nodeUpdateMatch[1]);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const result = nodeRegistry.triggerNodeUpdate(targetNodeId, {
+          forceRestart: Boolean(body?.forceRestart),
+        });
+        sendJson(res, 202, result);
+        return;
+      }
+
+      const nodeAcpRestartMatch = /^\/api\/nodes\/([^/]+)\/acp\/restart$/.exec(pathname);
+      if (nodeRegistry && nodeAcpRestartMatch && method === "POST") {
+        const targetNodeId = decodeURIComponent(nodeAcpRestartMatch[1]);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const result = nodeRegistry.restartNodeAcp(targetNodeId, {
+          provider: typeof body?.provider === "string" ? body.provider : "all",
+          force: Boolean(body?.force),
+        });
+        sendJson(res, 202, result);
+        return;
+      }
+
+      const nodeRotateMatch = /^\/api\/nodes\/([^/]+)\/rotate$/.exec(pathname);
+      if (nodeRegistry && nodeRotateMatch && method === "POST") {
+        const targetNodeId = decodeURIComponent(nodeRotateMatch[1]);
+        const pair = nodeRegistry.rotateNodeToken(targetNodeId);
+        sendJson(res, 200, { ok: true, ...pair });
+        return;
+      }
+
+      const nodeMatch = /^\/api\/nodes\/([^/]+)$/.exec(pathname);
+      if (nodeRegistry && nodeMatch) {
+        const targetNodeId = decodeURIComponent(nodeMatch[1]);
+        if (method === "PATCH") {
+          const body = await readJsonBody(req);
+          const updated = nodeRegistry.updateNode(targetNodeId, body || {});
+          sendJson(res, 200, { ok: true, node: updated, localLabel: nodeRegistry.getLocalLabel() });
+          return;
+        }
+        if (method === "DELETE") {
+          const preserveUsage = urlObj.searchParams.get("preserveUsage") === "1";
+          nodeRegistry.revokeNode(targetNodeId, { preserveUsage });
+          broadcastProjectsUpdated();
+          sendJson(res, 200, { ok: true, revoked: targetNodeId, preserveUsage });
+          return;
+        }
+      }
+
       // Security & Auth session routes
+      if (method === "POST" && pathname === "/api/auth/refresh") {
+        const refreshed = auth.refreshSession(authRes.sid);
+        if (!refreshed) {
+          sendJson(res, 401, { error: "Session expired" });
+          return;
+        }
+        if (authRes.authMethod === "bearer") {
+          sendJson(res, 200, {
+            ok: true,
+            token: refreshed.token,
+            sid: refreshed.sid,
+            expiresAt: refreshed.expSeconds,
+            authType: refreshed.authType,
+          });
+          return;
+        }
+        const cookie = buildSessionCookie(refreshed.token, SESSION_TTL_SECONDS, req);
+        sendJson(
+          res,
+          200,
+          { ok: true, sid: refreshed.sid, expiresAt: refreshed.expSeconds, authType: refreshed.authType },
+          { "Set-Cookie": cookie },
+        );
+        return;
+      }
+
       if (method === "POST" && pathname === "/api/auth/password") {
         const body = await readJsonBody(req, AUTH_BODY_LIMIT);
         const result = auth.rotatePassword(body.currentPassword, body.newPassword, authRes.sid);
-        for (const client of acpClients) {
-          if (client.sid && client.sid !== authRes.sid && !client.ws.closed) {
-            client.ws.close(4401, "Session revoked");
+        closeClientsForSession({ excludeSid: authRes.sid });
+        if (authRes.authMethod === "bearer") {
+          const payload = { ok: true, usingDefaultPassword: false };
+          if (result.refreshed) {
+            payload.token = result.refreshed.token;
+            payload.sid = result.refreshed.sid;
+            payload.expiresAt = result.refreshed.expSeconds;
           }
+          sendJson(res, 200, payload);
+          return;
         }
         const headers = {};
         if (result.refreshed) {
@@ -2150,17 +4842,20 @@ export function createAppServer(opts = {}) {
           sendJson(res, 404, { error: "Session not found" });
           return;
         }
-        for (const client of acpClients) {
-          if (client.sid === targetSid && !client.ws.closed) {
-            client.ws.close(4401, "Session revoked");
-          }
-        }
+        closeClientsForSession({ targetSid });
         sendJson(res, 200, { ok: true, revokedCurrent: targetSid === authRes.sid });
         return;
       }
     } catch (err) {
+      if (res.headersSent || res.writableEnded) {
+        if (!res.destroyed) res.destroy();
+        return;
+      }
       const status = err.statusCode || 500;
-      sendJson(res, status, { error: err.message || "Internal Server Error" });
+      sendJson(res, status, {
+        error: err.message || "Internal Server Error",
+        ...(err.offline ? { offline: true, nodeId: err.nodeId } : {}),
+      });
       return;
     }
 
@@ -2183,6 +4878,7 @@ export function createAppServer(opts = {}) {
   });
 
   function updateClientSubscription(client, nextSessionId, nextCwd, nextProvider = null) {
+    releaseRemoteSub(client);
     const cleanInput = nextSessionId || null;
     const target = cleanInput
       ? threadStore.resolveTarget(cleanInput, nextProvider)
@@ -2207,7 +4903,7 @@ export function createAppServer(opts = {}) {
     client.provider = resolvedProvider;
     client.segmentIndex = target.segmentIndex || 0;
     if (cleanNext && resolvedProvider === "agy") {
-      const proj = projectStore.resolveForSession({
+      const proj = resolveSessionProject({
         sessionId: target.threadId || cleanNext,
         cwd: nextCwd || target.thread?.cwd || "",
         provider: resolvedProvider,
@@ -2217,17 +4913,128 @@ export function createAppServer(opts = {}) {
     }
   }
 
-  // WebSocket hub: /ws/acp and /ws/terminal
+  function clearClientExtraSubs(client) {
+    if (!client?.extraSubs?.size) return;
+    for (const sub of client.extraSubs.values()) {
+      if (sub?.sessionId) {
+        transcriptWatcher.unsubscribe(sub.sessionId);
+        swarmWatcher.unsubscribe(sub.sessionId);
+      }
+    }
+    client.extraSubs.clear();
+  }
+
+  function addClientExtraSub(client, rawSessionId, nextCwd = "", nextProvider = null) {
+    const cleanInput = rawSessionId ? String(rawSessionId) : "";
+    if (!cleanInput || !client?.extraSubs) return;
+    const target = threadStore.resolveTarget(cleanInput, nextProvider);
+    const cleanNext = target.activeSessionId || cleanInput;
+    const resolvedProvider = target.activeProvider || registry.resolveProviderId(cleanNext, nextProvider);
+    const subKey = target.threadId || cleanInput;
+    if (client.threadId === subKey && client.sessionId === cleanNext) return;
+    const existing = client.extraSubs.get(subKey);
+    if (existing && existing.sessionId === cleanNext && existing.provider === resolvedProvider) {
+      return;
+    }
+    if (existing?.sessionId) {
+      transcriptWatcher.unsubscribe(existing.sessionId);
+      swarmWatcher.unsubscribe(existing.sessionId);
+    }
+    const entry = {
+      threadId: subKey,
+      sessionId: cleanNext,
+      cwd: nextCwd || target.thread?.cwd || "",
+      provider: resolvedProvider,
+      segmentIndex: target.segmentIndex || 0,
+    };
+    client.extraSubs.set(subKey, entry);
+    if (cleanNext && resolvedProvider === "agy") {
+      const proj = resolveSessionProject({
+        sessionId: subKey,
+        cwd: entry.cwd,
+        provider: resolvedProvider,
+      });
+      transcriptWatcher.subscribe(cleanNext, proj.cwd);
+      swarmWatcher.subscribe(cleanNext);
+    }
+  }
+
+  function removeClientExtraSub(client, rawSessionId) {
+    const cleanInput = rawSessionId ? String(rawSessionId) : "";
+    if (!cleanInput || !client?.extraSubs?.size) return;
+    const target = threadStore.resolveTarget(cleanInput, null);
+    const keys = new Set([cleanInput, target.threadId].filter(Boolean));
+    for (const key of keys) {
+      const existing = client.extraSubs.get(key);
+      if (!existing) continue;
+      client.extraSubs.delete(key);
+      if (existing.sessionId) {
+        transcriptWatcher.unsubscribe(existing.sessionId);
+        swarmWatcher.unsubscribe(existing.sessionId);
+      }
+    }
+  }
+
+  function getClientSubscribedMatch(client, sessionId) {
+    if (!client || !sessionId) return null;
+    if (client.sessionId === sessionId || client.threadId === sessionId) {
+      return {
+        threadId: client.threadId || null,
+        segmentIndex: client.segmentIndex || 0,
+      };
+    }
+    if (client.extraSubs?.size) {
+      for (const sub of client.extraSubs.values()) {
+        if (sub.sessionId === sessionId || sub.threadId === sessionId) {
+          return {
+            threadId: sub.threadId || null,
+            segmentIndex: sub.segmentIndex || 0,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  // WebSocket hub: /ws/acp, /ws/terminal, and /ws/node
   const wsHub = attachWebSocketServer(server, {
     authorize(req) {
       if (!isOriginAllowed(req)) {
         return { ok: false, status: 403, reason: "Origin Forbidden" };
       }
+      const urlObj = new URL(req.url || "/", `http://${req.headers.host || `${host}:${port}`}`);
+      if (spokeMode) {
+        if (!verifyInternalRequest(req).authenticated) {
+          return { ok: false, status: 401, reason: "Unauthorized" };
+        }
+        if (noTerminal && urlObj.pathname === "/ws/terminal") {
+          return { ok: false, status: 403, reason: "Terminal Disabled" };
+        }
+        if (urlObj.pathname !== "/ws/acp" && urlObj.pathname !== "/ws/terminal") {
+          return { ok: false, status: 404, reason: "Not Found" };
+        }
+        return { ok: true, pathname: urlObj.pathname, urlObj, sid: "spoke-internal" };
+      }
+
+      if (urlObj.pathname === "/ws/node") {
+        const clientIp = getClientIp(req);
+        const rl = nodeRateLimiter.check(clientIp);
+        if (!rl.allowed) {
+          return { ok: false, status: 429, reason: "Too Many Requests" };
+        }
+        const nodeAuth = nodeRegistry.verifyNodeRequest(req);
+        if (!nodeAuth.authenticated) {
+          nodeRateLimiter.recordFailure(clientIp);
+          return { ok: false, status: 401, reason: "Unauthorized" };
+        }
+        nodeRateLimiter.reset(clientIp);
+        return { ok: true, pathname: "/ws/node", urlObj, nodeId: nodeAuth.nodeId };
+      }
+
       const authRes = auth.verifyRequest(req);
       if (!authRes.authenticated) {
         return { ok: false, status: 401, reason: "Unauthorized" };
       }
-      const urlObj = new URL(req.url || "/", `http://${req.headers.host || `${host}:${port}`}`);
       if (urlObj.pathname !== "/ws/acp" && urlObj.pathname !== "/ws/terminal") {
         return { ok: false, status: 404, reason: "Not Found" };
       }
@@ -2235,17 +5042,41 @@ export function createAppServer(opts = {}) {
     },
     onConnection(ws, _req, authInfo) {
       ws.on("error", () => {});
+      if (authInfo.pathname === "/ws/node") {
+        nodeRegistry.attachNodeSocket(authInfo.nodeId, ws);
+        return;
+      }
       if (authInfo.pathname === "/ws/acp") {
         const initSid = authInfo.urlObj.searchParams.get("sessionId") || null;
         const initCwd = authInfo.urlObj.searchParams.get("cwd") || "";
         const initProvider = authInfo.urlObj.searchParams.get("provider") || null;
-        const client = { ws, sid: authInfo.sid, threadId: null, sessionId: null, provider: null, segmentIndex: 0 };
+        const client = {
+          ws,
+          sid: authInfo.sid,
+          threadId: null,
+          sessionId: null,
+          provider: null,
+          segmentIndex: 0,
+          extraSubs: new Map(),
+          remoteSub: null,
+          multiNode: !spokeMode && authInfo.urlObj.searchParams.get("nodes") === "1",
+        };
         acpClients.add(client);
-        updateClientSubscription(client, initSid, initCwd, initProvider);
+        const initNodeId =
+          !spokeMode && nodeRegistry && initSid
+            ? resolveTargetNodeId(null, authInfo.urlObj, { sessionId: initSid })
+            : null;
+        if (initNodeId && initSid) {
+          acquireRemoteSub(client, initNodeId, initSid, initCwd, initProvider);
+        } else {
+          updateClientSubscription(client, initSid, initCwd, initProvider);
+        }
         ws.sendJson({
           type: "acp_status",
           status: registry.getPrimaryStatus(),
           providers: registry.getProvidersStatusMap(),
+          providerCatalogs:
+            typeof registry.getCachedCatalogsMap === "function" ? registry.getCachedCatalogsMap() : {},
           server: serverInfo,
         });
 
@@ -2258,16 +5089,61 @@ export function createAppServer(opts = {}) {
           }
           if (!msg || typeof msg !== "object") return;
           if (msg.type === "subscribe") {
-            updateClientSubscription(
-              client,
-              msg.sessionId || null,
-              msg.cwd || "",
-              msg.provider || null,
-            );
+            const subSid = msg.sessionId || null;
+            const subNodeId =
+              !spokeMode && nodeRegistry && subSid
+                ? (typeof msg.nodeId === "string" && msg.nodeId.trim() && msg.nodeId.trim() !== "local"
+                    ? msg.nodeId.trim()
+                    : nodeRegistry.resolveSessionNode(subSid))
+                : null;
+            if (subNodeId && subSid) {
+              updateClientSubscription(client, null, "", null);
+              acquireRemoteSub(client, subNodeId, subSid, msg.cwd || "", msg.provider || null);
+            } else {
+              updateClientSubscription(
+                client,
+                subSid,
+                msg.cwd || "",
+                msg.provider || null,
+              );
+            }
+          } else if (spokeMode && msg.type === "subscribe_add") {
+            addClientExtraSub(client, msg.sessionId || null, msg.cwd || "", msg.provider || null);
+          } else if (spokeMode && msg.type === "subscribe_remove") {
+            removeClientExtraSub(client, msg.sessionId || null);
           } else if (msg.type === "cancel" && msg.sessionId) {
+            const cancelNodeId =
+              !spokeMode && nodeRegistry
+                ? (typeof msg.nodeId === "string" && msg.nodeId.trim() && msg.nodeId.trim() !== "local"
+                    ? msg.nodeId.trim()
+                    : nodeRegistry.resolveSessionNode(msg.sessionId))
+                : null;
+            if (cancelNodeId) {
+              nodeRegistry
+                .forwardJsonRequest(cancelNodeId, {
+                  method: "POST",
+                  path: `/api/sessions/${encodeURIComponent(String(msg.sessionId))}/cancel`,
+                })
+                .catch(() => {});
+              return;
+            }
             const target = threadStore.resolveTarget(msg.sessionId, msg.provider || null);
             registry.cancelTurn(target.activeSessionId, target.activeProvider || msg.provider || null).catch(() => {});
           } else if (msg.type === "permission" && msg.requestId) {
+            const scoped = !spokeMode && nodeRegistry ? parseNodeScopedId(msg.requestId) : null;
+            if (scoped) {
+              nodeRegistry
+                .forwardJsonRequest(scoped.nodeId, {
+                  method: "POST",
+                  path: `/api/permissions/${encodeURIComponent(scoped.innerId)}`,
+                  body: {
+                    optionId: msg.optionId,
+                    cancelled: Boolean(msg.cancelled),
+                  },
+                })
+                .catch(() => {});
+              return;
+            }
             try {
               registry.resolvePermission(msg.requestId, {
                 optionId: msg.optionId,
@@ -2280,17 +5156,115 @@ export function createAppServer(opts = {}) {
         });
 
         ws.on("close", () => {
+          releaseRemoteSub(client);
           updateClientSubscription(client, null, "", null);
+          clearClientExtraSubs(client);
           acpClients.delete(client);
         });
         return;
       }
 
       if (authInfo.pathname === "/ws/terminal") {
-        const cwd = authInfo.urlObj.searchParams.get("cwd") || currentConfig.defaultCwd;
-        const cols = Number(authInfo.urlObj.searchParams.get("cols") || 100);
-        const rows = Number(authInfo.urlObj.searchParams.get("rows") || 30);
-        const ptySession = terminals.getOrCreate(cwd, { cols, rows });
+        const termClient = { ws, sid: authInfo.sid, nodeId: "local" };
+        terminalClients.add(termClient);
+        const clampInt = (raw, min, max, fallback) => {
+          const n = Math.round(Number(raw));
+          return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+        };
+        const cols = clampInt(authInfo.urlObj.searchParams.get("cols"), 20, 500, 100);
+        const rows = clampInt(authInfo.urlObj.searchParams.get("rows"), 5, 500, 30);
+        const rawCwd = authInfo.urlObj.searchParams.get("cwd") || "";
+        const targetNodeId = !spokeMode && nodeRegistry ? resolveTargetNodeId(null, authInfo.urlObj) : null;
+
+        if (targetNodeId) {
+          termClient.nodeId = targetNodeId;
+          let channel = null;
+          try {
+            channel = nodeRegistry.openRemoteTerminal(targetNodeId, ws, { cwd: rawCwd, cols, rows });
+          } catch (err) {
+            const wsCode = Number(
+              err?.wsCode ||
+                (err?.statusCode === 404 || err?.statusCode === 400
+                  ? 4404
+                  : err?.statusCode === 403
+                    ? 4403
+                    : 4503),
+            );
+            const errMsg = String(err?.message || "Remote terminal unavailable");
+            try {
+              ws.sendJson({ type: "error", code: wsCode, error: errMsg });
+            } catch {
+              // Ignore send failure
+            }
+            ws.close(wsCode, errMsg.slice(0, 120));
+            terminalClients.delete(termClient);
+            return;
+          }
+
+          ws.on("message", (raw) => {
+            let msg;
+            try {
+              msg = JSON.parse(String(raw));
+            } catch {
+              return;
+            }
+            if (!msg || typeof msg !== "object") return;
+            if (msg.type === "input") {
+              const dataStr = typeof msg.data === "string" ? msg.data : String(msg.data || "");
+              if (dataStr && dataStr.length <= 256 * 1024) {
+                nodeRegistry.sendRemoteTerminalControl(targetNodeId, channel.channelId, "term_in", { data: dataStr });
+              }
+            } else if (msg.type === "resize") {
+              nodeRegistry.sendRemoteTerminalControl(targetNodeId, channel.channelId, "term_resize", {
+                cols: clampInt(msg.cols, 20, 500, 100),
+                rows: clampInt(msg.rows, 5, 500, 30),
+              });
+            } else if (msg.type === "signal") {
+              nodeRegistry.sendRemoteTerminalControl(targetNodeId, channel.channelId, "term_signal", {
+                sig: String(msg.sig || "SIGINT"),
+              });
+            } else if (msg.type === "clear") {
+              nodeRegistry.sendRemoteTerminalControl(targetNodeId, channel.channelId, "term_clear", {});
+            } else if (msg.type === "restart") {
+              nodeRegistry.sendRemoteTerminalControl(targetNodeId, channel.channelId, "term_restart", {});
+            }
+          });
+
+          ws.on("close", () => {
+            terminalClients.delete(termClient);
+            nodeRegistry.closeRemoteTerminal(targetNodeId, channel.channelId);
+          });
+          return;
+        }
+
+        if (noTerminal) {
+          const msgText = "Terminal is disabled on this node (--no-terminal)";
+          try {
+            ws.sendJson({ type: "error", code: 4403, error: msgText });
+          } catch {
+            // Ignore send failure
+          }
+          ws.close(4403, msgText);
+          terminalClients.delete(termClient);
+          return;
+        }
+
+        const cwd = rawCwd || currentConfig.defaultCwd;
+        let ptySession;
+        try {
+          ptySession = terminals.getOrCreate(cwd, { cols, rows });
+        } catch (err) {
+          const wsCode = Number(err?.wsCode || (err?.statusCode === 429 ? 4429 : 4500));
+          const errMsg = String(err?.message || "Failed to start terminal");
+          try {
+            ws.sendJson({ type: "error", code: wsCode, error: errMsg });
+          } catch {
+            // Ignore send failure
+          }
+          ws.close(wsCode, errMsg.slice(0, 120));
+          terminalClients.delete(termClient);
+          return;
+        }
         ptySession.attach(ws, { cols, rows });
 
         ws.on("message", (raw) => {
@@ -2302,29 +5276,302 @@ export function createAppServer(opts = {}) {
           }
           if (!msg || typeof msg !== "object") return;
           if (msg.type === "input") ptySession.write(msg.data || "");
-          else if (msg.type === "resize") ptySession.resize(Number(msg.cols || 100), Number(msg.rows || 30));
-          else if (msg.type === "signal") ptySession.signal(msg.sig || "SIGINT");
+          else if (msg.type === "resize") {
+            ptySession.resize(clampInt(msg.cols, 20, 500, 100), clampInt(msg.rows, 5, 500, 30));
+          } else if (msg.type === "signal") ptySession.signal(msg.sig || "SIGINT");
           else if (msg.type === "clear") ptySession.clearScrollback();
           else if (msg.type === "restart") ptySession.restart();
         });
 
         ws.on("close", () => {
+          terminalClients.delete(termClient);
           ptySession.detach(ws);
         });
       }
     },
   });
 
+  function hasAnyBusySession() {
+    for (const bridge of registry.providers.values()) {
+      if (typeof bridge?.hasBusySessions === "function" && bridge.hasBusySessions()) {
+        return true;
+      }
+      if (!bridge?.loadedSessions?.values) continue;
+      for (const s of bridge.loadedSessions.values()) {
+        if (s?.busy) return true;
+      }
+    }
+    return false;
+  }
+
+  async function getSpokeInventory() {
+    let sessions = [];
+    try {
+      sessions = await listCollapsedSessions();
+    } catch {
+      sessions = [];
+    }
+    const projects = projectStore.listProjects(sessions);
+    const workspaces = listWorkspaces(currentConfig, sessions, workspaceListOpts());
+    const defaultParentDir = defaultParentDirLabel();
+
+    const loadedSet = new Set();
+    for (const s of sessions) {
+      const tid = s?.sessionId ? String(s.sessionId) : "";
+      if (!tid) continue;
+      const target = threadStore.resolveTarget(tid, s.provider);
+      const segSid = target?.activeSessionId || tid;
+      const bridge = registry.getProvider?.(target?.activeProvider || s.provider || "agy");
+      if (bridge?.loadedSessions?.has?.(segSid) || bridge?.getLoadedSession?.(segSid)) {
+        loadedSet.add(tid);
+        loadedSet.add(segSid);
+      }
+    }
+    for (const bridge of registry.providers?.values?.() || []) {
+      for (const sid of bridge?.loadedSessions?.keys?.() || []) {
+        if (sid) loadedSet.add(String(sid));
+      }
+    }
+
+    const cwdCandidates = [];
+    const seenCwds = new Set();
+    const pushCwd = (c) => {
+      const clean = c ? String(c).trim() : "";
+      if (!clean || seenCwds.has(clean)) return;
+      seenCwds.add(clean);
+      cwdCandidates.push(clean);
+    };
+    pushCwd(currentConfig.defaultCwd);
+    for (const w of workspaces) {
+      pushCwd(w?.cwd);
+      if (cwdCandidates.length >= 6) break;
+    }
+    for (const s of sessions) {
+      pushCwd(s?.cwd);
+      if (cwdCandidates.length >= 10) break;
+    }
+    if (cwdCandidates.length === 0) cwdCandidates.push("");
+
+    const skillCommands = [];
+    const seenSkills = new Set();
+    for (const c of cwdCandidates) {
+      try {
+        const found = discoverSkillCommands({
+          cwd: c,
+          homeDir: opts.homeDir,
+          geminiRoot: opts.geminiRoot,
+        });
+        for (const cmd of found) {
+          const key = `${cmd?.name || ""}:${cmd?.source || ""}:${cmd?.path || ""}`;
+          if (seenSkills.has(key)) continue;
+          seenSkills.add(key);
+          skillCommands.push(cmd);
+        }
+      } catch {
+        // Ignore spoke skill discovery errors
+      }
+    }
+
+    return {
+      sessions,
+      projects,
+      workspaces,
+      defaultParentDir,
+      homeDir: getLocalHomeDir(),
+      pathSep: path.sep,
+      skillCommands,
+      loadedSessions: [...loadedSet],
+    };
+  }
+
+  function applyHubSharedSettings(sharedSettings = {}) {
+    if (!sharedSettings || typeof sharedSettings !== "object") {
+      return toPublicConfig(currentConfig, configOpts);
+    }
+    const patch = {};
+    for (const key of SHARED_SETTINGS_KEYS) {
+      if (
+        lockMachineConfig &&
+        (key === "cliToolPermission" ||
+          key === "useG1Credits" ||
+          key === "disableTelemetry" ||
+          key === "dangerouslySkipPermissions")
+      ) {
+        continue;
+      }
+      if (Object.hasOwn(sharedSettings, key)) {
+        patch[key] = sharedSettings[key];
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      const prevSkip = Boolean(currentConfig.dangerouslySkipPermissions);
+      const prevDisableTelemetry = Boolean(currentConfig.disableTelemetry);
+      currentConfig = saveConfig(patch, configOpts);
+      const nextSkip = Boolean(currentConfig.dangerouslySkipPermissions);
+      const nextDisableTelemetry = Boolean(currentConfig.disableTelemetry);
+      if (!lockMachineConfig) {
+        const cliSync = syncCliSettingsFile(currentConfig, configOpts);
+        if (cliSync.changed || nextSkip !== prevSkip || nextDisableTelemetry !== prevDisableTelemetry) {
+          void registry
+            .restartIfNeeded(currentConfig, {
+              forceAgyRestart: Boolean(cliSync.changed),
+              deferIfBusy: true,
+            })
+            .catch(() => {});
+        }
+      }
+    }
+    return toPublicConfig(currentConfig, configOpts);
+  }
+
+  async function applyHubMachineConfig(patch = {}) {
+    if (lockMachineConfig) {
+      const err = new Error("Machine config is locked on this spoke (--lock-machine-config)");
+      err.statusCode = 403;
+      throw err;
+    }
+    const cleanPatch = {};
+    if (patch && typeof patch === "object") {
+      for (const key of ["agyBin", "opencodeBin", "opencodeEnabled", "defaultCwd", "sandbox"]) {
+        if (Object.hasOwn(patch, key)) {
+          cleanPatch[key] = patch[key];
+        }
+      }
+    }
+    if (Object.keys(cleanPatch).length > 0) {
+      currentConfig = saveConfig(cleanPatch, configOpts);
+      await registry.restartIfNeeded(currentConfig, { deferIfBusy: true }).catch(() => {});
+    }
+    return {
+      agyBin: currentConfig.agyBin || "",
+      opencodeBin: currentConfig.opencodeBin || "",
+      opencodeEnabled: Boolean(currentConfig.opencodeEnabled),
+      opencodeDetected: isExecutableFile(resolveOpenCodeBinary(currentConfig.opencodeBin)),
+      defaultCwd: currentConfig.defaultCwd || "",
+      sandbox: Boolean(currentConfig.sandbox),
+    };
+  }
+
+  let bootSnapshotTimer = null;
+  let retentionTimer = null;
+  if (!spokeMode && !opts.disableBootSnapshot) {
+    bootSnapshotTimer = setTimeout(() => {
+      try {
+        rawUsageStore.refresh();
+      } catch {
+        // Ignore best-effort startup ledger snapshot error
+      }
+    }, 1500);
+    bootSnapshotTimer.unref?.();
+  }
+  if (!spokeMode && !opts.disableRetentionTimer) {
+    retentionTimer = setInterval(async () => {
+      if (serverShuttingDown) return;
+      const hasAutoArchive = Number(currentConfig.autoArchiveDays || 0) > 0;
+      const hasScratch = Number(currentConfig.scratchRetentionDays || 0) > 0;
+      const hasClean = Number(currentConfig.chatCleanRetentionDays || 0) > 0;
+      if (!hasAutoArchive && !hasScratch && !hasClean) return;
+      try {
+        const sessions = await listCollapsedSessions();
+        const { busySessionIds, loadedSessionIds } = collectBusyAndLoadedIds();
+        if (hasAutoArchive) {
+          applyAutoArchive({
+            sessions,
+            chatMetaStore,
+            threadStore,
+            busySessionIds,
+            autoArchiveDays: currentConfig.autoArchiveDays,
+          });
+        }
+        if (hasScratch || hasClean) {
+          await runStorageCleanup({
+            geminiRoot: opts.geminiRoot,
+            projectsDir: opts.projectsDir,
+            configDir: configOpts.configDir,
+            homeDir: opts.homeDir,
+            config: currentConfig,
+            stateStore,
+            usageStore: rawUsageStore,
+            registry,
+            sessions: await listCollapsedSessions(),
+            chatMetaStore,
+            threadStore,
+            busySessionIds,
+            loadedSessionIds,
+            agyBin: currentConfig.agyBin,
+            execFileFn: opts.execFileFn,
+            options: { dryRun: false },
+          });
+        }
+      } catch {
+        // Ignore non-fatal periodic retention sweep failure
+      }
+    }, 6 * 3600 * 1000);
+    retentionTimer.unref?.();
+  }
+
   async function shutdown() {
+    serverShuttingDown = true;
+    if (bootSnapshotTimer) {
+      clearTimeout(bootSnapshotTimer);
+      bootSnapshotTimer = null;
+    }
+    if (retentionTimer) {
+      clearInterval(retentionTimer);
+      retentionTimer = null;
+    }
+    clearAllTitleWatches();
     transcriptWatcher.closeAll();
     swarmWatcher.closeAll();
+    customizationsWatcher?.close?.();
+    customizationsWatcher = null;
+    nodeRegistry?.closeAll();
     wsHub.closeAll();
+    terminalClients.clear();
     terminals.shutdownAll();
     await registry.shutdownAll();
     await new Promise((resolve) => server.close(() => resolve()));
+    try {
+      stateStore?.close?.();
+    } catch {
+      // Ignore SQLite close error during teardown
+    }
   }
 
-  return { server, acp, registry, auth, terminals, usageStore, liveQuotaStore, threadStore, shutdown };
+  async function restartAcpProviders({ provider = "all", force = false } = {}) {
+    const cleanProv = provider === "agy" || provider === "opencode" ? provider : "all";
+    await registry.restartIfNeeded(currentConfig, {
+      provider: cleanProv,
+      force: true,
+      deferIfBusy: !force,
+    });
+    return {
+      ok: true,
+      provider: cleanProv,
+      acp: registry.getPrimaryStatus(),
+      providers: registry.getProvidersStatusMap(),
+    };
+  }
+
+  return {
+    server,
+    acp,
+    registry,
+    auth,
+    stateStore,
+    nodeRegistry,
+    terminals,
+    usageStore,
+    liveQuotaStore,
+    threadStore,
+    getSpokeInventory,
+    hasAnyBusySession,
+    restartAcpProviders,
+    getDefaultTerminalCwd: () => currentConfig.defaultCwd || os.homedir(),
+    applyHubSharedSettings,
+    applyHubMachineConfig,
+    shutdown,
+  };
 }
 
 async function runSetPasswordCli() {
@@ -2346,14 +5593,50 @@ async function runSetPasswordCli() {
 }
 
 async function main() {
-  if (process.argv.includes("--set-password")) {
+  const cliArgs = process.argv.slice(2);
+  if (cliArgs.includes("--set-password")) {
     await runSetPasswordCli();
+    return;
+  }
+  if (cliArgs.includes("--pair")) {
+    const res = await runPairCli(cliArgs, { appVersion: APP_VERSION });
+    console.log(`Paired node "${res.label}" (${res.nodeId}) with ${res.hubUrl}. Saved to ${res.spokePath}`);
+    console.log(
+      "Next time, just run: node server.js --spoke  (re-running this command also reconnects with saved credentials).",
+    );
+    return;
+  }
+  if (cliArgs.includes("--install-autostart")) {
+    const res = installSpokeAutostart({
+      argv: cliArgs,
+      scriptPath: fileURLToPath(import.meta.url),
+    });
+    for (const w of res.warnings || []) console.warn(`Autostart warning: ${w}`);
+    console.log(
+      `Installed AgyRemote spoke autostart (${res.backend}${res.targetPath ? `: ${res.targetPath}` : res.taskName ? `: ${res.taskName}` : ""}).`,
+    );
+    if (res.logFile) console.log(`Spoke log file: ${res.logFile}`);
+    return;
+  }
+  if (cliArgs.includes("--uninstall-autostart")) {
+    const res = uninstallSpokeAutostart();
+    console.log(
+      `Removed AgyRemote spoke autostart (${res.backend}${res.targetPath ? `: ${res.targetPath}` : res.taskName ? `: ${res.taskName}` : ""}).`,
+    );
+    return;
+  }
+  if (cliArgs.includes("--spoke")) {
+    await runSpokeCli(cliArgs, { createServerFn: createAppServer, appVersion: APP_VERSION });
     return;
   }
 
   const host = process.env.HOST || "127.0.0.1";
   const port = Number(process.env.PORT || 5003);
-  const { server, registry, shutdown } = createAppServer({ host, port });
+  const { server, registry, shutdown } = createAppServer({
+    host,
+    port,
+    noTerminal: cliArgs.includes("--no-terminal"),
+  });
 
   // Warm up enabled ACP providers in background so HTTP binds immediately
   registry.ensureStartedAll().then((results) => {
@@ -2365,6 +5648,7 @@ async function main() {
   }).catch((err) => {
     console.error(`ACP startup warning: ${err.message}`);
   });
+  registry.getProvider("agy")?.refreshCliModelsCatalog?.().catch(() => {});
 
   server.listen(port, host, () => {
     console.log(`AgyRemote listening at http://${host}:${port}`);
@@ -2381,9 +5665,20 @@ async function main() {
   process.on("SIGTERM", onSignal);
 }
 
-const isEntrypoint =
-  process.argv[1] &&
-  fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+const isEntrypoint = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    const real = fs.realpathSync.native || fs.realpathSync;
+    const argPath = real(process.argv[1]);
+    const selfPath = real(fileURLToPath(import.meta.url));
+    if (process.platform === "win32") {
+      return argPath.toLowerCase() === selfPath.toLowerCase();
+    }
+    return argPath === selfPath;
+  } catch {
+    return false;
+  }
+})();
 
 if (isEntrypoint) {
   main().catch((err) => {

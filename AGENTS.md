@@ -1,98 +1,104 @@
-# Agent Handbook (`AGENTS.md`)
+# Agent Handbook & Knowledge Board (`AGENTS.md`)
 
-Practical instructions and hard invariants for AI agents maintaining **AgyRemote** (`/home/ryankim/Projects/agyremote`).
-
----
-
-## 1. Hard Architectural Constraints
-
-- **Zero External `npm` Dependencies**: `package.json` must remain dependency-free. Use Node.js 22+ built-ins (`node:http`, `node:crypto`, `node:sqlite`, `node:test`, etc.), vanilla browser ESM, and Python 3 stdlib only (for `lib/pty_helper.py`).
-- **Node.js 22+ ESM**: The package uses `"type": "module"`. Always use explicit `.js` relative import extensions in backend modules.
-- **Strictly Read-Only Antigravity & Legacy QuotaTracker Integration**:
-  - **NEVER** write to, mutate, or lock `~/.gemini/antigravity-cli/*`, `~/.gemini/config/projects/*` (`conversation_summaries.db`, `settings.json`, `annotations/`, `brain/*/logs/`, `brain/*/swarm/`), or `~/.config/quotatracker/*`.
-  - Do not run ad-hoc shell queries against Antigravity's private SQLite DB or protobuf state files outside read-only logic in [lib/projects.js](lib/projects.js), [lib/model_state.js](lib/model_state.js), [lib/workspace.js](lib/workspace.js), [lib/usage.js](lib/usage.js), and [lib/quota.js](lib/quota.js).
-  - Persist AgyRemote-only state (`config.json`, `auth.json`, `chat_meta.json`, `chat_models.json`, `live_quota.json`) strictly under `getConfigDir()` (`~/.config/agyremote/` or `$AGYREMOTE_CONFIG_DIR`) using `atomicWriteFileSync()`.
+Compact master index and hard invariants for AI agents maintaining **AgyRemote** (`/home/ryankim/Projects/agyremote`). Kept intentionally compact (< 18 KiB) so rule loaders never truncate it; detailed subsystems live in `docs/*.md` (each single-read `< 38 KiB`). [README.md](README.md) is intentionally blank (`0` bytes).
 
 ---
 
-## 2. Process Ancestry & Service Restart Safety
+## 1. Repository At-a-Glance
 
-- Agents launched from an AgyRemote ACP turn run **inside the `agyremote.service` process tree**.
-- **NEVER** execute `systemctl --user restart agyremote.service`, `systemctl --user stop agyremote.service`, or `kill` on the running server from inside an agent session — doing so terminates your own parent process and cuts off the live turn.
-- **When restart is needed vs not needed**:
-  - `public/*` assets (`index.html`, `app.js`, `styles.css`, `terminal_emulator.js`, `usage_ui.js`, `login.html`) are served by `servePublicFile()` in [server.js](server.js) with `Cache-Control: no-store`. Frontend-only edits take effect immediately on browser refresh without restarting the daemon.
-  - Edits to [server.js](server.js) or `lib/*` require a daemon restart by the user. Always finish and verify first, then give the command in a **top-level** fenced code block (never inside a blockquote or alert):
+- **Versions**: Hub/Backend & Web SPA **`v0.4.6`** ([package.json](package.json)) · Electron Desktop **`v0.5.0`** ([desktop/package.json](desktop/package.json)) · Native Android **`v0.5.0` (`versionCode 16`)** ([native/androidApp/build.gradle.kts](native/androidApp/build.gradle.kts)).
+- **Stack**: Zero external `npm` deps in root (Node.js 22+ ESM with explicit `.js` imports, Python 3 stdlib PTY/ConPTY + Windows inbox PowerShell, vanilla browser HTML/CSS/ESM). Isolated devDeps in `desktop/` (`electron ^45.6.1`, `electron-builder ^26.18.0`); isolated KMP Gradle deps in [native/gradle/libs.versions.toml](native/gradle/libs.versions.toml).
+- **Verified Test Totals**: Root `npm test` = **31 files / 179 cases** · KMP `:shared:desktopTest` = **16 suites / 83 `@Test` cases** · Desktop `npm test` = **1 file / 6 cases**.
+
+---
+
+## 2. Knowledge Board Index (`docs/`)
+
+| Document | Read When Touching... | Contents |
+| --- | --- | --- |
+| [docs/OVERVIEW_AND_OPS.md](docs/OVERVIEW_AND_OPS.md) | Features, CLI flags, env vars, setup, systemd, tunnels | Full capability inventory, requirements, quick start, all `--*` CLI flags, env vars, pairing & autostart, SSH/Tailscale, systemd unit |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | [server.js](server.js), core `lib/*`, SQLite `state.sqlite`, auth, security | Runtime Mermaid topology, backend module inventory & exported symbols, `~/.config/agyremote/` vs read-only stores, 6 security & folderless isolation rules |
+| [docs/API_AND_PROTOCOLS.md](docs/API_AND_PROTOCOLS.md) | HTTP routes, query/header contracts, `/ws/acp`, `/ws/terminal` | Complete HTTP endpoint map, MultiNode gating, status codes, `/ws/acp` events, `/ws/terminal` close codes (`4401`–`4504`), `/ws/node` summary |
+| [docs/FEDERATION.md](docs/FEDERATION.md) | `node_registry.js`, `node_tunnel.js`, `spoke_agent.js`, `spoke_updater.js`, `customizations_sync.js`, `autostart.js` | 3-lane `PriorityWsSender`, `AgyNode` auth/rate-limiter isolation, ID scoping, offline cache, `--lock-machine-config`, Hub auto-update, global rules/skills sync, autostart builders |
+| [docs/USAGE_QUOTA_AND_STORAGE.md](docs/USAGE_QUOTA_AND_STORAGE.md) | `usage.js`, `composite_usage.js`, `pricing.js`, `quota.js`, `storage_retention.js`, `usage_ui.js` | Dedup, Safety Monitors (`S2`/`S3`), `8` `RATE_SPECS`, `agy usage` calibration & expiry, `state.sqlite` WAL ledger & tombstones, symlink/ledger cleanup safety |
+| [docs/WEB_UI.md](docs/WEB_UI.md) | `public/*` (`index.html`, `app.js`, `styles.css`, `usage_ui.js`, `math_renderer.js`, `terminal_emulator.js`, `login.html`) | Hot reload, CSS restraint bans, file/13-section maps, palette/appearance/Claude tokens, primitives, Option A draft picker, `MockEl` VM recipes, sync hooks |
+| [docs/NATIVE_AND_DESKTOP.md](docs/NATIVE_AND_DESKTOP.md) | `native/*`, `desktop/*`, `.github/workflows/native.yml` | Gradle `-PenableAndroid`, KMP/Android/Electron file maps, `AgyTheme` tokens, Universal Back, `AgyAppStore`, Web `v0.4.6` vs Android `v0.5.0` parity delta, Android/CI pitfalls |
+| [docs/TESTING.md](docs/TESTING.md) | Writing/running any tests or CI checks | Complete catalog of all 31 JS, 16 KMP, and 1 Electron test files + exact check/restraint commands |
+
+---
+
+## 3. Complete Repository File Map
+
+- **Root**: [server.js](server.js), [package.json](package.json), [AGENTS.md](AGENTS.md), [README.md](README.md) (blank), [.github/workflows/native.yml](.github/workflows/native.yml).
+- **Backend (`lib/`)**: `acp_bridge.js`, `auth.js`, `autostart.js`, `chat_meta.js`, `composite_usage.js`, `config.js`, `customizations_sync.js`, `event_normalizer.js`, `handoff.js`, `model_state.js`, `node_registry.js`, `node_tunnel.js`, `pricing.js`, `projects.js`, `provider_registry.js`, `quota.js`, `spoke_agent.js`, `spoke_updater.js`, `state_store.js`, `storage_retention.js`, `swarm.js`, `terminal.js`, `threads.js`, `transcript_reader.js`, `transcript_watcher.js`, `usage.js`, `workspace.js`, `ws.js`, `ws_client.js`, plus `pty_helper.py`, `win_conpty_helper.py`, `win_conpty_helper.ps1`.
+- **Web SPA (`public/`)**: `index.html`, `app.js`, `styles.css`, `usage_ui.js`, `math_renderer.js`, `terminal_emulator.js`, `login.html`.
+- **Electron (`desktop/`)**: `package.json`, `src/{config.js,connect.html,connect.js,main.js,offline.html,offline.js,preload.js,styles.css}`, `test/config.test.js`, `assets/icon.{icns,ico,png}`.
+- **Native KMP (`native/`)**: `settings.gradle.kts`, `gradle/libs.versions.toml`, `androidApp/src/androidMain/kotlin/.../{MainActivity.kt,AcpForegroundService.kt,PermissionActionReceiver.kt}`, `shared/src/androidMain/kotlin/.../Platform.android.kt`, `shared/src/desktopMain/kotlin/.../Platform.desktop.kt`, `shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/` (`Platform.kt`, `model/{AttachmentClassifier,AuthModels,InspectorModels,ModelCatalog,NodeModels,SessionModels,UsageAndSettingsModels}.kt`, `net/{AcpSocketClient,AgyApiClient,TerminalSocketClient}.kt`, `state/AgyAppStore.kt`, `markdown/{MarkdownParser,MathParser}.kt`, `terminal/TerminalBuffer.kt`, `ui/{AgyRemoteApp,BackNavigation,BlockRenderers,ChatPane,CommandPaletteDialog,ComposerAndDialogs,InspectorPanel,MarkdownView,MathView,SettingsScreen,SidebarContent,SwarmGraphModel,UsageScreen}.kt`, `ui/components/{AgyIcons,AgyPrimitives}.kt`, `ui/theme/AgyTheme.kt`), plus 16 test suites in `shared/src/commonTest/...`.
+- **Tests (`test/`)**: 31 zero-dep `.test.js` files (`acp_bridge`, `auth`, `autostart`, `chat_meta`, `customizations_sync`, `event_normalizer`, `frontend_syntax`, `handoff`, `math_renderer`, `model_state`, `node_federation`, `node_tunnel`, `pricing`, `projects`, `projects_api`, `provider_registry`, `quota`, `spoke_updater`, `state_store`, `storage_retention`, `swarm`, `terminal`, `terminal_emulator`, `threads`, `transcript_reader`, `transcript_watcher`, `usage`, `usage_ui`, `workspace`, `ws`, `ws_client`).
+
+---
+
+## 4. Non-Negotiable Rules & Hard Invariants
+
+### A. Process Ancestry, Daemon Safety & Version Bumps
+
+- Agents running in an AgyRemote ACP turn live **inside the `agyremote.service` process tree**.
+- **NEVER** run `systemctl --user restart agyremote.service`, `systemctl --user stop agyremote.service`, or `kill` on the live server from an agent turn — it terminates your parent process.
+- **`public/*`**, **`docs/*`**, **`native/`-only**, and **`desktop/`-only** edits do **not** need a root `package.json` version bump or daemon restart (`public/*` serves `Cache-Control: no-store`).
+- **Any edit to [server.js](server.js) or `lib/*.js`** requires incrementing `"version"` in [package.json](package.json) (rendered in `#server-version-text`), verifying all tests first, and then giving the user this **top-level** code block (never inside a quote/alert):
 
 ```bash
 systemctl --user restart agyremote.service
 ```
 
-- **Bump Backend Server Version on Every Backend Edit**:
-  - Whenever modifying [server.js](server.js) or any file in `lib/*`, increment `"version"` in [package.json](package.json) (read at boot by [server.js](server.js) and served via `/api/health`, `/api/bootstrap`, `/ws/acp` `acp_status`, and `/api/workspace/environment` alongside `startedAt` and `pid`).
-  - Keep `#server-version-text` rendered directly beneath `#acp-status-text` in the sidebar footer (`server v<version> · up <HH:MM:SS>`) so the user can verify at a glance that `systemctl --user restart agyremote.service` loaded the restarted backend build.
-  - Frontend-only edits (`public/*`) do not require a version bump or daemon restart.
+### B. Strictly Read-Only `~/.gemini/*` & QuotaTracker Boundaries
+
+- **NEVER** write to, mutate, or lock `~/.config/quotatracker/*`, `~/.gemini/GEMINI.md`, `~/.gemini/antigravity-cli/*`, or `~/.gemini/config/*` outside the **two opt-in unlocked exceptions**:
+  1. `syncCliSettingsFile()` into `~/.gemini/antigravity-cli/settings.json` only when `cliToolPermission` is non-empty and not on a `--lock-machine-config` spoke (atomic `0600`, preserves unknown keys, keeps `artifactReviewPolicy: "asks-for-review"`, refuses malformed JSON).
+  2. One-way Hub → Spoke sync via [lib/customizations_sync.js](lib/customizations_sync.js) into spoke `~/.gemini/config/{GEMINI.md,rules/*.md,skills/**}` when `syncGlobalCustomizations` is enabled and unlocked (backs up unmanaged `GEMINI.md` once to `GEMINI.md.pre-sync.bak`, preserves extra spoke skills, rejects symlinks/traversal, never touches `config.json`/`mcp_config.json`/`skills.json`/`plugins/`/`projects/`).
+- Persist AgyRemote state strictly under `getConfigDir()` (`~/.config/agyremote/` or `$AGYREMOTE_CONFIG_DIR`) using `atomicWriteFileSync()`.
+- **Storage Cleanup Safety**: Never follow symlinks scanning/pruning `brain/<cid>/scratch/`, never run raw `rm` on `brain/<cid>` or `conversations/<cid>.db` (use chunked `agy conversations clean --yes` / OpenCode `session/delete`), never bypass `StateStore.hasCommittedTranscript` (or Hub `getUsageManifest()`), and never delete user code directories on `DELETE /api/projects/:id`.
+
+### C. Backend, Security, Federation & Folderless SQL Invariants
+
+- **Startup & Auth Isolation**: Initialize `rawUsageStore` and `registry` **before** `new NodeRegistry(...)`; keep `isLocalSessionId()` excluding `__safety_monitors__` while checking `TranscriptUsageStore.hasLocalTranscript()`; verify `AgyNode <id>.<secret>` on `/ws/node` before user `auth.verifyRequest()` using isolated `nodeRateLimiter`; track both `acpClients` & `terminalClients` in `closeClientsForSession()` (`4401`); validate `nodeId` via `NODE_ID_RE`; guard HTTP `catch` handlers against `res.headersSent || res.writableEnded`; truncate WS close reasons to `<= 123` UTF-8 bytes.
+- **Federation & Tunnel**: Normalize `reqPath` (`new URL(..., "http://127.0.0.1").pathname`) before `isAllowedSpokeHttpRoute()`, sanitize headers, keep `http_res_end` on `lane1`, `term_*` control on `lane0`, and `TUNNEL_BIN_TERM_OUT = 3` + `sendTermJson()` FIFO on `laneTerm` (1:1 interleaved with `lane1` under `256 KiB` backpressure). Scope both top-level `requestId` and nested `request.requestId` + `?nodeId=` fallbacks; preserve `_pinnedSessions` + `bridge.loadedSessions` + `thread_switched` `activeSessionId`; keep spoke `_termAdapters` non-destructively detaching (`terminalMux` `<0.3.33` → `4403`, `10_000 ms` `term_open` → `4504`). Enforce `--lock-machine-config` (`403` pushes, disabled `--auto-update` & customization sync); treat `machineConfig.opencodeDetected`/CLI flags as read-only telemetry; diff-guard `dangerouslySkipPermissions`/`disableTelemetry` on `settings_sync` with `deferIfBusy: true`; keep `X-AgyRemote-MultiNode: 1` / `?nodes=1` gating.
+- **Usage, Quota & Folderless SQL**: Never clear `_rawTranscripts`/`_monitorLogs` or send `deletedCids` on transient `readdirSync` errors; namespace remote `__safety_monitors__:<nodeId>` & `<nodeId>:<monitor_id>`; preserve losing-side `SAFETY_MONITOR` steps on shared-CID dedup; propagate `skippedTranscriptCount` to `calibration_partial`; bound `queryUsage()`/`queryWindowSummary()` to `fetchedAtMs`, guard `!windowExpired`, clamp remote timestamps (`+5 s`), filter `device` before `collapsed_projects`. Keep folderless SQL projects (`primaryCwd === ""`, `workspacePaths === []`, e.g. `general`) free of leaked `~`/`defaultCwd`/`projectCwd` across `projects.js`, `node_registry.js`, `server.js` (while moved chats keep real repo `cwd`s); enforce strict `resolveSqlProjectForNode()` validation (`400` on invalid `projectId`) and `homeDir`/`"~"` ACP spawns on folderless sessions/forks.
+
+### D. Web SPA, CSS & Native Kotlin Restraint Rules
+
+- **Web CSS (`public/styles.css` Bans)**: Zero `color-mix(...)`, zero `--*-soft` tokens, zero `text-transform: uppercase`, zero `font-weight: 600` or `700` (only `400`/`500`), zero `blur(...)`/`backdrop-filter`, zero shorthand `transition: ... allow-discrete`, zero centered hero empty states / `mask-image` fades / `caret-blink` / `**[Switched to ...]**` banners / `.plan-mode-banner.is-enter` overrides / per-message enter animations.
+- **Web & Native Parity Rules**:
+  - `.plan-mode-banner` (`PLAN_MODE_TOOL_RE` matching `name` & `title`): standalone outside `.activity-group`, green/amber/red dot + `3px`/`3.dp` stripe, major-title-only (`"Entered plan mode"` / `"Entered execution mode"`, zero `"Exited plan mode"` sub-caption), primary text color.
+  - Per-device Accent & Background presets + `#RRGGBB` custom colors stay local (`--accent-fg` / `palette.onAccent`, `<head>` pre-paint restore), while Claude UI stays fixed on `--claude` / `--usage-tint-claude` (`#brand-agyremote` stays on `--accent`).
+  - Universal Google Sans (`--font-sans` + `tnum` on numerals; `--font-mono` strictly for code/diffs/terminals/CLI/raw paths), `button { cursor: default; }`, `cursor: pointer;` only on links with zero underline, WAAPI `wireAnimatedDetails()` + `_setExpanded()` + `beginBottomScrollAnchor()`, `MockEl` limits (`Array.from(querySelectorAll())`, no complex attribute selectors, no `innerHTML`→`querySelector`).
+  - **Native Kotlin (`native/.../ui/`)**: Only `FontWeight.Normal`/`Medium`, no `.uppercase()`, no `"Sync /quota"`, hide multi-node UI when `state.nodes.isEmpty()`, `fillWidth = false` on compact inline `AgySegmentedControl`s, `systemBarsPadding()` inside full-bleed `bgCanvas`, explicit `androidx.compose.animation.AnimatedVisibility` inside nested `Box`es. Note: `v0.4.6` Web Option A composer project picker, `"mode": "folderless"` UI, fixed `--claude` in Usage, dual Gemini+Claude row icons, and `.ctx-consumers`/Changes transitions are not yet ported to Android `v0.5.0`.
+
+### E. Mandatory Documentation Sync & Git Rules
+
+- Whenever changing code, update the matching `docs/*.md` files before finishing (verify symbols, routes, links, and test counts against disk), keeping [README.md](README.md) **empty (`0` bytes)**, keeping this `AGENTS.md` **under `18 KiB`**, and keeping each `docs/*.md` **under `38 KiB`** (use `../` relative links from `docs/*.md` to root code files).
+- **Git Commits**: Preserve author/signing config, include `Co-Authored-By:` per user rules, and append `[skip ci]` when neither `native/` nor `desktop/` builds need CI. For spoke/shared-backend changes (`spoke_agent.js`, `node_tunnel.js`, `node_registry.js`, spoke `server.js`, cross-OS `lib/*`), stage, commit, and `git push` automatically unless the user explicitly asks not to push.
 
 ---
 
-## 3. UI & CSS Restraint Rules
+## 5. Verification Commands (Run After Final Edits)
 
-[public/styles.css](public/styles.css) enforces a flat, high-legibility Claude-inspired aesthetic (`light-dark(...)` warm parchment / warm charcoal). Do **NOT** introduce any of the following (verified by [test/frontend_syntax.test.js](test/frontend_syntax.test.js)):
-
-- `color-mix(...)`
-- `--*-soft` CSS custom properties
-- `text-transform: uppercase`
-- `font-weight: 600` or `font-weight: 700` (use `400` or `500` matching Google Sans `wght@400..500`)
-- `blur(...)` / `backdrop-filter` glassmorphism
-- Shorthand `transition: ... allow-discrete` (put `transition-behavior: allow-discrete;` as its own declaration if needed)
-- AI-style centered hero empty states, semi-transparent card washes, gradient fade `mask-image` overlays, topbar left-to-right progress sweeps, stop-button ping halos, streaming typing carets (`caret-blink`), Orchestrator phase prose banners (`**[Switched to ...]**`), or per-message drop/reprint animations (`view-rise-in` on `.msg-user`/`.msg-assistant` or `.chat-enter`).
-
-### Activity, Plan Mode, and Swarm Styling Conventions
-
-- **Plan Mode Colors & Transitions (`.plan-mode-banner`)**: `exit_plan_mode` and `enter_plan_mode` normalize to `type: "plan_mode"` blocks in [lib/event_normalizer.js](lib/event_normalizer.js) and render in [public/app.js](public/app.js) (`renderPlanModeBlock`) as larger bordered standalone banners **outside** `.activity-group` runs (`isActivityBlock()`). Keep `getPlanModeBlockInfo()`'s fallback for generic `{ type: "tool", name: "*plan_mode" }` blocks so pre-restart or cached sessions render consistently. Both `Entered plan mode` and `Exited plan mode` banners and `.orch-pill-phase.is-plan` use `var(--green)` (`var(--amber)` only while `.is-pending`, `var(--red)` only when `.is-failed`); do not reintroduce `.plan-mode-banner.is-enter` terracotta overrides.
-- **Thinking Blocks**: Trim `.thinking-body` text with `.trim()` so collapsible thinking containers never render a trailing blank line.
-- **Tool, Edit, Command & Subagent Rows**: `.tool-group`, `.tool-card`, `.inline-edit-card`, and `.subagent-group` intentionally use borderless, background-free summary rows matching `"Explored N files"`; bordered code/diff/output panes belong only inside their expanded child body.
-- **Swarm Agent Labels & Sidebar Dots**:
-  - `.swarm-agent-pill` renders as plain monospace colored text (no border, no pill fill, no background).
-  - Sidebar `.chat-busy-dot` (`var(--green)`) and `.unread-dot` (`var(--accent)` orange) sit directly on `.chat-item` (flex row sibling of `.chat-item-main`) so they stay vertically centered across the two-line row.
-- **Topbar, Menus & Icons**:
-  - Keep `#btn-inspector-toggle` free of numeric count badges (counts live inside the inspector tabbar, e.g. `#tab-changes-count`), and do not re-add a separate `#btn-topbar-swarm` button (Swarm lives in the Workspace inspector tab).
-  - Keep `#active-chat-cwd` showing the project name (`agyremote`, `general`, `Unassigned`) with the workspace path in its `.title` hover tooltip (`formatActiveChatSubtitle()`, `formatActiveChatSubtitleTitle()`).
-  - Scope `[focusgroup~="menu"] button::before` strictly to `:is([role="menuitemradio"], [role="menuitemcheckbox"], [aria-checked])`; use `<svg class="menu-item-icon">` inside action menus (`#attach-menu`, `#chat-item-menu`) and update `#chat-menu-archive-label` + `#chat-menu-archive-icon` / `#chat-menu-restore-icon` instead of assigning `chatMenuArchiveEl.textContent`.
-- **Mobile & Horizontal Overflow Containment**: Preserve `@media (max-width: 780px)` collapsed/settings `.app-shell` grid selectors, `.main-area { grid-column: 1 / -1; }`, and `min-width: 0; max-width: 100%` containment across message, prose, codeblock, and table wrappers so wide code/tables scroll horizontally inside their own containers.
-- **Unassigned / Folderless Chat Isolation**: Never silently fall back to `defaultCwd` for sessions resolving to `cwd === ""` (`__unassigned__` or folderless projects) in session metadata, topbar, Environment, Changes, or Files; reserve `defaultCwd` fallback for Terminal (`getActiveTerminalCwd()`) and ACP `session/resume`/`session/load` (`_resolveSessionCwdAndTitle()`).
-
----
-
-## 4. Frontend & Mock-DOM Gotchas
-
-- **`querySelectorAll()` Returns a `NodeList`, Not an `Array`**: In real browsers, calling `.map()`, `.find()`, or `.filter()` directly on `el.querySelectorAll(...)` throws `TypeError` (whereas mock elements in unit tests often return plain arrays!). Always wrap with `Array.from(el.querySelectorAll(...))` or `[...el.querySelectorAll(...)]` before using Array prototype methods.
-- **Test Mock-DOM Limitations ([test/frontend_syntax.test.js](test/frontend_syntax.test.js) & [test/usage_ui.test.js](test/usage_ui.test.js))**:
-  - `public/usage_ui.js` follows the same zero-dependency browser-global convention as `public/terminal_emulator.js`, wrapping internal helpers in an IIFE and exposing `globalThis.AgyUsage` (`renderBurnHistogram`, `createUsageController`, formatters/groupers) so VM tests can load `/usage_ui.js` before `/app.js` without ES module collisions.
-  - The VM `MockEl.querySelectorAll()` supports simple tag or single `.class` selectors — avoid complex attribute selectors (`details[data-key="..."]`) in runtime queries needed during unit tests; filter via `.dataset` in JS instead.
-  - **`MockEl` Does Not Parse `innerHTML` Into `childNodes`**: Never follow `el.innerHTML = "..."` with `el.querySelector(...)` in runtime code exercised by [test/frontend_syntax.test.js](test/frontend_syntax.test.js); build queried DOM nodes explicitly with `document.createElement(...)`.
-  - Prefer `lastChild` / `firstChild` / `childNodes` over `lastElementChild` unless added cleanly, because DOM text/comment nodes do not appear inside generated container elements where elements are appended directly.
-- **Async Inspector Race Guards**: Check active `sessionId` / `cwd` after `await apiFetch(...)` in `refreshEnvironment()` and `refreshChanges()` so slow responses from a previous chat cannot overwrite the newly selected chat's inspector state.
-- **Preserve DOM Identity & `<details>` Open State During Streaming**:
-  - Never replace whole `<article class="msg-assistant">` elements during token streaming. Update tail messages via `scheduleTailPatch()` → `flushTailPatch()` → `patchAssistantMessageEl()`, tagging every block child with `_blockKey` and `_blockSig` and transferring open/hydrated disclosure state with `copyDetailsOpenState()`.
-  - Keep disclosure bodies (diffs, read lists, command outputs, `plan-mode-body`) lazily built inside `el._hydrate` on `toggle` so long sessions stay fast to render.
-- **Markdown Linear-Time Safety**:
-  - `renderMarkdownToFragment()` and `appendInlineText()` in [public/app.js](public/app.js) must guarantee strict progress (`i > loopStartI`) on every loop iteration and short-circuit unclosed inline delimiters (`` ` ``, `[`, `*`) in O(N) time. A stalled `while` loop on streaming partial Markdown (`|`, 1–2 dash table separators, `\u2028`) will freeze the browser main thread.
-
----
-
-## 5. Verification Checklist Before Committing
-
-Run all checks after your final edit and verify every command passes with zero skipped or relaxed assertions:
+*(Run `npm test` and `:shared:desktopTest` sequentially, never concurrently on low-RAM hosts.)*
 
 ```bash
-# 1. Per-file JS syntax validation
+# 1. JS syntax + Python syntax + Root Node & Mock-DOM suite (31 files, 179 cases)
 for f in server.js lib/*.js public/*.js test/*.js; do node --check "$f" || exit 1; done
-
-# 2. Full zero-dependency unit & UI test suite
+python3 -m py_compile lib/pty_helper.py lib/win_conpty_helper.py
 npm test
 
-# 3. Verify CSS restraint rules against public/styles.css
-grep -nE "color-mix\(|--[a-z0-9-]+-soft|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|transition:[^\n;]*allow-discrete" public/styles.css || echo "CSS_RESTRAINT_OK"
-```
+# 2. CSS restraint check on public/styles.css
+! grep -rnE "color-mix\(|--[a-z0-9-]+-soft\b|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter|transition:[^;]*allow-discrete|\.plan-mode-banner\.is-enter" public/styles.css
 
-When creating Git commits, preserve the repository's configured author/signing settings and include a `Co-Authored-By:` trailer for contributing AI models if required by user rules.
+# 3. Electron desktop checks (when modifying desktop/)
+cd desktop && npm run check && npm test && cd ..
+! grep -nE "color-mix\(|--[a-z0-9-]+-soft|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter" desktop/src/styles.css
+
+# 4. Native KMP shared tests (16 suites, 83 cases) & Kotlin restraint check (when modifying native/)
+cd native && ./gradlew -PenableAndroid=false :shared:desktopTest --rerun-tasks --no-daemon --max-workers=2 --console=plain && cd ..
+! grep -rnE "FontWeight\.(Bold|SemiBold|ExtraBold)|\"[^\"]*\bSync /quota\b|\.uppercase\(\)\)" native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/ui/
+```

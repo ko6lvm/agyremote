@@ -459,3 +459,93 @@ test("readTranscriptPageFromDisk computes durationMs on multi-step turns and omi
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("readTranscriptPageFromDisk aggregates per-turn turnMetrics across single- and multi-step turns", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-tr-metrics-"));
+  try {
+    const sid = "disk-sess-metrics";
+    const logDir = path.join(root, "brain", sid, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+
+    const rows = [
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        created_at: "2026-12-01T10:00:00Z",
+        content: "<USER_REQUEST>\nAudit build\n</USER_REQUEST>",
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-01T10:00:01Z",
+        model: "gemini-4-neon",
+        input_tokens: 4000,
+        cache_read_tokens: 6000,
+        output_tokens: 200,
+        tool_calls: [{ name: "read_file", args: { Path: JSON.stringify("/repo/a.js") } }],
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        created_at: "2026-12-01T10:00:02Z",
+        content: "Created At: 2026-12-01T10:00:02Z\nCompleted At: 2026-12-01T10:00:03Z\nOK",
+      },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-01T10:00:05Z",
+        model: "gemini-4-neon",
+        input_tokens: 1000,
+        cache_read_tokens: 11000,
+        output_tokens: 300,
+        content: "Build looks good.",
+      },
+      {
+        step_index: 4,
+        type: "USER_INPUT",
+        created_at: "2026-12-01T10:01:00Z",
+        content: "<USER_REQUEST>\nSay hi\n</USER_REQUEST>",
+      },
+      {
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-01T10:01:02Z",
+        model: "gemini-4-hydrogen",
+        input_tokens: 500,
+        cache_read_tokens: 9500,
+        output_tokens: 120,
+        content: "Hi!",
+      },
+    ];
+    fs.writeFileSync(
+      path.join(logDir, "transcript_full.jsonl"),
+      rows.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    );
+
+    const page = readTranscriptPageFromDisk(sid, { cwd: "/repo", limit: 10, geminiRoot: root });
+    const assts = page.messages.filter((m) => m.role === "assistant");
+    assert.equal(assts.length, 2);
+
+    const m0 = assts[0].turnMetrics;
+    assert.ok(m0);
+    assert.equal(m0.inputTokens, 5000);
+    assert.equal(m0.cacheReadTokens, 17000);
+    assert.equal(m0.outputTokens, 500);
+    assert.equal(m0.totalTokens, 22500);
+    assert.equal(m0.contextTokens, 12300); // last step: 1000 + 11000 + 300
+    assert.equal(m0.steps, 2);
+    assert.equal(m0.cacheHitPct, 77); // 17000 / 22000 = 77.27%
+    assert.equal(m0.hasToolCalls, true);
+    assert.ok(m0.estCostUsd > 0);
+
+    const m1 = assts[1].turnMetrics;
+    assert.ok(m1);
+    assert.equal(m1.totalTokens, 10120);
+    assert.equal(m1.outputTokens, 120);
+    assert.equal(m1.steps, 1);
+    assert.equal(m1.cacheHitPct, 95);
+    assert.equal(m1.hasToolCalls, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

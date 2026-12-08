@@ -6,8 +6,14 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import readline from "node:readline";
-import { AcpBridge, matchesAllowlist, parseElicitationForm } from "../lib/acp_bridge.js";
+import {
+  AcpBridge,
+  isPlanApprovalRequest,
+  matchesAllowlist,
+  parseElicitationForm,
+} from "../lib/acp_bridge.js";
 import { ChatModelStore } from "../lib/model_state.js";
+import { makeLiveMessageId } from "../lib/event_normalizer.js";
 import { readTranscriptPageFromDisk } from "../lib/transcript_reader.js";
 
 function createFakeAcpChild() {
@@ -1286,5 +1292,1756 @@ test("AcpBridge supports parameterized generic/opencode provider with getCatalog
     "read_file(lib/)",
   );
 
+  // Without sessionCapabilities.fork, canFork is false and forkSession throws 400
+  assert.equal(status.canFork, false);
+  await assert.rejects(
+    () => bridge.forkSession({ sessionId: created.sessionId, cwd: "/repo" }),
+    (err) => err.statusCode === 400,
+  );
+
   await bridge.shutdown();
+});
+
+test("AcpBridge advertises canFork when sessionCapabilities.fork is present, calls session/fork + session/load, and handles errors", async () => {
+  const child = new EventEmitter();
+  child.pid = 42426;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => child.emit("exit", 0, "SIGTERM");
+
+  const sentToChild = [];
+  const rl = readline.createInterface({ input: child.stdin });
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    sentToChild.push(msg);
+    if (msg.method === "initialize") {
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: {
+            protocolVersion: 1,
+            agentInfo: { name: "OpenCode", version: "2.4.2" },
+            agentCapabilities: {
+              loadSession: true,
+              sessionCapabilities: { list: {}, resume: {}, delete: {}, fork: {} },
+            },
+          },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/fork") {
+      if (msg.params.sessionId === "ses_empty") {
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32602, message: "Invalid params: Cannot fork empty session: ses_empty" },
+          }) + "\n",
+        );
+        return;
+      }
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: {
+            sessionId: "ses_fork_1",
+            configOptions: [
+              { id: "model", category: "model", currentValue: "openrouter/x-ai/grok-4", options: [] },
+            ],
+          },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/load") {
+      const sid = msg.params.sessionId;
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Prior prompt" } },
+          },
+        }) + "\n",
+      );
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Prior reply" } },
+          },
+        }) + "\n",
+      );
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { configOptions: [] },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/list") {
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: {
+            sessions: [{ sessionId: "ses_orig", cwd: "/repo", title: "Original OpenCode Chat" }],
+          },
+        }) + "\n",
+      );
+    }
+  });
+
+  const cfg = {
+    defaultCwd: "/repo",
+    opencodeEnabled: true,
+    opencodeBin: "/usr/local/bin/opencode",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    providerId: "opencode",
+    displayName: "OpenCode",
+    useDiskTranscripts: false,
+    useAntigravityModelState: false,
+    isEnabledFn: (c) => Boolean(c.opencodeEnabled),
+    buildLaunchSpecFn: (c) => ({ bin: c.opencodeBin || "opencode", args: ["acp"], fingerprint: "opencode" }),
+    idleSessionTtlMs: 0,
+  });
+
+  await bridge.ensureStarted();
+  assert.equal(bridge.getStatus().canFork, true);
+
+  const forked = await bridge.forkSession({ sessionId: "ses_orig", cwd: "/repo" });
+  assert.equal(forked.sessionId, "ses_fork_1");
+  assert.equal(forked.provider, "opencode");
+  assert.equal(forked.forkMode, "native");
+  assert.equal(forked.forkedFromSessionId, "ses_orig");
+  assert.equal(forked.canFork, true);
+  assert.equal(forked.messages.length, 2);
+  assert.equal(forked.messages[0].text, "Prior prompt");
+  assert.equal(forked.configOptions[0].currentValue, "openrouter/x-ai/grok-4");
+  assert.ok(sentToChild.some((m) => m.method === "session/fork" && m.params.sessionId === "ses_orig"));
+  assert.ok(sentToChild.some((m) => m.method === "session/load" && m.params.sessionId === "ses_fork_1"));
+
+  await assert.rejects(
+    () => bridge.forkSession({ sessionId: "ses_empty", cwd: "/repo" }),
+    (err) => err.statusCode === 400 && /empty conversation/i.test(err.message),
+  );
+
+  await bridge.shutdown();
+});
+
+function createControlledPromptChild(onPrompt) {
+  const child = new EventEmitter();
+  child.pid = 51515;
+  child.killed = false;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => {
+    child.killed = true;
+    child.emit("exit", 0, "SIGTERM");
+  };
+
+  const sentToChild = [];
+  const serverReplyListeners = new Map();
+  const rl = readline.createInterface({ input: child.stdin });
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    sentToChild.push(msg);
+    if (msg.id !== undefined && !msg.method) {
+      const cb = serverReplyListeners.get(msg.id);
+      if (cb) {
+        serverReplyListeners.delete(msg.id);
+        cb(msg);
+      }
+      return;
+    }
+    if (msg.method === "initialize") {
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { protocolVersion: 1, agentInfo: { name: "Controlled Mock ACP", version: "1.5.20" } },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/new") {
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { sessionId: `ctrl-sess-${msg.id}`, configOptions: [] },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/prompt") {
+      onPrompt(msg, {
+        send: (obj) => child.stdout.write(JSON.stringify(obj) + "\n"),
+        onReply: (rpcId, cb) => serverReplyListeners.set(rpcId, cb),
+      });
+    }
+  });
+
+  return { child, sentToChild };
+}
+
+test("session/prompt sliding inactivity timeout resets on tool_call updates and stays isolated per session", async () => {
+  const timers = [];
+  const { child } = createControlledPromptChild((msg, io) => {
+    const text = msg.params?.prompt?.[0]?.text || "";
+    const sid = msg.params.sessionId;
+    if (text === "ActiveLong") {
+      const updates = [
+        { sessionUpdate: "tool_call", toolCallId: "tc-1", name: "run_command", title: "npm test", status: "in_progress" },
+        { sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed" },
+        { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Still working..." } },
+        { sessionUpdate: "tool_call", toolCallId: "tc-2", name: "edit_file", title: "a.js", status: "in_progress" },
+        { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "All done" } },
+      ];
+      updates.forEach((update, idx) => {
+        const t = setTimeout(() => {
+          io.send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update } });
+        }, (idx + 1) * 55);
+        timers.push(t);
+      });
+      const finish = setTimeout(() => {
+        io.send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      }, (updates.length + 1) * 55);
+      timers.push(finish);
+    } else if (text === "NoisyOther") {
+      for (let i = 1; i <= 5; i++) {
+        timers.push(
+          setTimeout(() => {
+            io.send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: sid,
+                update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `tick ${i}` } },
+              },
+            });
+          }, i * 45),
+        );
+      }
+      timers.push(
+        setTimeout(() => {
+          io.send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+        }, 260),
+      );
+    }
+    // "SilentStall" intentionally sends nothing
+  });
+
+  const bridge = new AcpBridge(
+    () => ({ defaultCwd: "/tmp", agyBin: "/bin/echo", allowlist: [] }),
+    {
+      spawnFn: () => child,
+      useDiskTranscripts: false,
+      useAntigravityModelState: false,
+      idleSessionTtlMs: 0,
+      maxLoadedSessions: 4,
+      promptIdleTimeoutMs: 140,
+    },
+  );
+
+  const events = [];
+  bridge.on("session_event", (evt) => events.push(evt));
+
+  try {
+    const s1 = await bridge.createSession({ cwd: "/tmp" });
+    await bridge.sendPrompt(s1.sessionId, { text: "ActiveLong" });
+
+    // Wait for ActiveLong (> 2x promptIdleTimeoutMs) to finish cleanly
+    await new Promise((resolve, reject) => {
+      const check = (evt) => {
+        if (evt.sessionId !== s1.sessionId) return;
+        if (evt.type === "turn_done") {
+          bridge.off("session_event", check);
+          resolve();
+        } else if (evt.type === "turn_error") {
+          bridge.off("session_event", check);
+          reject(new Error(`Unexpected turn_error: ${evt.error}`));
+        }
+      };
+      bridge.on("session_event", check);
+    });
+
+    // Now test per-session isolation: s1 stalls silently while s2 streams updates
+    const s2 = await bridge.createSession({ cwd: "/tmp" });
+    const s1ErrPromise = new Promise((resolve) => {
+      const onEvt = (evt) => {
+        if (evt.sessionId === s1.sessionId && evt.type === "turn_error") {
+          bridge.off("session_event", onEvt);
+          resolve(evt);
+        }
+      };
+      bridge.on("session_event", onEvt);
+    });
+    const s2DonePromise = new Promise((resolve, reject) => {
+      const onEvt = (evt) => {
+        if (evt.sessionId !== s2.sessionId) return;
+        if (evt.type === "turn_done") {
+          bridge.off("session_event", onEvt);
+          resolve(evt);
+        } else if (evt.type === "turn_error") {
+          bridge.off("session_event", onEvt);
+          reject(new Error(`Unexpected s2 turn_error: ${evt.error}`));
+        }
+      };
+      bridge.on("session_event", onEvt);
+    });
+
+    await bridge.sendPrompt(s1.sessionId, { text: "SilentStall" });
+    await bridge.sendPrompt(s2.sessionId, { text: "NoisyOther" });
+
+    const [s1Err, s2Done] = await Promise.all([s1ErrPromise, s2DonePromise]);
+    assert.match(s1Err.error, /ACP RPC inactivity timeout calling session\/prompt/);
+    assert.equal(s2Done.stopReason, "end_turn");
+    assert.ok(events.some((e) => e.sessionId === s1.sessionId && e.type === "turn_done"));
+  } finally {
+    for (const t of timers) clearTimeout(t);
+    await bridge.shutdown();
+  }
+});
+
+test("session/prompt timeout pauses during pending ask_question and resumes after answer", async () => {
+  let srvReqId = 500;
+  const { child } = createControlledPromptChild((msg, io) => {
+    const text = msg.params?.prompt?.[0]?.text || "";
+    const sid = msg.params.sessionId;
+    const reqId = srvReqId++;
+    io.send({
+      jsonrpc: "2.0",
+      id: reqId,
+      method: "elicitation/create",
+      params: {
+        sessionId: sid,
+        mode: "form",
+        message: "Pick an option",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            q0: { type: "string", title: "Origin?", enum: ["A", "B"] },
+          },
+          required: ["q0"],
+        },
+      },
+    });
+    if (text === "AskAndComplete") {
+      io.onReply(reqId, () => {
+        io.send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      });
+    }
+    // "AskThenHang" intentionally ignores reply so post-answer inactivity timeout fires
+  });
+
+  const bridge = new AcpBridge(
+    () => ({ defaultCwd: "/tmp", agyBin: "/bin/echo", allowlist: [] }),
+    {
+      spawnFn: () => child,
+      useDiskTranscripts: false,
+      useAntigravityModelState: false,
+      idleSessionTtlMs: 0,
+      promptIdleTimeoutMs: 110,
+    },
+  );
+
+  try {
+    const s = await bridge.createSession({ cwd: "/tmp" });
+
+    // Case 1: waits > 2.4x timeout on ask_question, then completes cleanly once answered
+    const q1Promise = new Promise((resolve) => {
+      const onEvt = (evt) => {
+        if (evt.sessionId === s.sessionId && evt.type === "question_request") {
+          bridge.off("session_event", onEvt);
+          resolve(evt.request);
+        }
+      };
+      bridge.on("session_event", onEvt);
+    });
+    const unexpectedErrors = [];
+    const errRecorder = (evt) => {
+      if (evt.sessionId === s.sessionId && evt.type === "turn_error") unexpectedErrors.push(evt);
+    };
+    bridge.on("session_event", errRecorder);
+
+    await bridge.sendPrompt(s.sessionId, { text: "AskAndComplete" });
+    const q1 = await q1Promise;
+
+    await new Promise((r) => setTimeout(r, 260));
+    assert.equal(unexpectedErrors.length, 0, "Should not time out while awaiting ask_question");
+    assert.equal(bridge.loadedSessions.get(s.sessionId)?.busy, true);
+
+    const done1 = new Promise((resolve) => {
+      const onEvt = (evt) => {
+        if (evt.sessionId === s.sessionId && evt.type === "turn_done") {
+          bridge.off("session_event", onEvt);
+          resolve(evt);
+        }
+      };
+      bridge.on("session_event", onEvt);
+    });
+    bridge.resolveQuestion(q1.requestId, { action: "accept", answers: ["A"] });
+    const doneEvt = await done1;
+    assert.equal(doneEvt.stopReason, "end_turn");
+    assert.equal(unexpectedErrors.length, 0);
+    bridge.off("session_event", errRecorder);
+
+    // Case 2: pauses while ask_question is open, then resumes watchdog and times out if agent hangs after answer
+    const q2Promise = new Promise((resolve) => {
+      const onEvt = (evt) => {
+        if (evt.sessionId === s.sessionId && evt.type === "question_request") {
+          bridge.off("session_event", onEvt);
+          resolve(evt.request);
+        }
+      };
+      bridge.on("session_event", onEvt);
+    });
+    let earlyErr = null;
+    const earlyCheck = (evt) => {
+      if (evt.sessionId === s.sessionId && evt.type === "turn_error") earlyErr = evt;
+    };
+    bridge.on("session_event", earlyCheck);
+
+    await bridge.sendPrompt(s.sessionId, { text: "AskThenHang" });
+    const q2 = await q2Promise;
+    await new Promise((r) => setTimeout(r, 240));
+    assert.equal(earlyErr, null, "Watchdog must remain paused until user answers");
+    bridge.off("session_event", earlyCheck);
+
+    const postAnswerErrPromise = new Promise((resolve, reject) => {
+      const guard = setTimeout(() => {
+        bridge.off("session_event", onEvt);
+        reject(new Error("Timed out waiting for post-answer turn_error"));
+      }, 2000);
+      const onEvt = (evt) => {
+        if (evt.sessionId === s.sessionId && evt.type === "turn_error") {
+          clearTimeout(guard);
+          bridge.off("session_event", onEvt);
+          resolve(evt);
+        }
+      };
+      bridge.on("session_event", onEvt);
+    });
+    bridge.resolveQuestion(q2.requestId, { action: "accept", answers: ["B"] });
+    const postErr = await postAnswerErrPromise;
+    assert.match(postErr.error, /ACP RPC inactivity timeout calling session\/prompt/);
+  } finally {
+    await bridge.shutdown();
+  }
+});
+
+test("session/prompt timeout pauses for pending permissions and resets on auto-approved permissions", async () => {
+  let srvReqId = 700;
+  const timers = [];
+  const { child } = createControlledPromptChild((msg, io) => {
+    const text = msg.params?.prompt?.[0]?.text || "";
+    const sid = msg.params.sessionId;
+    if (text === "PermWait") {
+      const reqId = srvReqId++;
+      io.send({
+        jsonrpc: "2.0",
+        id: reqId,
+        method: "session/request_permission",
+        params: {
+          sessionId: sid,
+          toolCall: { toolCallId: "p-1", name: "run_command", kind: "execute", args: { CommandLine: "rm -rf /tmp/x" } },
+          options: [
+            { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+            { optionId: "deny", kind: "reject_once", name: "Deny" },
+          ],
+        },
+      });
+      io.onReply(reqId, () => {
+        io.send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      });
+    } else if (text === "AutoPermChain") {
+      for (let i = 1; i <= 4; i++) {
+        timers.push(
+          setTimeout(() => {
+            io.send({
+              jsonrpc: "2.0",
+              id: srvReqId++,
+              method: "session/request_permission",
+              params: {
+                sessionId: sid,
+                toolCall: { toolCallId: `ap-${i}`, name: "run_command", kind: "execute", args: { CommandLine: "echo ok" } },
+                options: [{ optionId: "allow_once", kind: "allow_once", name: "Allow once" }],
+              },
+            });
+          }, i * 55),
+        );
+      }
+      timers.push(
+        setTimeout(() => {
+          io.send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+        }, 275),
+      );
+    }
+  });
+
+  const bridge = new AcpBridge(
+    () => ({
+      defaultCwd: "/tmp",
+      agyBin: "/bin/echo",
+      allowlist: ["command(echo)"],
+    }),
+    {
+      spawnFn: () => child,
+      useDiskTranscripts: false,
+      useAntigravityModelState: false,
+      idleSessionTtlMs: 0,
+      promptIdleTimeoutMs: 120,
+    },
+  );
+
+  try {
+    const s = await bridge.createSession({ cwd: "/tmp" });
+
+    // Queued permission pauses timeout
+    const permPromise = new Promise((resolve, reject) => {
+      const guard = setTimeout(() => {
+        bridge.off("session_event", onEvt);
+        reject(new Error("Timed out waiting for permission_request"));
+      }, 2000);
+      const onEvt = (evt) => {
+        if (evt.sessionId === s.sessionId && evt.type === "permission_request") {
+          clearTimeout(guard);
+          bridge.off("session_event", onEvt);
+          resolve(evt.request);
+        }
+      };
+      bridge.on("session_event", onEvt);
+    });
+    const errors = [];
+    let autoApprovedCount = 0;
+    const onErr = (evt) => {
+      if (evt.sessionId === s.sessionId && evt.type === "turn_error") errors.push(evt);
+      if (evt.sessionId === s.sessionId && evt.type === "permission_auto_approved") autoApprovedCount++;
+    };
+    bridge.on("session_event", onErr);
+
+    await bridge.sendPrompt(s.sessionId, { text: "PermWait" });
+    const perm = await permPromise;
+
+    await new Promise((r) => setTimeout(r, 260));
+    assert.equal(errors.length, 0, "Should not time out while waiting for permission approval");
+
+    const donePerm = new Promise((resolve, reject) => {
+      const guard = setTimeout(() => {
+        bridge.off("session_event", onEvt);
+        reject(new Error("Timed out waiting for PermWait turn_done"));
+      }, 2000);
+      const onEvt = (evt) => {
+        if (evt.sessionId === s.sessionId && evt.type === "turn_done") {
+          clearTimeout(guard);
+          bridge.off("session_event", onEvt);
+          resolve(evt);
+        }
+      };
+      bridge.on("session_event", onEvt);
+    });
+    bridge.resolvePermission(perm.requestId, { optionId: "allow_once" });
+    assert.equal((await donePerm).stopReason, "end_turn");
+
+    // Auto-approved permissions reset sliding timeout across > 2x promptIdleTimeoutMs
+    const doneAuto = new Promise((resolve, reject) => {
+      const guard = setTimeout(() => {
+        bridge.off("session_event", onEvt);
+        reject(new Error("Timed out waiting for AutoPermChain turn_done"));
+      }, 2000);
+      const onEvt = (evt) => {
+        if (evt.sessionId !== s.sessionId) return;
+        if (evt.type === "turn_done") {
+          clearTimeout(guard);
+          bridge.off("session_event", onEvt);
+          resolve(evt);
+        } else if (evt.type === "turn_error") {
+          clearTimeout(guard);
+          bridge.off("session_event", onEvt);
+          reject(new Error(`Unexpected turn_error: ${evt.error}`));
+        }
+      };
+      bridge.on("session_event", onEvt);
+    });
+    await bridge.sendPrompt(s.sessionId, { text: "AutoPermChain" });
+    assert.equal((await doneAuto).stopReason, "end_turn");
+    assert.equal(autoApprovedCount, 4);
+    assert.equal(errors.length, 0);
+  } finally {
+    for (const t of timers) clearTimeout(t);
+    await bridge.shutdown();
+  }
+});
+
+test("AcpBridge spawns ACP processes with a neutral cwd (os.homedir() by default) and respects spawnCwd / buildLaunchSpecFn overrides", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-spawncwd-"));
+  const customSpawnDir = path.join(tmp, "custom-spawn");
+  const customSpecDir = path.join(tmp, "custom-spec");
+  fs.mkdirSync(customSpawnDir, { recursive: true });
+  fs.mkdirSync(customSpecDir, { recursive: true });
+
+  const makeImmediateBridge = (extraOpts = {}) => {
+    const capturedSpawns = [];
+    const bridge = new AcpBridge(
+      () => ({
+        defaultCwd: path.join(tmp, "agyremote-workspace"),
+        agyBin: "/bin/echo",
+        allowlist: [],
+      }),
+      {
+        spawnFn: (bin, args, spawnOpts) => {
+          capturedSpawns.push({ bin, args, spawnOpts });
+          return createFakeAcpChild().child;
+        },
+        useDiskTranscripts: false,
+        useAntigravityModelState: false,
+        idleSessionTtlMs: 0,
+        ...extraOpts,
+      },
+    );
+    return { bridge, capturedSpawns };
+  };
+
+  try {
+    const def = makeImmediateBridge();
+    await def.bridge.ensureStarted();
+    assert.equal(def.capturedSpawns.length, 1);
+    assert.equal(def.capturedSpawns[0].spawnOpts.cwd, os.homedir());
+    await def.bridge.shutdown();
+
+    const withSpawnCwd = makeImmediateBridge({ spawnCwd: customSpawnDir });
+    await withSpawnCwd.bridge.ensureStarted();
+    assert.equal(withSpawnCwd.capturedSpawns[0].spawnOpts.cwd, customSpawnDir);
+    await withSpawnCwd.bridge.shutdown();
+
+    const withSpecOverride = makeImmediateBridge({
+      spawnCwd: customSpawnDir,
+      buildLaunchSpecFn: () => ({
+        bin: "/bin/echo",
+        args: ["acp"],
+        cwd: customSpecDir,
+      }),
+    });
+    await withSpecOverride.bridge.ensureStarted();
+    assert.equal(withSpecOverride.capturedSpawns[0].spawnOpts.cwd, customSpecDir);
+    await withSpecOverride.bridge.shutdown();
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge.listSessions follows nextCursor pagination, deduplicates IDs, and sorts by updatedAt", async () => {
+  const seenParams = [];
+  const bridge = new AcpBridge(
+    () => ({ defaultCwd: os.homedir(), agyBin: "/bin/echo", allowlist: [] }),
+    {
+      providerId: "opencode",
+      useDiskTranscripts: false,
+      useAntigravityModelState: false,
+      idleSessionTtlMs: 0,
+      spawnFn: () => {
+        const child = new EventEmitter();
+        child.pid = 52525;
+        child.killed = false;
+        child.stdin = new PassThrough();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        child.kill = () => {
+          child.killed = true;
+          child.emit("exit", 0, "SIGTERM");
+        };
+        const rl = readline.createInterface({ input: child.stdin });
+        rl.on("line", (line) => {
+          if (!line.trim()) return;
+          const msg = JSON.parse(line);
+          if (msg.method === "initialize") {
+            child.stdout.write(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { protocolVersion: 1, agentInfo: { name: "Mock OpenCode", version: "2.4.2" } },
+              }) + "\n",
+            );
+          } else if (msg.method === "session/list") {
+            seenParams.push(msg.params || {});
+            const cursor = msg.params?.cursor || null;
+            let result;
+            if (!cursor) {
+              result = {
+                sessions: [
+                  { sessionId: "s-2", cwd: "/repo", title: "Middle", updatedAt: "2026-12-01T10:00:00Z" },
+                  { sessionId: "s-1", cwd: "/repo", title: "Oldest", updatedAt: "2026-12-01T08:00:00Z" },
+                ],
+                nextCursor: "cur-2",
+              };
+            } else if (cursor === "cur-2") {
+              result = {
+                sessions: [
+                  { sessionId: "s-2", cwd: "/repo", title: "Duplicate", updatedAt: "2026-12-01T10:00:00Z" },
+                  { sessionId: "s-3", cwd: "/repo", title: "Newest", updatedAt: "2026-12-01T12:00:00Z" },
+                ],
+                nextCursor: "cur-3",
+              };
+            } else {
+              result = { sessions: [] };
+            }
+            child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }) + "\n");
+          }
+        });
+        return child;
+      },
+    },
+  );
+
+  try {
+    const listed = await bridge.listSessions();
+    assert.deepEqual(seenParams, [{}, { cursor: "cur-2" }, { cursor: "cur-3" }]);
+    assert.deepEqual(
+      listed.map((s) => s.sessionId),
+      ["s-3", "s-2", "s-1"],
+    );
+    assert.ok(listed.every((s) => s.provider === "opencode"));
+  } finally {
+    await bridge.shutdown();
+  }
+});
+
+test("AcpBridge.sendPrompt returns userMessage + busy, measures live TTFT/turnMetrics, and preserves cached title on resume", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-ttft-"));
+  const bridge = new AcpBridge(
+    () => ({ defaultCwd: "/repo", allowlist: [] }),
+    {
+      providerId: "opencode",
+      displayName: "Mock OpenCode",
+      useAntigravityModelState: false,
+      useDiskTranscripts: false,
+      configDir: tmpDir,
+      spawnFn() {
+        const child = new EventEmitter();
+        child.stdin = new PassThrough();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        child.killed = false;
+        child.kill = () => {
+          child.killed = true;
+        };
+        const rl = readline.createInterface({ input: child.stdout });
+        void rl;
+        const inRl = readline.createInterface({ input: child.stdin });
+        inRl.on("line", (line) => {
+          const msg = JSON.parse(line);
+          if (msg.method === "initialize") {
+            child.stdout.write(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { protocolVersion: 1, agentInfo: { name: "Mock", version: "1.0" } },
+              }) + "\n",
+            );
+          } else if (msg.method === "session/list") {
+            child.stdout.write(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  sessions: [{ sessionId: "ses_keep", cwd: "/repo", title: "Saved Real Title" }],
+                },
+              }) + "\n",
+            );
+          } else if (msg.method === "session/new") {
+            child.stdout.write(
+              JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "ses_live", configOptions: [] } }) + "\n",
+            );
+          } else if (msg.method === "session/resume") {
+            child.stdout.write(
+              JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [] } }) + "\n",
+            );
+          } else if (msg.method === "session/prompt") {
+            setTimeout(() => {
+              child.stdout.write(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  method: "session/update",
+                  params: {
+                    sessionId: msg.params.sessionId,
+                    update: {
+                      sessionUpdate: "agent_message_chunk",
+                      content: { type: "text", text: "Fast answer" },
+                    },
+                  },
+                }) + "\n",
+              );
+              setTimeout(() => {
+                child.stdout.write(
+                  JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: {
+                      stopReason: "end_turn",
+                      usage: { inputTokens: 1000, cachedReadTokens: 3000, outputTokens: 150, totalTokens: 4150 },
+                    },
+                  }) + "\n",
+                );
+              }, 220);
+            }, 35);
+          }
+        });
+        return child;
+      },
+    },
+  );
+
+  try {
+    const events = [];
+    bridge.on("session_event", (evt) => events.push(evt));
+
+    // Populate _lastSessions cache, then resume WITH explicit cwd -> title must stay "Saved Real Title"
+    await bridge.listSessions();
+    const resumed = await bridge.resumeSession({ sessionId: "ses_keep", cwd: "/repo" });
+    assert.equal(resumed.title, "Saved Real Title");
+    assert.equal(bridge.setSessionLocalTitle("ses_keep", "Conversation"), false);
+    assert.equal(bridge.getLoadedSession("ses_keep").title, "Saved Real Title");
+
+    // New session sendPrompt returns userMessage + busy + busyStartedAt immediately and measures live TTFT + tok/s
+    const created = await bridge.createSession({ cwd: "/repo" });
+    const promptRes = await bridge.sendPrompt(created.sessionId, { text: "Measure metrics" });
+    assert.equal(promptRes.ok, true);
+    assert.equal(promptRes.busy, true);
+    assert.equal(typeof promptRes.busyStartedAt, "number");
+    assert.equal(promptRes.userMessage?.role, "user");
+    assert.equal(promptRes.userMessage?.text, "Measure metrics");
+    assert.equal(promptRes.messageCount, 1);
+
+    await new Promise((r) => setTimeout(r, 340));
+    const doneEvt = events.find((e) => e.type === "turn_done" && e.sessionId === created.sessionId);
+    assert.ok(doneEvt);
+    assert.ok(doneEvt.durationMs >= 200);
+    assert.ok(doneEvt.ttftMs >= 20 && doneEvt.ttftMs < doneEvt.durationMs);
+    assert.equal(doneEvt.turnMetrics?.totalTokens, 4150);
+    assert.equal(doneEvt.turnMetrics?.outputTokens, 150);
+    assert.equal(doneEvt.turnMetrics?.cacheHitPct, 75);
+    assert.ok(doneEvt.turnMetrics?.outputTokPerSec > 0);
+
+    // applyLiveTurnDurations preserves live ttftMs & turnMetrics when disk transcript reloads
+    const diskReloaded = bridge.applyLiveTurnDurations(created.sessionId, [
+      { id: "turn-0-m-0", role: "user", text: "Measure metrics" },
+      { id: "turn-0-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "Fast answer" }] },
+    ]);
+    assert.equal(diskReloaded[1].durationMs, doneEvt.durationMs);
+    assert.equal(diskReloaded[1].ttftMs, doneEvt.ttftMs);
+    assert.equal(diskReloaded[1].turnMetrics?.totalTokens, 4150);
+    assert.equal(diskReloaded[1].turnMetrics?.ttftMs, doneEvt.ttftMs);
+  } finally {
+    await bridge.shutdown();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge terminates child on initialize failure, cleans up failed createSession, and cancels timed-out prompt", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-term-"));
+
+  try {
+    // 1. Initialize failure terminates spawned child and clears this.proc cleanly
+    let initFailChild = null;
+    let initFailExitCount = 0;
+    const initFailBridge = new AcpBridge(
+      () => ({ defaultCwd: tmpDir, agyBin: "/bin/echo", allowlist: [] }),
+      {
+        providerId: "opencode",
+        useAntigravityModelState: false,
+        useDiskTranscripts: false,
+        configDir: tmpDir,
+        idleSessionTtlMs: 0,
+        spawnFn() {
+          const child = new EventEmitter();
+          initFailChild = child;
+          child.pid = 91919;
+          child.killed = false;
+          child.exitCode = null;
+          child.signalCode = null;
+          child.stdin = new PassThrough();
+          child.stdout = new PassThrough();
+          child.stderr = new PassThrough();
+          child.kill = (sig = "SIGTERM") => {
+            child.killed = true;
+            setTimeout(() => {
+              child.signalCode = sig;
+              child.emit("exit", null, sig);
+            }, 10);
+          };
+          const inRl = readline.createInterface({ input: child.stdin });
+          inRl.on("line", (line) => {
+            const msg = JSON.parse(line);
+            if (msg.method === "initialize") {
+              child.stdout.write(
+                JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Init boom" } }) + "\n",
+              );
+            }
+          });
+          return child;
+        },
+      },
+    );
+    let initStatuses = [];
+    initFailBridge.on("status", (st) => initStatuses.push(st));
+    await assert.rejects(() => initFailBridge.ensureStarted(), /Init boom/);
+    assert.equal(initFailChild?.killed, true);
+    assert.equal(initFailBridge.proc, null);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(initStatuses.length, 1);
+    initStatuses = initStatuses.filter(Boolean);
+    void initFailExitCount;
+    await initFailBridge.shutdown();
+
+    // 2. Failed post-create config rolls back loadedSessions and sends session/close
+    const sentMsgs = [];
+    let permOutcomeSent = null;
+    const turnBridge = new AcpBridge(
+      () => ({ defaultCwd: tmpDir, agyBin: "/bin/echo", allowlist: [] }),
+      {
+        providerId: "opencode",
+        useAntigravityModelState: false,
+        useDiskTranscripts: false,
+        configDir: tmpDir,
+        promptIdleTimeoutMs: 45,
+        idleSessionTtlMs: 0,
+        spawnFn() {
+          const child = new EventEmitter();
+          child.pid = 92929;
+          child.killed = false;
+          child.stdin = new PassThrough();
+          child.stdout = new PassThrough();
+          child.stderr = new PassThrough();
+          child.kill = () => {
+            child.killed = true;
+            child.emit("exit", 0, "SIGTERM");
+          };
+          const inRl = readline.createInterface({ input: child.stdin });
+          inRl.on("line", (line) => {
+            if (!line.trim()) return;
+            const msg = JSON.parse(line);
+            sentMsgs.push(msg);
+            if (msg.id !== undefined && !msg.method && msg.result?.outcome) {
+              permOutcomeSent = msg.result.outcome;
+              return;
+            }
+            if (msg.method === "initialize") {
+              child.stdout.write(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: { protocolVersion: 1, agentInfo: { name: "Mock", version: "1.0" } },
+                }) + "\n",
+              );
+            } else if (msg.method === "session/new") {
+              child.stdout.write(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    sessionId: `ses-new-${msg.id}`,
+                    configOptions: [{ id: "model", category: "model", currentValue: "m1", options: [{ value: "m1" }, { value: "m2" }] }],
+                  },
+                }) + "\n",
+              );
+            } else if (msg.method === "session/set_config_option") {
+              if (msg.params?.value === "bad-model") {
+                child.stdout.write(
+                  JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "Bad model" } }) + "\n",
+                );
+              } else {
+                child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\n");
+              }
+            } else if (msg.method === "session/close") {
+              child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\n");
+            }
+          });
+          return child;
+        },
+      },
+    );
+
+    try {
+      await turnBridge.ensureStarted();
+      const origApply = turnBridge._applyGenericConfigSelections.bind(turnBridge);
+      let failOnce = true;
+      turnBridge._applyGenericConfigSelections = async (sess, opts) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("Config apply boom");
+        }
+        return origApply(sess, opts);
+      };
+      await assert.rejects(
+        () => turnBridge.createSession({ cwd: tmpDir, model: "bad-model" }),
+        /Config apply boom/,
+      );
+      assert.equal(turnBridge.loadedSessions.size, 0);
+      assert.ok(sentMsgs.some((m) => m.method === "session/close"));
+
+      // 3. Inactivity timeout on sendPrompt notifies session/cancel and clears lingering permissions on error
+      const okSess = await turnBridge.createSession({ cwd: tmpDir });
+      const turnEvents = [];
+      turnBridge.on("session_event", (ev) => turnEvents.push(ev));
+      const permPromiseErr = { sessionId: okSess.sessionId, rpcId: 991, options: [] };
+      await turnBridge.sendPrompt(okSess.sessionId, { text: "hang on timeout" });
+      await waitFor(() => turnEvents.some((e) => e.type === "turn_error"));
+      assert.ok(sentMsgs.some((m) => m.method === "session/cancel" && m.params?.sessionId === okSess.sessionId));
+      // Simulate a prompt turn that fails while a permission entry was left open -> cleaned up on catch
+      turnBridge.pendingPermissions.set("stale-perm-1", permPromiseErr);
+      turnBridge._writeRpc = (obj) => {
+        sentMsgs.push(obj);
+        if (obj.method === "session/prompt") {
+          setTimeout(() => {
+            const entry = [...turnBridge.pendingRpc.values()].find((p) => p.method === "session/prompt");
+            if (entry) {
+              turnBridge.pendingRpc.delete(entry.id);
+              clearTimeout(entry.timer);
+              entry.reject(new Error("Worker crashed mid-turn"));
+            }
+          }, 15);
+        }
+      };
+      await turnBridge.sendPrompt(okSess.sessionId, { text: "fail with open perm" });
+      await waitFor(() => turnEvents.some((e) => e.type === "turn_error" && /Worker crashed/.test(e.error || "")));
+      assert.equal(turnBridge.pendingPermissions.has("stale-perm-1"), false);
+      void permOutcomeSent;
+    } finally {
+      await turnBridge.shutdown();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge Turbo mode auto-approves session/request_permission while two-phase Plan still blocks out-of-brain writes", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-turbo-test-"));
+  try {
+    const written = [];
+    const emitted = [];
+    const bridge = new AcpBridge(
+      () => ({ defaultMode: "turbo", allowlist: [] }),
+      { configDir: tmpDir, geminiRoot: tmpDir },
+    );
+    bridge._writeRpc = (obj) => written.push(obj);
+    bridge.on("session_event", (ev) => emitted.push(ev));
+
+    bridge.loadedSessions.set("s-turbo", {
+      sessionId: "s-turbo",
+      cwd: tmpDir,
+      busy: false,
+      modelState: { kind: "single", model: "gemini-4-neon", effort: "high", userMode: "turbo" },
+      transcript: { messages: [] },
+      pendingPermissions: new Map(),
+      pendingQuestions: new Map(),
+    });
+    bridge._handleServerRequestInternal({
+      id: 101,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s-turbo",
+        toolCall: { toolCallId: "tc-1", name: "run_command", kind: "execute", args: { CommandLine: "rm -rf /tmp/x" } },
+        options: [{ optionId: "allow_once", kind: "allow_once" }],
+      },
+    });
+    assert.equal(written.length, 1);
+    assert.equal(written[0].result?.outcome?.optionId, "allow_once");
+    assert.equal(emitted.some((e) => e.type === "permission_auto_approved" && e.rule === "mode(turbo)"), true);
+    assert.equal(bridge.pendingPermissions.size, 0);
+
+    // Two-phase orchestrator in plan phase must still ask permission for edits outside brain dir
+    bridge.loadedSessions.set("s-plan-turbo", {
+      sessionId: "s-plan-turbo",
+      cwd: tmpDir,
+      busy: false,
+      modelState: {
+        kind: "orchestrator",
+        userMode: "turbo",
+        orchestrator: {
+          planner: { model: "gemini-4-neon", effort: "high" },
+          executor: { model: "gemini-4-hydrogen", effort: "high" },
+          phase: "plan",
+        },
+      },
+      transcript: { messages: [] },
+      pendingPermissions: new Map(),
+      pendingQuestions: new Map(),
+    });
+    bridge._handleServerRequestInternal({
+      id: 102,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s-plan-turbo",
+        toolCall: { toolCallId: "tc-2", name: "edit_file", kind: "edit", args: { Path: path.join(tmpDir, "app.js") } },
+        options: [{ optionId: "allow_once", kind: "allow_once" }],
+      },
+    });
+    assert.equal(bridge.pendingPermissions.size, 1);
+    assert.equal(emitted.some((e) => e.type === "permission_request" && e.sessionId === "s-plan-turbo"), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge passes --dangerously-skip-permissions only when enabled and defers restarts until active turns go idle", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-skip-defer-"));
+  const bridge = new AcpBridge(
+    () => ({ agyBin: "agy", processPerSession: false, sandbox: false, dangerouslySkipPermissions: false }),
+    { configDir: tmpDir, geminiRoot: tmpDir },
+  );
+  try {
+    const specOff = bridge._resolveLaunchSpec({
+      agyBin: "agy",
+      processPerSession: false,
+      sandbox: false,
+      dangerouslySkipPermissions: false,
+    });
+    assert.equal(specOff.args.includes("--dangerously-skip-permissions"), false);
+    assert.equal(specOff.dangerouslySkipPermissions, false);
+
+    const specOn = bridge._resolveLaunchSpec({
+      agyBin: "agy",
+      processPerSession: false,
+      sandbox: false,
+      dangerouslySkipPermissions: true,
+      disableTelemetry: true,
+    });
+    assert.equal(specOn.args.includes("--dangerously-skip-permissions"), true);
+    assert.equal(specOn.dangerouslySkipPermissions, true);
+    assert.equal(specOn.args.includes("--disable-telemetry"), true);
+    assert.equal(specOn.disableTelemetry, true);
+    assert.equal(specOff.args.includes("--disable-telemetry"), false);
+    assert.equal(specOff.disableTelemetry, false);
+
+    // Simulate active connected bridge with a busy turn in flight
+    bridge.launchSpec = specOff;
+    bridge.connected = true;
+    bridge.proc = { killed: false };
+    let restartCalls = 0;
+    bridge.restart = async () => {
+      restartCalls++;
+      return bridge.getStatus();
+    };
+    let resolvePromptRpc = null;
+    bridge._rpc = (method) => {
+      if (method === "session/prompt") {
+        return new Promise((resolve) => {
+          resolvePromptRpc = resolve;
+        });
+      }
+      return Promise.resolve({});
+    };
+
+    const sess = {
+      sessionId: "s-busy-defer",
+      cwd: tmpDir,
+      busy: false,
+      busyStartedAt: null,
+      modelState: { kind: "single", model: "gemini-4-neon", effort: "high", userMode: "default" },
+      transcript: {
+        messages: [],
+        appendUserMessage: (text) => {
+          const msg = { id: "u-1", role: "user", text };
+          sess.transcript.messages.push(msg);
+          return msg;
+        },
+        setTitle: () => {},
+      },
+      pendingPermissions: new Map(),
+      pendingQuestions: new Map(),
+      messageQueue: [],
+    };
+    bridge.loadedSessions.set(sess.sessionId, sess);
+    await bridge.sendPrompt(sess.sessionId, { text: "Hold busy" });
+    assert.equal(sess.busy, true);
+
+    // Force-restart request while busy defers instead of interrupting
+    await bridge.restartIfNeeded(
+      { agyBin: "agy", processPerSession: false, sandbox: false, dangerouslySkipPermissions: false },
+      { force: true, deferIfBusy: true },
+    );
+    assert.equal(restartCalls, 0);
+    assert.equal(bridge.getStatus().pendingRestart, true);
+
+    // Finish turn -> deferred restart triggers automatically once idle
+    resolvePromptRpc({ stopReason: "end_turn" });
+    await waitFor(() => restartCalls === 1);
+    assert.equal(bridge.getStatus().pendingRestart, false);
+  } finally {
+    bridge.proc = null;
+    bridge.loadedSessions.clear();
+    await bridge.shutdown();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge never auto-approves implementation plans under Turbo or allowlist and blocks single-model Plan mutating workspace tools", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-plan-guard-"));
+  const written = [];
+  const emitted = [];
+  const bridge = new AcpBridge(
+    () => ({
+      defaultMode: "turbo",
+      allowlist: ["edit_file(src.js)", "edit_file(brain/)", "command(npm test)", "command(git status)"],
+    }),
+    { configDir: tmpDir, geminiRoot: tmpDir },
+  );
+  bridge._writeRpc = (obj) => written.push(obj);
+  bridge.on("session_event", (ev) => emitted.push(ev));
+
+  try {
+    // 1. Direct unit checks for isPlanApprovalRequest()
+    assert.equal(
+      isPlanApprovalRequest({ name: "write_file", args: { ArtifactMetadata: { RequestFeedback: true } } }),
+      true,
+    );
+    assert.equal(
+      isPlanApprovalRequest({ name: "write_file", args: { Path: "/tmp/brain/implementation_plan.md" } }),
+      true,
+    );
+    assert.equal(isPlanApprovalRequest({ name: "exit_plan_mode", args: {} }), true);
+    assert.equal(
+      isPlanApprovalRequest({ name: "review", title: "Review implementation plan" }),
+      true,
+    );
+    assert.equal(
+      isPlanApprovalRequest(
+        { name: "tool", title: "Draft outline" },
+        [{ optionId: "proceed", name: "Proceed with plan", kind: "allow_once" }],
+      ),
+      true,
+    );
+    assert.equal(isPlanApprovalRequest({ name: "run_command", args: { CommandLine: "git status" } }), false);
+
+    // 2. Under userMode: "turbo" + matching allowlist, plan/artifact review requests still prompt the user
+    bridge.loadedSessions.set("s-turbo-plan-check", {
+      sessionId: "s-turbo-plan-check",
+      cwd: tmpDir,
+      busy: false,
+      modelState: { kind: "single", model: "gemini-4-neon", effort: "high", userMode: "turbo" },
+      transcript: { messages: [] },
+      pendingPermissions: new Map(),
+      pendingQuestions: new Map(),
+    });
+    const planPermCalls = [
+      {
+        id: 201,
+        toolCall: {
+          toolCallId: "tc-p1",
+          name: "write_file",
+          kind: "write",
+          args: {
+            Path: path.join(tmpDir, "brain", "s-turbo-plan-check", "plan.md"),
+            ArtifactMetadata: { RequestFeedback: true },
+          },
+        },
+      },
+      {
+        id: 202,
+        toolCall: {
+          toolCallId: "tc-p2",
+          name: "write_file",
+          kind: "write",
+          args: { Path: path.join(tmpDir, "brain", "s-turbo-plan-check", "implementation_plan.md") },
+        },
+      },
+      {
+        id: 203,
+        toolCall: { toolCallId: "tc-p3", name: "exit_plan_mode", kind: "other", args: {} },
+      },
+      {
+        id: 204,
+        toolCall: { toolCallId: "tc-p4", name: "custom", title: "Review implementation plan", kind: "other" },
+      },
+    ];
+    for (const c of planPermCalls) {
+      bridge._handleServerRequestInternal({
+        id: c.id,
+        method: "session/request_permission",
+        params: {
+          sessionId: "s-turbo-plan-check",
+          toolCall: c.toolCall,
+          options: [{ optionId: "allow_once", kind: "allow_once" }],
+        },
+      });
+    }
+    assert.equal(written.length, 0);
+    assert.equal(bridge.pendingPermissions.size, 4);
+    assert.equal(emitted.some((e) => e.type === "permission_auto_approved"), false);
+
+    // 3. Under single-model userMode: "plan", mutating workspace tools are blocked even when allowlisted,
+    //    while non-feedback brain notes inside brain/<sessionId>/ are permitted by allowlist.
+    bridge.loadedSessions.set("s-single-plan", {
+      sessionId: "s-single-plan",
+      cwd: tmpDir,
+      busy: false,
+      modelState: { kind: "single", model: "gemini-4-neon", effort: "high", userMode: "plan" },
+      transcript: { messages: [] },
+      pendingPermissions: new Map(),
+      pendingQuestions: new Map(),
+    });
+    bridge._handleServerRequestInternal({
+      id: 301,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s-single-plan",
+        toolCall: { toolCallId: "tc-sp1", name: "edit_file", kind: "edit", args: { Path: path.join(tmpDir, "src.js") } },
+        options: [{ optionId: "allow_once", kind: "allow_once" }],
+      },
+    });
+    bridge._handleServerRequestInternal({
+      id: 302,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s-single-plan",
+        toolCall: { toolCallId: "tc-sp2", name: "run_command", kind: "execute", args: { CommandLine: "npm test" } },
+        options: [{ optionId: "allow_once", kind: "allow_once" }],
+      },
+    });
+    assert.equal(written.length, 0);
+    assert.equal(bridge.pendingPermissions.size, 6);
+
+    const brainDir = path.join(tmpDir, "brain", "s-single-plan");
+    fs.mkdirSync(brainDir, { recursive: true });
+    bridge._handleServerRequestInternal({
+      id: 303,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s-single-plan",
+        toolCall: {
+          toolCallId: "tc-sp3",
+          name: "edit",
+          kind: "edit",
+          args: { Path: path.join(brainDir, "scratch.md") },
+        },
+        options: [{ optionId: "allow_once", kind: "allow_once" }],
+      },
+    });
+    assert.equal(written.length, 1);
+    assert.equal(written[0].id, 303);
+    assert.equal(written[0].result?.outcome?.optionId, "allow_once");
+  } finally {
+    await bridge.shutdown();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+async function waitFor(pred, timeoutMs = 2000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await pred()) return true;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error("Timed out in acp_bridge test");
+}
+
+test("makeLiveMessageId generates unique msg-N IDs and AcpBridge backfills missing live tool calls from disk", async () => {
+  const seenIds = new Set();
+  for (let i = 0; i < 20; i++) {
+    const id = makeLiveMessageId();
+    assert.match(id, /^msg-\d+$/);
+    assert.equal(seenIds.has(id), false);
+    seenIds.add(id);
+  }
+
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-toolsync-cfg-"));
+  const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-toolsync-gem-"));
+  const { child } = createFakeAcpChild();
+
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: true,
+    sandbox: false,
+    defaultCwd: "/home/ryankim/Projects/agyremote",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    geminiRoot,
+    diskToolSyncLagMs: 0,
+  });
+
+  try {
+    const created = await bridge.createSession({ cwd: cfg.defaultCwd });
+    const sid = created.sessionId;
+    const logDir = path.join(geminiRoot, "brain", sid, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    const logPath = path.join(logDir, "transcript_full.jsonl");
+
+    const events = [];
+    bridge.on("session_event", (e) => events.push(e));
+
+    const promptText = "Slow: check disk tool backfill";
+    await bridge.sendPrompt(sid, { text: promptText });
+    await waitFor(() => Boolean(child._activePromptRpcId));
+
+    child.stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Tail note..." } },
+        },
+      }) + "\n",
+    );
+    await waitFor(() => events.some((e) => e.updateKind === "prose"));
+
+    // Disk log has a PLANNER_RESPONSE with a run_command tool call that agy acp never emitted over ACP
+    const rows = [
+      { type: "USER_INPUT", content: `<USER_REQUEST>\n${promptText}\n</USER_REQUEST>` },
+      {
+        type: "PLANNER_RESPONSE",
+        model: "gemini-pro-orchestrator-neon",
+        thinking: "Checking repo state",
+        tool_calls: [
+          {
+            id: "tc-disk-1",
+            name: "run_command",
+            args: { CommandLine: "git status -s" },
+          },
+        ],
+      },
+      {
+        type: "GENERIC",
+        content: "Command exited with code 0\n\nCommand output:\nM server.js",
+      },
+    ];
+    fs.writeFileSync(logPath, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const diskPage = readTranscriptPageFromDisk(sid, { cwd: cfg.defaultCwd, geminiRoot });
+    assert.equal(bridge.syncLiveDiskProgress(sid, diskPage), true);
+
+    const diskSyncEv = events.find((e) => e.type === "session_update" && e.updateKind === "disk_sync");
+    assert.ok(diskSyncEv);
+    assert.ok((diskSyncEv.tailMessage?.blocks || []).some((b) => b.type === "commands"));
+    assert.ok((diskSyncEv.tailMessage?.blocks || []).some((b) => b.type === "prose" && b.markdown.includes("Tail note...")));
+
+    // Also verify turn_error reconciles additional disk tool calls missed during a failing/interrupted turn
+    const rows2 = [
+      ...rows,
+      {
+        type: "PLANNER_RESPONSE",
+        tool_calls: [
+          { id: "tc-disk-2", name: "read_file", args: { Path: "/home/ryankim/Projects/agyremote/package.json" } },
+        ],
+      },
+      { type: "GENERIC", content: "File contents OK" },
+    ];
+    fs.writeFileSync(logPath, rows2.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+    const turnErrP = new Promise((resolve) => {
+      const h = (e) => {
+        if (e.type === "turn_error") {
+          bridge.off("session_event", h);
+          resolve(e);
+        }
+      };
+      bridge.on("session_event", h);
+    });
+    const rpcId = child._activePromptRpcId;
+    child._activePromptRpcId = null;
+    child.stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: rpcId,
+        error: { code: -32000, message: "Upstream interrupted" },
+      }) + "\n",
+    );
+    const errEv = await turnErrP;
+    assert.equal(errEv.messagesReconciled, true);
+    assert.ok(
+      errEv.reconciledMessages.some((m) =>
+        (m.blocks || []).some((b) => b.type === "reads"),
+      ),
+    );
+  } finally {
+    await bridge.shutdown();
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge.sendPrompt persists arbitrary text/binary uploads under configDir/attachments, bounds large inline text, and avoids queued duplicates", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-att-cfg-"));
+  const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-att-gem-"));
+
+  const promptMsgs = [];
+  let pendingRpcId = null;
+  const child = new EventEmitter();
+  child.pid = 43434;
+  child.killed = false;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => {
+    child.killed = true;
+    child.emit("exit", 0, "SIGTERM");
+  };
+  const rl = readline.createInterface({ input: child.stdin });
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { protocolVersion: 1, agentInfo: { name: "Mock ACP", version: "1.5.25" } },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/new") {
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { sessionId: `att-sess-${msg.id}`, configOptions: [] },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/set_config_option") {
+      child.stdout.write(
+        JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [] } }) + "\n",
+      );
+    } else if (msg.method === "session/prompt") {
+      promptMsgs.push(msg);
+      const lastText = [...(msg.params?.prompt || [])].reverse().find((b) => b.type === "text")?.text || "";
+      if (lastText.startsWith("HoldTurn:")) {
+        pendingRpcId = msg.id;
+      } else {
+        child.stdout.write(
+          JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\n",
+        );
+      }
+    }
+  });
+
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: true,
+    sandbox: false,
+    defaultCwd: os.tmpdir(),
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    configDir: cfgDir,
+    geminiRoot,
+    useDiskTranscripts: false,
+    useAntigravityModelState: false,
+  });
+
+  try {
+    const created = await bridge.createSession({ cwd: os.tmpdir() });
+    const sid = created.sessionId;
+    const attDir = path.join(cfgDir, "attachments", sid);
+
+    // 1. Small text (.log) + binary (.pdf) attachment while idle
+    const binaryPayload = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x00, 0x01, 0x02]);
+    await bridge.sendPrompt(sid, {
+      text: "Check logs & pdf",
+      attachments: [
+        { kind: "file", name: "../evil/app.log", mimeType: "text/plain", text: "2026 ERR boom\n" },
+        { kind: "file", name: "report.pdf", mimeType: "application/pdf", data: binaryPayload.toString("base64") },
+      ],
+    });
+    await waitFor(() => promptMsgs.length === 1 && !bridge.loadedSessions.get(sid)?.busy);
+
+    const files1 = fs.readdirSync(attDir).sort();
+    assert.equal(files1.length, 2);
+    const savedLogName = files1.find((f) => f.endsWith("-app.log"));
+    const savedPdfName = files1.find((f) => f.endsWith("-report.pdf"));
+    assert.ok(savedLogName);
+    assert.ok(savedPdfName);
+    assert.equal(fs.readFileSync(path.join(attDir, savedLogName), "utf8"), "2026 ERR boom\n");
+    assert.deepEqual(fs.readFileSync(path.join(attDir, savedPdfName)), binaryPayload);
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(path.join(attDir, savedLogName)).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(path.join(attDir, savedPdfName)).mode & 0o777, 0o600);
+    }
+
+    const blocks1 = promptMsgs[0].params.prompt;
+    assert.equal(blocks1.length, 3);
+    assert.equal(blocks1[0].type, "resource");
+    assert.ok(blocks1[0].resource.uri.endsWith(savedLogName));
+    assert.equal(blocks1[0].resource.text, "2026 ERR boom\n");
+    assert.equal(blocks1[1].type, "resource");
+    assert.match(blocks1[1].resource.text, /application\/pdf/);
+    assert.ok(blocks1[1].resource.text.includes(path.join(attDir, savedPdfName)));
+    assert.equal(blocks1[2].type, "text");
+
+    // 2. Large text file (> 256 KiB) writes full content to disk but caps inline ACP text with excerpt + path
+    const largeText = "LOGLINE_".repeat(40000); // ~320 KB
+    await bridge.sendPrompt(sid, {
+      text: "HoldTurn: large log + queue check",
+      attachments: [{ kind: "file", name: "huge.log", mimeType: "text/plain", text: largeText }],
+    });
+    await waitFor(() => promptMsgs.length === 2 && Boolean(pendingRpcId));
+
+    const filesAfterLarge = fs.readdirSync(attDir);
+    assert.equal(filesAfterLarge.length, 3);
+    const savedHugeName = filesAfterLarge.find((f) => f.endsWith("-huge.log"));
+    assert.ok(savedHugeName);
+    assert.equal(fs.readFileSync(path.join(attDir, savedHugeName), "utf8").length, largeText.length);
+    const hugeBlock = promptMsgs[1].params.prompt[0];
+    assert.ok(hugeBlock.resource.text.length < 32 * 1024);
+    assert.match(hugeBlock.resource.text, /\[Truncated inline preview/);
+    assert.ok(hugeBlock.resource.text.includes(path.join(attDir, savedHugeName)));
+
+    // 3. Queuing a prompt with an uploaded file does NOT write to disk before drain
+    const queuedRes = await bridge.sendPrompt(sid, {
+      text: "Queued follow-up",
+      queueIfBusy: true,
+      attachments: [{ kind: "file", name: "queued.txt", mimeType: "text/plain", text: "from queue" }],
+    });
+    assert.equal(queuedRes.queued, true);
+    assert.deepEqual(queuedRes.queueItem.displayAttachments, ["queued.txt"]);
+    assert.equal(fs.readdirSync(attDir).length, 3);
+
+    // Release active turn so queue drains and writes queued.txt once
+    const rpcToFinish = pendingRpcId;
+    pendingRpcId = null;
+    child.stdout.write(
+      JSON.stringify({ jsonrpc: "2.0", id: rpcToFinish, result: { stopReason: "end_turn" } }) + "\n",
+    );
+    await waitFor(() => promptMsgs.length === 3 && !bridge.loadedSessions.get(sid)?.busy);
+    const filesFinal = fs.readdirSync(attDir);
+    assert.equal(filesFinal.length, 4);
+    assert.ok(filesFinal.some((f) => f.endsWith("-queued.txt")));
+
+    // 4. Reject attachments > 6 MiB with statusCode 400
+    await assert.rejects(
+      () =>
+        bridge.sendPrompt(sid, {
+          text: "",
+          attachments: [
+            { kind: "file", name: "too-big.log", mimeType: "text/plain", text: "a".repeat(6 * 1024 * 1024 + 5) },
+          ],
+        }),
+      (err) => err?.statusCode === 400 && /6 MB/i.test(err.message),
+    );
+  } finally {
+    await bridge.shutdown();
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge agy getCatalog uses agy models without spawning session/new, persists provider_catalogs.json (0600), and reloads on cold boot", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-cat-cfg-"));
+  const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-cat-gem-"));
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: false,
+    sandbox: false,
+    defaultCwd: os.tmpdir(),
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+
+  let spawnCount = 0;
+  let cliCalls = 0;
+  let cliPayload = [
+    "gemini-4-neon-high\tGemini 4 Neon (High)",
+    "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+    "gemini-4-neon-low\tGemini 4 Neon (Low)",
+    "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+    "claude-opus-5-5-low\tClaude Opus 5.5 (Low)",
+  ].join("\n");
+
+  const bridge1 = new AcpBridge(() => cfg, {
+    providerId: "agy",
+    configDir: cfgDir,
+    geminiRoot,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    spawnFn: () => {
+      spawnCount += 1;
+      throw new Error("should not spawn ACP worker for agy models catalog");
+    },
+    fetchCliModelsFn: async () => {
+      cliCalls += 1;
+      return cliPayload;
+    },
+  });
+
+  try {
+    assert.equal(bridge1.getCachedCatalog(), null);
+    const statusEvents = [];
+    bridge1.on("status", (st) => statusEvents.push(st));
+
+    const cat1 = await bridge1.getCatalog();
+    assert.equal(spawnCount, 0);
+    assert.equal(cliCalls, 1);
+    assert.equal(statusEvents.length, 1);
+    assert.deepEqual(
+      cat1.configOptions.find((o) => o.id === "model").options,
+      [
+        { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      ],
+    );
+    assert.deepEqual(cat1.modelEfforts["gemini-4-neon"], ["low", "high", "xhigh"]);
+
+    const cacheFile = path.join(cfgDir, "provider_catalogs.json");
+    assert.equal(fs.existsSync(cacheFile), true);
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(cacheFile).mode & 0o777, 0o600);
+    }
+
+    // Subsequent refresh with identical output should NOT emit redundant status event
+    await bridge1.refreshCliModelsCatalog();
+    assert.equal(cliCalls, 2);
+    assert.equal(statusEvents.length, 1);
+
+    // Changed CLI output updates disk cache and emits "status"
+    cliPayload += "\ngemini-5-beta-low\tGemini 5 Beta (Low)\ngemini-5-beta-high\tGemini 5 Beta (High)\n";
+    await bridge1.refreshCliModelsCatalog();
+    assert.equal(cliCalls, 3);
+    assert.equal(statusEvents.length, 2);
+
+    // Cold boot of a new AcpBridge loads provider_catalogs.json immediately without spawning CLI or ACP
+    let coldCliCalls = 0;
+    const bridge2 = new AcpBridge(() => cfg, {
+      providerId: "agy",
+      configDir: cfgDir,
+      geminiRoot,
+      chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+      spawnFn: () => {
+        throw new Error("should not spawn on cold cache hit");
+      },
+      fetchCliModelsFn: async () => {
+        coldCliCalls += 1;
+        return "";
+      },
+    });
+    const coldCached = bridge2.getCachedCatalog();
+    assert.ok(coldCached);
+    assert.ok(
+      coldCached.configOptions
+        .find((o) => o.id === "model")
+        .options.some((o) => o.value === "gemini-5-beta"),
+    );
+    const coldCat = await bridge2.getCatalog();
+    assert.equal(coldCliCalls, 0);
+    assert.deepEqual(coldCat.modelEfforts["gemini-5-beta"], ["low", "high"]);
+    await bridge2.shutdown();
+  } finally {
+    await bridge1.shutdown();
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
 });

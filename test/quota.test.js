@@ -7,6 +7,7 @@ import path from "node:path";
 import { AuthStore, COOKIE_NAME } from "../lib/auth.js";
 import {
   LiveQuotaStore,
+  fetchAgyQuota,
   normalizeQuotaPayload,
   parseAgyQuotaPayload,
   parseStatuslineQuotaPayload,
@@ -283,4 +284,197 @@ test("LiveQuotaStore merges statusline, calibrates implied caps, coalesces concu
     if (app) await app.shutdown();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("LiveQuotaStore parses dynamic windows, bounds burn to fetched_at, expires rolled-over buckets, and flags skipped spoke transcripts", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-quota-guards-"));
+  try {
+    const dynamicAgy = parseAgyQuotaPayload({
+      status: "SUCCESS",
+      command: {
+        data: {
+          description: "Dynamic",
+          groups: [
+            {
+              name: "Gemini Models",
+              buckets: [
+                {
+                  id: "g-24h",
+                  window: "24h",
+                  remaining_fraction: 0.5,
+                  reset_time: "2026-12-09T00:00:00Z",
+                },
+                {
+                  id: "g-3d",
+                  window: "3d",
+                  remaining_fraction: 0.8,
+                  reset_time: "2026-12-10T00:00:00Z",
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    assert.equal(dynamicAgy.buckets[0].window_hours, 24);
+    assert.equal(dynamicAgy.buckets[1].window_hours, 72);
+
+    const geminiRoot = path.join(tmp, "gemini");
+    const projectsDir = path.join(tmp, "projects");
+    const logDir = path.join(geminiRoot, "brain", "q-stale-chat", ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.mkdirSync(projectsDir, { recursive: true });
+
+    const fetchedMs = Date.parse("2026-12-07T18:00:00Z");
+    const refNowMs = Date.parse("2026-12-07T18:30:00Z");
+    const resetFuture = "2026-12-07T22:00:00Z";
+    const resetPast = "2026-12-07T18:10:00Z";
+
+    // Step 1 at 17:45Z ($3.00: 1M neon input), Step 2 at 18:15Z AFTER fetched_at ($3.00)
+    fs.writeFileSync(
+      path.join(logDir, "transcript.jsonl"),
+      [
+        {
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          created_at: "2026-12-07T17:45:00Z",
+          model: "gemini-4-neon-high",
+          input_tokens: 1_000_000,
+          cache_read_tokens: 0,
+          output_tokens: 0,
+        },
+        {
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          created_at: "2026-12-07T18:15:00Z",
+          model: "gemini-4-neon-high",
+          input_tokens: 1_000_000,
+          cache_read_tokens: 0,
+          output_tokens: 0,
+        },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join("\n") + "\n",
+    );
+
+    const usageStore = new TranscriptUsageStore({ geminiRoot, projectsDir });
+    const fakeComposite = {
+      refresh: () => usageStore.refresh(),
+      getProjects: () => usageStore.getProjects(),
+      getNodeSyncMetadata: () => [
+        { nodeId: "local", label: "Linux", online: true, syncedAt: new Date(refNowMs).toISOString() },
+        {
+          nodeId: "spoke-big",
+          label: "WinPC",
+          online: true,
+          syncedAt: new Date(refNowMs).toISOString(),
+          skippedTranscriptCount: 1,
+        },
+      ],
+    };
+
+    const qStore = new LiveQuotaStore({
+      configDir: tmp,
+      statuslinePaths: [],
+      disableCliPolling: true,
+    });
+    qStore._rawSnapshot = {
+      description: "Test",
+      buckets: [
+        {
+          id: "gemini-5h",
+          group_name: "Gemini Models",
+          pool: "gemini",
+          name: "Five Hour Limit Remaining",
+          window: "5h",
+          window_hours: 5,
+          remaining_fraction: 0.9, // 10% used; at fetch ($3.00) => cap $30, NOT $60
+          reset_time: resetFuture,
+        },
+        {
+          id: "gemini-expired",
+          group_name: "Gemini Models",
+          pool: "gemini",
+          name: "Expired Bucket",
+          window: "5h",
+          window_hours: 5,
+          remaining_fraction: 0.5,
+          reset_time: resetPast,
+        },
+      ],
+    };
+    qStore._fetchedAtMs = fetchedMs;
+
+    const snap = qStore.getSnapshot(fakeComposite, {}, { refreshIfStale: false, nowMs: refNowMs });
+    const bLive = snap.buckets.find((b) => b.id === "gemini-5h");
+    assert.equal(bLive.window_active, true);
+    assert.equal(bLive.window_expired, false);
+    assert.equal(bLive.burned_usd, 3);
+    assert.equal(bLive.implied_cap_usd, 30);
+
+    const bExp = snap.buckets.find((b) => b.id === "gemini-expired");
+    assert.equal(bExp.window_active, false);
+    assert.equal(bExp.window_expired, true);
+    assert.equal(bExp.burned_usd, 0);
+    assert.equal(bExp.implied_cap_usd, null);
+
+    const norm = normalizeQuotaPayload(snap);
+    assert.equal(norm.buckets[1].windowExpired, true);
+    assert.equal(norm.buckets[1].burnLabel, "Rolled over");
+
+    assert.equal(snap.calibration_partial, true);
+    assert.equal(snap.stale_nodes.length, 1);
+    assert.equal(snap.stale_nodes[0].skipped_transcript_count, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("fetchAgyQuota uses agy usage --json primary and falls back to agy -p /quota on failure", async () => {
+  const samplePayload = JSON.stringify({
+    status: "SUCCESS",
+    command: {
+      data: {
+        description: "Google AI Pro",
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-5h", name: "5h", window: "5h", remaining_fraction: 0.8, reset_time: "2026-12-08T05:00:00Z" },
+            ],
+          },
+        ],
+      },
+    },
+  });
+
+  // 1. Primary path: agy usage --json succeeds on first try
+  const primaryCalls = [];
+  const primaryRes = await fetchAgyQuota("agy", {
+    execFileFn: async (cmd, args) => {
+      primaryCalls.push({ cmd, args });
+      return { stdout: samplePayload, stderr: "" };
+    },
+  });
+  assert.equal(primaryCalls.length, 1);
+  assert.deepEqual(primaryCalls[0].args.slice(-2), ["usage", "--json"]);
+  assert.equal(primaryRes.buckets.length, 1);
+
+  // 2. Fallback path: agy usage --json fails -> automatic fallback to -p /quota --output-format json --log-file
+  const fallbackCalls = [];
+  const fallbackRes = await fetchAgyQuota("agy", {
+    execFileFn: async (cmd, args) => {
+      fallbackCalls.push({ cmd, args });
+      if (args.includes("usage")) {
+        throw new Error("unknown subcommand: usage");
+      }
+      return { stdout: samplePayload, stderr: "" };
+    },
+  });
+  assert.equal(fallbackCalls.length, 2);
+  assert.ok(fallbackCalls[1].args.includes("-p"));
+  assert.ok(fallbackCalls[1].args.includes("/quota"));
+  assert.ok(fallbackCalls[1].args.includes("--output-format"));
+  assert.ok(fallbackCalls[1].args.includes("json"));
+  assert.equal(fallbackRes.buckets.length, 1);
 });

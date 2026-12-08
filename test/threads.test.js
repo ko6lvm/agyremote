@@ -253,3 +253,103 @@ test("ThreadStore reuses sessions across segments with non-overlapping message &
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("ThreadStore manages conversation forks, snapshots, briefs, and never collapses forks into parent threads", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-forks-"));
+  try {
+    const store = new ThreadStore({ configDir: tmp });
+    const rec = store.saveFork({
+      sessionId: "agy-fork-1",
+      provider: "agy",
+      parentSessionId: "agy-parent-1",
+      parentTitle: "Build Parser",
+      parentProvider: "agy",
+      cwd: "/repo/app",
+      projectId: "proj-app",
+      projectName: "app",
+      projectKey: "proj-app",
+      projectCwd: "/repo/app",
+      projectWorkspacePaths: ["/repo/app", "/repo/shared"],
+      mode: "balanced",
+      forkMode: "context_seeded",
+      briefMarkdown: "# Conversation Fork Context\n\nRecent turns here.",
+      snapshotMessages: [
+        { id: "turn-0-m-0", role: "user", text: "Hello" },
+        { id: "turn-0-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "World" }] },
+      ],
+      estTokens: 420,
+    });
+
+    assert.equal(rec.sessionId, "agy-fork-1");
+    assert.equal(rec.seedConsumed, false);
+    assert.equal(rec.projectId, "proj-app");
+    assert.equal(rec.projectName, "app");
+    assert.equal(rec.projectKey, "proj-app");
+    assert.equal(rec.projectCwd, "/repo/app");
+    assert.deepEqual(rec.projectWorkspacePaths, ["/repo/app", "/repo/shared"]);
+    assert.match(store.readForkBrief("agy-fork-1"), /Conversation Fork Context/);
+
+    const snap = store.readForkSnapshot("agy-fork-1");
+    assert.equal(snap.length, 2);
+    assert.equal(snap[0].id, "fork:turn-0-m-0");
+    assert.equal(snap[0].fromForkSnapshot, true);
+
+    const banner = store.buildForkBannerMessage(rec);
+    assert.equal(banner.id, "fork:banner");
+    assert.equal(banner.role, "fork_banner");
+    assert.equal(banner.parentTitle, "Build Parser");
+    assert.equal(banner.estTokens, 420);
+
+    // consumeForkSeed persists across reload alongside project metadata
+    store.consumeForkSeed("agy-fork-1");
+    const reloaded = new ThreadStore({ configDir: tmp });
+    const reloadedRec = reloaded.getFork("agy-fork-1");
+    assert.equal(reloadedRec.seedConsumed, true);
+    assert.equal(reloadedRec.projectId, "proj-app");
+    assert.equal(reloadedRec.projectName, "app");
+    assert.equal(reloadedRec.projectKey, "proj-app");
+    assert.equal(reloadedRec.projectCwd, "/repo/app");
+    assert.deepEqual(reloadedRec.projectWorkspacePaths, ["/repo/app", "/repo/shared"]);
+
+    // Legacy fork record missing project* fields defaults cleanly on reload
+    const rawJson = JSON.parse(fs.readFileSync(path.join(tmp, "threads.json"), "utf8"));
+    rawJson.forks["legacy-fork-1"] = {
+      sessionId: "legacy-fork-1",
+      provider: "agy",
+      parentSessionId: "agy-parent-1",
+      parentTitle: "Build Parser",
+      parentProvider: "agy",
+      cwd: "/repo/app",
+      forkMode: "context_seeded",
+    };
+    fs.writeFileSync(path.join(tmp, "threads.json"), JSON.stringify(rawJson, null, 2));
+    const legacyStore = new ThreadStore({ configDir: tmp });
+    const legacyRec = legacyStore.getFork("legacy-fork-1");
+    assert.equal(legacyRec.projectId, "");
+    assert.equal(legacyRec.projectName, "");
+    assert.equal(legacyRec.projectKey, "");
+    assert.equal(legacyRec.projectCwd, "");
+    assert.deepEqual(legacyRec.projectWorkspacePaths, []);
+
+    // collapseSessionList MUST NOT collapse forked sessions into parent
+    const list = reloaded.collapseSessionList([
+      { sessionId: "agy-parent-1", provider: "agy", cwd: "/repo/app", title: "Build Parser", updatedAt: "2026-11-30T10:00:00Z" },
+      { sessionId: "agy-fork-1", provider: "agy", cwd: "/repo/app", title: "Build Parser (fork)", updatedAt: "2026-11-30T10:01:00Z" },
+    ]);
+    assert.equal(list.length, 2);
+    assert.deepEqual(
+      list.map((x) => x.sessionId),
+      ["agy-fork-1", "agy-parent-1"],
+    );
+
+    // deleteFork cleans up record & handoffs/fork_* files
+    assert.equal(fs.existsSync(path.join(tmp, "handoffs", "fork_agy-fork-1.md")), true);
+    assert.equal(fs.existsSync(path.join(tmp, "handoffs", "fork_snap_agy-fork-1.json")), true);
+    assert.equal(reloaded.deleteFork("agy-fork-1"), true);
+    assert.equal(reloaded.getFork("agy-fork-1"), null);
+    assert.equal(fs.existsSync(path.join(tmp, "handoffs", "fork_agy-fork-1.md")), false);
+    assert.equal(fs.existsSync(path.join(tmp, "handoffs", "fork_snap_agy-fork-1.json")), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

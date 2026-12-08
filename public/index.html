@@ -6,8 +6,26 @@
   <meta name="color-scheme" content="light dark">
   <script>
     try {
+      var docEl = document.documentElement;
       document.querySelector('meta[name="color-scheme"]').content =
         localStorage.getItem("color-scheme") ?? "light dark";
+      var ap = localStorage.getItem("agyremote-accent-preset");
+      if (ap && ap !== "default" && !localStorage.getItem("agyremote-accent-custom")) docEl.dataset.accent = ap;
+      var bp = localStorage.getItem("agyremote-bg-preset");
+      if (bp && bp !== "default" && !localStorage.getItem("agyremote-bg-custom")) docEl.dataset.bgTheme = bp;
+      var rawVars = localStorage.getItem("agyremote-custom-theme-vars");
+      if (rawVars) {
+        var parsedVars = JSON.parse(rawVars);
+        if (parsedVars && typeof parsedVars === "object") {
+          for (var k in parsedVars) {
+            if (/^--[a-z0-9-]+$/.test(k) && typeof parsedVars[k] === "string") {
+              docEl.style.setProperty(k, parsedVars[k]);
+            }
+          }
+        }
+      }
+      var cs = localStorage.getItem("agyremote-custom-color-scheme");
+      if (cs === "light" || cs === "dark") docEl.style.colorScheme = cs;
     } catch {}
   </script>
   <title>AgyRemote — Antigravity Web UI</title>
@@ -17,6 +35,156 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body class="preload">
+  <svg class="svg-sprite" aria-hidden="true">
+    <defs>
+      <symbol id="ms-tune" viewBox="0 0 24 24">
+        <line x1="4" y1="7" x2="20" y2="7"/>
+        <circle cx="9" cy="7" r="2"/>
+        <line x1="4" y1="12" x2="20" y2="12"/>
+        <circle cx="15" cy="12" r="2"/>
+        <line x1="4" y1="17" x2="20" y2="17"/>
+        <circle cx="10" cy="17" r="2"/>
+      </symbol>
+      <symbol id="ms-sparkles" viewBox="0 0 24 24">
+        <path d="M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.5l-1.9-5.9L4 10.7l6.1-1.9L12 3z"/>
+      </symbol>
+      <symbol id="ms-shield" viewBox="0 0 24 24">
+        <path d="M12 3l7 3v5c0 5-3.4 8.7-7 10-3.6-1.3-7-5-7-10V6l7-3z"/>
+        <path d="m9.5 12 1.8 1.8 3.5-3.8"/>
+      </symbol>
+      <symbol id="ms-bolt" viewBox="0 0 24 24">
+        <path d="M13 2L5 14h6l-1 8 9-12h-6l0-8z"/>
+      </symbol>
+      <symbol id="ms-devices" viewBox="0 0 24 24">
+        <path d="M4 17V7a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v1"/>
+        <line x1="2" y1="17" x2="13" y2="17"/>
+        <rect x="15" y="10" width="6" height="10" rx="1.5"/>
+        <circle cx="18" cy="17.5" r="0.6" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="ms-lock" viewBox="0 0 24 24">
+        <rect x="5" y="11" width="14" height="10" rx="2"/>
+        <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+      </symbol>
+      <symbol id="ms-hub" viewBox="0 0 24 24">
+        <rect x="3" y="4" width="18" height="7" rx="1.5"/>
+        <rect x="3" y="13" width="18" height="7" rx="1.5"/>
+        <circle cx="7" cy="7.5" r="1" fill="currentColor" stroke="none"/>
+        <circle cx="7" cy="16.5" r="1" fill="currentColor" stroke="none"/>
+        <line x1="11" y1="7.5" x2="17" y2="7.5"/>
+        <line x1="11" y1="16.5" x2="17" y2="16.5"/>
+      </symbol>
+      <symbol id="ms-laptop" viewBox="0 0 24 24">
+        <rect x="4" y="5" width="16" height="11" rx="1.5"/>
+        <path d="M2 19h20"/>
+      </symbol>
+      <symbol id="ms-desktop" viewBox="0 0 24 24">
+        <rect x="3" y="4" width="18" height="12" rx="2"/>
+        <line x1="12" y1="16" x2="12" y2="20"/>
+        <line x1="8" y1="20" x2="16" y2="20"/>
+      </symbol>
+      <symbol id="ms-cloud-sync" viewBox="0 0 24 24">
+        <path d="M20 11a8 8 0 0 0-14.5-3"/>
+        <polyline points="4 4 5.5 8 9.5 6.5"/>
+        <path d="M4 13a8 8 0 0 0 14.5 3"/>
+        <polyline points="20 20 18.5 16 14.5 17.5"/>
+      </symbol>
+      <symbol id="ms-restart" viewBox="0 0 24 24">
+        <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+        <polyline points="21 3 21 9 15 9"/>
+      </symbol>
+      <symbol id="ms-download-update" viewBox="0 0 24 24">
+        <path d="M12 4v10"/>
+        <polyline points="8 10 12 14 16 10"/>
+        <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+      </symbol>
+      <symbol id="ms-add" viewBox="0 0 24 24">
+        <path d="M12 5v14M5 12h14"/>
+      </symbol>
+      <symbol id="ms-more-vert" viewBox="0 0 24 24">
+        <circle cx="12" cy="6" r="1.5" fill="currentColor" stroke="none"/>
+        <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>
+        <circle cx="12" cy="18" r="1.5" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="ms-edit" viewBox="0 0 24 24">
+        <path d="M12 20h9"/>
+        <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4z"/>
+      </symbol>
+      <symbol id="ms-key" viewBox="0 0 24 24">
+        <circle cx="8" cy="15" r="4"/>
+        <path d="M11 12l8-8"/>
+        <path d="M16 7l3 3"/>
+        <path d="M19 4l2 2"/>
+      </symbol>
+      <symbol id="ms-link-off" viewBox="0 0 24 24">
+        <path d="M9 15l-2 2a3.5 3.5 0 0 1-5-5l2-2"/>
+        <path d="M15 9l2-2a3.5 3.5 0 0 1 5 5l-2 2"/>
+        <line x1="4" y1="4" x2="20" y2="20"/>
+      </symbol>
+      <symbol id="ms-check-circle" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9"/>
+        <polyline points="8.5 12.2 11 14.7 15.8 9.8"/>
+      </symbol>
+      <symbol id="ms-warning" viewBox="0 0 24 24">
+        <path d="M10.3 4.3L2.6 18a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4.3a2 2 0 0 0-3.4 0z"/>
+        <line x1="12" y1="9.5" x2="12" y2="14"/>
+        <circle cx="12" cy="17.2" r="0.9" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="ms-error" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9"/>
+        <line x1="12" y1="8" x2="12" y2="13"/>
+        <circle cx="12" cy="16.5" r="0.9" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="ms-terminal" viewBox="0 0 24 24">
+        <rect x="3" y="4" width="18" height="16" rx="2"/>
+        <polyline points="7 9 10 12 7 15"/>
+        <line x1="12" y1="15" x2="17" y2="15"/>
+      </symbol>
+      <symbol id="ms-clock" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9"/>
+        <polyline points="12 7.5 12 12 15 13.8"/>
+      </symbol>
+      <symbol id="ms-activity" viewBox="0 0 24 24">
+        <polyline points="3 12 7 12 10 5 14 19 17 12 21 12"/>
+      </symbol>
+      <symbol id="ms-tag" viewBox="0 0 24 24">
+        <path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V4h9l8.6 8.6a2 2 0 0 1 0 2.8z"/>
+        <circle cx="7.5" cy="8.5" r="1" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="ms-chevron-right" viewBox="0 0 24 24">
+        <polyline points="9 6 15 12 9 18"/>
+      </symbol>
+      <symbol id="ms-check" viewBox="0 0 24 24">
+        <polyline points="20 6 9 17 4 12"/>
+      </symbol>
+      <symbol id="ms-close" viewBox="0 0 24 24">
+        <path d="M18 6L6 18M6 6l12 12"/>
+      </symbol>
+      <symbol id="ms-copy" viewBox="0 0 24 24">
+        <rect x="9" y="9" width="12" height="12" rx="2"/>
+        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+      </symbol>
+      <symbol id="ms-database" viewBox="0 0 24 24">
+        <ellipse cx="12" cy="5.5" rx="7.5" ry="2.5"/>
+        <path d="M4.5 5.5v13c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-13"/>
+        <path d="M4.5 12c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5"/>
+      </symbol>
+      <symbol id="ms-folder-move" viewBox="0 0 24 24">
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+        <path d="M9.5 13h5"/>
+        <polyline points="12.5 10.5 15 13 12.5 15.5"/>
+      </symbol>
+      <symbol id="brand-gemini" viewBox="0 0 24 24">
+        <path fill="currentColor" stroke="none" d="M12 2C12 7.5 16.5 12 22 12C16.5 12 12 16.5 12 22C12 16.5 7.5 12 2 12C7.5 12 12 7.5 12 2Z"/>
+      </symbol>
+      <symbol id="brand-claude" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+        <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M14.2 12.5L21.8 14.1M13.5 13.6L17.9 18.5M12.2 14.2L13 21.9M10.9 13.9L7.7 19.4M10 12.9L2.9 16.1M9.8 11.5L3.4 10.2M10.5 10.4L5.3 4.6M11.8 9.8L11.1 3.4M13.1 10.1L17 3.3M14 11.1L20 8.4"/>
+      </symbol>
+      <symbol id="brand-agyremote" viewBox="0 0 24 24">
+        <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.5l-1.9-5.9L4 10.7l6.1-1.9L12 3z"/>
+      </symbol>
+    </defs>
+  </svg>
   <div id="app-shell" class="app-shell">
     <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
 
@@ -32,22 +200,32 @@
             </span>
             <span class="brand-title">AgyRemote</span>
           </div>
-          <button id="btn-sidebar-close" class="icon-btn mobile-only" type="button" aria-label="Close sidebar">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M18 6L6 18M6 6l12 12"/>
-            </svg>
-          </button>
+          <div class="sidebar-top-actions">
+            <button
+              id="btn-command-palette"
+              class="kbd-trigger-btn"
+              type="button"
+              aria-label="Open command palette"
+            >
+              <kbd id="cmd-palette-kbd">Ctrl K</kbd>
+            </button>
+            <button id="btn-sidebar-close" class="icon-btn mobile-only" type="button" aria-label="Close sidebar">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 6L6 18M6 6l12 12"/>
+              </svg>
+            </button>
+          </div>
         </div>
 
         <div class="sidebar-actions">
           <div class="sidebar-primary-actions">
-            <button id="btn-new-chat" class="new-chat-btn" type="button">
+            <button id="btn-new-chat" class="new-chat-btn" type="button" title="New chat (Alt+N)">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 5v14M5 12h14"/>
               </svg>
               <span>New chat</span>
             </button>
-            <button id="btn-new-folder" class="new-folder-btn" type="button" aria-label="New project folder" title="Create new project folder">
+            <button id="btn-new-folder" class="new-folder-btn" type="button" aria-label="Add project" title="Add project">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
               </svg>
@@ -89,6 +267,7 @@
             <input id="chat-search" type="search" placeholder="Filter conversations...">
           </label>
 
+          <div id="sidebar-device-filter" class="sidebar-provider-filter sidebar-device-filter" role="tablist" aria-label="Filter by device" hidden></div>
           <div id="sidebar-provider-filter" class="sidebar-provider-filter" role="tablist" aria-label="Filter by backend" hidden>
             <button id="filter-provider-all" class="provider-filter-btn" type="button" role="tab" aria-selected="true" data-provider-filter="all">All</button>
             <button id="filter-provider-agy" class="provider-filter-btn" type="button" role="tab" aria-selected="false" data-provider-filter="agy">Agy</button>
@@ -111,6 +290,7 @@
             <div id="server-version-meta" class="sidebar-meta sidebar-server-meta" hidden>
               <span id="server-version-text" class="truncate tabular"></span>
             </div>
+            <div id="nodes-status-list" class="sidebar-nodes-list" hidden></div>
           </div>
           <button id="btn-open-usage" class="footer-btn footer-usage-btn" type="button" aria-current="false">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -119,7 +299,7 @@
             <span>Usage &amp; Quota</span>
           </button>
           <div class="footer-btns">
-            <button id="btn-open-settings" class="footer-btn" type="button">
+            <button id="btn-open-settings" class="footer-btn" type="button" aria-haspopup="dialog" aria-expanded="false">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="3"/>
                 <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -135,6 +315,14 @@
           </div>
         </div>
       </div>
+      <div
+        id="sidebar-resizer"
+        class="sidebar-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize conversations sidebar (double-click to reset)"
+        tabindex="0"
+      ></div>
     </aside>
 
     <!-- Center Main Area -->
@@ -143,7 +331,7 @@
       <section id="view-chat" class="view-chat">
         <header class="topbar">
           <div class="topbar-left">
-            <button id="btn-sidebar-toggle" class="icon-btn" type="button" aria-label="Toggle conversations sidebar">
+            <button id="btn-sidebar-toggle" class="icon-btn" type="button" aria-label="Toggle conversations sidebar" title="Toggle conversations sidebar">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>
               </svg>
@@ -183,7 +371,7 @@
           </div>
 
           <div class="topbar-right">
-            <button id="btn-inspector-toggle" class="topbar-btn" type="button" aria-expanded="true" aria-label="Toggle Workspace panel">
+            <button id="btn-inspector-toggle" class="topbar-btn" type="button" aria-expanded="true" aria-label="Toggle Workspace panel" title="Toggle Workspace panel">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>
               </svg>
@@ -215,11 +403,12 @@
           <div id="docked-checklist" class="docked-checklist" hidden></div>
           <div id="orchestrator-proceed-bar" class="orch-proceed-bar" hidden></div>
           <div id="handoff-stage-bar" class="handoff-stage-bar" hidden></div>
+          <div id="offline-spoke-banner" class="offline-spoke-banner" role="status" hidden></div>
           <div id="queued-messages-bar" class="queued-messages-bar" hidden></div>
           <div id="composer-card" class="composer-card">
             <div id="slash-menu" class="slash-menu" role="listbox" aria-label="Slash commands" hidden></div>
             <div id="attachment-chips" class="attachment-chips" hidden></div>
-            <input id="attach-image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+            <input id="attach-image-input" type="file" multiple hidden>
 
             <div class="composer-editor-wrap">
               <div
@@ -256,9 +445,9 @@
                     <div focusgroup="menu nomemory" aria-labelledby="attach-trigger" data-menu-kind="attach">
                       <button type="button" data-attach-action="image">
                         <svg class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                          <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
+                          <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
                         </svg>
-                        <span>Attach image</span>
+                        <span>Attach file</span>
                       </button>
                       <button type="button" data-attach-action="file">
                         <svg class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -272,6 +461,69 @@
                         </svg>
                         <span>Add extra folder</span>
                       </button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Draft New Chat Project Dropdown -->
+                <div id="draft-project-dropdown-wrap" class="dropdown-wrap" hidden>
+                  <button
+                    id="draft-project-trigger"
+                    class="composer-pill-btn draft-project-trigger"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    commandfor="draft-project-menu"
+                    command="toggle-popover"
+                  >
+                    <svg class="draft-project-trigger-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+                    </svg>
+                    <span id="draft-project-trigger-label" class="truncate">Choose project</span>
+                    <svg class="chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m6 9 6 6 6-6"/>
+                    </svg>
+                  </button>
+                  <div id="draft-project-menu" class="menu-popover menu-up draft-project-popover" popover="auto">
+                    <div id="draft-project-menu-container" data-menu-kind="draft-project">
+                      <div class="draft-project-picker-header">
+                        <input
+                          id="draft-project-search"
+                          type="search"
+                          class="model-picker-search draft-project-search"
+                          autocomplete="off"
+                          spellcheck="false"
+                          aria-label="Search projects or enter folder path"
+                          placeholder="Search projects or enter a path..."
+                        >
+                        <div
+                          id="draft-project-device-chips"
+                          class="model-picker-chips draft-project-device-chips"
+                          role="group"
+                          aria-label="Filter projects by device"
+                          hidden
+                        ></div>
+                      </div>
+                      <div
+                        id="draft-project-list"
+                        class="model-picker-list draft-project-picker-list"
+                        focusgroup="menu nomemory"
+                        role="menu"
+                        aria-labelledby="draft-project-trigger"
+                      ></div>
+                      <div class="draft-project-picker-footer">
+                        <button
+                          id="draft-project-new-folder-btn"
+                          type="button"
+                          class="draft-project-footer-btn"
+                          data-action="new-folder"
+                        >
+                          <svg class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+                          </svg>
+                          <span>Add or create folder...</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -398,446 +650,122 @@
       </section>
 
       <!-- Usage & Quota Analytics View -->
-      <section id="view-usage" class="view-usage" aria-label="Usage and Quota Analytics" hidden>
+      <section id="view-usage" class="view-usage" aria-labelledby="usage-view-title" hidden>
         <header class="usage-header">
           <div class="usage-header-left">
-            <button id="btn-usage-sidebar-toggle" class="icon-btn mobile-only" type="button" aria-label="Toggle conversations sidebar">
+            <button id="btn-usage-sidebar-toggle" class="icon-btn" type="button" aria-label="Toggle conversations sidebar">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>
               </svg>
             </button>
-            <button id="btn-usage-back" class="back-btn" type="button">
+            <button id="btn-usage-back" class="back-btn" type="button" aria-label="Back to chat">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="m15 18-6-6 6-6"/>
               </svg>
-              <span>Back to chat</span>
+              <span class="usage-back-label">Back to chat</span>
             </button>
             <div class="usage-title-stack">
-              <h1 tabindex="-1">Usage &amp; Quota</h1>
-              <span id="usage-scan-status" class="usage-scan-status mono tabular truncate">Scanning transcripts...</span>
+              <h1 id="usage-view-title" tabindex="-1">Usage &amp; Quota</h1>
+              <span id="usage-scan-status" class="usage-scan-status tabular truncate">Scanning transcripts...</span>
             </div>
           </div>
           <div class="usage-header-actions">
-            <button id="btn-usage-sync-quota" class="secondary-btn btn-xs" type="button">
+            <button id="btn-usage-sync-quota" class="secondary-btn btn-xs usage-action-btn" type="button" title="Run native agy usage probe">
               <svg class="sync-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
               </svg>
-              <span id="label-usage-sync-quota">Sync /quota</span>
+              <span id="label-usage-sync-quota">Sync quota</span>
             </button>
-            <button id="btn-usage-calibrate" class="secondary-btn btn-xs" type="button">Config &amp; Collapse</button>
-            <button id="btn-usage-refresh" class="secondary-btn btn-xs" type="button">Refresh</button>
-            <label class="usage-auto-label">
-              <input id="usage-auto-refresh" class="ui-switch usage-switch-sm" type="checkbox">
+            <button id="btn-usage-calibrate" class="secondary-btn btn-xs usage-action-btn" type="button" title="Configure pricing schedule, fallback quota caps, and collapsed projects">Configure</button>
+            <button id="btn-usage-refresh" class="secondary-btn btn-xs usage-action-btn" type="button">Refresh</button>
+            <label class="usage-auto-label" for="usage-auto-refresh">
+              <input id="usage-auto-refresh" class="ui-switch usage-switch-sm" type="checkbox" role="switch">
               <span>Auto 30s</span>
             </label>
           </div>
         </header>
 
-        <div class="usage-controls">
-          <div class="usage-controls-row">
-            <div class="usage-btn-group" role="group" aria-label="Rolling time window presets">
-              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="30m" aria-pressed="false">30m</button>
-              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="1h" aria-pressed="false">1h</button>
-              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="5h" aria-pressed="false">5h</button>
-              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="24h" aria-pressed="true">24h</button>
-              <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="7d" aria-pressed="false">7d</button>
-            </div>
-
-            <div class="usage-btn-group" role="group" aria-label="Live quota window filters">
-              <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="gemini-5h" aria-pressed="false" disabled>G 5h</button>
-              <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="gemini-weekly" aria-pressed="false" disabled>G Wk</button>
-              <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="3p-5h" aria-pressed="false" disabled>C 5h</button>
-              <button type="button" class="usage-seg-btn usage-bucket-btn" data-live-bucket="3p-weekly" aria-pressed="false" disabled>C Wk</button>
-            </div>
-
-            <form id="usage-custom-since-form" class="usage-since-form">
-              <input id="usage-custom-since" class="ui-input mono usage-since-input" type="text" placeholder="Since (e.g. 2h, 2026-11-28)" aria-label="Custom since timestamp or relative duration">
-              <input id="usage-datetime-picker" class="ui-input usage-dt-input" type="datetime-local" aria-label="Pick local start time">
-              <button type="submit" class="secondary-btn btn-xs">Apply</button>
-            </form>
-          </div>
-
-          <div class="usage-controls-row">
-            <div class="usage-tabbar" role="tablist" aria-label="Usage analytics sections">
-              <button type="button" class="usage-tab-btn" role="tab" aria-selected="true" data-usage-tab="overview">Overview</button>
-              <button type="button" class="usage-tab-btn" role="tab" aria-selected="false" data-usage-tab="models">Models &amp; Rates</button>
-              <button type="button" class="usage-tab-btn" role="tab" aria-selected="false" data-usage-tab="export">API &amp; Export</button>
-            </div>
-
-            <div class="usage-filters-right">
-              <label class="usage-search-box" aria-label="Search chats by title, project, or ID">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
-                </svg>
-                <input id="usage-search" type="search" placeholder="Filter chats... (/)">
-              </label>
-
-              <select id="usage-project-select" class="ui-select usage-filter-select" aria-label="Filter by project">
-                <option value="all">Project: All</option>
-              </select>
-
-              <select id="usage-pool-select" class="ui-select usage-filter-select" aria-label="Filter by model pool">
-                <option value="all">Pool: All</option>
-                <option value="gemini">Pool: Gemini</option>
-                <option value="claude">Pool: Claude</option>
-                <option value="untagged">Pool: Untagged</option>
-              </select>
-
-              <div class="usage-btn-group" role="group" aria-label="Subagent grouping mode">
-                <button type="button" class="usage-seg-btn usage-group-btn" data-usage-group="grouped" aria-pressed="true">Grouped</button>
-                <button type="button" class="usage-seg-btn usage-group-btn" data-usage-group="flat" aria-pressed="false">Flat</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="usage-meta-bar">
-            <span id="usage-cutoff-label" class="usage-muted-sm mono"></span>
-            <span class="usage-muted-xs mono usage-shortcuts-hint">Keys: / search · r refresh · 1–5 windows</span>
-          </div>
-          <div id="usage-error-banner" class="callout danger" hidden></div>
-          <div id="usage-live-announcer" class="sr-only" role="status" aria-live="polite"></div>
-        </div>
-
-        <div id="usage-tab-content" class="usage-body"></div>
-      </section>
-
-      <!-- Settings View -->
-      <section id="view-settings" class="view-settings" aria-label="Settings" hidden>
-        <header class="settings-header">
-          <div class="settings-header-left">
-            <button id="btn-settings-back" class="back-btn" type="button">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m15 18-6-6 6-6"/>
-              </svg>
-              <span>Back to chat</span>
-            </button>
-            <h1 tabindex="-1">Settings</h1>
-          </div>
-          <span class="settings-note">Saved to ~/.config/agyremote/config.json · local agy settings unchanged</span>
-        </header>
-
-        <div class="settings-layout">
-          <nav id="settings-nav" class="settings-nav" aria-label="Settings categories">
-            <button type="button" class="settings-nav-btn" aria-current="page" data-panel="general">General</button>
-            <button type="button" class="settings-nav-btn" data-panel="models">Models &amp; Agent</button>
-            <button type="button" class="settings-nav-btn" data-panel="permissions">Permissions &amp; Sandbox</button>
-            <button type="button" class="settings-nav-btn" data-panel="acp">ACP &amp; Quota</button>
-            <button type="button" class="settings-nav-btn" data-panel="security">Security</button>
-          </nav>
-
-          <div id="settings-body" class="settings-body">
-            <!-- General -->
-            <div class="settings-panel" data-panel="general">
-              <h2>General</h2>
-              <p class="panel-lead">Customize appearance, default workspace, and local interface behavior.</p>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <span class="setting-label">Appearance</span>
-                  <span class="setting-desc">Switch between System, Light, and Dark palettes.</span>
+        <div id="usage-scroll" class="usage-scroll">
+          <div class="usage-controls">
+            <div class="usage-controls-inner">
+              <div class="usage-controls-row usage-controls-primary">
+                <div class="usage-tabbar" role="tablist" aria-label="Usage analytics sections">
+                  <button id="usage-tab-overview" type="button" class="usage-tab-btn" role="tab" aria-selected="true" aria-controls="usage-tab-content" tabindex="0" data-usage-tab="overview">Overview</button>
+                  <button id="usage-tab-models" type="button" class="usage-tab-btn" role="tab" aria-selected="false" aria-controls="usage-tab-content" tabindex="-1" data-usage-tab="models">Models &amp; Rates</button>
+                  <button id="usage-tab-export" type="button" class="usage-tab-btn" role="tab" aria-selected="false" aria-controls="usage-tab-content" tabindex="-1" data-usage-tab="export">API &amp; Export</button>
                 </div>
-                <div class="segmented" role="radiogroup" aria-label="Appearance theme">
-                  <button type="button" class="seg-btn" role="radio" aria-checked="true" data-theme="system" id="theme-system-btn">System</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-theme="light">Light</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-theme="dark">Dark</button>
-                </div>
-              </div>
 
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-default-cwd">Default workspace</label>
-                  <span class="setting-desc">Directory opened when starting a fresh conversation.</span>
-                </div>
-                <input id="set-default-cwd" class="ui-input mono" type="text" list="workspace-datalist" placeholder="~/Projects/agyremote">
-                <datalist id="workspace-datalist"></datalist>
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-density">Prose density</label>
-                  <span class="setting-desc">Adjust spacing between messages and code blocks.</span>
-                </div>
-                <select id="set-density" class="ui-select">
-                  <option value="comfortable">Comfortable</option>
-                  <option value="compact">Compact</option>
-                </select>
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <span class="setting-label">Verbosity</span>
-                  <span class="setting-desc">Low auto-collapses thinking, exploring, and file edits into a compact summary.</span>
-                </div>
-                <div class="segmented" role="radiogroup" aria-label="Output verbosity">
-                  <button type="button" class="seg-btn" role="radio" aria-checked="true" data-verbosity="low">Low</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-verbosity="normal">Normal</button>
-                  <button type="button" class="seg-btn" role="radio" aria-checked="false" data-verbosity="verbose">Verbose</button>
-                </div>
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-expand-thinking">Expand thinking blocks by default</label>
-                  <span class="setting-desc">Automatically open reasoning summaries while turns stream.</span>
-                </div>
-                <input id="set-expand-thinking" class="ui-switch" type="checkbox">
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-enter-send">Enter to send message</label>
-                  <span class="setting-desc">Use Shift + Enter to insert a newline.</span>
-                </div>
-                <input id="set-enter-send" class="ui-switch" type="checkbox" checked>
-              </div>
-            </div>
-
-            <!-- Models & Agent -->
-            <div class="settings-panel" data-panel="models" hidden>
-              <h2>Models &amp; Agent</h2>
-              <p class="panel-lead">Defaults applied to new ACP sessions. Existing <code>~/.gemini/antigravity-cli/settings.json</code> is untouched.</p>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-default-model">Default model</label>
-                  <span class="setting-desc">Model selected when creating a new ACP session.</span>
-                </div>
-                <select id="set-default-model" class="ui-select"></select>
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-default-effort">Default thinking level</label>
-                  <span class="setting-desc">Reasoning budget passed via <code>session/set_config_option</code>.</span>
-                </div>
-                <select id="set-default-effort" class="ui-select"></select>
-              </div>
-
-              <div id="settings-orchestrator-block" class="setting-block" hidden>
-                <div class="setting-info">
-                  <span class="setting-label">Orchestrator (Custom) roles</span>
-                  <span class="setting-desc">Independent Planner &amp; Executor model + thinking effort for two-phase ACP execution.</span>
-                </div>
-                <div class="settings-orch-grid">
-                  <div class="settings-orch-role">
-                    <label class="setting-label" for="set-orch-planner-model">Planner</label>
-                    <div class="settings-orch-pair">
-                      <select id="set-orch-planner-model" class="ui-select"></select>
-                      <div id="set-orch-planner-effort" class="settings-effort-seg" role="group" aria-label="Planner thinking level"></div>
-                    </div>
+                <div class="usage-window-controls">
+                  <div id="usage-active-window-chip" class="usage-active-window-chip" hidden>
+                    <span id="usage-active-window-label" class="usage-active-window-label"></span>
+                    <button id="btn-usage-clear-window" type="button" class="usage-clear-window-btn" aria-label="Reset time window to 24h" title="Reset to 24h">&times;</button>
                   </div>
-                  <div class="settings-orch-role">
-                    <label class="setting-label" for="set-orch-executor-model">Executor</label>
-                    <div class="settings-orch-pair">
-                      <select id="set-orch-executor-model" class="ui-select"></select>
-                      <div id="set-orch-executor-effort" class="settings-effort-seg" role="group" aria-label="Executor thinking level"></div>
+
+                  <div class="usage-btn-group" role="group" aria-label="Rolling time window presets">
+                    <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="30m" aria-pressed="false">30m</button>
+                    <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="1h" aria-pressed="false">1h</button>
+                    <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="5h" aria-pressed="false">5h</button>
+                    <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="24h" aria-pressed="true">24h</button>
+                    <button type="button" class="usage-seg-btn usage-preset-btn" data-usage-since="7d" aria-pressed="false">7d</button>
+                  </div>
+
+                  <div class="dropdown-wrap usage-custom-wrap">
+                    <button id="btn-usage-custom-since" class="secondary-btn btn-xs usage-action-btn" type="button" aria-haspopup="dialog" aria-expanded="false" commandfor="usage-custom-since-popover" command="toggle-popover">Custom…</button>
+                    <div id="usage-custom-since-popover" class="menu-popover menu-end usage-since-popover" popover="auto">
+                      <form id="usage-custom-since-form" class="usage-since-form">
+                        <label class="usage-popover-label" for="usage-custom-since">Relative duration or ISO time</label>
+                        <input id="usage-custom-since" class="ui-input usage-since-input" type="text" placeholder="e.g. 2h, 3d, 2026-12-01T00:00" aria-label="Custom since timestamp or relative duration" autocomplete="off" spellcheck="false">
+                        <label class="usage-popover-label" for="usage-datetime-picker">Or pick local start time</label>
+                        <input id="usage-datetime-picker" class="ui-input usage-dt-input" type="datetime-local" aria-label="Pick local start time">
+                        <div class="usage-since-popover-actions">
+                          <button type="submit" class="primary-btn btn-xs usage-apply-btn">Apply</button>
+                        </div>
+                      </form>
                     </div>
                   </div>
                 </div>
-                <span id="settings-orch-cli-hint" class="setting-desc"></span>
               </div>
 
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-default-mode">Default execution mode</label>
-                  <span class="setting-desc">Controls approval behavior for edits and shell tools.</span>
+              <div id="usage-filters-row" class="usage-controls-row usage-controls-filters">
+                <div id="usage-search-box" class="usage-search-box">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+                  </svg>
+                  <input id="usage-search" type="search" placeholder="Filter chats... (/)" aria-label="Filter chats by title, project, or ID" autocomplete="off">
                 </div>
-                <select id="set-default-mode" class="ui-select">
-                  <option value="default">Default (per settings)</option>
-                  <option value="accept-edits">Accept edits</option>
-                  <option value="plan">Plan</option>
-                </select>
+
+                <div class="usage-select-pair">
+                  <select id="usage-project-select" class="ui-select usage-filter-select" aria-label="Filter by project">
+                    <option value="all">Project: All</option>
+                  </select>
+
+                  <select id="usage-pool-select" class="ui-select usage-filter-select" aria-label="Filter by model pool">
+                    <option value="all">Pool: All</option>
+                    <option value="gemini">Pool: Gemini</option>
+                    <option value="claude">Pool: Claude</option>
+                    <option value="monitors">Pool: Safety Monitors</option>
+                    <option value="untagged">Pool: Untagged</option>
+                  </select>
+                </div>
+
+                <div id="usage-device-filter" class="usage-btn-group" role="group" aria-label="Filter by device" hidden></div>
+
+                <div id="usage-group-toggle" class="usage-btn-group" role="group" aria-label="Subagent grouping mode">
+                  <button type="button" class="usage-seg-btn usage-group-btn" data-usage-group="grouped" aria-pressed="true">Grouped</button>
+                  <button type="button" class="usage-seg-btn usage-group-btn" data-usage-group="flat" aria-pressed="false">Flat</button>
+                </div>
               </div>
 
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-compact-threshold">Auto-compact warning threshold</label>
-                  <span class="setting-desc">Highlight context usage in Environment once window passes <span id="compact-threshold-readout" class="tabular">80%</span>.</span>
-                </div>
-                <div class="range-wrap">
-                  <input id="set-compact-threshold" type="range" min="50" max="95" step="5" value="80">
-                </div>
+              <div class="usage-meta-bar">
+                <span id="usage-cutoff-label" class="usage-muted-xs tabular"></span>
               </div>
-            </div>
-
-            <!-- Permissions & Sandbox -->
-            <div class="settings-panel" data-panel="permissions" hidden>
-              <h2>Permissions &amp; Sandbox</h2>
-              <p class="panel-lead">Enforced by AgyRemote on ACP launch and incoming tool permission requests.</p>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-sandbox">Terminal sandbox</label>
-                  <span class="setting-desc">Pass <code>--sandbox</code> when launching <code>agy acp</code>.</span>
-                </div>
-                <input id="set-sandbox" class="ui-switch" type="checkbox">
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-nonworkspace-files">Non-workspace file access</label>
-                  <span class="setting-desc">Default stance for reads/writes outside the active repository root.</span>
-                </div>
-                <select id="set-nonworkspace-files" class="ui-select">
-                  <option value="ask">Ask</option>
-                  <option value="allow">Allow</option>
-                  <option value="deny">Deny</option>
-                </select>
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-internet-policy">Internet access policy</label>
-                  <span class="setting-desc">Control outbound requests from agent tools.</span>
-                </div>
-                <select id="set-internet-policy" class="ui-select">
-                  <option value="ask">Ask</option>
-                  <option value="allow" selected>Allow</option>
-                  <option value="deny">Deny</option>
-                </select>
-              </div>
-
-              <div class="setting-block">
-                <div class="setting-info">
-                  <span class="setting-label">Command &amp; read allowlist</span>
-                  <span class="setting-desc">Auto-approves matching <code>session/request_permission</code> requests with allow-once.</span>
-                </div>
-                <div id="allowlist-chips" class="chip-list"></div>
-                <form id="allowlist-form" class="inline-add-form">
-                  <input id="allowlist-input" type="text" placeholder="e.g. command(npm test)">
-                  <button type="submit" class="secondary-btn">Add rule</button>
-                </form>
-              </div>
-            </div>
-
-            <!-- ACP & Quota -->
-            <div class="settings-panel" data-panel="acp" hidden>
-              <h2>ACP &amp; Quota</h2>
-              <p class="panel-lead">Antigravity ACP daemon flags, native <code>agy /quota</code> polling, and cost calculation defaults.</p>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-agy-bin"><code>agy</code> binary path</label>
-                  <span class="setting-desc">Official unmodified Antigravity CLI binary.</span>
-                </div>
-                <input id="set-agy-bin" class="ui-input mono" type="text" value="agy">
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-per-session">Isolate worker processes (<code>--process-per-session</code>)</label>
-                  <span class="setting-desc">Run each concurrent session in its own worker process.</span>
-                </div>
-                <input id="set-per-session" class="ui-switch" type="checkbox" checked>
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-quota-ttl">Background poll interval</label>
-                  <span class="setting-desc">How often AgyRemote passively refreshes native quota status.</span>
-                </div>
-                <select id="set-quota-ttl" class="ui-select">
-                  <option value="300">5 minutes</option>
-                  <option value="600" selected>10 minutes</option>
-                  <option value="1800">30 minutes</option>
-                  <option value="0">Manual only</option>
-                </select>
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-pricing-mode">Pricing schedule</label>
-                  <span class="setting-desc">Auto applies historical intro/standard cutoffs; Standard forces list prices.</span>
-                </div>
-                <select id="set-pricing-mode" class="ui-select">
-                  <option value="auto">Auto (date-aware intro/standard)</option>
-                  <option value="intro">Force intro pricing</option>
-                  <option value="standard">Force standard pricing</option>
-                </select>
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <span class="setting-label">Usage &amp; collapse rules</span>
-                  <span class="setting-desc">Configure fallback quota caps, collapsed project rows, and custom match rules.</span>
-                </div>
-                <button id="btn-settings-open-usage-config" type="button" class="secondary-btn">Configure collapsed projects &amp; caps</button>
-              </div>
-
-              <div class="setting-divider" aria-hidden="true"></div>
-              <h3 class="settings-subheading">OpenCode ACP</h3>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-opencode-enabled">Enable OpenCode ACP</label>
-                  <span class="setting-desc">Run <code>opencode acp</code> alongside Antigravity for OpenRouter, xAI, and OpenCode models.</span>
-                </div>
-                <input id="set-opencode-enabled" class="ui-switch" type="checkbox">
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-opencode-bin"><code>opencode</code> binary path</label>
-                  <span class="setting-desc">Auto-detected from <code>$PATH</code> or <code>~/.opencode/bin/opencode</code>.</span>
-                </div>
-                <input id="set-opencode-bin" class="ui-input mono" type="text" value="opencode">
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-opencode-default-model">Default OpenCode model</label>
-                  <span class="setting-desc">Optional provider/model ID for new OpenCode chats (blank remembers last used).</span>
-                </div>
-                <input id="set-opencode-default-model" class="ui-input mono" type="text" placeholder="Auto (remember last used)">
-              </div>
-            </div>
-
-            <!-- Security -->
-            <div class="settings-panel" data-panel="security" hidden>
-              <h2>Security</h2>
-              <p class="panel-lead">Access password rotation, host binding, and active browser sessions.</p>
-
-              <div id="default-pw-banner" class="callout warning" hidden>
-                <div class="callout-title">Default password active</div>
-                <div>AgyRemote is currently using the bootstrap password <code>admin</code>. Set a strong password below before accessing remotely.</div>
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-info">
-                  <label class="setting-label" for="set-bind-addr">Bind address</label>
-                  <span class="setting-desc">Bind to loopback behind Tailscale Serve or an SSH tunnel.</span>
-                </div>
-                <input id="set-bind-addr" class="ui-input mono" type="text" value="127.0.0.1:5003" readonly>
-              </div>
-
-              <form id="password-form" class="setting-block">
-                <div class="setting-info">
-                  <span class="setting-label">Access password</span>
-                  <span class="setting-desc">Stored hashed with <code>scrypt</code> in <code>~/.config/agyremote/auth.json</code>. Rotating signs out other devices.</span>
-                </div>
-                <div class="pw-grid">
-                  <input id="set-pw-current" class="ui-input" type="password" autocomplete="current-password" placeholder="Current password" required>
-                  <input id="set-pw-next" class="ui-input" type="password" autocomplete="new-password" placeholder="New password (min 4 chars)" required>
-                  <button type="submit" class="secondary-btn">Update password</button>
-                </div>
-                <p id="pw-form-status" class="setting-desc" role="alert" hidden></p>
-              </form>
-
-              <div class="setting-block">
-                <div class="setting-info">
-                  <span class="setting-label">Active browser sessions</span>
-                  <span class="setting-desc">Signed cookie sessions currently valid on this host.</span>
-                </div>
-                <div id="active-sessions-list" class="session-rows"></div>
-              </div>
+              <div id="usage-error-banner" class="callout danger" role="alert" hidden></div>
             </div>
           </div>
-        </div>
 
-        <footer class="settings-footer">
-          <button id="btn-settings-reset" class="secondary-btn" type="button">Reset defaults</button>
-          <button id="btn-settings-save" class="primary-btn" type="button">Save changes</button>
-        </footer>
+          <div id="usage-tab-content" class="usage-body" role="tabpanel" aria-labelledby="usage-tab-overview"></div>
+        </div>
+        <div id="usage-live-announcer" class="sr-only" role="status" aria-live="polite"></div>
       </section>
     </main>
 
@@ -866,7 +794,6 @@
             </button>
             <button type="button" class="inspector-tab" role="tab" aria-selected="false" data-inspector-tab="terminal">Terminal</button>
             <button type="button" class="inspector-tab" role="tab" aria-selected="false" data-inspector-tab="files">Files</button>
-            <button type="button" class="inspector-tab" role="tab" aria-selected="false" data-inspector-tab="browser">Browser</button>
           </div>
           <button id="btn-inspector-close" class="icon-btn" type="button" aria-label="Close workspace panel">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -891,7 +818,7 @@
       </button>
     </div>
     <div class="dialog-body">
-      <input id="file-picker-search" class="ui-input mono" type="search" placeholder="Filter workspace files...">
+      <input id="file-picker-search" class="ui-input" type="search" placeholder="Filter workspace files...">
       <div id="file-picker-list" class="dialog-list"></div>
     </div>
   </dialog>
@@ -909,7 +836,7 @@
       </div>
       <div class="dialog-body">
         <p class="dialog-hint">Additional directory passed when creating the next ACP session.</p>
-        <input id="folder-dialog-input" class="ui-input mono" type="text" list="workspace-datalist" placeholder="~/Projects/quotatracker" required>
+        <input id="folder-dialog-input" class="ui-input" type="text" list="workspace-datalist" placeholder="~/Projects/quotatracker" required>
       </div>
       <div class="dialog-footer">
         <button type="button" class="secondary-btn" data-dialog-close="folder-dialog">Cancel</button>
@@ -922,32 +849,63 @@
   <dialog id="create-folder-dialog" class="ui-dialog" closedby="any" aria-labelledby="create-folder-title">
     <form id="create-folder-form" method="dialog">
       <div class="dialog-header">
-        <h2 id="create-folder-title">Create project folder</h2>
+        <h2 id="create-folder-title">Add project</h2>
         <button type="button" class="icon-btn" data-dialog-close="create-folder-dialog" aria-label="Close dialog">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 6L6 18M6 6l12 12"/>
           </svg>
         </button>
       </div>
-      <div class="dialog-body">
-        <p class="dialog-hint">Create a new project directory on disk inside your home folder.</p>
-        <div class="dialog-field">
-          <label class="dialog-field-label" for="create-folder-parent">Parent directory</label>
-          <input id="create-folder-parent" class="ui-input mono" type="text" list="parent-dir-datalist" value="~/Projects" placeholder="~/Projects" autocomplete="off" spellcheck="false" required>
-          <datalist id="parent-dir-datalist"></datalist>
+      <div class="dialog-body dialog-body-scroll">
+        <div class="segmented" role="radiogroup" aria-label="Add project mode">
+          <button id="add-project-mode-existing" type="button" class="seg-btn" role="radio" aria-checked="true">Existing folder</button>
+          <button id="add-project-mode-create" type="button" class="seg-btn" role="radio" aria-checked="false">Create new folder</button>
         </div>
-        <div class="dialog-field">
-          <label class="dialog-field-label" for="create-folder-name">Folder name</label>
-          <input id="create-folder-name" class="ui-input mono" type="text" placeholder="my-new-project" maxlength="120" autocomplete="off" spellcheck="false" autofocus required>
+        <div id="create-folder-device-field" class="dialog-field" hidden>
+          <label class="dialog-field-label" for="create-folder-device">Device</label>
+          <select id="create-folder-device" class="ui-select"></select>
         </div>
-        <p id="create-folder-preview" class="dialog-path-preview mono truncate"></p>
-        <label class="dialog-switch-row" for="create-folder-init-git">
-          <span class="dialog-switch-copy">
-            <span class="dialog-switch-label">Initialize Git repository</span>
-            <span class="dialog-switch-desc">Run <code>git init</code> inside the new folder</span>
-          </span>
-          <input id="create-folder-init-git" class="ui-switch" type="checkbox">
-        </label>
+
+        <div id="add-project-existing-panel" class="add-project-mode-panel">
+          <p class="dialog-hint">Register any folder inside your home directory (stored in AgyRemote SQLite).</p>
+          <div class="dialog-field">
+            <label class="dialog-field-label" for="add-project-existing-path">Project folder path</label>
+            <input id="add-project-existing-path" class="ui-input mono" type="text" placeholder="~/code/my-project" autocomplete="off" spellcheck="false" autofocus>
+          </div>
+          <div class="dialog-field">
+            <label class="dialog-field-label" for="add-project-existing-name">Display name (optional)</label>
+            <input id="add-project-existing-name" class="ui-input" type="text" maxlength="120" placeholder="Auto from folder name" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="fs-browser-box">
+            <div class="fs-browser-bar">
+              <button id="btn-fs-browse-up" type="button" class="secondary-btn btn-xs">Up</button>
+              <span id="fs-browse-current" class="fs-browse-current mono truncate">~</span>
+            </div>
+            <div id="fs-browse-list" class="fs-browse-list" role="listbox" aria-label="Browse folders"></div>
+          </div>
+        </div>
+
+        <div id="add-project-create-panel" class="add-project-mode-panel" hidden>
+          <p class="dialog-hint">Create a new project directory on disk inside your home folder.</p>
+          <div class="dialog-field">
+            <label class="dialog-field-label" for="create-folder-parent">Parent directory</label>
+            <input id="create-folder-parent" class="ui-input" type="text" list="parent-dir-datalist" value="~/Projects" placeholder="~/Projects" autocomplete="off" spellcheck="false">
+            <datalist id="parent-dir-datalist"></datalist>
+          </div>
+          <div class="dialog-field">
+            <label class="dialog-field-label" for="create-folder-name">Folder name</label>
+            <input id="create-folder-name" class="ui-input" type="text" placeholder="my-new-project" maxlength="120" autocomplete="off" spellcheck="false">
+          </div>
+          <p id="create-folder-preview" class="dialog-path-preview truncate"></p>
+          <label class="dialog-switch-row" for="create-folder-init-git">
+            <span class="dialog-switch-copy">
+              <span class="dialog-switch-label">Initialize Git repository</span>
+              <span class="dialog-switch-desc">Run <code>git init</code> inside the new folder</span>
+            </span>
+            <input id="create-folder-init-git" class="ui-switch" type="checkbox">
+          </label>
+        </div>
+
         <label class="dialog-switch-row" for="create-folder-start-chat">
           <span class="dialog-switch-copy">
             <span class="dialog-switch-label">Start a new chat</span>
@@ -959,7 +917,7 @@
       </div>
       <div class="dialog-footer">
         <button type="button" class="secondary-btn" data-dialog-close="create-folder-dialog">Cancel</button>
-        <button id="create-folder-submit" type="submit" class="primary-btn">Create &amp; start chat</button>
+        <button id="create-folder-submit" type="submit" class="primary-btn">Add &amp; start chat</button>
       </div>
     </form>
   </dialog>
@@ -973,6 +931,16 @@
           <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/>
         </svg>
         <span>Rename</span>
+      </button>
+      <button id="chat-menu-fork" type="button">
+        <svg class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M6 9v6"/><path d="M18 9a6 6 0 0 1-6 6H6"/>
+        </svg>
+        <span>Fork</span>
+      </button>
+      <button id="chat-menu-move-project" type="button">
+        <svg class="ui-icon menu-item-icon" width="14" height="14" aria-hidden="true"><use href="#ms-folder-move"/></svg>
+        <span>Move to project...</span>
       </button>
       <button id="chat-menu-archive" type="button">
         <svg id="chat-menu-archive-icon" class="menu-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -988,6 +956,44 @@
           <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
         </svg>
         <span>Delete</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Sidebar Project Folder Overflow Action Menu -->
+  <div id="project-item-menu" class="menu-popover chat-context-menu" popover="auto">
+    <div id="project-item-menu-group" focusgroup="menu nomemory" aria-label="Project actions">
+      <button id="project-menu-rename" type="button">
+        <svg class="ui-icon menu-item-icon" width="14" height="14" aria-hidden="true"><use href="#ms-edit"/></svg>
+        <span>Rename project</span>
+      </button>
+      <button id="project-menu-merge" type="button">
+        <svg class="ui-icon menu-item-icon" width="14" height="14" aria-hidden="true"><use href="#ms-folder-move"/></svg>
+        <span>Merge into another project...</span>
+      </button>
+      <hr aria-hidden="true">
+      <button id="project-menu-remove" class="menu-item-danger" type="button">
+        <svg class="ui-icon menu-item-icon" width="14" height="14" aria-hidden="true"><use href="#ms-close"/></svg>
+        <span>Remove project</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Device Card Overflow Action Menu -->
+  <div id="device-item-menu" class="menu-popover device-action-menu" popover="auto">
+    <div id="device-item-menu-group" focusgroup="menu nomemory" aria-label="Device actions">
+      <button id="device-menu-rename" type="button">
+        <svg class="ui-icon menu-item-icon" width="14" height="14" aria-hidden="true"><use href="#ms-edit"/></svg>
+        <span>Rename device</span>
+      </button>
+      <button id="device-menu-rotate" type="button">
+        <svg class="ui-icon menu-item-icon" width="14" height="14" aria-hidden="true"><use href="#ms-key"/></svg>
+        <span>Rotate token</span>
+      </button>
+      <hr aria-hidden="true">
+      <button id="device-menu-revoke" class="menu-item-danger" type="button">
+        <svg class="ui-icon menu-item-icon" width="14" height="14" aria-hidden="true"><use href="#ms-link-off"/></svg>
+        <span>Revoke device</span>
       </button>
     </div>
   </div>
@@ -1020,11 +1026,10 @@
     <div class="dialog-header">
       <div class="usage-dialog-title-wrap">
         <h2 id="usage-chat-dialog-title">Chat Usage Details</h2>
-        <p id="usage-chat-dialog-subtitle" class="usage-dialog-subtitle mono truncate"></p>
+        <p id="usage-chat-dialog-subtitle" class="usage-dialog-subtitle"></p>
       </div>
       <div class="usage-dialog-header-actions">
-        <button id="btn-usage-chat-open" type="button" class="secondary-btn btn-xs" hidden>Open in chat</button>
-        <button id="btn-close-usage-chat-dialog" type="button" class="icon-btn" aria-label="Close dialog">
+        <button id="btn-close-usage-chat-dialog" type="button" class="icon-btn" aria-label="Close dialog" autofocus>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 6L6 18M6 6l12 12"/>
           </svg>
@@ -1048,7 +1053,7 @@
       <div class="dialog-body dialog-body-scroll">
         <div class="usage-cal-field">
           <label class="setting-label" for="usage-cfg-pricing-mode">Pricing schedule</label>
-          <select id="usage-cfg-pricing-mode" class="ui-select">
+          <select id="usage-cfg-pricing-mode" class="ui-select" autofocus>
             <option value="auto">Auto (date-aware intro/standard)</option>
             <option value="intro">Force intro pricing</option>
             <option value="standard">Force standard pricing</option>
@@ -1058,15 +1063,15 @@
         <div class="usage-cal-caps-grid">
           <div class="usage-cal-field">
             <label class="setting-label" for="usage-cfg-g5h">Gemini 5h fallback cap ($)</label>
-            <input id="usage-cfg-g5h" class="ui-input mono" type="number" step="0.01" min="0.01" placeholder="100">
+            <input id="usage-cfg-g5h" class="ui-input tabular" type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="100">
           </div>
           <div class="usage-cal-field">
             <label class="setting-label" for="usage-cfg-gwk">Gemini weekly fallback cap ($)</label>
-            <input id="usage-cfg-gwk" class="ui-input mono" type="number" step="0.01" min="0.01" placeholder="160">
+            <input id="usage-cfg-gwk" class="ui-input tabular" type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="160">
           </div>
           <div class="usage-cal-field">
             <label class="setting-label" for="usage-cfg-cwk">Claude weekly fallback cap ($)</label>
-            <input id="usage-cfg-cwk" class="ui-input mono" type="number" step="0.01" min="0.01" placeholder="Optional">
+            <input id="usage-cfg-cwk" class="ui-input tabular" type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="Optional">
           </div>
         </div>
 
@@ -1082,6 +1087,14 @@
             <button id="btn-usage-add-collapse-rule" type="button" class="secondary-btn btn-xs">+ Add rule</button>
           </div>
           <div id="usage-cfg-custom-rules-list" class="usage-cal-list"></div>
+        </div>
+
+        <div class="usage-cal-section">
+          <div class="usage-cal-section-head">
+            <span class="setting-label">Deleted history &amp; ledger</span>
+            <span id="usage-cfg-deleted-summary" class="setting-desc"></span>
+          </div>
+          <div id="usage-cfg-deleted-projects-list" class="usage-cal-list"></div>
         </div>
 
         <p id="usage-cfg-error" class="setting-desc text-danger" role="alert" hidden></p>
@@ -1127,7 +1140,7 @@
         <div class="handoff-dialog-section">
           <div class="handoff-dialog-head-row">
             <span class="setting-label">Handoff brief</span>
-            <span id="handoff-dialog-stats" class="setting-desc mono"></span>
+            <span id="handoff-dialog-stats" class="setting-desc tabular"></span>
           </div>
           <textarea id="handoff-context-textarea" class="ui-textarea mono" rows="12" spellcheck="false"></textarea>
         </div>
@@ -1140,10 +1153,906 @@
     </form>
   </dialog>
 
-  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  <!-- Settings Modal Dialog -->
+  <dialog id="settings-dialog" class="ui-dialog settings-dialog" closedby="any" aria-labelledby="settings-dialog-title">
+    <div class="settings-dialog-shell">
+      <header class="settings-header">
+        <div class="settings-header-left">
+          <h1 id="settings-dialog-title" tabindex="-1">Settings</h1>
+          <span class="settings-note">Saved to ~/.config/agyremote/config.json · CLI updated only when opted in</span>
+        </div>
+        <button id="btn-close-settings" type="button" class="icon-btn settings-close-btn" data-dialog-close="settings-dialog" aria-label="Close settings">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </header>
+
+      <div class="settings-layout">
+        <nav id="settings-nav" class="settings-nav" aria-label="Settings categories">
+          <button type="button" class="settings-nav-btn" aria-current="page" data-panel="general">
+            <svg class="ui-icon settings-nav-icon" width="16" height="16" aria-hidden="true"><use href="#ms-tune"/></svg>
+            <span>General</span>
+          </button>
+          <button type="button" class="settings-nav-btn" data-panel="models">
+            <svg class="ui-icon settings-nav-icon" width="16" height="16" aria-hidden="true"><use href="#ms-sparkles"/></svg>
+            <span>Models &amp; Agent</span>
+          </button>
+          <button type="button" class="settings-nav-btn" data-panel="permissions">
+            <svg class="ui-icon settings-nav-icon" width="16" height="16" aria-hidden="true"><use href="#ms-shield"/></svg>
+            <span>Permissions &amp; Sandbox</span>
+          </button>
+          <button type="button" class="settings-nav-btn" data-panel="acp">
+            <svg class="ui-icon settings-nav-icon" width="16" height="16" aria-hidden="true"><use href="#ms-bolt"/></svg>
+            <span>ACP &amp; Quota</span>
+          </button>
+          <button type="button" class="settings-nav-btn" data-panel="storage">
+            <svg class="ui-icon settings-nav-icon" width="16" height="16" aria-hidden="true"><use href="#ms-database"/></svg>
+            <span>Storage &amp; Retention</span>
+          </button>
+          <button type="button" class="settings-nav-btn" data-panel="devices">
+            <svg class="ui-icon settings-nav-icon" width="16" height="16" aria-hidden="true"><use href="#ms-devices"/></svg>
+            <span>Devices</span>
+          </button>
+          <button type="button" class="settings-nav-btn" data-panel="security">
+            <svg class="ui-icon settings-nav-icon" width="16" height="16" aria-hidden="true"><use href="#ms-lock"/></svg>
+            <span>Security</span>
+          </button>
+        </nav>
+
+        <div id="settings-body" class="settings-body">
+          <!-- General -->
+          <div class="settings-panel" data-panel="general">
+            <h2>General</h2>
+            <p class="panel-lead">Appearance, default workspace, and local interface behavior.</p>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <span class="setting-label">Appearance</span>
+                <span class="setting-desc">Switch between System, Light, and Dark palettes.</span>
+              </div>
+              <div class="segmented" role="radiogroup" aria-label="Appearance theme">
+                <button type="button" class="seg-btn" role="radio" aria-checked="true" data-theme="system" id="theme-system-btn">System</button>
+                <button type="button" class="seg-btn" role="radio" aria-checked="false" data-theme="light">Light</button>
+                <button type="button" class="seg-btn" role="radio" aria-checked="false" data-theme="dark">Dark</button>
+              </div>
+            </div>
+
+            <div class="setting-row setting-row-palette">
+              <div class="setting-info">
+                <span class="setting-label">Accent color</span>
+                <span class="setting-desc">Highlight color for buttons, active states, and badges (saved on this device).</span>
+              </div>
+              <div class="appearance-palette-controls">
+                <div class="appearance-swatches" role="radiogroup" aria-label="Accent color presets">
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="true" data-accent-preset="default">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#c96442, #d97757)" aria-hidden="true"></span>Terracotta
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="blue">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#2b6cb0, #63a4f5)" aria-hidden="true"></span>Cobalt
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="emerald">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#2c7a4b, #5bb981)" aria-hidden="true"></span>Sage
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="violet">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#6d4eb3, #a78bfa)" aria-hidden="true"></span>Iris
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="rose">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#be3e5b, #e8758e)" aria-hidden="true"></span>Rose
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="amber">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#a66418, #e2a84b)" aria-hidden="true"></span>Ochre
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="mono">
+                    <span class="appearance-swatch-dot" style="background: light-dark(#2f2e2b, #e6e4de)" aria-hidden="true"></span>Monochrome
+                  </button>
+                </div>
+                <div class="appearance-custom-row">
+                  <label class="appearance-custom-label" for="set-accent-custom-hex">Custom</label>
+                  <input id="set-accent-custom-picker" type="color" class="appearance-color-input" value="#d97757" aria-label="Custom accent color picker">
+                  <input id="set-accent-custom-hex" type="text" class="ui-input appearance-hex-input" maxlength="7" placeholder="#d97757" spellcheck="false" autocomplete="off" aria-label="Custom accent hex color">
+                  <button id="btn-accent-reset" type="button" class="secondary-btn" hidden>Reset</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-row setting-row-palette">
+              <div class="setting-info">
+                <span class="setting-label">Background</span>
+                <span class="setting-desc">Canvas, sidebar, and surface palette tone (saved on this device).</span>
+              </div>
+              <div class="appearance-palette-controls">
+                <div class="appearance-swatches" role="radiogroup" aria-label="Background tone presets">
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="true" data-bg-preset="default">
+                    <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#faf9f5, #191918)" aria-hidden="true"></span>Warm
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-bg-preset="neutral">
+                    <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#ffffff, #0b0b0c)" aria-hidden="true"></span>Pure
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-bg-preset="slate">
+                    <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#f6f8fb, #12161e)" aria-hidden="true"></span>Slate
+                  </button>
+                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-bg-preset="sepia">
+                    <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#f5efe4, #1b1714)" aria-hidden="true"></span>Sepia
+                  </button>
+                </div>
+                <div class="appearance-custom-row">
+                  <label class="appearance-custom-label" for="set-bg-custom-hex">Custom</label>
+                  <input id="set-bg-custom-picker" type="color" class="appearance-color-input" value="#191918" aria-label="Custom background color picker">
+                  <input id="set-bg-custom-hex" type="text" class="ui-input appearance-hex-input" maxlength="7" placeholder="#191918" spellcheck="false" autocomplete="off" aria-label="Custom background hex color">
+                  <button id="btn-bg-reset" type="button" class="secondary-btn" hidden>Reset</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-default-cwd">Default workspace</label>
+                <span class="setting-desc">Initial folder for new chats.</span>
+              </div>
+              <input id="set-default-cwd" class="ui-input" type="text" list="workspace-datalist" placeholder="~/Projects/agyremote">
+              <datalist id="workspace-datalist"></datalist>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-density">Prose density</label>
+                <span class="setting-desc">Spacing between messages and code blocks.</span>
+              </div>
+              <select id="set-density" class="ui-select">
+                <option value="comfortable">Comfortable</option>
+                <option value="compact">Compact</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <span class="setting-label">Verbosity</span>
+                <span class="setting-desc">Controls grouping of thoughts, file reads, and edits.</span>
+              </div>
+              <div class="segmented" role="radiogroup" aria-label="Output verbosity">
+                <button type="button" class="seg-btn" role="radio" aria-checked="true" data-verbosity="low">Low</button>
+                <button type="button" class="seg-btn" role="radio" aria-checked="false" data-verbosity="normal">Normal</button>
+                <button type="button" class="seg-btn" role="radio" aria-checked="false" data-verbosity="verbose">Verbose</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-expand-thinking">Expand thinking blocks by default</label>
+                <span class="setting-desc">Open reasoning blocks automatically during turns.</span>
+              </div>
+              <input id="set-expand-thinking" class="ui-switch" type="checkbox">
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-enter-send">Enter to send message</label>
+                <span class="setting-desc">Use Shift + Enter for a newline.</span>
+              </div>
+              <input id="set-enter-send" class="ui-switch" type="checkbox" checked>
+            </div>
+          </div>
+
+          <!-- Models & Agent -->
+          <div class="settings-panel" data-panel="models" hidden>
+            <h2>Models &amp; Agent</h2>
+            <p class="panel-lead">Defaults for new ACP sessions across connected devices.</p>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-default-model">Default model</label>
+                <span class="setting-desc">Selected model for new ACP sessions.</span>
+              </div>
+              <select id="set-default-model" class="ui-select"></select>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-default-effort">Default thinking level</label>
+                <span class="setting-desc">Default reasoning budget for new turns.</span>
+              </div>
+              <select id="set-default-effort" class="ui-select"></select>
+            </div>
+
+            <div id="settings-orchestrator-block" class="setting-block" hidden>
+              <div class="setting-info">
+                <span class="setting-label">Orchestrator (Custom) roles</span>
+                <span class="setting-desc">Planner &amp; Executor models for two-phase ACP runs.</span>
+              </div>
+              <div class="settings-orch-grid">
+                <div class="settings-orch-role">
+                  <label class="setting-label" for="set-orch-planner-model">Planner</label>
+                  <div class="settings-orch-pair">
+                    <select id="set-orch-planner-model" class="ui-select"></select>
+                    <div id="set-orch-planner-effort" class="settings-effort-seg" role="group" aria-label="Planner thinking level"></div>
+                  </div>
+                </div>
+                <div class="settings-orch-role">
+                  <label class="setting-label" for="set-orch-executor-model">Executor</label>
+                  <div class="settings-orch-pair">
+                    <select id="set-orch-executor-model" class="ui-select"></select>
+                    <div id="set-orch-executor-effort" class="settings-effort-seg" role="group" aria-label="Executor thinking level"></div>
+                  </div>
+                </div>
+              </div>
+              <span id="settings-orch-cli-hint" class="setting-desc"></span>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-default-mode">Default execution mode</label>
+                <span class="setting-desc">Approval stance for edits and shell tools.</span>
+              </div>
+              <select id="set-default-mode" class="ui-select">
+                <option value="default">Default (per settings)</option>
+                <option value="accept-edits">Accept edits</option>
+                <option value="plan">Plan</option>
+                <option value="turbo">Turbo (auto-approve all)</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-compact-threshold">Auto-compact warning threshold</label>
+                <span class="setting-desc">Warn when context exceeds <span id="compact-threshold-readout" class="tabular">80%</span>.</span>
+              </div>
+              <div class="range-wrap">
+                <input id="set-compact-threshold" type="range" min="50" max="95" step="5" value="80">
+              </div>
+            </div>
+          </div>
+
+          <!-- Permissions & Sandbox -->
+          <div class="settings-panel" data-panel="permissions" hidden>
+            <h2>Permissions &amp; Sandbox</h2>
+            <p class="panel-lead">Tool approval policies for ACP sessions.</p>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-cli-tool-permission">Native CLI tool permission</label>
+                <span id="cli-tool-permission-desc" class="setting-desc">Syncs tool permissions across devices.</span>
+              </div>
+              <select id="set-cli-tool-permission" class="ui-select">
+                <option value="">Keep local settings.json unchanged</option>
+                <option value="always-proceed">Always proceed (native Turbo)</option>
+                <option value="proceed-in-sandbox">Proceed in sandbox</option>
+                <option value="request-review">Request review (CLI default)</option>
+                <option value="strict">Strict (prompt all tools)</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-skip-permissions">Skip all ACP permissions</label>
+                <span class="setting-desc">Bypass all ACP permission prompts (disables Plan review gates).</span>
+              </div>
+              <input id="set-skip-permissions" class="ui-switch" type="checkbox">
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-sandbox">Terminal sandbox</label>
+                <span class="setting-desc">Pass <code>--sandbox</code> when launching <code>agy acp</code>.</span>
+              </div>
+              <input id="set-sandbox" class="ui-switch" type="checkbox">
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-nonworkspace-files">Non-workspace file access</label>
+                <span class="setting-desc">Policy for file access outside the active workspace.</span>
+              </div>
+              <select id="set-nonworkspace-files" class="ui-select">
+                <option value="ask">Ask</option>
+                <option value="allow">Allow</option>
+                <option value="deny">Deny</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-internet-policy">Internet access policy</label>
+                <span class="setting-desc">Control outbound network requests from tools.</span>
+              </div>
+              <select id="set-internet-policy" class="ui-select">
+                <option value="ask">Ask</option>
+                <option value="allow" selected>Allow</option>
+                <option value="deny">Deny</option>
+              </select>
+            </div>
+
+            <div class="setting-block">
+              <div class="setting-info">
+                <span class="setting-label">Command &amp; read allowlist</span>
+                <span class="setting-desc">Auto-approves matching tool requests with allow-once.</span>
+              </div>
+              <div id="allowlist-chips" class="chip-list"></div>
+              <form id="allowlist-form" class="inline-add-form">
+                <input id="allowlist-input" type="text" placeholder="e.g. command(npm test)">
+                <button type="submit" class="secondary-btn">Add rule</button>
+              </form>
+            </div>
+          </div>
+
+          <!-- ACP & Quota -->
+          <div class="settings-panel" data-panel="acp" hidden>
+            <h2>ACP &amp; Quota</h2>
+            <p class="panel-lead">Antigravity daemon options, <code>agy usage</code> polling, and cost calculation.</p>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-agy-bin"><code>agy</code> binary path</label>
+                <span class="setting-desc">Path to the official Antigravity CLI binary.</span>
+              </div>
+              <input id="set-agy-bin" class="ui-input" type="text" value="agy">
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-per-session">Isolate worker processes</label>
+                <span class="setting-desc">Run each active session in its own worker process.</span>
+              </div>
+              <input id="set-per-session" class="ui-switch" type="checkbox" checked>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-use-g1-credits">Use Google One AI credits</label>
+                <span class="setting-desc">Allow <code>agy</code> to spend Google One credits when quota runs out.</span>
+              </div>
+              <input id="set-use-g1-credits" class="ui-switch" type="checkbox">
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-disable-telemetry">Disable CLI telemetry</label>
+                <span class="setting-desc">Pass <code>--disable-telemetry</code> to <code>agy acp</code> sessions.</span>
+              </div>
+              <input id="set-disable-telemetry" class="ui-switch" type="checkbox">
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-quota-ttl">Background poll interval</label>
+                <span class="setting-desc">How often native quota status refreshes in the background.</span>
+              </div>
+              <select id="set-quota-ttl" class="ui-select">
+                <option value="300">5 minutes</option>
+                <option value="600" selected>10 minutes</option>
+                <option value="1800">30 minutes</option>
+                <option value="0">Manual only</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-pricing-mode">Pricing schedule</label>
+                <span class="setting-desc">Auto applies date-aware intro/standard pricing rules.</span>
+              </div>
+              <select id="set-pricing-mode" class="ui-select">
+                <option value="auto">Auto (date-aware intro/standard)</option>
+                <option value="intro">Force intro pricing</option>
+                <option value="standard">Force standard pricing</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <span class="setting-label">Usage &amp; collapse rules</span>
+                <span class="setting-desc">Configure quota caps and collapsed project rules.</span>
+              </div>
+              <button id="btn-settings-open-usage-config" type="button" class="secondary-btn">Configure caps &amp; rules</button>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <span class="setting-label">Restart ACP processes</span>
+                <span class="setting-desc">Reload ACP backends safely between turns.</span>
+              </div>
+              <button id="btn-restart-local-acp" type="button" class="secondary-btn">Restart ACP</button>
+            </div>
+
+            <div class="setting-divider" aria-hidden="true"></div>
+            <h3 class="settings-subheading">OpenCode ACP</h3>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-opencode-enabled">Enable OpenCode ACP</label>
+                <span class="setting-desc">Enable OpenCode for OpenRouter, xAI, and OpenCode models.</span>
+              </div>
+              <input id="set-opencode-enabled" class="ui-switch" type="checkbox">
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-opencode-bin"><code>opencode</code> binary path</label>
+                <span class="setting-desc">Detected from <code>$PATH</code> or <code>~/.opencode/bin/opencode</code>.</span>
+              </div>
+              <input id="set-opencode-bin" class="ui-input" type="text" value="opencode">
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-opencode-default-model">Default OpenCode model</label>
+                <span class="setting-desc">Optional provider/model ID for new OpenCode chats.</span>
+              </div>
+              <input id="set-opencode-default-model" class="ui-input" type="text" placeholder="Auto (remember last used)">
+            </div>
+          </div>
+
+          <!-- Storage & Retention -->
+          <div class="settings-panel" data-panel="storage" hidden>
+            <h2>Storage &amp; Retention</h2>
+            <p class="panel-lead">Monitor local disk usage, back up usage history in SQLite, and prune idle files.</p>
+
+            <div class="setting-row">
+              <div id="storage-device-field" class="storage-device-bar" hidden>
+                <label class="setting-label" for="storage-device-select">Target device</label>
+                <select id="storage-device-select" class="ui-select"></select>
+              </div>
+              <button id="btn-storage-refresh" type="button" class="secondary-btn">Refresh stats</button>
+            </div>
+
+            <div id="storage-notice" class="callout info" hidden></div>
+
+            <div id="storage-stats-grid" class="storage-stats-grid"></div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-default-projects-dir">Default parent folder for new projects</label>
+                <span class="setting-desc">Default folder suggested when creating a new project.</span>
+              </div>
+              <input id="set-default-projects-dir" class="ui-input" type="text" placeholder="~/Projects">
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-auto-archive-days">Auto-archive inactive chats after</label>
+                <span class="setting-desc">Move idle chats to Archived without deleting files.</span>
+              </div>
+              <select id="set-auto-archive-days" class="ui-select">
+                <option value="0" selected>Off</option>
+                <option value="14">14 days</option>
+                <option value="30">30 days</option>
+                <option value="60">60 days</option>
+                <option value="90">90 days</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-scratch-retention-days">Prune idle brain scratch directories after</label>
+                <span class="setting-desc">Clear old <code>brain/&lt;cid&gt;/scratch/</code> files while keeping logs.</span>
+              </div>
+              <select id="set-scratch-retention-days" class="ui-select">
+                <option value="0" selected>Off</option>
+                <option value="7">7 days</option>
+                <option value="14">14 days</option>
+                <option value="30">30 days</option>
+                <option value="60">60 days</option>
+                <option value="90">90 days</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-chat-clean-retention-days">Clean old Antigravity conversations after</label>
+                <span class="setting-desc">Clean old conversations only after committing to SQLite.</span>
+              </div>
+              <select id="set-chat-clean-retention-days" class="ui-select">
+                <option value="0" selected>Off</option>
+                <option value="30">30 days</option>
+                <option value="60">60 days</option>
+                <option value="90">90 days</option>
+                <option value="180">180 days</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-protect-unarchived-clean">Never clean unarchived chats</label>
+                <span class="setting-desc">Exclude unarchived chats from automatic cleanup.</span>
+              </div>
+              <input id="set-protect-unarchived-clean" class="ui-switch" type="checkbox" checked>
+            </div>
+
+            <div class="setting-divider" aria-hidden="true"></div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <span class="setting-label">Usage ledger snapshot</span>
+                <span class="setting-desc">Commit scanned transcripts and monitor logs to <code>state.sqlite</code>.</span>
+              </div>
+              <button id="btn-storage-snapshot" type="button" class="secondary-btn">Snapshot Ledger Now</button>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <span class="setting-label">On-demand cleanup</span>
+                <span class="setting-desc">Preview eligible scratch files and chats before cleaning.</span>
+              </div>
+              <div class="inline-input-pair">
+                <button id="btn-storage-preview-clean" type="button" class="secondary-btn">Preview Cleanup</button>
+                <button id="btn-storage-run-clean" type="button" class="danger-btn" disabled>Run Cleanup Now</button>
+              </div>
+            </div>
+
+            <div id="storage-cleanup-preview" class="storage-preview-box" hidden></div>
+
+            <div class="setting-block">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <span class="setting-label">Database compaction (<code>agy conversations compact</code>)</span>
+                  <span class="setting-desc">VACUUM idle conversation databases to reclaim space.</span>
+                </div>
+                <div class="inline-input-pair">
+                  <button id="btn-storage-compact-preview" type="button" class="secondary-btn">Check Reclaimable</button>
+                  <button id="btn-storage-compact-run" type="button" class="secondary-btn">Compact Idle DBs</button>
+                </div>
+              </div>
+              <label class="dialog-switch-row" for="set-compact-delete-backups">
+                <span class="dialog-switch-copy">
+                  <span class="dialog-switch-label">Delete <code>.db.bak</code> backups after compaction</span>
+                  <span class="dialog-switch-desc">Passes <code>--delete-backups</code> during live compaction.</span>
+                </span>
+                <input id="set-compact-delete-backups" class="ui-switch" type="checkbox">
+              </label>
+              <pre id="storage-compact-output" class="pair-cmd-pre mono" hidden></pre>
+            </div>
+          </div>
+
+          <!-- Devices -->
+          <div class="settings-panel" data-panel="devices" hidden>
+            <h2>Devices</h2>
+            <p class="panel-lead">Pair remote machines to this Hub for shared chats, files, usage, and quota.</p>
+
+            <div class="setting-row device-hub-card">
+              <div class="device-hub-identity">
+                <div class="device-avatar is-hub" aria-hidden="true">
+                  <svg class="ui-icon" width="19" height="19"><use href="#ms-hub"/></svg>
+                  <span class="device-status-dot is-online"></span>
+                </div>
+                <div class="setting-info">
+                  <div class="device-hub-title-row">
+                    <label class="setting-label" for="set-local-node-label">This Hub</label>
+                    <span class="device-status-pill is-online">Hub · Online</span>
+                    <span id="devices-hub-summary" class="device-summary-pill tabular">No spokes paired</span>
+                  </div>
+                  <span class="setting-desc">Device name shown in Usage and device filters.</span>
+                </div>
+              </div>
+              <div class="device-label-edit-row">
+                <input id="set-local-node-label" class="ui-input" type="text" maxlength="32" placeholder="Linux">
+                <button id="btn-save-local-node-label" type="button" class="secondary-btn btn-with-icon">
+                  <svg class="ui-icon" width="14" height="14" aria-hidden="true"><use href="#ms-check"/></svg>
+                  <span>Save label</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row device-sync-row">
+              <div class="device-section-lead">
+                <div class="device-section-icon" aria-hidden="true">
+                  <svg class="ui-icon" width="18" height="18"><use href="#ms-cloud-sync"/></svg>
+                </div>
+                <div class="setting-info">
+                  <label class="setting-label" for="set-sync-global-customizations">Sync global rules &amp; skills</label>
+                  <span id="sync-customizations-desc" class="setting-desc">Syncs Hub global rules and skills to unlocked spokes.</span>
+                </div>
+              </div>
+              <div class="device-sync-controls">
+                <button id="btn-sync-customizations-now" type="button" class="secondary-btn btn-with-icon">
+                  <svg class="ui-icon" width="14" height="14" aria-hidden="true"><use href="#ms-cloud-sync"/></svg>
+                  <span>Sync now</span>
+                </button>
+                <input id="set-sync-global-customizations" class="ui-switch" type="checkbox">
+              </div>
+            </div>
+
+            <div class="setting-block devices-spokes-block">
+              <div class="devices-head-row">
+                <div class="device-section-lead">
+                  <div class="device-section-icon" aria-hidden="true">
+                    <svg class="ui-icon" width="18" height="18"><use href="#ms-devices"/></svg>
+                  </div>
+                  <div class="setting-info">
+                    <div class="devices-head-title-row">
+                      <span class="setting-label">Paired spokes</span>
+                      <span id="devices-spokes-count" class="device-count-pill tabular">0</span>
+                    </div>
+                    <span class="setting-desc">Spokes connect outbound to <code>/ws/node</code> over this Hub URL.</span>
+                  </div>
+                </div>
+                <button id="btn-add-device" type="button" class="primary-btn btn-with-icon">
+                  <svg class="ui-icon" width="15" height="15" aria-hidden="true"><use href="#ms-add"/></svg>
+                  <span>Add device</span>
+                </button>
+              </div>
+              <div id="devices-list" class="devices-list"></div>
+            </div>
+          </div>
+
+          <!-- Security -->
+          <div class="settings-panel" data-panel="security" hidden>
+            <h2>Security</h2>
+            <p class="panel-lead">Password management, host binding, and active browser sessions.</p>
+
+            <div id="default-pw-banner" class="callout warning" hidden>
+              <div class="callout-title">Default password active</div>
+              <div>Currently using bootstrap password <code>admin</code>. Change it below before remote access.</div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-bind-addr">Bind address</label>
+                <span class="setting-desc">Loopback address behind Tailscale Serve or SSH.</span>
+              </div>
+              <input id="set-bind-addr" class="ui-input tabular" type="text" value="127.0.0.1:5003" readonly>
+            </div>
+
+            <form id="password-form" class="setting-block">
+              <div class="setting-info">
+                <span class="setting-label">Access password</span>
+                <span class="setting-desc">Updating signs out all other active sessions.</span>
+              </div>
+              <div class="pw-grid">
+                <input id="set-pw-current" class="ui-input" type="password" autocomplete="current-password" placeholder="Current password" required>
+                <input id="set-pw-next" class="ui-input" type="password" autocomplete="new-password" placeholder="New password (min 4 chars)" required>
+                <button type="submit" class="secondary-btn">Update password</button>
+              </div>
+              <p id="pw-form-status" class="setting-desc" role="alert" hidden></p>
+            </form>
+
+            <div class="setting-block">
+              <div class="setting-info">
+                <span class="setting-label">Active browser sessions</span>
+                <span class="setting-desc">Signed cookie sessions active on this host.</span>
+              </div>
+              <div id="active-sessions-list" class="session-rows"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="settings-footer">
+        <button id="btn-settings-reset" class="secondary-btn" type="button">Reset defaults</button>
+        <button id="btn-settings-save" class="primary-btn" type="button">Save changes</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <!-- Move Chat to Project Dialog -->
+  <dialog id="move-chat-project-dialog" class="ui-dialog" closedby="any" aria-labelledby="move-chat-project-title">
+    <form id="move-chat-project-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="move-chat-project-title">Move chat to project</h2>
+        <button type="button" class="icon-btn" data-dialog-close="move-chat-project-dialog" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <p class="dialog-hint">Updates Sidebar &amp; Usage grouping without changing the chat's real working directory (<code>cwd</code>).</p>
+        <div class="dialog-field">
+          <label class="dialog-field-label" for="move-chat-project-search">Target project</label>
+          <input id="move-chat-project-search" class="ui-input" type="search" autocomplete="off" spellcheck="false" placeholder="Search projects by name or path..." autofocus>
+          <div id="move-chat-project-list" class="dialog-list project-picker-list" role="listbox" aria-label="Target project"></div>
+        </div>
+        <p id="move-chat-project-error" class="dialog-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="secondary-btn" data-dialog-close="move-chat-project-dialog">Cancel</button>
+        <button type="submit" class="primary-btn">Move chat</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Rename Project Dialog -->
+  <dialog id="rename-project-dialog" class="ui-dialog" closedby="any" aria-labelledby="rename-project-title">
+    <form id="rename-project-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="rename-project-title">Rename project</h2>
+        <button type="button" class="icon-btn" data-dialog-close="rename-project-dialog" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <div class="dialog-field">
+          <label class="dialog-field-label" for="rename-project-input">Project name</label>
+          <input id="rename-project-input" class="ui-input" type="text" maxlength="120" required autofocus>
+        </div>
+        <p id="rename-project-error" class="dialog-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="secondary-btn" data-dialog-close="rename-project-dialog">Cancel</button>
+        <button type="submit" class="primary-btn">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Merge Project Dialog -->
+  <dialog id="merge-project-dialog" class="ui-dialog" closedby="any" aria-labelledby="merge-project-title">
+    <form id="merge-project-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="merge-project-title">Merge project</h2>
+        <button type="button" class="icon-btn" data-dialog-close="merge-project-dialog" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <p id="merge-project-desc" class="dialog-hint"></p>
+        <div class="dialog-field">
+          <label class="dialog-field-label" for="merge-project-search">Merge into project</label>
+          <input id="merge-project-search" class="ui-input" type="search" autocomplete="off" spellcheck="false" placeholder="Search target projects by name or path..." autofocus>
+          <div id="merge-project-list" class="dialog-list project-picker-list" role="listbox" aria-label="Target project"></div>
+        </div>
+        <div class="dialog-field">
+          <label class="dialog-field-label" for="merge-project-name">Target name override (optional)</label>
+          <input id="merge-project-name" class="ui-input" type="text" maxlength="120" placeholder="Keep target project name">
+        </div>
+        <p id="merge-project-error" class="dialog-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="secondary-btn" data-dialog-close="merge-project-dialog">Cancel</button>
+        <button type="submit" class="primary-btn">Merge projects</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Remove Project Dialog -->
+  <dialog id="remove-project-dialog" class="ui-dialog" closedby="any" aria-labelledby="remove-project-title">
+    <form id="remove-project-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="remove-project-title">Remove project</h2>
+        <button type="button" class="icon-btn" data-dialog-close="remove-project-dialog" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <p id="remove-project-desc" class="dialog-hint"></p>
+        <div class="callout info">Token usage &amp; cost history are always preserved in Usage. Your code folder on disk is never deleted.</div>
+        <label class="dialog-switch-row" for="remove-project-archive-chats">
+          <span class="dialog-switch-copy">
+            <span class="dialog-switch-label">Archive chats in this project</span>
+            <span class="dialog-switch-desc">Moves conversations inside this project out of your active sidebar list</span>
+          </span>
+          <input id="remove-project-archive-chats" class="ui-switch" type="checkbox" checked>
+        </label>
+        <label class="dialog-switch-row" for="remove-project-clean-convs">
+          <span class="dialog-switch-copy">
+            <span class="dialog-switch-label">Also clean Antigravity conversation files</span>
+            <span class="dialog-switch-desc">Verifies all transcripts are committed in SQLite first, then frees disk space via <code>agy conversations clean</code></span>
+          </span>
+          <input id="remove-project-clean-convs" class="ui-switch" type="checkbox">
+        </label>
+        <p id="remove-project-error" class="dialog-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="secondary-btn" data-dialog-close="remove-project-dialog">Cancel</button>
+        <button id="remove-project-submit" type="submit" class="danger-btn">Remove project</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Pair Device Dialog -->
+  <dialog id="pair-device-dialog" class="ui-dialog ui-dialog-medium" closedby="any" aria-labelledby="pair-device-dialog-title">
+    <form id="pair-device-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="pair-device-dialog-title">Link a Device</h2>
+        <button type="button" id="btn-close-pair-device" class="icon-btn" data-dialog-close="pair-device-dialog" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body dialog-body-scroll">
+        <div class="usage-cal-field">
+          <label class="setting-label" for="pair-device-label">Device short name</label>
+          <input id="pair-device-label" class="ui-input" type="text" maxlength="32" placeholder="Mac" required autofocus>
+        </div>
+
+        <label class="setting-row pair-cf-row" for="pair-device-cf-access">
+          <span class="setting-info">
+            <span class="setting-label">Include Cloudflare Access service-token headers</span>
+            <span class="setting-desc">Prepends <code>AGYREMOTE_CF_ACCESS_CLIENT_ID</code> / <code>SECRET</code> environment variables to the pairing command.</span>
+          </span>
+          <input id="pair-device-cf-access" class="ui-switch" type="checkbox">
+        </label>
+
+        <div id="pair-device-result" class="pair-result-box" hidden>
+          <div id="pair-device-status" class="pair-status-row">
+            <span id="pair-device-status-dot" class="device-status-dot is-offline" aria-hidden="true"></span>
+            <span id="pair-device-status-text" class="setting-desc">Waiting for device to connect…</span>
+          </div>
+          <div class="pair-result-meta">
+            <span class="setting-label">One-time pairing code</span>
+            <span id="pair-device-expiry" class="setting-desc tabular"></span>
+          </div>
+          <code id="pair-device-code" class="pair-code-box mono"></code>
+          <div class="pair-cmd-head">
+            <span class="setting-desc">Run once to pair &amp; connect (then just <code>node server.js --spoke</code>):</span>
+            <div class="usage-btn-group" role="group" aria-label="Target shell">
+              <button id="pair-shell-posix" type="button" class="usage-seg-btn btn-with-icon" aria-pressed="true">
+                <svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#ms-laptop"/></svg>
+                <span>macOS / Linux</span>
+              </button>
+              <button id="pair-shell-powershell" type="button" class="usage-seg-btn btn-with-icon" aria-pressed="false">
+                <svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#ms-desktop"/></svg>
+                <span>Windows</span>
+              </button>
+            </div>
+          </div>
+          <pre id="pair-device-cmd" class="pair-cmd-pre mono"></pre>
+          <div class="pair-result-actions">
+            <button id="btn-copy-pair-cmd" type="button" class="secondary-btn btn-xs btn-with-icon">
+              <svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#ms-copy"/></svg>
+              <span>Copy pairing command</span>
+            </button>
+          </div>
+          <div class="pair-cmd-head">
+            <span class="setting-desc">Then optionally install permanent background autostart (with Hub-driven auto-update):</span>
+          </div>
+          <pre id="pair-autostart-cmd" class="pair-cmd-pre mono"></pre>
+          <div class="pair-result-actions">
+            <button id="btn-copy-pair-autostart" type="button" class="secondary-btn btn-xs btn-with-icon">
+              <svg class="ui-icon" width="13" height="13" aria-hidden="true"><use href="#ms-copy"/></svg>
+              <span>Copy autostart command</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="dialog-footer">
+        <button id="btn-cancel-pair-device" type="button" class="secondary-btn">Cancel</button>
+        <button id="btn-generate-pair-code" type="submit" class="primary-btn">Generate code</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Command Palette Dialog -->
+  <dialog id="command-palette-dialog" class="ui-dialog cmd-palette-dialog" closedby="any" aria-label="Command palette">
+    <div class="cmd-palette-head">
+      <svg class="cmd-palette-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+      </svg>
+      <input
+        id="cmd-palette-input"
+        class="cmd-palette-input"
+        type="search"
+        placeholder="Jump to a conversation or run a command..."
+        autocomplete="off"
+        spellcheck="false"
+        aria-label="Search conversations and commands"
+        aria-autocomplete="list"
+        aria-controls="cmd-palette-list"
+        autofocus
+      >
+      <button id="btn-close-cmd-palette" type="button" class="kbd-hint-btn" data-dialog-close="command-palette-dialog" aria-label="Close command palette">
+        <kbd>Esc</kbd>
+      </button>
+    </div>
+    <div id="cmd-palette-list" class="cmd-palette-list" role="listbox" aria-label="Conversations and commands"></div>
+    <div class="cmd-palette-footer" aria-hidden="true">
+      <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+      <span><kbd>↵</kbd> select</span>
+      <span><kbd>Esc</kbd> close</span>
+    </div>
+  </dialog>
+
+  <div id="ui-tooltip" class="ui-tooltip" popover="hint" role="tooltip"></div>
+
+  <div id="toast-region" class="toast-region" popover="manual" aria-live="polite"></div>
 
   <script type="module" src="/terminal_emulator.js"></script>
   <script type="module" src="/usage_ui.js"></script>
+  <script type="module" src="/math_renderer.js"></script>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

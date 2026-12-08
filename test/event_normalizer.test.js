@@ -378,3 +378,127 @@ test("applySessionUpdate normalizes OpenCode tool names, incremental rawInput, d
     cost: { amount: 0.0123, currency: "USD" },
   });
 });
+
+test("computeLineDiff produces small accurate hunks across 5,000-line multi-hunk edits without full-slice fallback", () => {
+  const base = Array.from({ length: 5000 }, (_, i) => `const line_${i} = ${i}; // unique token_${i}`);
+  const edited = [...base];
+  // 3 widely separated hunks across >4,800 lines (> DIFF_MAX_DP_CELLS in one span)
+  edited[100] = "const line_100 = 10001; // edited hunk 1";
+  edited.splice(2500, 1, "const line_2500 = 25001; // edited hunk 2a", "const inserted_2500b = true;");
+  edited[4901] = "const line_4900 = 49001; // edited hunk 3";
+
+  const t0 = Date.now();
+  const diff = computeLineDiff(base.join("\n"), edited.join("\n"));
+  const elapsedMs = Date.now() - t0;
+
+  assert.equal(diff.delCount, 3);
+  assert.equal(diff.addCount, 4);
+  const hunkRows = diff.lines.filter((r) => r.kind === "hunk");
+  assert.equal(hunkRows.length, 3);
+  assert.ok(diff.lines.length < 40, `Expected compact multi-hunk diff, got ${diff.lines.length} lines`);
+  assert.ok(elapsedMs < 2000, `Expected fast Patience/Myers diff, took ${elapsedMs}ms`);
+
+  // Identical files produce empty diff
+  assert.deepEqual(computeLineDiff(base.join("\n"), base.join("\n")), {
+    lines: [],
+    addCount: 0,
+    delCount: 0,
+  });
+});
+
+test("buildEditDiffData handles multi-edit args.Edits, preview truncation, ACP diff preference, and rawOutput stat fallback", () => {
+  const tr = createTurnTranscript({ sessionId: "sess-multi-edit", cwd: "/repo" });
+
+  // 1. Multi-edit args.Edits without ACP diff payload (e.g. disk replay or artifact edit)
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "me-1",
+    name: "edit_file",
+    kind: "edit",
+    status: "completed",
+    args: {
+      Path: "/home/user/.gemini/antigravity-cli/brain/abc/plan.md",
+      Edits: [
+        { Target: "alpha\nbeta", Replacement: "alpha\nbeta-updated\ngamma" },
+        { Target: "remove-me\nkeep-me", Replacement: "keep-me" },
+        { Target: "delete-all", Replacement: "" },
+      ],
+    },
+    rawOutput: { output: "Applied 3 edits (3 replacements) in plan.md (+2/-2 lines)." },
+  });
+
+  // 2. Large multi-edit args.Edits truncates combined preview lines once while keeping exact totals
+  const bigTarget = Array.from({ length: 50 }, (_, i) => `old_${i}`).join("\n");
+  const bigRepl = Array.from({ length: 50 }, (_, i) => `new_${i}`).join("\n");
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "me-2",
+    name: "edit_file",
+    kind: "edit",
+    status: "completed",
+    args: {
+      Path: "/repo/big.js",
+      Edits: [
+        { Target: bigTarget, Replacement: bigRepl },
+        { Target: "tail_old", Replacement: "tail_new_1\ntail_new_2" },
+      ],
+    },
+  });
+
+  // 3. When ACP diff content is also provided alongside Edits, prefer full diff for true file line numbers
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "me-3",
+    name: "edit_file",
+    kind: "edit",
+    status: "completed",
+    args: {
+      Path: "/repo/anchored.js",
+      Edits: [{ Target: "const x = 1;", Replacement: "const x = 2;" }],
+    },
+    content: [
+      {
+        type: "diff",
+        path: "/repo/anchored.js",
+        oldText: "l1\nl2\nl3\nl4\nconst x = 1;\nl6\n",
+        newText: "l1\nl2\nl3\nl4\nconst x = 2;\nl6\n",
+      },
+    ],
+  });
+
+  // 4. Truncated compact-transcript args (non-array Edits string) falls back to rawOutput (+N/-M lines)
+  applySessionUpdate(tr, {
+    sessionUpdate: "tool_call",
+    toolCallId: "me-4",
+    name: "edit_file",
+    kind: "edit",
+    status: "completed",
+    args: {
+      Path: "/repo/compact.md",
+      Edits: "[{\"Target\":\"truncated...",
+    },
+    rawOutput: { output: "Applied 2 edits (2 replacements) in /repo/compact.md (+36/-22 lines)." },
+  });
+
+  const blocks = serializeTranscript(tr).messages[0].blocks;
+  assert.equal(blocks.length, 4);
+
+  assert.equal(blocks[0].range, "3 edits");
+  assert.equal(blocks[0].addCount, 2);
+  assert.equal(blocks[0].delCount, 3);
+  assert.equal(blocks[0].lines.filter((l) => l.kind === "hunk").length, 3);
+
+  assert.equal(blocks[1].addCount, 52);
+  assert.equal(blocks[1].delCount, 51);
+  assert.equal(blocks[1].lines.length, 81); // 80 preview lines + 1 truncation notice
+  assert.match(blocks[1].lines[80].text, /more diff lines truncated/);
+
+  assert.equal(blocks[2].addCount, 1);
+  assert.equal(blocks[2].delCount, 1);
+  assert.ok(blocks[2].lines.some((l) => l.kind === "del" && l.oldLn === 5));
+  assert.ok(blocks[2].lines.some((l) => l.kind === "add" && l.newLn === 5));
+
+  assert.equal(blocks[3].addCount, 36);
+  assert.equal(blocks[3].delCount, 22);
+  assert.deepEqual(blocks[3].lines, []);
+});

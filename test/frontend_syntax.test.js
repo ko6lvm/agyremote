@@ -27,6 +27,7 @@ test("all backend and frontend JS files pass individual node --check syntax vali
 test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM IDs and update ACP status", async () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
   const usageJs = fs.readFileSync(path.join(ROOT_DIR, "public/usage_ui.js"), "utf8");
+  const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
   const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
   const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
 
@@ -64,13 +65,17 @@ test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM I
       replaceChildren(...nodes) { this.childNodes = [...nodes]; this.childElementCount = this.childNodes.length; },
       focus() {},
       select() {},
-      scrollTo() {},
+      scrollTo(opts) {
+        if (!el._scrollToCalls) el._scrollToCalls = [];
+        el._scrollToCalls.push(opts);
+        if (opts && typeof opts.top === "number") el.scrollTop = opts.top;
+      },
       scrollIntoView() {},
       getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
-      matches() { return false; },
+      matches(sel) { return sel === ":popover-open" ? popoverOpen : false; },
       getAnimations() { return []; },
-      showPopover() {},
-      hidePopover() {},
+      showPopover() { popoverOpen = true; },
+      hidePopover() { popoverOpen = false; },
       showModal() { el.open = true; },
       close() { el.open = false; },
     };
@@ -164,8 +169,14 @@ test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM I
       return id;
     },
     clearInterval() {},
-    addEventListener() {},
-    removeEventListener() {},
+    __winListeners: {},
+    addEventListener(t, fn) { (win.__winListeners[t] ||= []).push(fn); },
+    removeEventListener(t, fn) {
+      if (win.__winListeners[t]) win.__winListeners[t] = win.__winListeners[t].filter((f) => f !== fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of win.__winListeners[ev.type] || []) fn(ev);
+    },
     getComputedStyle: () => ({ display: "block" }),
     fetch: async (url) => {
       fetchCalls.push(url);
@@ -205,6 +216,7 @@ test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM I
 
   try {
     vm.runInNewContext(usageJs, win, { filename: "public/usage_ui.js" });
+    vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
     vm.runInNewContext(js, win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(typeof win.AgyUsage?.createUsageController, "function");
@@ -217,6 +229,7 @@ test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM I
 
 test("public/app.js reconciles /compact messages without duplicates, renders compaction markers, groups sidebar projects with finished-only unread dots, and converts bullet lists after text", async () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
   const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
   const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
 
@@ -293,6 +306,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     const attrs = new Map();
     const classes = new Set();
     const listeners = new Map();
+    let popoverOpen = false;
     const el = Object.assign(base, {
       nodeType: 1,
       id,
@@ -383,13 +397,17 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       replaceChildren(...nodes) { el.childNodes = []; wireParent(el, nodes); },
       focus() {},
       select() {},
-      scrollTo() {},
+      scrollTo(opts) {
+        if (!el._scrollToCalls) el._scrollToCalls = [];
+        el._scrollToCalls.push(opts);
+        if (opts && typeof opts.top === "number") el.scrollTop = opts.top;
+      },
       scrollIntoView() {},
       getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
-      matches() { return false; },
+      matches(sel) { return sel === ":popover-open" ? popoverOpen : false; },
       getAnimations() { return []; },
-      showPopover() {},
-      hidePopover() {},
+      showPopover() { popoverOpen = true; },
+      hidePopover() { popoverOpen = false; },
       showModal() { el.open = true; },
       close() { el.open = false; },
     });
@@ -577,6 +595,11 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       querySelector: () => makeEl(),
       querySelectorAll: () => [],
       createElement: (tag) => makeEl(String(tag || "div").toUpperCase()),
+      createElementNS: (ns, tag) => {
+        const node = makeEl(String(tag || "div").toUpperCase());
+        node.namespaceURI = ns;
+        return node;
+      },
       createTextNode: (t) => makeText(t),
       createDocumentFragment: () => Object.assign(makeEl("#FRAG"), { nodeType: 11 }),
       createRange: () => new MockRange(),
@@ -610,6 +633,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       }
       addEventListener(t, fn) { (this._h[t] ||= []).push(fn); }
       emitMessage(obj) { (this._h.message || []).forEach((fn) => fn({ data: JSON.stringify(obj) })); }
+      emitClose(code, reason = "") { this.readyState = 3; (this._h.close || []).forEach((fn) => fn({ code, reason })); }
       send(d) { this.sent.push(String(d)); }
       close() {}
     },
@@ -619,8 +643,14 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     clearTimeout: (id) => clearTimeout(id),
     setInterval: () => 1,
     clearInterval() {},
-    addEventListener() {},
-    removeEventListener() {},
+    __winListeners: {},
+    addEventListener(t, fn) { (win.__winListeners[t] ||= []).push(fn); },
+    removeEventListener(t, fn) {
+      if (win.__winListeners[t]) win.__winListeners[t] = win.__winListeners[t].filter((f) => f !== fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of win.__winListeners[ev.type] || []) fn(ev);
+    },
     getComputedStyle: () => ({ display: "block" }),
     fetch: async (url, init = {}) => {
       const method = String(init?.method || "GET").toUpperCase();
@@ -632,7 +662,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
           reqBody = init.body;
         }
       }
-      if (win.__fetchLog) win.__fetchLog.push({ url, method, body: reqBody });
+      if (win.__fetchLog) win.__fetchLog.push({ url, method, headers: init?.headers || {}, body: reqBody });
 
       let payload;
       let status = 200;
@@ -655,14 +685,21 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
           bindAddr: "127.0.0.1:5003",
         };
       } else if (metaMatch && method === "PATCH") {
-        payload = {
-          ok: true,
-          sessionId: decodeURIComponent(metaMatch[1]),
-          meta: {
-            archived: Boolean(reqBody?.archived),
-            archivedAt: reqBody?.archived ? "2026-11-28T23:30:00Z" : null,
-          },
-        };
+        const sidMeta = decodeURIComponent(metaMatch[1]);
+        if (sidMeta === "arch-fail") {
+          ok = false;
+          status = 500;
+          payload = { error: "Archive failed" };
+        } else {
+          payload = {
+            ok: true,
+            sessionId: sidMeta,
+            meta: {
+              archived: Boolean(reqBody?.archived),
+              archivedAt: reqBody?.archived ? "2026-11-28T23:30:00Z" : null,
+            },
+          };
+        }
       } else if (url === "/api/workspaces" && method === "POST") {
         const cleanName = String(reqBody?.name || "").trim();
         const rawParent = String(reqBody?.parentDir || "~/Projects").trim() || "~/Projects";
@@ -695,24 +732,100 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
             workspaces: [{ path: createdPath, label: createdLabel }],
           };
         }
-      } else if (url === "/api/sessions" && method === "POST") {
-        const cwd = reqBody?.cwd || "/home/u/Projects/agyremote";
-        const extra = Array.isArray(reqBody?.additionalDirectories) ? reqBody.additionalDirectories : [];
+      } else if (url.startsWith("/api/fs/browse") && method === "GET") {
         payload = {
-          sessionId: "s-created-draft",
-          cwd,
-          projectId: cwd.includes("hmg-phone-profiles") ? "proj-ioniq5" : "proj-agy",
-          projectName: cwd.includes("hmg-phone-profiles") ? "ioniq5" : "agyremote",
-          projectKey: cwd.includes("hmg-phone-profiles") ? "proj-ioniq5" : "proj-agy",
-          projectCwd: cwd,
-          projectWorkspacePaths: [cwd, ...extra],
-          title: "New conversation",
-          acpTitle: "New conversation",
-          messages: [],
-          configOptions: [],
-          availableCommands: [],
-          acpAttached: true,
+          path: "/home/u/code",
+          displayPath: "~/code",
+          parentPath: "/home/u",
+          dirs: [{ name: "existing-repo", path: "/home/u/code/existing-repo", displayPath: "~/code/existing-repo", hasGit: true }],
         };
+      } else if (url === "/api/projects" && method === "POST") {
+        if (reqBody?.mode === "create") {
+          ok = false;
+          status = 404;
+          payload = { error: "Not Found" };
+        } else {
+          status = 201;
+          payload = {
+            ok: true,
+            created: true,
+            workspacePath: "/home/u/code/existing-repo",
+            project: {
+              id: "proj-existing-repo",
+              nodeId: "local",
+              name: reqBody?.name || "existing-repo",
+              primaryCwd: "/home/u/code/existing-repo",
+              workspacePaths: ["/home/u/code/existing-repo"],
+            },
+          };
+        }
+      } else if (url.startsWith("/api/storage/stats") && method === "GET") {
+        payload = {
+          totalBytes: 4096,
+          conversationsBytes: 2048,
+          conversationCount: 3,
+          brainScratchBytes: 512,
+          brainLogsBytes: 512,
+          projectsBytes: 256,
+          stateDbBytes: 768,
+          ledger: { totalTranscripts: 5, liveTranscripts: 3, deletedTranscripts: 2 },
+        };
+      } else if (url === "/api/usage/snapshot" && method === "POST") {
+        payload = { ok: true, ledger: { totalTranscripts: 5, liveTranscripts: 3, deletedTranscripts: 2 } };
+      } else if (url === "/api/storage/cleanup" && method === "POST") {
+        payload = reqBody?.dryRun !== false
+          ? {
+              dryRun: true,
+              scratchCandidates: [{ sessionId: "cid-old", bytes: 512 }],
+              agyCandidates: [{ sessionId: "cid-old", bytes: 1024 }],
+              opencodeCandidates: [],
+              skippedBusy: [],
+              skippedProtected: [],
+              estimatedReclaimBytes: 1536,
+            }
+          : {
+              dryRun: false,
+              removedScratch: [{ sessionId: "cid-old", bytes: 512 }],
+              deletedAgy: ["cid-old"],
+              deletedOpencode: [],
+              skippedUncommitted: [],
+              totalFreedBytes: 1536,
+            };
+      } else if (url === "/api/sessions" && method === "POST") {
+        const isGen = reqBody?.projectId === "proj-gen";
+        const cwd = isGen ? "" : reqBody?.cwd || "/home/u/Projects/agyremote";
+        const extra = Array.isArray(reqBody?.additionalDirectories) ? reqBody.additionalDirectories : [];
+        payload = isGen
+          ? {
+              sessionId: "s-created-draft",
+              cwd: "",
+              projectId: "proj-gen",
+              projectName: "general",
+              projectKey: "proj-gen",
+              projectCwd: "",
+              projectWorkspacePaths: [],
+              title: "New conversation",
+              acpTitle: "New conversation",
+              messages: [],
+              configOptions: [],
+              availableCommands: [],
+              acpAttached: true,
+            }
+          : {
+              sessionId: "s-created-draft",
+              cwd,
+              projectId: cwd.includes("hmg-phone-profiles") ? "proj-ioniq5" : "proj-agy",
+              projectName: cwd.includes("hmg-phone-profiles") ? "ioniq5" : "agyremote",
+              projectKey: cwd.includes("hmg-phone-profiles") ? "proj-ioniq5" : "proj-agy",
+              projectCwd: cwd,
+              projectWorkspacePaths: [cwd, ...extra],
+              title: "New conversation",
+              acpTitle: "New conversation",
+              messages: [],
+              configOptions: [],
+              availableCommands: [],
+              acpAttached: true,
+            };
       } else if (url.startsWith("/api/sessions/s-frozen/history")) {
         payload = {
           source: "disk",
@@ -825,17 +938,34 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
           cwd: reqBody?.cwd || "/home/u/Projects/agyremote",
           needsWorkspacePick: false,
         };
-      } else if (/^\/api\/sessions\/([^/]+)\/prompt$/.test(url) && method === "POST") {
-        const pApiM = /^\/api\/sessions\/([^/]+)\/prompt$/.exec(url);
+      } else if (/^\/api\/sessions\/([^/]+)\/prompt$/.test(url.split("?")[0]) && method === "POST") {
+        const cleanPromptUrl = url.split("?")[0];
+        const pApiM = /^\/api\/sessions\/([^/]+)\/prompt$/.exec(cleanPromptUrl);
         const sid = decodeURIComponent(pApiM[1]);
-        if (reqBody?.pendingSwitch) {
+        if (win.__promptNotLoadedOnce) {
+          win.__promptNotLoadedOnce = false;
+          status = 404;
+          ok = false;
+          payload = { error: "Session is not loaded" };
+        } else if (reqBody?.pendingSwitch) {
           const swTarget = reqBody.pendingSwitch.targetProvider === "opencode" ? "opencode" : "agy";
           payload = {
             ok: true,
             switched: true,
+            busy: true,
+            busyStartedAt: "2026-12-03T10:00:00Z",
             sessionId: sid,
             activeSessionId: `${swTarget}-seg-new`,
             provider: swTarget,
+            userMessage: reqBody?.text
+              ? {
+                  id: "seg1:msg-1",
+                  role: "user",
+                  text: reqBody.text,
+                  attachments: [],
+                  segmentIndex: 1,
+                }
+              : null,
             banner: {
               id: "switch-1",
               role: "provider_switch",
@@ -965,8 +1095,16 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
             ],
           };
         }
-      } else if (/^\/api\/sessions\/oc-idle-1\/resume$/.test(url) && method === "POST") {
-        payload = { sessionId: "oc-idle-1", provider: "opencode", acpAttached: true };
+      } else if (url.startsWith("/api/providers/agy/catalog")) {
+        payload = win.__agyCatalogPayload || {
+          provider: "agy",
+          enabled: true,
+          connected: false,
+          configOptions: [],
+        };
+      } else if (/^\/api\/sessions\/([^/]+)\/resume$/.test(url.split("?")[0]) && method === "POST") {
+        const resSid = decodeURIComponent(/^\/api\/sessions\/([^/]+)\/resume$/.exec(url.split("?")[0])[1]);
+        payload = { sessionId: resSid, provider: reqBody?.provider || "agy", acpAttached: true };
       } else if (/^\/api\/sessions\/oc-idle-1\/config$/.test(url) && method === "POST") {
         payload = {
           provider: "opencode",
@@ -1004,6 +1142,58 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         };
       } else if (url.startsWith("/api/sessions/ses_oc_1") && method === "DELETE") {
         payload = { ok: true, deleted: true, sessionId: "ses_oc_1", provider: "opencode" };
+      } else if (/^\/api\/sessions\/([^/]+)\/fork$/.test(url.split("?")[0]) && method === "POST") {
+        const cleanForkUrl = url.split("?")[0];
+        const fSid = decodeURIComponent(/^\/api\/sessions\/([^/]+)\/fork$/.exec(cleanForkUrl)[1]);
+        const qNode = new URL("http://127.0.0.1" + url).searchParams.get("nodeId") || "";
+        payload = {
+          sessionId: `${fSid}-fork`,
+          provider: "agy",
+          canDelete: true,
+          canFork: true,
+          forkMode: "agy_seed",
+          forkedFrom: { sessionId: fSid, title: "Origin" },
+          cwd: qNode === "pc" ? "C:\\Users\\ryan\\proj" : "/home/u/Projects/agyremote",
+          title: "Forked Remote Chat",
+          messages: [],
+        };
+      } else if (url.split("?")[0] === "/api/workspace/file") {
+        payload = { path: "src/main.js", content: "export const ok = true;\n", binary: false };
+      } else if (url.split("?")[0] === "/api/nodes" && method === "GET") {
+        payload = {
+          localLabel: "Linux",
+          nodes: [],
+          customizationsSummary: {
+            enabled: Boolean(win.__syncGlobalCustomizations),
+            bundleHash: "hub-hash-1",
+            counts: { hasGeminiMd: true, ruleFiles: 1, skills: 2, skillNames: ["s1", "s2"], files: 4 },
+          },
+        };
+      } else if (url.split("?")[0] === "/api/nodes/sync-customizations" && method === "POST") {
+        payload = {
+          ok: true,
+          sentCount: 1,
+          skippedCount: 0,
+          customizationsSummary: {
+            enabled: true,
+            bundleHash: "hub-hash-1",
+            counts: { hasGeminiMd: true, ruleFiles: 1, skills: 2, skillNames: ["s1", "s2"], files: 4 },
+          },
+        };
+      } else if (/^\/api\/nodes\/([^/]+)\/(?:update|acp\/restart)$/.test(url.split("?")[0]) && method === "POST") {
+        payload = { ok: true, nodeId: decodeURIComponent(url.split("/")[3]) };
+      } else if (/^\/api\/nodes\/([^/]+)$/.test(url.split("?")[0]) && method === "PATCH") {
+        const nid = decodeURIComponent(/^\/api\/nodes\/([^/]+)$/.exec(url.split("?")[0])[1]);
+        payload = { ok: true, node: { id: nid, ...(reqBody || {}) } };
+      } else if (/^\/api\/nodes\/([^/]+)$/.test(url.split("?")[0]) && method === "DELETE") {
+        payload = { ok: true, removed: true };
+      } else if (url.split("?")[0] === "/api/acp/restart" && method === "POST") {
+        payload = {
+          ok: true,
+          provider: reqBody?.provider || "all",
+          acp: { connected: true, version: "1.5.25", pendingRestart: false },
+          providers: { agy: { connected: true, version: "1.5.25" } },
+        };
       } else {
         payload = { hasDiskHistory: true, source: "disk", sessionId: "s-active", cwd: "/home/u/Projects/agyremote", messages: [] };
       }
@@ -1023,11 +1213,25 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
   win.URL = URL;
   win.URLSearchParams = URLSearchParams;
   win.structuredClone = structuredClone;
+  win.TextDecoder = TextDecoder;
+  win.btoa = btoa;
 
   try {
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, renderSwarmPane, renderTerminalPane, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet };", win, { filename: "public/app.js" });
+    vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, loadStoragePanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey, getModelBrand, isMissingRoute404, wireAnimatedDetails, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, activateSettingsPanel, animateCollapsiblePanel, renderPlanModeBlock, renderChecklistCard, toggleArchiveSession, animateArchiveChatRow, attachLocalFile, renderAttachmentChips, extractFilesFromDataTransfer, beginBottomScrollAnchor, openCommandPalette, closeCommandPalette, formatModelShortName, getEffectiveConfigOptions, getValidEffortsForModel, getAgyCatalogForNode, cacheAgyConfigOptions, buildDraftProjectOptions, resolveDefaultDraftProject, findPreferredLinuxNodeId, selectDraftProject, renderDraftProjectMenu, syncDraftProjectControl, readLastDraftProject, saveLastDraftProject };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
+    const draftProjMenuEl = getEl("draft-project-menu");
+    const draftProjContainerEl = getEl("draft-project-menu-container");
+    draftProjContainerEl.dataset.menuKind = "draft-project";
+    draftProjContainerEl.append(
+      getEl("draft-project-device-chips"),
+      getEl("draft-project-list"),
+      getEl("draft-project-new-folder-btn"),
+    );
+    draftProjMenuEl.appendChild(draftProjContainerEl);
+    draftProjMenuEl.querySelector = (sel) =>
+      sel === "[data-menu-kind]" ? draftProjContainerEl : draftProjMenuEl.querySelectorAll(sel)[0] || null;
 
     // 1. Live msg-* /compact reconciles cleanly with incoming disk turn-* user + compaction messages
     const sess = {
@@ -1272,10 +1476,10 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       projSections.map((sec) => sec.querySelectorAll(".project-folder-name")[0].textContent),
       ["agyremote", "general", "Unassigned", "ioniq5"],
     );
-    // "+" button appears only on folders that own a workspace folder (agyremote & ioniq5)
+    // "+" button appears on configured projects (including folderless SQL projects like general), omitted on Unassigned
     assert.deepEqual(
       projSections.map((sec) => sec.querySelectorAll(".project-folder-new-btn").length),
-      [1, 0, 0, 1],
+      [1, 1, 0, 1],
     );
     // Multi-folder ioniq5 merges both chats into a single folder
     assert.equal(projSections[3].querySelectorAll(".chat-item-wrap").length, 2);
@@ -1387,38 +1591,50 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       ["agyremote", "general", "Unassigned", "ioniq5"],
     );
 
-    // 8. Workerless "New chat" draft flow chooses project before creating session/worker
+    // 8. Workerless "New chat" draft flow defaults to latest SQL project in composer popover and creates session on first prompt
     win.__fetchLog.length = 0;
     getEl("btn-new-chat").dispatchEvent({ type: "click", stopPropagation() {} });
     assert.equal(ex.state.draftNewChat, true);
     assert.equal(ex.state.activeSession, null);
-    assert.equal(getEl("composer-footnote").textContent, "No worker attached · choose a project to start");
+    assert.equal(getEl("draft-project-dropdown-wrap").hidden, false);
+    assert.equal(ex.state.draftProject?.name, "agyremote");
+    assert.equal(getEl("composer-footnote").textContent, "Starts Antigravity on your first message");
     assert.equal(
       win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"),
       false,
     );
-    const draftCards = getEl("message-list").querySelectorAll(".draft-project-card");
-    assert.equal(draftCards.length, 2);
+    const draftOpts = getEl("draft-project-list").querySelectorAll(".draft-project-option");
+    assert.equal(draftOpts.length, 3);
     assert.deepEqual(
-      draftCards.map((c) => c.querySelectorAll(".draft-project-name")[0].textContent),
-      ["agyremote", "ioniq5"],
+      draftOpts.map((c) => c.querySelectorAll(".menu-item-title")[0].textContent),
+      ["agyremote", "general", "ioniq5"],
     );
 
-    // Sending prompt in draft mode refuses until a project is picked
+    // Explicitly clearing draftProject refuses to spawn when sending
+    ex.state.draftProject = null;
     await ex.sendPromptText("hello without project");
     assert.equal(
       win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"),
       false,
     );
 
-    // Picking ioniq5 spawns ONE worker with primary cwd + additionalDirectories and exits draft mode
-    draftCards[1].dispatchEvent({ type: "click", stopPropagation() {} });
+    // Selecting ioniq5 in popover updates draftProject without spawning, then sending spawns ONE worker with primary cwd + additionalDirectories
+    const ioniqOpt = draftOpts.find((o) => o.textContent.includes("ioniq5"));
+    assert.ok(ioniqOpt);
+    await ex.handleMenuSelection(draftProjMenuEl, ioniqOpt);
+    assert.equal(ex.state.draftProject?.name, "ioniq5");
+    assert.equal(
+      win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"),
+      false,
+    );
+    await ex.sendPromptText("hello ioniq5");
     await new Promise((r) => setTimeout(r, 25));
     const createReqs = win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/sessions");
     assert.equal(createReqs.length, 1);
     assert.deepEqual(createReqs[0].body, {
       cwd: "/home/u/Projects/hmg-phone-profiles",
       additionalDirectories: ["/home/u/Projects/hmg-aa-ev"],
+      projectId: "proj-ioniq5",
     });
     assert.equal(ex.state.draftNewChat, false);
     assert.equal(ex.state.activeChatId, "s-created-draft");
@@ -1586,6 +1802,125 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     ex.state.changesViewMode = "all";
     ex.renderChangesPane();
     assert.equal(inspectorContent.querySelectorAll(".changes-all-card").length, 2);
+    assert.ok(inspectorContent.querySelectorAll(".changes-all-card")[0].querySelectorAll(".changes-all-caret").length === 1);
+
+    // 11b. Active-context topConsumers disclosure & Changes pane enter/exit/expand animations
+    const prevEnvData = ex.state.envState.data;
+    const prevTopTab = ex.state.activeInspectorTab;
+    const prevCtxExp = ex.state.ctxConsumersExpanded;
+    const prevViewMode = ex.state.changesViewMode;
+    const prevAllExpanded = new Set(ex.state.changesAllExpanded);
+    const origCreateForAnim = win.document.createElement;
+    const recordedAnims = [];
+    const cloneMockNode = (src) => {
+      const copy = origCreateForAnim(src.tagName || "DIV");
+      copy.className = src.className || "";
+      copy.scrollTop = src.scrollTop || 0;
+      copy.animate = (frames, opts) => {
+        const a = { el: copy, frames, opts, onfinish: null, oncancel: null, cancel() {} };
+        recordedAnims.push(a);
+        return a;
+      };
+      return copy;
+    };
+    win.document.createElement = (tag) => {
+      const node = origCreateForAnim(tag);
+      node.animate = (frames, opts) => {
+        const a = { el: node, frames, opts, onfinish: null, oncancel: null, cancel() {} };
+        recordedAnims.push(a);
+        return a;
+      };
+      node.cloneNode = () => cloneMockNode(node);
+      return node;
+    };
+    try {
+      ex.state.ctxConsumersExpanded = false;
+      ex.state.activeInspectorTab = "environment";
+      ex.state.envState.data = {
+        environment: [["Workspace", "/home/u/repo"]],
+        context: {
+          used: 50000,
+          size: 1048576,
+          usedPct: 5,
+          freeTokens: 998576,
+          breakdown: [],
+          topConsumers: [{ label: "server.js read", tokens: 12000 }],
+        },
+        loaded: [],
+      };
+      ex.renderEnvironmentPane();
+      const ctxDet = inspectorContent.querySelectorAll(".ctx-consumers")[0];
+      assert.ok(ctxDet);
+      assert.equal(ctxDet.querySelectorAll(".ctx-consumers-caret").length, 1);
+      ctxDet.offsetHeight = 30;
+      ctxDet.scrollHeight = 96;
+      const ctxSum = ctxDet.querySelectorAll("summary")[0];
+      ctxSum.offsetHeight = 30;
+      recordedAnims.length = 0;
+      ctxSum.dispatchEvent({ type: "click", target: ctxSum, preventDefault() {} });
+      assert.equal(ctxDet.open, true);
+      assert.equal(ex.state.ctxConsumersExpanded, true);
+      assert.equal(recordedAnims.some((a) => a.el === ctxDet && a.frames[1].height === "96px"), true);
+      ctxDet.offsetHeight = 96;
+      recordedAnims.length = 0;
+      ctxSum.dispatchEvent({ type: "click", target: ctxSum, preventDefault() {} });
+      assert.equal(ctxDet.classList.contains("is-closing"), true);
+      const closeCtxAnim = recordedAnims.find((a) => a.el === ctxDet && a.frames[1].height === "30px");
+      assert.ok(closeCtxAnim);
+      closeCtxAnim.onfinish?.();
+      assert.equal(ctxDet.open, false);
+      assert.equal(ex.state.ctxConsumersExpanded, false);
+
+      ex.state.activeInspectorTab = "changes";
+      ex.state.changesViewMode = "list";
+      ex.state.changesAllExpanded = new Set();
+      ex.renderChangesPane();
+      recordedAnims.length = 0;
+      inspectorContent.querySelectorAll(".changes-file-row")[0].dispatchEvent({ type: "click", stopPropagation() {} });
+      assert.equal(ex.state.changesViewMode, "file");
+      assert.equal(inspectorContent.querySelectorAll(".changes-main-stage").length, 1);
+      assert.equal(recordedAnims.some((a) => a.frames[0].transform === "translateX(18px)"), true);
+      const ghostEnter = recordedAnims.find((a) => a.el.classList.contains("changes-exit-ghost"));
+      assert.ok(ghostEnter);
+      ghostEnter.onfinish?.();
+      assert.equal(inspectorContent.querySelectorAll(".changes-exit-ghost").length, 0);
+
+      recordedAnims.length = 0;
+      inspectorContent.querySelectorAll(".changes-back-btn")[0].dispatchEvent({ type: "click" });
+      assert.equal(ex.state.changesViewMode, "list");
+      assert.equal(recordedAnims.some((a) => a.frames[0].transform === "translateX(-18px)"), true);
+
+      ex.state.changesViewMode = "all";
+      ex.renderChangesPane();
+      const allCards = inspectorContent.querySelectorAll(".changes-all-card");
+      assert.equal(allCards.length, 2);
+      for (const c of allCards) {
+        c.offsetHeight = 140;
+        c.scrollHeight = 140;
+        c.querySelectorAll("summary")[0].offsetHeight = 32;
+      }
+      const expandBtn = inspectorContent.querySelectorAll("button").find((b) => b.textContent === "Collapse all");
+      assert.ok(expandBtn);
+      recordedAnims.length = 0;
+      expandBtn.dispatchEvent({ type: "click" });
+      assert.equal(expandBtn.textContent, "Expand all");
+      assert.equal(allCards.every((c) => c.classList.contains("is-closing")), true);
+      for (const a of recordedAnims) a.onfinish?.();
+      assert.equal(allCards.every((c) => !c.open && !c.classList.contains("is-closing")), true);
+      for (const c of allCards) c.offsetHeight = 32;
+      recordedAnims.length = 0;
+      expandBtn.dispatchEvent({ type: "click" });
+      assert.equal(expandBtn.textContent, "Collapse all");
+      assert.equal(allCards.every((c) => c.open), true);
+      assert.equal(recordedAnims.filter((a) => a.el.classList.contains("changes-all-card")).length, 2);
+    } finally {
+      win.document.createElement = origCreateForAnim;
+      ex.state.envState.data = prevEnvData;
+      ex.state.activeInspectorTab = prevTopTab;
+      ex.state.ctxConsumersExpanded = prevCtxExp;
+      ex.state.changesViewMode = prevViewMode;
+      ex.state.changesAllExpanded = prevAllExpanded;
+    }
 
     // 12. Activity phase labels, topbar activity bar, spinner, and collapsed-folder busy dot
     assert.equal(ex.deriveWorkingPhase({ compacting: true }).label, "Compacting context");
@@ -1833,6 +2168,186 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(inspectorContent.querySelectorAll(".swarm-msg-card").length, 1);
     assert.equal(inspectorContent.querySelectorAll(".swarm-msg-card")[0].dataset.seq, "1");
 
+    // 14b. Swarm Option A polish, in-place Auto-scroll & long-post collapse, Mention Graph & Chronological Playback
+    ex.state.swarmState.onlyBriefs = false;
+    ex.state.swarmState.agentFilter = "all";
+    const longBoardBody =
+      "@coordinator Report:\n```js\n" +
+      Array.from({ length: 16 }, (_, idx) => `const line${idx} = ${idx};`).join("\n") +
+      "\n```\nAlso saw @SerialName and @electric-sql";
+    const longInfo = ex.getSwarmCollapseInfo(longBoardBody);
+    assert.equal(longInfo.collapsible, true);
+    const longPreview = ex.buildSwarmPreviewMarkdown(longBoardBody);
+    assert.equal(longPreview.endsWith("```"), true);
+
+    fakeWs.emitMessage({
+      type: "swarm_update",
+      sessionId: "s-work",
+      swarm: {
+        available: true,
+        swarmId: "s-work",
+        title: "Review Swarm",
+        latestSeq: 3,
+        workingCount: 1,
+        waitingCount: 1,
+        killedCount: 1,
+        activeCount: 2,
+        members: [
+          { name: "coordinator", conversationId: "s-work", role: "coordinator", modelLabel: "Gemini 4 Neon", workspaceMode: "inherit", status: "working", lastReadSeq: 3, postCount: 2 },
+          { name: "worker-1", conversationId: "cid-w1", role: "worker", modelLabel: "Claude Opus 5.5", workspaceMode: "share", status: "waiting", wakeMode: "mentions", lastReadSeq: 2, postCount: 1 },
+          { name: "worker-2", conversationId: "cid-w2", role: "worker", modelLabel: "Gemini 4 Carbon", workspaceMode: "inherit", status: "killed", killed: true, lastReadSeq: 3, postCount: 0 },
+        ],
+        messages: [
+          { seq: 1, agent: "coordinator", role: "coordinator", text: "@worker-1 @worker-1 audit please", time: "2026-12-01 20:00:05", kind: "brief", mentions: ["worker-1"] },
+          { seq: 2, agent: "worker-1", role: "worker", text: longBoardBody, time: "2026-12-01 20:01:10", kind: null, mentions: ["coordinator", "SerialName", "electric-sql", "worker-1"] },
+          { seq: 3, agent: "coordinator", role: "coordinator", text: "@all wrapping up", time: "2026-12-01 20:02:00", kind: null, mentions: ["all"] },
+        ],
+      },
+    });
+
+    // Custom roster caret & in-place Auto-scroll toggle without pane teardown
+    assert.equal(inspectorContent.querySelectorAll(".swarm-roster-caret").length, 1);
+    const autoBtn = inspectorContent.querySelectorAll(".inspector-action-btn").find((b) => b.dataset.swarmAction === "auto-scroll");
+    assert.ok(autoBtn);
+    assert.equal(autoBtn.getAttribute("aria-pressed"), "true");
+    const feedBeforeToggle = inspectorContent.querySelectorAll(".swarm-feed")[0];
+    autoBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(ex.state.swarmState.autoScroll, false);
+    assert.equal(autoBtn.getAttribute("aria-pressed"), "false");
+    assert.equal(inspectorContent.querySelectorAll(".swarm-feed")[0], feedBeforeToggle);
+
+    // Long board message uses flat border-top .swarm-expand-btn and toggles in place
+    const expandBtns = inspectorContent.querySelectorAll(".swarm-expand-btn");
+    assert.equal(expandBtns.length, 1);
+    assert.match(expandBtns[0].textContent, /^Show all \(\d+ lines\)$/);
+    expandBtns[0].dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(ex.state.swarmState.expandedSeqs.has(2), true);
+    assert.equal(expandBtns[0].textContent, "Show less");
+    assert.equal(inspectorContent.querySelectorAll(".swarm-feed")[0], feedBeforeToggle);
+
+    // Pure graph snapshot filters out non-member @tokens, deduplicates mentions, and tracks playback steps
+    const snapLive = ex.buildSwarmGraphSnapshot(ex.state.swarmState.data, null);
+    assert.equal(snapLive.nodes.length, 3);
+    assert.equal(snapLive.nodeByName.has("SerialName"), false);
+    assert.equal(snapLive.nodeByName.has("electric-sql"), false);
+    assert.equal(snapLive.edges.some((e) => e.key === "coordinator->worker-1" && e.count === 2 && e.hasReverse), true);
+    assert.equal(snapLive.edges.some((e) => e.key === "worker-1->coordinator" && e.count === 1 && e.hasReverse), true);
+    assert.equal(snapLive.edges.some((e) => e.key === "coordinator->worker-2" && e.isBroadcast && e.isActive), true);
+
+    const snapStep1 = ex.buildSwarmGraphSnapshot(ex.state.swarmState.data, 1);
+    assert.equal(snapStep1.effectiveSeq, 1);
+    assert.equal(snapStep1.edges.length, 1);
+    assert.equal(snapStep1.edges[0].key, "coordinator->worker-1");
+    assert.equal(snapStep1.nodeByName.get("worker-2").seen, false);
+
+    // Switch to Graph sub-view and verify SVG nodes, edges, playback bar, and Board playback sync
+    const graphTabBtn = inspectorContent.querySelectorAll(".swarm-view-btn").find((b) => b.dataset.swarmView === "graph");
+    assert.ok(graphTabBtn);
+    graphTabBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(ex.state.swarmState.subView, "graph");
+    assert.equal(inspectorContent.querySelectorAll(".swarm-graph-svg").length, 1);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-graph-node").length, 3);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-graph-edge").length, 3);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-playback-bar").length, 1);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-playback-scrubber").length, 1);
+
+    ex.stepSwarmPlayback(-1);
+    assert.equal(ex.state.swarmState.playbackSeq, 2);
+    ex.stepSwarmPlayback(-1);
+    assert.equal(ex.state.swarmState.playbackSeq, 1);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-graph-edge").length, 1);
+
+    // Switching back to Board while scrubbed shows compact playback banner and filters feed to seq <= 1
+    const boardTabBtn = inspectorContent.querySelectorAll(".swarm-view-btn").find((b) => b.dataset.swarmView === "board");
+    assert.ok(boardTabBtn);
+    boardTabBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(inspectorContent.querySelectorAll(".swarm-playback-banner").length, 1);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-msg-card").length, 1);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-msg-card")[0].dataset.seq, "1");
+
+    ex.setSwarmPlaybackLive();
+    assert.equal(ex.state.swarmState.playbackSeq, null);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-playback-banner").length, 0);
+    assert.equal(inspectorContent.querySelectorAll(".swarm-msg-card").length, 3);
+    ex.stopSwarmPlayback();
+
+    // 14c. /swarm board, /swarm graph client-side intercept & Alt+S toggle shortcut
+    win.document.body.classList.add("inspector-collapsed");
+    ex.state.activeInspectorTab = "environment";
+    const fetchBeforeSwarmCmd = win.__fetchLog.length;
+    await ex.sendPromptText("/swarm graph");
+    assert.equal(win.document.body.classList.contains("inspector-collapsed"), false);
+    assert.equal(ex.state.activeInspectorTab, "swarm");
+    assert.equal(ex.state.swarmState.subView, "graph");
+    assert.equal(
+      win.__fetchLog.slice(fetchBeforeSwarmCmd).some((r) => r.url.endsWith("/prompt")),
+      false,
+    );
+
+    await ex.sendPromptText("/swarm board");
+    assert.equal(ex.state.activeInspectorTab, "swarm");
+    assert.equal(ex.state.swarmState.subView, "board");
+
+    // Alt+S toggles inspector closed when already open on Swarm, then re-opens it to Swarm
+    let altSPrevented = false;
+    win.dispatchEvent({
+      type: "keydown",
+      altKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      key: "s",
+      code: "KeyS",
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 83,
+      preventDefault() { altSPrevented = true; },
+    });
+    assert.equal(altSPrevented, true);
+    assert.equal(win.document.body.classList.contains("inspector-collapsed"), true);
+
+    ex.state.activeInspectorTab = "changes";
+    win.dispatchEvent({
+      type: "keydown",
+      altKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      key: "ß", // macOS Option+S produces ß while code is KeyS
+      code: "KeyS",
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 83,
+      preventDefault() {},
+    });
+    assert.equal(win.document.body.classList.contains("inspector-collapsed"), false);
+    assert.equal(ex.state.activeInspectorTab, "swarm");
+
+    // 14d. Cached { available: false } is never cache-skipped on tab switch, and live swarmTool WS events trigger refreshSwarm
+    ex.state.swarmState.sessionId = "s-work";
+    ex.state.swarmState.data = { available: false, members: [], messages: [] };
+    ex.state.swarmState.loading = false;
+    const beforeNegFetch = win.__fetchLog.length;
+    await ex.refreshSwarm(); // force = false must still fetch when data.available === false
+    assert.equal(
+      win.__fetchLog.slice(beforeNegFetch).some((r) => r.url.endsWith("/api/sessions/s-work/swarm")),
+      true,
+    );
+
+    const beforeToolFetch = win.__fetchLog.length;
+    fakeWs.emitMessage({
+      type: "session_update",
+      sessionId: "s-work",
+      updateKind: "tool",
+      swarmTool: true,
+      busy: true,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      win.__fetchLog.slice(beforeToolFetch).some((r) => r.url.endsWith("/api/sessions/s-work/swarm")),
+      true,
+    );
+
     // 15. No stop-button halo or chat-enter drop animation in CSS; assistant blocks patch in place without re-printing earlier blocks
     const stylesCss = fs.readFileSync(path.join(ROOT_DIR, "public/styles.css"), "utf8");
     assert.equal(stylesCss.includes(".send-btn.is-stop::after"), false);
@@ -1944,15 +2459,42 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(pmKids[0].classList.contains("activity-group"), true);
     assert.equal(pmKids[1].classList.contains("plan-mode-banner"), true);
     assert.equal(pmKids[1].classList.contains("is-exit"), true);
+    assert.equal(pmKids[1].querySelectorAll(".plan-mode-title")[0].textContent, "Entered execution mode");
+    assert.equal(pmKids[1].querySelectorAll(".plan-mode-sub").length, 0);
     assert.equal(pmKids[2].classList.contains("activity-group"), true);
     assert.equal(pmKids[3].classList.contains("plan-mode-banner"), true);
     assert.equal(pmKids[3].classList.contains("is-enter"), true);
+    assert.equal(pmKids[3].querySelectorAll(".plan-mode-title")[0].textContent, "Entered plan mode");
+    assert.equal(pmKids[3].querySelectorAll(".plan-mode-sub").length, 0);
 
     assert.equal(pmKids[1].querySelectorAll(".plan-mode-body").length, 0);
     pmKids[1].open = true;
     pmKids[1].dispatchEvent({ type: "toggle" });
     assert.equal(pmKids[1].querySelectorAll(".plan-mode-body").length, 1);
     assert.equal(pmKids[1].querySelectorAll(".plan-mode-body")[0].querySelectorAll("li").length, 1);
+
+    // Plan mode <details> summary click animates collapse & re-open via wireAnimatedDetails WAAPI
+    const pmAnimCalls = [];
+    pmKids[1].offsetHeight = 140;
+    pmKids[1].scrollHeight = 140;
+    pmKids[1].animate = (frames, opts) => {
+      const a = { frames, opts, onfinish: null, oncancel: null, cancel() {} };
+      pmAnimCalls.push(a);
+      return a;
+    };
+    const pmSummary = pmKids[1].querySelectorAll("summary")[0];
+    pmSummary.offsetHeight = 36;
+    pmSummary.dispatchEvent({ type: "click", target: pmSummary, preventDefault() {} });
+    assert.equal(pmKids[1].classList.contains("is-closing"), true);
+    assert.equal(pmAnimCalls.length, 1);
+    pmAnimCalls[0].onfinish?.();
+    assert.equal(pmKids[1].open, false);
+    assert.equal(pmKids[1].classList.contains("is-closing"), false);
+    pmKids[1].offsetHeight = 36;
+    pmSummary.dispatchEvent({ type: "click", target: pmSummary, preventDefault() {} });
+    assert.equal(pmKids[1].open, true);
+    assert.equal(pmAnimCalls.length, 2);
+    pmAnimCalls[1].onfinish?.();
 
     // Inline edit row reads as "Edited <file>" with dot instead of outer bordered card
     const editRows = pmEl.querySelectorAll(".inline-edit-card");
@@ -1969,6 +2511,12 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(/\.plan-mode-banner\.is-enter\b/.test(stylesCss), false);
     assert.match(stylesCss, /\.orch-pill-phase\.is-plan\s*\{[^}]*color:\s*var\(--green\)/);
     assert.match(stylesCss, /\.swarm-agent-pill\s*\{[^}]*background:\s*transparent/);
+    assert.match(stylesCss, /\.inspector-action-btn\[aria-pressed="true"\]\s*\{/);
+    assert.equal(stylesCss.includes(".swarm-msg-body.is-clamped"), false);
+    assert.match(stylesCss, /\.swarm-search-input\s*\{[^}]*min-width:\s*0/);
+    assert.match(stylesCss, /\.swarm-feed\s*\{[^}]*background:\s*var\(--bg-canvas\)/);
+    assert.match(stylesCss, /\.swarm-msg-card\s*\{[^}]*min-width:\s*0[^}]*background:\s*var\(--bg-surface\)/);
+    assert.match(stylesCss, /\.swarm-graph-selection-strip\s+\.swarm-state-badge\s*\{[^}]*margin-inline-start:\s*0/);
     assert.match(stylesCss, /\.tool-card\s*\{[^}]*border:\s*0/);
     assert.match(stylesCss, /\.inline-edit-card\s*\{[^}]*border:\s*0/);
     assert.match(stylesCss, /\.tool-group\s*\{[^}]*border:\s*0/);
@@ -2001,13 +2549,26 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     }
     const mobileBlock = stylesCss.slice(mobileIdx, mobileEnd);
     assert.ok(mobileBlock.includes("body.sidebar-collapsed.inspector-collapsed .app-shell"));
-    assert.ok(mobileBlock.includes("body.in-settings.sidebar-collapsed .app-shell"));
+    assert.ok(mobileBlock.includes("body.in-usage.sidebar-collapsed .app-shell"));
+    assert.equal(stylesCss.includes("body.in-settings"), false);
     assert.match(mobileBlock, /\.main-area\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
 
     // 17. Model menu & Settings group labels ("Orchestrator", "Gemini", "Third Party"),
-    // Orchestrator sub-labels ("native", "<Planner> > <Executor>"), and no topbar Swarm button.
+    // Gemini logo on native orchestrator presets + AgyRemote logo on Orchestrator (Custom) with no sub-labels, and no topbar Swarm button.
     assert.equal(indexHtml.includes("btn-topbar-swarm"), false);
     assert.equal(stylesCss.includes(".topbar-swarm-btn"), false);
+    assert.ok(indexHtml.includes('<symbol id="brand-agyremote"'));
+    assert.ok(stylesCss.includes(".model-brand-icon.is-agyremote"));
+    assert.match(stylesCss, /--claude:\s*light-dark\(#c96442,\s*#d97757\)/);
+    assert.match(stylesCss, /--usage-tint-claude:\s*light-dark\(/);
+    assert.match(stylesCss, /\.model-brand-icon\.is-claude\s*\{[^}]*color:\s*var\(--claude\)/);
+    assert.match(stylesCss, /\.model-brand-icon\.is-agyremote\s*\{[^}]*color:\s*var\(--accent\)/);
+    assert.match(stylesCss, /\.usage-pool-icon\.is-claude\s*\{[^}]*background:\s*var\(--usage-tint-claude\);[^}]*color:\s*var\(--claude\)/s);
+    assert.match(stylesCss, /\.usage-split-seg\.is-claude\s*\{[^}]*background:\s*var\(--claude\)/);
+    assert.match(stylesCss, /\.usage-legend-swatch\.is-claude\s*\{[^}]*background:\s*var\(--claude\)/);
+    assert.match(stylesCss, /\.usage-badge\.is-claude\s*\{[^}]*background:\s*var\(--usage-tint-claude\);[^}]*color:\s*var\(--claude\)/s);
+    assert.match(stylesCss, /\.usage-quota-row\.is-pool-claude\.is-selected\s*\{[^}]*background:\s*var\(--usage-tint-claude\);[^}]*border-color:\s*var\(--claude\)/s);
+    assert.match(stylesCss, /\.usage-child-model-wrap\s*\{[^}]*display:\s*flex;/);
 
     ex.state.settings.defaultOrchestrator = {
       planner: { model: "gemini-4-neon", effort: "xhigh" },
@@ -2023,11 +2584,15 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     for (const presetId of ["gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon"]) {
       const btn = modelBtns.find((b) => b.dataset.value === presetId);
       assert.ok(btn);
-      assert.equal(btn.querySelectorAll(".menu-item-desc")[0]?.textContent, "native");
+      assert.equal(btn.querySelectorAll(".menu-item-desc").length, 0);
+      const icon = btn.querySelectorAll(".model-brand-icon")[0];
+      assert.ok(icon && icon.classList.contains("is-gemini"));
     }
     const customOrchBtn = modelBtns.find((b) => b.dataset.value === "orchestrator");
     assert.ok(customOrchBtn);
-    assert.equal(customOrchBtn.querySelectorAll(".menu-item-desc")[0]?.textContent, "Neon XH > Hydrogen XH");
+    assert.equal(customOrchBtn.querySelectorAll(".menu-item-desc").length, 0);
+    const customOrchIcon = customOrchBtn.querySelectorAll(".model-brand-icon")[0];
+    assert.ok(customOrchIcon && customOrchIcon.classList.contains("is-agyremote"));
 
     ex.syncSettingsModelAndEffortOptions();
     const defaultModelSel = getEl("set-default-model");
@@ -2052,6 +2617,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       },
     };
     ex.syncComposerControls();
+    const triggerCustomIcon = getEl("model-trigger-label").querySelectorAll(".model-brand-icon")[0];
+    assert.ok(triggerCustomIcon && triggerCustomIcon.classList.contains("is-agyremote"));
     const orchPhaseEl = getEl("orch-config-label").querySelectorAll(".orch-pill-phase")[0];
     assert.ok(orchPhaseEl);
     assert.equal(orchPhaseEl.textContent, "Plan");
@@ -2198,8 +2765,11 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(getEl("tab-changes-count").textContent, "0");
     ex.renderChangesPane();
     assert.equal(getEl("inspector-content").textContent.includes("No workspace folder assigned to this chat."), true);
-    ex.renderFilesPane();
+    const prevTab20 = ex.state.activeInspectorTab;
+    ex.switchInspectorTab("files", { animate: false });
+    await new Promise((r) => setTimeout(r, 10));
     assert.equal(getEl("inspector-content").innerHTML.includes("No workspace folder assigned to this chat."), true);
+    ex.state.activeInspectorTab = prevTab20;
 
     await ex.selectSession("s-20-gen", "");
     await new Promise((r) => setTimeout(r, 10));
@@ -2225,11 +2795,12 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     const chatMenuMatch = /id="chat-item-menu"[\s\S]*?<\/div>\s*<\/div>/.exec(indexHtml);
     assert.ok(chatMenuMatch);
     assert.ok(chatMenuMatch[0].includes('id="chat-menu-rename"'));
+    assert.ok(chatMenuMatch[0].includes('id="chat-menu-fork"'));
     assert.ok(chatMenuMatch[0].includes('id="chat-menu-archive-icon"'));
     assert.ok(chatMenuMatch[0].includes('id="chat-menu-restore-icon"'));
     assert.ok(chatMenuMatch[0].includes('id="chat-menu-archive-label"'));
     assert.ok(chatMenuMatch[0].includes('id="chat-menu-delete"'));
-    assert.equal(chatMenuMatch[0].match(/class="menu-item-icon"/g)?.length, 4);
+    assert.equal(chatMenuMatch[0].match(/class="menu-item-icon"/g)?.length, 5);
 
     const chatArchBtn = getEl("chat-menu-archive");
     const chatArchIcon = getEl("chat-menu-archive-icon");
@@ -2280,14 +2851,31 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     const createStartChat = getEl("create-folder-start-chat");
     const createErrEl = getEl("create-folder-error");
 
-    // 22a. Clicking #btn-new-folder opens #create-folder-dialog with default parent ~/Projects
+    // 22a. Clicking #btn-new-folder opens #create-folder-dialog in Existing folder mode & loads /api/fs/browse
     getEl("btn-new-folder").dispatchEvent({ type: "click", stopPropagation() {} });
     assert.equal(createDlg.open, true);
+    assert.equal(getEl("add-project-mode-existing").getAttribute("aria-checked"), "true");
+    assert.equal(getEl("add-project-existing-panel").hidden, false);
+    assert.equal(getEl("add-project-create-panel").hidden, true);
     assert.equal(createParentInp.value, "~/Projects");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(win.__fetchLog.some((r) => r.method === "GET" && r.url.startsWith("/api/fs/browse")));
+    getEl("add-project-existing-path").value = "~/code/existing-repo";
+    createStartChat.checked = false;
+    win.__fetchLog.length = 0;
+    createForm.dispatchEvent({ type: "submit", preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 25));
+    const addExistingReqs = win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/projects");
+    assert.equal(addExistingReqs.length, 1);
+    assert.equal(addExistingReqs[0].body.mode, "existing");
+    assert.equal(createDlg.open, false);
 
-    // 22b. Creating a folder with startChat=false updates workspaces & projects without spawning a session
+    // 22b. Switching to Create new folder with startChat=false updates workspaces & projects (with 404 fallback to /api/workspaces)
     win.__fetchLog.length = 0;
     ex.openNewChatDraft();
+    getEl("btn-new-folder").dispatchEvent({ type: "click", stopPropagation() {} });
+    getEl("add-project-mode-create").dispatchEvent({ type: "click" });
+    assert.equal(getEl("add-project-mode-create").getAttribute("aria-checked"), "true");
     createNameInp.value = "fresh-app";
     createStartChat.checked = false;
     createInitGit.checked = false;
@@ -2308,13 +2896,14 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     );
     assert.ok(ex.state.workspaces.some((w) => w.path === "/home/u/Projects/fresh-app"));
     assert.ok(ex.state.projects.some((p) => p.cwd === "/home/u/Projects/fresh-app"));
-    const draftNamesAfterCreate = getEl("message-list")
-      .querySelectorAll(".draft-project-card")
-      .map((c) => c.querySelectorAll(".draft-project-name")[0].textContent);
+    const draftNamesAfterCreate = getEl("draft-project-list")
+      .querySelectorAll(".menu-item-title")
+      .map((c) => c.textContent);
     assert.ok(draftNamesAfterCreate.includes("fresh-app"));
 
     // 22c. Duplicate folder (409) shows inline error and keeps dialog open
     getEl("btn-new-folder").dispatchEvent({ type: "click", stopPropagation() {} });
+    getEl("add-project-mode-create").dispatchEvent({ type: "click" });
     assert.equal(createDlg.open, true);
     createNameInp.value = "existing-app";
     createForm.dispatchEvent({ type: "submit", preventDefault() {} });
@@ -2342,6 +2931,20 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     const sessCreateAfterFolder = win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/sessions");
     assert.equal(sessCreateAfterFolder.length, 1);
     assert.equal(sessCreateAfterFolder[0].body.cwd, "/home/u/Projects/fresh-git-app");
+
+    // 22e. Storage & Retention panel loads stats, snapshots ledger, and enables Run Cleanup only after preview
+    win.__fetchLog.length = 0;
+    await ex.loadStoragePanelData();
+    assert.ok(win.__fetchLog.some((r) => r.method === "GET" && r.url.startsWith("/api/storage/stats")));
+    assert.equal(getEl("btn-storage-run-clean").disabled, true);
+    assert.ok(getEl("storage-stats-grid").querySelectorAll(".storage-stat-card").length >= 4);
+    getEl("btn-storage-preview-clean").dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(getEl("btn-storage-run-clean").disabled, false);
+    assert.match(getEl("storage-cleanup-preview").textContent, /Ready to clean/i);
+    getEl("btn-storage-run-clean").dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/storage/cleanup" && r.body?.dryRun === false));
 
     // 23. Live elicitation/create multi-question UI (no autosend), clean resolved cards, and message queueing
     const qSess = {
@@ -2903,6 +3506,31 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       assert.equal(ex.state.activeSession.cwd, "/home/u/Projects/hc-fallen-review");
       assert.equal(ex.state.envState.dataKey, "s-env-cached:/home/u/Projects/hc-fallen-review:agy");
       assert.match(getEl("inspector-content").textContent, /hc-fallen-review/);
+
+      // 25e. Environment quota bars render % used with matching green/amber/red fill classes
+      ex.state.quotaState.data = {
+        available: true,
+        source: "agy /quota",
+        buckets: [
+          { label: "Gemini 5h", remainingPct: 20, resetLabel: "Resets in 2h", burnLabel: "$16.00" },
+          { label: "Claude Weekly", remainingPct: 5, resetLabel: "Resets in 3d", burnLabel: "$45.00" },
+        ],
+      };
+      ex.renderEnvironmentPane();
+      const envInsp = getEl("inspector-content");
+      const envText = envInsp.textContent;
+      assert.match(envText, /80% used/);
+      assert.match(envText, /95% used/);
+      const quotaFills = envInsp.querySelectorAll(".progress-fill");
+      assert.equal(quotaFills.length >= 2, true);
+      const qSlice = quotaFills.slice(-2);
+      assert.equal(qSlice[0].classList.contains("is-amber"), true);
+      assert.equal(qSlice[0].style.width, "80%");
+      assert.equal(qSlice[1].classList.contains("is-red"), true);
+      assert.equal(qSlice[1].style.width, "95%");
+      const envUsageNums = envInsp.querySelectorAll(".usage-num");
+      assert.equal(envUsageNums.length >= 4, true);
+      assert.equal(envUsageNums.every((n) => !n.classList.contains("mono") && n.classList.contains("tabular")), true);
     } finally {
       win.fetch = origFetch;
     }
@@ -3163,7 +3791,10 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         messages: [],
       };
       const ocCmds = ex.getAvailableSlashCommands();
-      assert.deepEqual(ocCmds, [{ name: "/help", desc: "OpenCode help" }]);
+      assert.deepEqual(
+        Array.from(ocCmds, (c) => c.name),
+        ["/help", "/fork"],
+      );
       assert.equal(ex.getKnownSlashCommandSet().has("/fallen-review"), false);
     } finally {
       win.fetch = origEnvSkillFetch;
@@ -3274,7 +3905,4374 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(liveDurSess.messages.length, 2);
     assert.equal(liveDurSess.messages[1].id, "turn-0-m-1");
     assert.equal(liveDurSess.messages[1].durationMs, 8400);
+
+    // 30. Safe Markdown image rendering, URL/extension filtering, and Files pane image preview
+    ex.state.activeChatId = "s-img-test";
+    ex.state.activeSession = {
+      sessionId: "s-img-test",
+      provider: "agy",
+      cwd: "/repo",
+      messages: [],
+    };
+    const imgMd = [
+      '![Chart](https://cdn.example.com/chart.png "Quarterly")',
+      "",
+      "![Rel](./img/ui.png)",
+      "",
+      "![Art](artifacts/diagram.png)",
+      "",
+      "![Abs](file:///repo/a.png)",
+      "",
+      "![Data](data:image/png;base64,iVBORw0KGgo=)",
+      "",
+      "[![Badge](badge.png)](https://ci.example.com)",
+      "",
+      '<img src="docs/logo.png" alt="Logo" width="240" onerror="alert(1)">',
+    ].join("\n");
+    const imgFrag = ex.renderMarkdownToFragment(imgMd, {
+      baseFilePath: "docs/guide.md",
+      baseFileSource: "workspace",
+    });
+    const imgs = imgFrag.querySelectorAll("img");
+    assert.equal(imgs.length, 7);
+
+    // Remote HTTPS image with referrerPolicy and link wrapper
+    assert.equal(imgs[0].src, "https://cdn.example.com/chart.png");
+    assert.equal(imgs[0].alt, "Chart");
+    assert.equal(imgs[0].title, "Quarterly");
+    assert.equal(imgs[0].referrerPolicy, "no-referrer");
+    assert.equal(imgs[0].loading, "lazy");
+    assert.equal(imgs[0].parentNode?.classList?.contains("md-image-link"), true);
+
+    // Workspace-relative resolved against docs/guide.md
+    assert.ok(imgs[1].src.startsWith("/api/workspace/raw?"));
+    assert.ok(imgs[1].src.includes("path=docs%2Fimg%2Fui.png"));
+    assert.ok(imgs[1].src.includes("source=workspace"));
+
+    // Artifacts path
+    assert.ok(imgs[2].src.includes("path=artifacts%2Fdiagram.png"));
+    assert.ok(imgs[2].src.includes("source=artifacts"));
+
+    // file:// URI routed to raw endpoint
+    assert.ok(imgs[3].src.includes("path=file%3A%2F%2F%2Frepo%2Fa.png"));
+
+    // Safe raster data URL rendered without outer anchor link
+    assert.equal(imgs[4].src, "data:image/png;base64,iVBORw0KGgo=");
+    assert.equal(imgs[4].parentNode?.classList?.contains("md-image-wrap"), true);
+
+    // Clickable badge [![Badge](badge.png)](url) has no nested <a>
+    const badgeLink = imgs[5].parentNode?.parentNode;
+    assert.equal(badgeLink?.tagName, "A");
+    assert.equal(badgeLink?.href, "https://ci.example.com");
+    assert.equal(imgs[5].parentNode?.tagName, "SPAN");
+
+    // HTML <img> sanitizes width/alt and ignores onerror
+    assert.ok(imgs[6].src.includes("path=docs%2Fdocs%2Flogo.png"));
+    assert.equal(imgs[6].alt, "Logo");
+    assert.equal(imgs[6].style.maxWidth, "240px");
+    assert.equal(imgs[6].getAttribute("onerror"), null);
+
+    // Artifact .md relative image resolves under artifacts/
+    const artMdFrag = ex.renderMarkdownToFragment("![Plot](plot.webp)", {
+      baseFilePath: "artifacts/notes/spec.md",
+      baseFileSource: "artifacts",
+    });
+    const artImgs = artMdFrag.querySelectorAll("img");
+    assert.equal(artImgs.length, 1);
+    assert.ok(artImgs[0].src.includes("path=artifacts%2Fnotes%2Fplot.webp"));
+    assert.ok(artImgs[0].src.includes("source=artifacts"));
+
+    // Broken image error event shows fallback cleanly
+    imgs[0].dispatchEvent({ type: "error" });
+    assert.equal(imgs[0].parentNode?.parentNode?.classList?.contains("is-broken"), true);
+    assert.equal(imgs[0].parentNode?.parentNode?.querySelectorAll(".md-image-fallback").length, 1);
+
+    // Unsafe schemes, SVG data URLs, non-image local files, and traversal past root produce 0 <img> nodes
+    const unsafeMd = [
+      "![x](javascript:alert(1))",
+      "![x](data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=)",
+      "![x](data:text/html;base64,PGh0bWw+)",
+      "![x](/etc/passwd)",
+      "![x](server.js)",
+      "![x](../../secret.png)",
+      '<img src="javascript:alert(1)">',
+    ].join("\n");
+    const unsafeFrag = ex.renderMarkdownToFragment(unsafeMd, {
+      baseFilePath: "docs/guide.md",
+      baseFileSource: "workspace",
+    });
+    assert.equal(unsafeFrag.querySelectorAll("img").length, 0);
+    assert.equal(ex.renderMarkdownToFragment("![x](../outside.png)").querySelectorAll("img").length, 0);
+
+    // Files pane renders kind="image" preview and passes baseFilePath for .md previews
+    const prevInspTab = ex.state.activeInspectorTab;
+    ex.state.activeInspectorTab = "files";
+    ex.state.treeCache.set("/repo", {
+      sessionId: "s-img-test",
+      nodes: [
+        { type: "file", name: "shot.png", path: "assets/shot.png", source: "workspace", kind: "image" },
+        { type: "file", name: "README.md", path: "docs/README.md", source: "workspace", kind: "markdown" },
+      ],
+      dirNodes: new Map(),
+    });
+    ex.state.fileContentCache.set("s-img-test:/repo:assets/shot.png", {
+      path: "assets/shot.png",
+      source: "workspace",
+      kind: "image",
+      mimeType: "image/png",
+      size: 1234,
+      binary: true,
+      content: "",
+    });
+    ex.state.activeFilePath = "assets/shot.png";
+    ex.state.fileViewMode = "preview";
+    ex.renderFilesPane();
+    const inspContent = getEl("inspector-content");
+    const prevImg = inspContent.querySelectorAll(".file-preview-img")[0];
+    assert.ok(prevImg);
+    assert.ok(prevImg.src.includes("path=assets%2Fshot.png"));
+    assert.match(inspContent.querySelectorAll(".file-image-meta")[0]?.textContent || "", /image\/png · 1234 bytes/);
+
+    ex.state.fileContentCache.set("s-img-test:/repo:docs/README.md", {
+      path: "docs/README.md",
+      source: "workspace",
+      kind: "markdown",
+      binary: false,
+      content: "![Shot](images/pic.png)",
+    });
+    ex.state.activeFilePath = "docs/README.md";
+    ex.renderFilesPane();
+    const mdPrevImgs = inspContent.querySelectorAll(".artifact-doc")[0]?.querySelectorAll("img") || [];
+    assert.equal(mdPrevImgs.length, 1);
+    assert.ok(mdPrevImgs[0].src.includes("path=docs%2Fimages%2Fpic.png"));
+    ex.state.activeInspectorTab = prevInspTab;
+
+    // 32. /fork slash command, sidebar Fork menu, .fork-banner hydration, and disk merge boundary
+    assert.equal(ex.getKnownSlashCommandSet().has("/fork"), true);
+    for (const prov of ["agy", "opencode"]) {
+      ex.state.draftNewChat = false;
+      ex.state.activeSession = {
+        sessionId: `s-fork-slash-${prov}`,
+        provider: prov,
+        cwd: "/repo",
+        availableCommands: prov === "opencode" ? [{ name: "/help", desc: "Help" }] : [],
+        messages: [{ id: "m1", role: "user", text: "Start" }],
+      };
+      const cmds = ex.getAvailableSlashCommands();
+      assert.ok(cmds.some((c) => c.name === "/fork"));
+    }
+
+    const origForkFetch = win.fetch;
+    let forkCounter = 0;
+    try {
+      win.fetch = async (url, init = {}) => {
+        const uObj = new URL(url, "http://127.0.0.1");
+        if (init.method === "POST" && uObj.pathname.endsWith("/fork")) {
+          const parsedBody = JSON.parse(init.body || "{}");
+          win.__fetchLog.push({ method: init.method || "GET", url, body: parsedBody });
+          const newId = `s-forked-${++forkCounter}`;
+          return {
+            ok: true,
+            status: 201,
+            text: async () =>
+              JSON.stringify({
+                sessionId: newId,
+                provider: parsedBody.provider || "agy",
+                cwd: "/repo",
+                title: "Origin (fork)",
+                acpAttached: true,
+                forkMode: parsedBody.provider === "opencode" ? "native" : "context_seeded",
+                forkedFrom: { sessionId: "s-origin", title: "Origin", provider: parsedBody.provider || "agy" },
+                messages: [
+                  { id: "fork:m1", role: "user", text: "Seeded prompt" },
+                  {
+                    id: "fork:banner",
+                    role: "fork_banner",
+                    parentTitle: "Origin",
+                    forkMode: parsedBody.provider === "opencode" ? "native" : "context_seeded",
+                    estTokens: 320,
+                    briefMarkdown: "# Conversation Fork Context\n\nDetails",
+                  },
+                ],
+                configOptions: [],
+                availableCommands: [],
+                pendingPermissions: [],
+                pendingQuestions: [],
+                queuedMessages: [],
+              }),
+          };
+        }
+        return origForkFetch(url, init);
+      };
+
+      const originSess = {
+        sessionId: "s-origin",
+        provider: "agy",
+        cwd: "/repo",
+        title: "Origin",
+        busy: false,
+        messages: [{ id: "m1", role: "user", text: "Seeded prompt" }],
+        configOptions: [],
+        availableCommands: [],
+        pendingPermissions: [],
+        pendingQuestions: [],
+        queuedMessages: [],
+      };
+      ex.state.sessions = [originSess];
+      ex.state.draftNewChat = false;
+      ex.state.activeChatId = "s-origin";
+      ex.state.activeSession = originSess;
+      win.__fetchLog.length = 0;
+
+      // Typing `/fork explore option B` forks and sends follow-up prompt in the new fork (without sending `/fork` to prompt)
+      await ex.sendPromptText("/fork explore option B");
+      const forkCall = win.__fetchLog.find((r) => r.method === "POST" && r.url === "/api/sessions/s-origin/fork");
+      assert.ok(forkCall);
+      assert.equal(
+        win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions/s-origin/prompt"),
+        false,
+      );
+      const followUpCall = win.__fetchLog.find((r) => r.method === "POST" && r.url === "/api/sessions/s-forked-1/prompt");
+      assert.equal(followUpCall?.body?.text, "explore option B");
+      assert.equal(ex.state.activeChatId, "s-forked-1");
+
+      // buildMessageEl renders .fork-banner and lazily hydrates brief markdown on toggle
+      const forkBannerMsg = ex.state.activeSession.messages.find((m) => m.role === "fork_banner");
+      assert.ok(forkBannerMsg);
+      const forkBannerEl = ex.buildMessageEl(forkBannerMsg, { sessionId: "s-forked-1" });
+      assert.equal(forkBannerEl.classList.contains("fork-banner"), true);
+      assert.match(forkBannerEl.textContent, /Forked from Origin/);
+      forkBannerEl.open = true;
+      forkBannerEl.dispatchEvent({ type: "toggle" });
+      assert.match(forkBannerEl.querySelectorAll(".provider-switch-brief")[0]?.textContent || "", /Conversation Fork Context/);
+
+      // mergeDiskPageIntoSession preserves fork:* + fork_banner prefix while replacing trailing msg-* live turns with turn-*
+      const seededSess = {
+        sessionId: "s-fork-merge",
+        provider: "agy",
+        busy: false,
+        messages: [
+          { id: "fork:m1", role: "user", text: "Seeded prompt" },
+          { id: "fork:banner", role: "fork_banner", parentTitle: "Origin", forkMode: "context_seeded", estTokens: 320 },
+          { id: "msg-1", role: "user", text: "explore option B" },
+          { id: "msg-2", role: "assistant", blocks: [{ type: "prose", markdown: "Exploring..." }], durationMs: 900 },
+        ],
+      };
+      ex.mergeDiskPageIntoSession(seededSess, {
+        source: "disk",
+        messages: [
+          { id: "turn-0-m-0", role: "user", text: "explore option B" },
+          { id: "turn-0-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "Explored B." }] },
+        ],
+      });
+      assert.deepEqual(
+        Array.from(seededSess.messages, (m) => m.id),
+        ["fork:m1", "fork:banner", "turn-0-m-0", "turn-0-m-1"],
+      );
+      assert.equal(seededSess.messages[3].durationMs, 900);
+    } finally {
+      win.fetch = origForkFetch;
+    }
+
+    // 33. Pipe tables preserve pipes inside inline code, escaped pipes, and normalize row column counts
+    const tableMd = [
+      "| Proto Path | Name (Ours) | What We Actually Pass | Live vs. Static | Confidence |",
+      "|---|---|---|---|---|",
+      "| **`3.7[]`** | `drivetrain_loss` | **`loss = 200 + 25·v + 0.055·|P|`** W | Static | **Strong** |",
+      "| a \\| b | ``c | d`` | short |",
+      "| `1` | `2` | `3` | `4` | `5` | `excess-6` |",
+    ].join("\n");
+    const tableFrag = ex.renderMarkdownToFragment(tableMd);
+    const tbl = tableFrag.querySelectorAll(".md-table")[0];
+    assert.ok(tbl);
+    assert.equal(tbl.querySelectorAll("th").length, 5);
+    const bodyRows = tbl.querySelectorAll("tbody")[0]?.querySelectorAll("tr") || [];
+    assert.equal(bodyRows.length, 3);
+    for (const tr of bodyRows) {
+      assert.equal(tr.querySelectorAll("td").length, 5);
+    }
+    const r0Cells = bodyRows[0].querySelectorAll("td");
+    assert.match(r0Cells[2].textContent, /loss = 200 \+ 25·v \+ 0\.055·\|P\| W/);
+    assert.equal(r0Cells[3].textContent, "Static");
+    assert.equal(r0Cells[4].textContent, "Strong");
+
+    const r1Cells = bodyRows[1].querySelectorAll("td");
+    assert.equal(r1Cells[0].textContent, "a | b");
+    assert.equal(r1Cells[1].textContent, "c | d");
+    assert.equal(r1Cells[2].textContent, "short");
+    assert.equal(r1Cells[3].textContent, "");
+    assert.equal(r1Cells[4].textContent, "");
+
+    assert.deepEqual(Array.from(ex.parseTableCells("| `open | next |")), ["`open", "next"]);
+    assert.deepEqual(Array.from(ex.parseTableCells("| a | tail \\|")), ["a", "tail |"]);
+
+    // 34. New Chat picker merges uncovered workspaces, filters /tmp & missing dirs, and isolates ad-hoc ws:* extra paths
+    ex.state.workspaceFilter = "all";
+    ex.state.projects = [
+      {
+        id: "proj-agy",
+        key: "proj-agy",
+        name: "agyremote",
+        cwd: "/home/u/Projects/agyremote",
+        cwdExists: true,
+        isTemp: false,
+        workspacePaths: ["/home/u/Projects/agyremote"],
+        count: 4,
+      },
+      {
+        id: "proj-ioniq5",
+        key: "proj-ioniq5",
+        name: "ioniq5",
+        cwd: "/home/u/Projects/hmg-phone-profiles",
+        cwdExists: true,
+        isTemp: false,
+        workspacePaths: ["/home/u/Projects/hmg-phone-profiles", "/home/u/Projects/hmg-aa-ev"],
+        count: 10,
+      },
+      {
+        id: "",
+        key: "ws:/home/u/general",
+        name: "general",
+        cwd: "/home/u/general",
+        cwdExists: true,
+        isTemp: false,
+        workspacePaths: ["/home/u/general", "/home/u/Projects/agyremote", "/home/u"],
+        count: 2,
+      },
+      {
+        id: "",
+        key: "ws:/tmp/agy-elicit-probe-e52EGv",
+        name: "agy-elicit-probe-e52EGv",
+        cwd: "/tmp/agy-elicit-probe-e52EGv",
+        cwdExists: false,
+        isTemp: true,
+        workspacePaths: ["/tmp/agy-elicit-probe-e52EGv", "/home/u/Projects/agyremote"],
+        count: 1,
+      },
+      {
+        id: "",
+        key: "ws:/tmp/legacy-no-flags",
+        name: "legacy-no-flags",
+        cwd: "/tmp/legacy-no-flags",
+        workspacePaths: ["/tmp/legacy-no-flags"],
+        count: 1,
+      },
+      {
+        id: "proj-ci",
+        key: "proj-ci",
+        name: "gclc-ci-auto",
+        cwd: "",
+        cwdExists: false,
+        isTemp: false,
+        workspacePaths: [],
+        count: 1,
+      },
+    ];
+    ex.state.workspaces = [
+      { path: "/home/u", label: "~" },
+      { path: "/home/u/Projects/agyremote", label: "~/Projects/agyremote" },
+      { path: "/home/u/Projects/DXoIP", label: "~/Projects/DXoIP" },
+      { path: "/home/u/Projects/hmg-aa-ev", label: "~/Projects/hmg-aa-ev" },
+      { path: "/home/u/Projects/hmg-ep-ar", label: "~/Projects/hmg-ep-ar" },
+      { path: "/tmp/stray-ws", label: "/tmp/stray-ws" },
+    ];
+    ex.renderWorkspaceFilterMenu();
+    const wsDatalistVals = getEl("workspace-datalist")
+      .querySelectorAll("option")
+      .map((o) => o.value);
+    assert.equal(wsDatalistVals.includes("/tmp/stray-ws"), false);
+    assert.ok(wsDatalistVals.includes("~/Projects/DXoIP"));
+
+    ex.openNewChatDraft();
+    const mergedOpts = getEl("draft-project-list").querySelectorAll(".draft-project-option");
+    const mergedNames = mergedOpts.map((c) => c.querySelectorAll(".menu-item-title")[0].textContent);
+    const mergedPaths = mergedOpts.map((c) => c.querySelectorAll(".draft-project-row-sub")[0].textContent);
+    assert.equal(mergedNames.includes("agyremote"), true);
+    assert.equal(mergedNames.includes("ioniq5"), true);
+    assert.equal(mergedNames.includes("gclc-ci-auto"), true);
+    assert.equal(mergedNames.includes("general"), true);
+    assert.equal(mergedNames.includes("Home (~)"), true);
+    assert.equal(mergedNames.includes("DXoIP"), true);
+    assert.equal(mergedNames.includes("hmg-ep-ar"), true);
+    assert.equal(mergedNames.includes("agy-elicit-probe-e52EGv"), false);
+    assert.equal(mergedNames.includes("legacy-no-flags"), false);
+    assert.equal(mergedNames.includes("stray-ws"), false);
+    assert.equal(mergedNames.includes("hmg-aa-ev"), false);
+    const genOptIdx = mergedNames.indexOf("general");
+    assert.equal(mergedPaths[genOptIdx], "~/general"); // ad-hoc ws:* must NOT display "+2" leaked dirs
+
+    // Selecting ad-hoc ws:/home/u/general and sending prompt must NOT attach leaked secondary directories
+    win.__fetchLog.length = 0;
+    await ex.handleMenuSelection(draftProjMenuEl, mergedOpts[genOptIdx]);
+    await ex.sendPromptText("hello general ws");
+    await new Promise((r) => setTimeout(r, 25));
+    const genCreateReq = win.__fetchLog.find((r) => r.method === "POST" && r.url === "/api/sessions");
+    assert.ok(genCreateReq);
+    assert.deepEqual(genCreateReq.body, {
+      cwd: "/home/u/general",
+      additionalDirectories: [],
+    });
+
+    // 25. New-chat optimistic send + smooth scroll, multi-message flushTailPatch, auto sidebar busy/title sync,
+    // long human message autocollapse, and inline assistant TTFT/token footer metrics
+    assert.equal(stylesCss.includes("mask-image"), false);
+
+    // 25a. Sidebar pulsing dot & title update automatically via WS even for non-cached sessions
+    ex.state.sessions = [
+      { sessionId: "s-uncached", cwd: "/home/u/Projects/agyremote", title: "New conversation", updatedAt: "2026-12-01T10:00:00Z", archived: false, busy: false },
+      { sessionId: "s-multi", cwd: "/home/u/Projects/agyremote", title: "Multi frame chat", updatedAt: "2026-12-01T09:00:00Z", archived: false, busy: false },
+    ];
+    ex.state.loadedCache.delete("s-uncached");
+    ex.state.workspaceFilter = "all";
+    ex.state.providerFilter = "all";
+    ex.state.searchQuery = "";
+    ex.renderChatList();
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-busy-dot").length, 0);
+
+    // Non-user_message WS update flipping busy:true must render .chat-busy-dot WITHOUT manual renderChatList()
+    fakeWs.emitMessage({ sessionId: "s-uncached", type: "session_update", updateKind: "thinking", busy: true, busyStartedAt: Date.now() });
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-busy-dot").length, 1);
+
+    // session_info update must immediately update sidebar title and generic "Conversation" must never clobber it
+    fakeWs.emitMessage({ sessionId: "s-uncached", type: "session_update", updateKind: "session_info", title: "Auto-Named Chat", busy: true });
+    assert.equal(ex.state.sessions[0].title, "Auto-Named Chat");
+    assert.ok(getEl("chat-list").textContent.includes("Auto-Named Chat"));
+    fakeWs.emitMessage({ sessionId: "s-uncached", type: "session_update", updateKind: "session_info", title: "Conversation", busy: false });
+    assert.equal(ex.state.sessions[0].title, "Auto-Named Chat");
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-busy-dot").length, 0);
+
+    // 25b. Multi-message flushTailPatch: user_message + assistant prose arriving in the SAME frame both mount,
+    // and user send triggers smooth scroll even when scrolled up (dist >= 90px)
+    const multiSess = {
+      sessionId: "s-multi",
+      cwd: "/home/u/Projects/agyremote",
+      title: "Multi frame chat",
+      busy: false,
+      acpAttached: true,
+      messages: [{ id: "turn-0-m-0", role: "user", text: "Old prompt" }],
+      pendingPermissions: [],
+      pendingQuestions: [],
+      queuedMessages: [],
+    };
+    ex.state.loadedCache.set("s-multi", multiSess);
+    ex.state.activeChatId = "s-multi";
+    ex.state.activeSession = multiSess;
+    ex.renderMessages({ preserveScroll: false });
+    const msgScrollEl = getEl("message-scroll");
+    msgScrollEl.scrollHeight = 1600;
+    msgScrollEl.clientHeight = 500;
+    msgScrollEl.scrollTop = 200; // scrolled far up (dist = 900 >= 90)
+    msgScrollEl._scrollToCalls = [];
+
+    fakeWs.emitMessage({
+      sessionId: "s-multi",
+      type: "session_update",
+      updateKind: "user_message",
+      tailMessage: { id: "msg-2", role: "user", text: "Fresh follow-up" },
+      messageCount: 2,
+      busy: true,
+      busyStartedAt: Date.now(),
+    });
+    fakeWs.emitMessage({
+      sessionId: "s-multi",
+      type: "session_update",
+      updateKind: "prose",
+      tailMessage: { id: "msg-3", role: "assistant", blocks: [{ type: "prose", markdown: "Instant reply" }] },
+      messageCount: 3,
+      busy: true,
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    const mountedIds = getEl("message-list").childNodes.map((n) => n?.dataset?.msgId).filter(Boolean);
+    assert.deepEqual(mountedIds, ["turn-0-m-0", "msg-2", "msg-3"]);
+    assert.ok(msgScrollEl._scrollToCalls.some((c) => c?.behavior === "smooth"));
+
+    // 25c. Optimistic send deduplicates cleanly with server userMessage without duplicating bubbles
+    ex.upsertUserMessageOnSession(multiSess, { id: "msg-opt-test", role: "user", text: "Hello optimistic" });
+    multiSess.messages.push({ id: "optimistic-1", _optimistic: true, role: "user", text: "Dedup me" });
+    ex.upsertUserMessageOnSession(multiSess, { id: "msg-99", role: "user", text: "Dedup me" });
+    assert.equal(multiSess.messages.filter((m) => m.text === "Dedup me").length, 1);
+    assert.equal(multiSess.messages.find((m) => m.text === "Dedup me")?.id, "msg-99");
+
+    // 25d. Long human message (logdump) autocollapses, toggles expand/collapse, and Copy still copies full text
+    const longLog = Array.from({ length: 24 }, (_, i) => `[INFO] line ${i + 1}: build output entry`).join("\n");
+    assert.equal(ex.getUserCollapseInfo(longLog).collapsible, true);
+    assert.equal(ex.getUserCollapseInfo("Short question").collapsible, false);
+    const fencedLog = "```log\n" + longLog + "\n```";
+    assert.ok(ex.buildUserPreviewMarkdown(fencedLog).trimEnd().endsWith("```"));
+
+    const longUserEl = ex.buildMessageEl(
+      { id: "u-log-1", role: "user", text: longLog },
+      { sessionId: "s-multi" },
+    );
+    assert.ok(longUserEl.classList.contains("is-collapsible"));
+    assert.ok(longUserEl.classList.contains("is-collapsed"));
+    const collapseBtn = longUserEl.querySelectorAll(".msg-user-collapse-btn")[0];
+    assert.ok(collapseBtn);
+    assert.equal(collapseBtn.textContent, "▾ Show all · 24 lines");
+    assert.equal(longUserEl.querySelectorAll(".msg-user-prose")[0].textContent.includes("line 24"), false);
+
+    // Copy while collapsed copies full text
+    const logCopyBtn = longUserEl.querySelectorAll(".msg-copy-btn")[0];
+    logCopyBtn.dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(copiedTexts[copiedTexts.length - 1], longLog);
+
+    // Clicking Show all expands full log; clicking Show less collapses again
+    collapseBtn.dispatchEvent({ type: "click" });
+    assert.equal(longUserEl.classList.contains("is-collapsed"), false);
+    assert.equal(collapseBtn.textContent, "▴ Show less");
+    assert.ok(longUserEl.querySelectorAll(".msg-user-prose")[0].textContent.includes("line 24"));
+    collapseBtn.dispatchEvent({ type: "click" });
+    assert.equal(longUserEl.classList.contains("is-collapsed"), true);
+
+    // 25e. Inline assistant footer renders duration + TTFT + tokens + tok/s inline and toggles breakdown on click
+    const metricsAsstEl = ex.buildMessageEl(
+      {
+        id: "a-metrics-1",
+        role: "assistant",
+        durationMs: 4200,
+        ttftMs: 850,
+        turnMetrics: {
+          ttftMs: 850,
+          inputTokens: 4000,
+          cacheReadTokens: 16000,
+          outputTokens: 280,
+          totalTokens: 20280,
+          contextTokens: 20280,
+          steps: 1,
+          cacheHitPct: 80,
+          outputTokPerSec: 84,
+          estCostUsd: 0.0186,
+        },
+        blocks: [{ type: "prose", markdown: "Measured answer." }],
+      },
+      { sessionId: "s-multi", isLastAssistant: true, isStreaming: false },
+    );
+    const mFooter = metricsAsstEl.querySelectorAll(".msg-actions-assistant")[0];
+    const mBtn = mFooter.querySelectorAll(".msg-metrics-inline")[0];
+    assert.ok(mBtn);
+    assert.equal(mBtn.querySelectorAll(".msg-metrics-chevron").length, 1);
+    assert.ok(mBtn.textContent.includes("4.2s"));
+    assert.ok(mBtn.textContent.includes("TTFT 850ms"));
+    assert.ok(mBtn.textContent.includes("20.3K tok"));
+    assert.ok(mBtn.textContent.includes("280 out"));
+    assert.ok(mBtn.textContent.includes("84 tok/s"));
+    assert.equal(mFooter.querySelectorAll(".msg-metrics-detail").length, 0);
+    mBtn.dispatchEvent({ type: "click" });
+    assert.equal(mBtn.getAttribute("aria-expanded"), "true");
+    const detailRow = mFooter.querySelectorAll(".msg-metrics-detail")[0];
+    assert.ok(detailRow);
+    assert.ok(detailRow.querySelectorAll(".msg-metric-cell").length >= 2);
+    assert.ok(detailRow.textContent.includes("Cache 16K (80%)"));
+    assert.ok(detailRow.textContent.includes("~$0.019"));
+    // WAAPI animation toggles .msg-metrics-detail cleanly and waits before detaching
+    const detailAnims = [];
+    detailRow.offsetHeight = 42;
+    detailRow.scrollHeight = 42;
+    detailRow.animate = (frames, opts) => {
+      const a = { frames, opts, onfinish: null, oncancel: null, cancel() {} };
+      detailAnims.push(a);
+      return a;
+    };
+    mBtn.dispatchEvent({ type: "click" });
+    assert.equal(mBtn.getAttribute("aria-expanded"), "false");
+    assert.equal(detailAnims.length, 1);
+    assert.equal(mFooter.querySelectorAll(".msg-metrics-detail").length, 1);
+    detailAnims[0].onfinish?.();
+    assert.equal(mFooter.querySelectorAll(".msg-metrics-detail").length, 0);
+    mBtn.dispatchEvent({ type: "click" });
+    assert.equal(detailAnims.length, 2);
+    assert.equal(mFooter.querySelectorAll(".msg-metrics-detail").length, 1);
+    detailAnims[1].onfinish?.();
+
+    // 25f. External files open cleanly with a tiny "External" badge in Files pane and read rows (no escape error)
+    ex.state.activeChatId = "s-ext-1";
+    ex.state.activeSession = { sessionId: "s-ext-1", cwd: "/home/u/Projects/agyremote", provider: "agy", messages: [] };
+    assert.equal(ex.isExternalFilePath("server.js"), false);
+    assert.equal(ex.isExternalFilePath("/home/u/Projects/agyremote/server.js"), false);
+    assert.equal(ex.isExternalFilePath("artifacts/plan.md"), false);
+    assert.equal(ex.isExternalFilePath("/home/u/.gemini/antigravity-cli/brain/s-ext-1/walkthrough.md"), false);
+    assert.equal(ex.isExternalFilePath("/home/u/.config/agyremote/threads.json"), true);
+    assert.equal(ex.isExternalFilePath("~/.gemini/config/GEMINI.md"), true);
+    assert.equal(ex.isExternalFilePath("../other-repo/index.js"), true);
+
+    const extReadsEl = ex.buildMessageEl(
+      {
+        id: "a-ext-reads",
+        role: "assistant",
+        blocks: [
+          {
+            type: "reads",
+            items: [
+              { file: "server.js", path: "/home/u/Projects/agyremote/server.js", status: "completed" },
+              { file: "GEMINI.md", path: "/home/u/.gemini/config/GEMINI.md", status: "completed" },
+            ],
+          },
+        ],
+      },
+      { sessionId: "s-ext-1" },
+    );
+    for (const det of extReadsEl.querySelectorAll("details")) det._hydrate?.();
+    const readExtBadges = extReadsEl.querySelectorAll(".file-external-badge");
+    assert.equal(readExtBadges.length, 1);
+    assert.equal(readExtBadges[0].textContent, "External");
+
+    // Files pane renders External badge in subbar + narrow summary for external files, even in folderless chats
+    ex.state.activeInspectorTab = "files";
+    ex.state.treeCache.set("/home/u/Projects/agyremote", { sessionId: "s-ext-1", nodes: [], dirNodes: new Map() });
+    ex.state.activeFilePath = "~/.gemini/config/GEMINI.md";
+    ex.state.fileContentCache.set("s-ext-1:/home/u/Projects/agyremote:~/.gemini/config/GEMINI.md", {
+      path: "~/.gemini/config/GEMINI.md",
+      source: "external",
+      external: true,
+      kind: "markdown",
+      size: 20,
+      binary: false,
+      content: "# Global Rules\n",
+    });
+    ex.renderFilesPane();
+    const extPaneBadges = getEl("inspector-content").querySelectorAll(".file-external-badge");
+    assert.equal(extPaneBadges.length, 2);
+    assert.equal(extPaneBadges[0].textContent, "External");
+
+    // Normal workspace file has zero External badges
+    ex.state.activeFilePath = "server.js";
+    ex.state.fileContentCache.set("s-ext-1:/home/u/Projects/agyremote:server.js", {
+      path: "server.js",
+      source: "workspace",
+      external: false,
+      kind: "code",
+      size: 12,
+      binary: false,
+      content: "const x = 1;\n",
+    });
+    ex.renderFilesPane();
+    assert.equal(getEl("inspector-content").querySelectorAll(".file-external-badge").length, 0);
+
+    // Folderless chat (cwd: "") still displays opened external file instead of empty workspace placeholder
+    ex.state.activeChatId = "s-ext-nocwd";
+    ex.state.activeSession = { sessionId: "s-ext-nocwd", cwd: "", provider: "agy", projectKey: "__unassigned__", messages: [] };
+    ex.state.treeCache.set("", { sessionId: "s-ext-nocwd", nodes: [], dirNodes: new Map() });
+    ex.state.activeFilePath = "~/.gemini/config/GEMINI.md";
+    ex.state.fileContentCache.set("s-ext-nocwd::~/.gemini/config/GEMINI.md", {
+      path: "~/.gemini/config/GEMINI.md",
+      source: "external",
+      external: true,
+      kind: "markdown",
+      size: 20,
+      binary: false,
+      content: "# Global Rules\n",
+    });
+    ex.renderFilesPane();
+    assert.equal(getEl("inspector-content").querySelectorAll(".file-external-badge").length, 2);
+
+    // 26. Multi-device Settings -> Devices panel, Add Device dialog, X-AgyRemote-MultiNode header, and node_status isolation
+    assert.ok(win.__fetchLog.some((f) => f.headers?.["X-AgyRemote-MultiNode"] === "1"));
+
+    ex.state.localNodeLabel = "Linux";
+    ex.state.nodes = [
+      {
+        id: "mac",
+        label: "Mac",
+        online: true,
+        platform: "darwin",
+        arch: "arm64",
+        lastSeenAt: new Date().toISOString(),
+        lastUsageSyncAt: new Date().toISOString(),
+        transcriptCount: 12,
+      },
+    ];
+    ex.renderDevicesPanel();
+    assert.equal(getEl("set-local-node-label").value, "Linux");
+    const devCards = getEl("devices-list").querySelectorAll(".device-card");
+    assert.equal(devCards.length, 1);
+    const dots = devCards[0].querySelectorAll(".device-status-dot");
+    assert.equal(dots.length, 1);
+    assert.equal(dots[0].classList.contains("is-online"), true);
+
+    // node_status WS event updates state.nodes without touching state.acpStatus
+    ex.state.acpStatus = { connected: true, version: "1.0", lastError: null };
+    fakeWs.emitMessage({
+      type: "node_status",
+      nodeId: "mac",
+      label: "MacBook Pro",
+      online: false,
+      platform: "darwin",
+    });
+    assert.equal(ex.state.acpStatus.connected, true);
+    assert.equal(ex.state.nodes[0].online, false);
+    assert.equal(ex.state.nodes[0].label, "MacBook Pro");
+
+    // Pair dialog renders safe one-step --spoke --hub commands, shell toggle, button flip, CF Access toggle, and live auto-close
+    const dlgEl = getEl("pair-device-dialog");
+    dlgEl.showModal();
+    ex.renderPairDialogResult({
+      code: "agy_pair_1234",
+      nodeId: "win",
+      label: "Win",
+      expiresAt: new Date(Date.now() + 600000).toISOString(),
+    });
+    assert.equal(getEl("pair-device-result").hidden, false);
+    assert.equal(getEl("btn-generate-pair-code").textContent, "Regenerate");
+    assert.equal(getEl("btn-cancel-pair-device").textContent, "Done");
+    assert.match(getEl("pair-device-status-text").textContent, /Waiting for Win to connect/);
+    const plainCmd = getEl("pair-device-cmd").textContent;
+    assert.ok(plainCmd.includes('AGYREMOTE_PAIR_CODE="agy_pair_1234" node server.js --spoke --hub'));
+    assert.equal(plainCmd.includes("AGYREMOTE_CF_ACCESS_CLIENT_ID"), false);
+    getEl("pair-device-cf-access").checked = true;
+    getEl("pair-device-cf-access").dispatchEvent({ type: "change" });
+    assert.ok(getEl("pair-device-cmd").textContent.includes("AGYREMOTE_CF_ACCESS_CLIENT_ID"));
+
+    getEl("pair-shell-powershell").dispatchEvent({ type: "click" });
+    const psCmd = getEl("pair-device-cmd").textContent;
+    assert.ok(psCmd.includes('$env:AGYREMOTE_PAIR_CODE="agy_pair_1234"; try { node server.js --spoke --hub'));
+    assert.ok(psCmd.includes("finally { Remove-Item Env:AGYREMOTE_PAIR_CODE -ErrorAction SilentlyContinue }"));
+    assert.ok(psCmd.includes("$env:AGYREMOTE_CF_ACCESS_CLIENT_ID="));
+    assert.equal(getEl("pair-shell-powershell").getAttribute("aria-pressed"), "true");
+    assert.equal(getEl("pair-shell-posix").getAttribute("aria-pressed"), "false");
+
+    // node_status paired -> online transitions live waiting text and auto-closes modal
+    fakeWs.emitMessage({ type: "node_status", nodeId: "win", label: "Win", paired: true, online: false });
+    assert.match(getEl("pair-device-status-text").textContent, /Paired Win/);
+    assert.equal(dlgEl.open, true);
+    fakeWs.emitMessage({ type: "node_status", nodeId: "win", label: "Win", online: true });
+    assert.match(getEl("pair-device-status-text").textContent, /Win connected/);
+    assert.equal(dlgEl.open, false);
+
+    // Sidebar footer #nodes-status-list & Devices diagnostic row render spoke ACP status + brainRoot hint
+    ex.state.acpStatus = { connected: true, version: "1.5.22", lastError: null };
+    ex.renderAcpStatus();
+    fakeWs.emitMessage({
+      type: "node_status",
+      nodeId: "pc",
+      label: "PC",
+      online: true,
+      platform: "win32",
+      arch: "x64",
+      lastSeenAt: new Date(Date.now() - 600_000).toISOString(),
+      lastUsageSyncAt: new Date().toISOString(),
+      transcriptCount: 0,
+      providers: { agy: { enabled: true, connected: true, version: "1.5.22", name: "Antigravity ACP" } },
+      usageScan: {
+        geminiRoot: "C:\\Users\\ryanj\\.gemini\\antigravity-cli",
+        brainRoot: "C:\\Users\\ryanj\\.gemini\\antigravity-cli\\brain",
+        brainExists: true,
+        brainEntries: 0,
+        transcriptCount: 0,
+        metaCount: 0,
+        readError: null,
+      },
+    });
+    assert.equal(getEl("acp-status-text").textContent, "agy acp 1.5.22 · live");
+    const sideNodesEl = getEl("nodes-status-list");
+    assert.equal(sideNodesEl.hidden, false);
+    const sideBtns = sideNodesEl.querySelectorAll(".sidebar-node-btn");
+    assert.ok(sideBtns.some((b) => b.textContent.includes("PC · agy 1.5.22 · 0 chats")));
+
+    ex.renderDevicesPanel();
+    const pcCard = getEl("devices-list")
+      .querySelectorAll(".device-card")
+      .find((c) => c.querySelectorAll(".device-card-meta")[0]?.textContent.includes("win32/x64"));
+    assert.ok(pcCard);
+    const pcMeta = pcCard.querySelectorAll(".device-card-meta")[0].textContent;
+    assert.ok(pcMeta.includes("agy 1.5.22"));
+    assert.equal(pcMeta.includes("Seen "), false);
+    const pcDiag = pcCard.querySelectorAll(".device-card-diag")[0].textContent;
+    assert.ok(pcDiag.includes("C:\\Users\\ryanj\\.gemini\\antigravity-cli\\brain"));
+
+    // 27. Multi-device Milestone 2 UI: device filters, inline spoke tags, New Chat / Create Folder device selectors, offline lock & acp_status isolation
+    ex.state.localNodeLabel = "Linux";
+    ex.state.nodeDefaults = {
+      local: { label: "Linux", online: true, platform: "linux", defaultParentDir: "~/Projects", pathSep: "/" },
+      pc: { label: "PC", online: true, platform: "win32", defaultParentDir: "C:\\Users\\ryanj\\Projects", pathSep: "\\" },
+      mac: { label: "Mac", online: false, platform: "darwin", defaultParentDir: "~/Projects", pathSep: "/" },
+    };
+    ex.state.nodes = [
+      {
+        id: "pc",
+        label: "PC",
+        online: true,
+        platform: "win32",
+        arch: "x64",
+        machineConfig: { agyBin: "agy", defaultCwd: "C:\\Users\\ryanj\\Projects", sandbox: true },
+        capabilities: { lockMachineConfig: false },
+      },
+      {
+        id: "mac",
+        label: "Mac",
+        online: false,
+        platform: "darwin",
+        arch: "arm64",
+        machineConfig: { agyBin: "agy" },
+        capabilities: { lockMachineConfig: true },
+      },
+    ];
+    ex.state.workspaces = [];
+    ex.state.projects = [
+      { id: "loc-app", key: "loc-app", name: "app", cwd: "/home/u/Projects/app", workspacePaths: ["/home/u/Projects/app"], count: 1 },
+      { id: "pc-app", key: "node:pc:pc-app", nodeId: "pc", nodeLabel: "PC", nodeOnline: true, name: "app", cwd: "C:\\Users\\ryanj\\Projects\\app", workspacePaths: ["C:\\Users\\ryanj\\Projects\\app"], count: 2 },
+      { id: "mac-app", key: "node:mac:mac-app", nodeId: "mac", nodeLabel: "Mac", nodeOnline: false, name: "mac-app", cwd: "/Users/ryan/Projects/mac-app", workspacePaths: ["/Users/ryan/Projects/mac-app"], count: 1 },
+    ];
+    ex.state.sessions = [
+      { sessionId: "loc-1", provider: "agy", cwd: "/home/u/Projects/app", projectId: "loc-app", projectKey: "loc-app", projectName: "app", title: "Local Chat", updatedAt: "2026-12-01T12:00:00Z", busy: true },
+      { sessionId: "pc-1", provider: "agy", nodeId: "pc", nodeLabel: "PC", nodeOnline: true, offline: false, cwd: "C:\\Users\\ryanj\\Projects\\app", projectId: "pc-app", projectKey: "node:pc:pc-app", projectName: "app", title: "PC Chat", updatedAt: "2026-12-01T11:00:00Z", busy: true },
+      { sessionId: "mac-1", provider: "agy", nodeId: "mac", nodeLabel: "Mac", nodeOnline: false, offline: true, cwd: "/Users/ryan/Projects/mac-app", projectId: "mac-app", projectKey: "node:mac:mac-app", projectName: "mac-app", title: "Mac Cached", updatedAt: "2026-12-01T10:00:00Z" },
+    ];
+    ex.state.deviceFilter = "all";
+    ex.state.draftDeviceFilter = "all";
+    ex.renderChatList();
+
+    const devFilterEl = getEl("sidebar-device-filter");
+    assert.equal(devFilterEl.hidden, false);
+    assert.ok(devFilterEl.querySelectorAll(".device-filter-btn").some((b) => b.dataset.deviceFilter === "pc"));
+    const nodeTags = getEl("chat-list").querySelectorAll(".project-node-tag");
+    assert.equal(nodeTags.length, 2);
+    assert.ok(nodeTags.some((t) => t.textContent.includes("· PC")));
+    assert.ok(nodeTags.some((t) => t.textContent.includes("· Mac")));
+
+    // Filter sidebar by PC only
+    const pcFilterBtn = devFilterEl.querySelectorAll(".device-filter-btn").find((b) => b.dataset.deviceFilter === "pc");
+    pcFilterBtn.dispatchEvent({ type: "click" });
+    assert.equal(ex.state.deviceFilter, "pc");
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-item").length, 1);
+    assert.ok(getEl("chat-list").querySelectorAll(".chat-item-title")[0].textContent.includes("PC Chat"));
+    getEl("sidebar-device-filter").querySelectorAll(".device-filter-btn").find((b) => b.dataset.deviceFilter === "all").dispatchEvent({ type: "click" });
+
+    // New Chat composer popover renders #draft-project-device-chips, deduplicates by (nodeId, path), adapts search placeholder & smart custom path
+    ex.openNewChatDraft();
+    const draftChipsEl = getEl("draft-project-device-chips");
+    assert.equal(draftChipsEl.hidden, false);
+    const m2DraftOpts = getEl("draft-project-list").querySelectorAll(".draft-project-option");
+    assert.equal(m2DraftOpts.length, 3);
+    const offlineMacOpt = m2DraftOpts.find((c) => c.classList.contains("is-offline-node"));
+    assert.ok(offlineMacOpt);
+    assert.equal(offlineMacOpt.disabled, true);
+
+    const draftSearchInp = getEl("draft-project-search");
+    assert.ok(draftSearchInp);
+    draftSearchInp.value = "nomatch-xyz";
+    draftSearchInp.dispatchEvent({ type: "input" });
+    assert.equal(getEl("draft-project-list").querySelectorAll(".draft-project-option").length, 0);
+    draftSearchInp.value = "";
+    draftSearchInp.dispatchEvent({ type: "input" });
+    assert.equal(getEl("draft-project-list").querySelectorAll(".draft-project-option").length, 3);
+
+    const pcChipBtn = draftChipsEl.querySelectorAll(".model-chip-btn").find((b) => b.dataset?.deviceFilter === "pc");
+    assert.ok(pcChipBtn);
+    pcChipBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.ok(draftSearchInp.placeholder.includes("C:\\"));
+    draftSearchInp.value = "C:\\Users\\ryanj\\Projects\\custom";
+    draftSearchInp.dispatchEvent({ type: "input" });
+    const customPathOpt = getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.dataset?.customPath === "1");
+    assert.ok(customPathOpt);
+    assert.match(customPathOpt.textContent, /Use folder "C:\\Users\\ryanj\\Projects\\custom"/);
+    draftSearchInp.value = "";
+    ex.state.draftDeviceFilter = "all";
+
+    // Create folder dialog switches parent default dir & preview path separator cleanly when switching to PC
+    ex.openCreateFolderDialog();
+    assert.equal(getEl("create-folder-device-field").hidden, false);
+    const cfDev = getEl("create-folder-device");
+    cfDev.value = "pc";
+    cfDev.dispatchEvent({ type: "change" });
+    assert.equal(getEl("create-folder-parent").value, "C:\\Users\\ryanj\\Projects");
+    assert.equal(getEl("create-folder-preview").textContent, "Path: C:\\Users\\ryanj\\Projects\\<folder-name>");
+
+    // Active remote session preserves busy on local acp_status disconnect, and locks cleanly when spoke goes offline
+    ex.state.draftNewChat = false;
+    const remoteCached = {
+      sessionId: "pc-1",
+      provider: "agy",
+      nodeId: "pc",
+      nodeLabel: "PC",
+      nodeOnline: true,
+      offline: false,
+      cwd: "C:\\Users\\ryanj\\Projects\\app",
+      projectKey: "node:pc:pc-app",
+      projectName: "app",
+      busy: true,
+      acpAttached: true,
+      messages: [],
+      pendingPermissions: [],
+      pendingQuestions: [],
+      queuedMessages: [],
+    };
+    const localCached = {
+      sessionId: "loc-1",
+      provider: "agy",
+      cwd: "/home/u/Projects/app",
+      busy: true,
+      acpAttached: true,
+      messages: [],
+      pendingPermissions: [],
+      pendingQuestions: [],
+      queuedMessages: [],
+    };
+    ex.state.loadedCache.set("pc-1", remoteCached);
+    ex.state.loadedCache.set("loc-1", localCached);
+    ex.state.activeChatId = "pc-1";
+    ex.state.activeSession = remoteCached;
+    ex.syncSendButtonState();
+    assert.equal(getEl("offline-spoke-banner").hidden, true);
+    assert.ok(ex.buildWorkspaceRawUrl("shot.png").includes("nodeId=pc"));
+
+    fakeWs.emitMessage({ type: "acp_status", status: { connected: false, lastError: "local down" }, providers: {} });
+    assert.equal(localCached.busy, false);
+    assert.equal(remoteCached.busy, true);
+
+    fakeWs.emitMessage({ type: "node_status", nodeId: "pc", label: "PC", online: false, platform: "win32" });
+    assert.equal(remoteCached.busy, false);
+    assert.equal(getEl("offline-spoke-banner").hidden, false);
+    assert.match(getEl("offline-spoke-banner").textContent, /PC is offline/);
+    assert.equal(getEl("btn-send").disabled, true);
+    assert.equal(getEl("prompt-input").contentEditable, "false");
+
+    // Machine config UI in Devices panel shows lock state for lockMachineConfig spoke
+    ex.renderDevicesPanel();
+    const mcBlocks = getEl("devices-list").querySelectorAll(".device-machine-config");
+    assert.equal(mcBlocks.length, 2);
+    const macLock = mcBlocks.find((m) => m.querySelectorAll(".device-mc-lock")[0]?.textContent.includes("--lock-machine-config"));
+    assert.ok(macLock);
+
+    // Outdated Milestone 1 spoke (< v0.3.22, hasInventory: false) surfaces actionable hint in sidebar & Devices
+    ex.state.nodes.push({
+      id: "mac-old",
+      label: "MacOld",
+      online: true,
+      platform: "darwin",
+      arch: "arm64",
+      appVersion: "0.3.21",
+      hasInventory: false,
+      sessionCount: 0,
+      transcriptCount: 85,
+      providers: { agy: { enabled: true, connected: true, version: "1.5.23" } },
+      capabilities: {},
+      machineConfig: {},
+    });
+    ex.state.deviceFilter = "mac-old";
+    ex.renderChatList();
+    assert.match(getEl("chat-list").querySelectorAll(".chat-empty")[0]?.textContent || "", /v0\.3\.21.*pull latest & restart spoke/);
+    ex.renderDevicesPanel();
+    assert.ok(
+      getEl("devices-list")
+        .querySelectorAll(".device-card-diag")
+        .some((d) => d.textContent.includes("Running v0.3.21 (usage only)")),
+    );
+    ex.state.deviceFilter = "all";
+
+    // Remote prompt appends ?nodeId=pc and automatically re-attaches & retries once on 404 "Session is not loaded"
+    ex.state.nodes.find((n) => n.id === "pc").online = true;
+    remoteCached.busy = false;
+    remoteCached.nodeOnline = true;
+    remoteCached.offline = false;
+    ex.state.activeChatId = "pc-1";
+    ex.state.activeSession = remoteCached;
+    win.__fetchLog.length = 0;
+    win.__promptNotLoadedOnce = true;
+    await ex.sendPromptText("retry after not loaded");
+    assert.ok(win.__fetchLog.some((f) => f.url === "/api/sessions/pc-1/resume?nodeId=pc" && f.method === "POST"));
+    const promptCalls = win.__fetchLog.filter((f) => f.url === "/api/sessions/pc-1/prompt?nodeId=pc" && f.method === "POST");
+    assert.equal(promptCalls.length, 2);
+
+    // Option A New Chat composer popover layout invariants
+    const draftCss = fs.readFileSync(path.join(ROOT_DIR, "public/styles.css"), "utf8");
+    assert.ok(draftCss.includes(".draft-project-trigger {"));
+    assert.ok(draftCss.includes(".menu-popover.draft-project-popover {"));
+    assert.ok(draftCss.includes(".draft-project-picker-list {"));
+    assert.ok(draftCss.includes(".draft-project-option {"));
+    assert.ok(draftCss.includes(".composer-pill-btn.is-unavailable,"));
+    assert.ok(draftCss.includes('[focusgroup~="menu"] button:disabled {'));
+
+    // Per-host OpenCode availability gating: grays out backend pill & blocks switching on hosts lacking opencode acp
+    const pcNodeEntry = ex.state.nodes.find((n) => n.id === "pc");
+    assert.ok(pcNodeEntry);
+    pcNodeEntry.online = true;
+    pcNodeEntry.providers = { agy: { enabled: true, connected: true, version: "1.5.24" }, opencode: { enabled: false, connected: false } };
+    pcNodeEntry.machineConfig = { ...(pcNodeEntry.machineConfig || {}), opencodeEnabled: false, opencodeDetected: false };
+    remoteCached.busy = false;
+    remoteCached.provider = "agy";
+    remoteCached.nodeOnline = true;
+    remoteCached.offline = false;
+    ex.state.draftNewChat = false;
+    ex.state.activeChatId = "pc-1";
+    ex.state.activeSession = remoteCached;
+    ex.syncComposerControls();
+    assert.equal(ex.getProviderTargetNodeId(), "pc");
+    assert.equal(ex.getOpenCodeAvailabilityForNode("pc").available, false);
+    assert.equal(getEl("provider-dropdown-wrap").hidden, false);
+    assert.equal(provTrigger.disabled, true);
+    assert.equal(provTrigger.classList.contains("is-unavailable"), true);
+    assert.match(provTrigger.title, /opencode acp not installed on PC/i);
+    const pcOcMenuBtn = provMenuGroup.querySelectorAll("button").find((b) => b.dataset?.value === "opencode");
+    assert.equal(pcOcMenuBtn?.disabled, true);
+    delete ex.state.providerCatalogErrors.opencode;
+    await ex.handleMenuSelection(provMenu, pcOcMenuBtn);
+    assert.equal(ex.state.pendingBackendSwitch, null);
+    assert.equal(ex.state.providerCatalogErrors.opencode, undefined);
+
+    // Returning to Hub with OpenCode enabled re-enables #provider-trigger
+    ex.state.settings.opencodeEnabled = true;
+    ex.state.settings.opencodeDetected = true;
+    ex.state.activeChatId = "s-mix-agy";
+    ex.state.activeSession = agyMixed;
+    ex.state.loadedCache.set("s-mix-agy", agyMixed);
+    ex.syncComposerControls();
+    assert.equal(provTrigger.disabled, false);
+    assert.equal(provTrigger.classList.contains("is-unavailable"), false);
+
+    // New Chat draft disables projects on hosts without opencode when OpenCode is selected, and resets draftProvider when filtering to PC
+    ex.state.projects = [
+      { id: "proj-local-oc", key: "proj-local-oc", name: "localproj", cwd: "/home/u/Projects/localproj", nodeId: "local", nodeOnline: true, chatCount: 1 },
+      { id: "proj-pc-nooc", key: "node:pc:proj-pc", name: "winproj", cwd: "C:\\Users\\ryan\\proj", nodeId: "pc", nodeLabel: "PC", nodeOnline: true, chatCount: 1 },
+    ];
+    ex.state.draftDeviceFilter = "all";
+    ex.openNewChatDraft();
+    ex.state.draftProvider = "opencode";
+    ex.syncComposerControls();
+    const ocGateDraftOpts = getEl("draft-project-list").querySelectorAll(".draft-project-option");
+    const pcDraftOpt = ocGateDraftOpts.find((c) => c.textContent.includes("winproj"));
+    const localDraftOpt = ocGateDraftOpts.find((c) => c.textContent.includes("localproj"));
+    assert.equal(localDraftOpt?.disabled, false);
+    assert.equal(pcDraftOpt?.disabled, true);
+    assert.match(pcDraftOpt?.textContent || "", /No OpenCode/);
+    const ocDraftDeviceBtns = getEl("draft-project-device-chips").querySelectorAll(".model-chip-btn");
+    const ocDraftPcBtn = ocDraftDeviceBtns.find((b) => b.dataset?.deviceFilter === "pc");
+    assert.ok(ocDraftPcBtn);
+    ocDraftPcBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(ex.state.draftDeviceFilter, "pc");
+    assert.equal(ex.state.draftProvider, "agy");
+
+    // Empty-chat backend switch preserves original empty session if createAndOpenNewChat fails (POST /api/sessions 500)
+    const emptySwitchSess = {
+      sessionId: "empty-agy-1",
+      provider: "agy",
+      cwd: "/home/u/Projects/agyremote",
+      messages: [],
+      busy: false,
+      acpAttached: true,
+      pendingPermissions: [],
+      pendingQuestions: [],
+      queuedMessages: [],
+    };
+    ex.state.draftNewChat = false;
+    ex.state.draftProject = null;
+    ex.state.sessions.unshift({
+      sessionId: "empty-agy-1",
+      provider: "agy",
+      cwd: "/home/u/Projects/agyremote",
+      title: "New conversation",
+      updatedAt: "2026-12-03T10:00:00Z",
+    });
+    ex.state.loadedCache.set("empty-agy-1", emptySwitchSess);
+    ex.state.activeChatId = "empty-agy-1";
+    ex.state.activeSession = emptySwitchSess;
+    const origSwitchFetch = win.fetch;
+    win.__fetchLog.length = 0;
+    try {
+      win.fetch = async (url, init = {}) => {
+        const uObj = new URL(url, "http://127.0.0.1");
+        if (uObj.pathname === "/api/sessions" && (init.method || "GET") === "POST") {
+          return { ok: false, status: 500, text: async () => JSON.stringify({ error: "opencode failed to start" }) };
+        }
+        return origSwitchFetch(url, init);
+      };
+      const ocMenuItem = provMenuGroup.querySelectorAll("button").find((b) => b.dataset?.value === "opencode");
+      await ex.handleMenuSelection(provMenu, ocMenuItem);
+      assert.equal(ex.state.activeChatId, "empty-agy-1");
+      assert.equal(ex.state.sessions.some((s) => s.sessionId === "empty-agy-1"), true);
+      assert.equal(win.__fetchLog.some((r) => r.url.includes("/empty-agy-1/close")), false);
+    } finally {
+      win.fetch = origSwitchFetch;
+    }
+
+    // Stitched thread prompt switch sets busy=true + userMessage immediately, and messagesReconciled with segmentPrefix preserves prior segments
+    assert.equal(stitchRoot.busy, true);
+    assert.equal(stitchRoot.messages.some((m) => m.id === "seg1:msg-1"), true);
+    ex.state.activeChatId = "s-stitch-root";
+    ex.state.activeSession = stitchRoot;
+    stitchRoot.messages.push(
+      { id: "switch-2", role: "provider_switch", fromProvider: "opencode", toProvider: "agy" },
+      { id: "seg2:msg-5", role: "user", text: "Back to Agy" },
+    );
+    fakeWs.emitMessage({
+      type: "session_update",
+      sessionId: "s-stitch-root",
+      segmentPrefix: "seg2:",
+      messagesReconciled: true,
+      reconciledMessages: [
+        { id: "seg2:turn-1-m-0", role: "user", text: "Back to Agy", segmentIndex: 2 },
+        { id: "seg2:turn-1-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "Done." }], segmentIndex: 2 },
+      ],
+    });
+    assert.equal(stitchRoot.messages.some((m) => m.id === "switch-1"), true);
+    assert.equal(stitchRoot.messages.some((m) => m.id === "seg1:msg-1"), true);
+    assert.equal(stitchRoot.messages.some((m) => m.id === "switch-2"), true);
+    assert.equal(stitchRoot.messages.some((m) => m.id === "seg2:turn-1-m-1"), true);
+    assert.equal(stitchRoot.messages.some((m) => m.id === "seg2:msg-5"), false);
+
+    // Turbo mode option appears in Mode dropdown even when live agy session only advertises 3 ACP modes, and in #set-default-mode HTML
+    const idxHtml = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+    assert.ok(idxHtml.includes('<option value="turbo">Turbo (auto-approve all)</option>'));
+    const liveModeSess = {
+      sessionId: "s-mode-live",
+      provider: "agy",
+      cwd: "/home/u/Projects/agyremote",
+      messages: [],
+      configOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          options: [
+            { value: "default", name: "Default" },
+            { value: "accept-edits", name: "Accept edits" },
+            { value: "plan", name: "Plan" },
+          ],
+          currentValue: "default",
+        },
+      ],
+      modelState: { kind: "single", model: "gemini-4-neon", effort: "high", userMode: "default" },
+      pendingPermissions: [],
+      pendingQuestions: [],
+      queuedMessages: [],
+    };
+    ex.state.activeChatId = "s-mode-live";
+    ex.state.activeSession = liveModeSess;
+    ex.state.loadedCache.set("s-mode-live", liveModeSess);
+    ex.syncComposerControls();
+    const turboModeBtn = getEl("mode-menu-container").querySelectorAll("button").find((b) => b.dataset?.value === "turbo");
+    assert.ok(turboModeBtn);
+
+    // Remote permission_request mounts scoped card, sends ?nodeId=pc on click, and clears on permission_resolved
+    remoteCached.pendingPermissions = [];
+    ex.state.activeChatId = "pc-1";
+    ex.state.activeSession = remoteCached;
+    ex.state.loadedCache.set("pc-1", remoteCached);
+    ex.renderMessages({ preserveScroll: false });
+    win.__fetchLog.length = 0;
+    fakeWs.emitMessage({
+      type: "permission_request",
+      sessionId: "pc-1",
+      request: {
+        requestId: "node:pc:perm-1",
+        sessionId: "pc-1",
+        title: "Write file",
+        options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 85));
+    const permCards = getEl("message-list").querySelectorAll(".permission-card");
+    assert.equal(permCards.length, 1);
+    assert.equal(permCards[0].dataset.requestId, "node:pc:perm-1");
+    const allowBtn = permCards[0].querySelectorAll(".perm-btn")[0];
+    assert.ok(allowBtn);
+    allowBtn.dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(
+      win.__fetchLog.some(
+        (r) => r.method === "POST" && r.url === "/api/permissions/node%3Apc%3Aperm-1?nodeId=pc",
+      ),
+    );
+    fakeWs.emitMessage({
+      type: "permission_request",
+      sessionId: "pc-1",
+      request: {
+        requestId: "node:pc:perm-2",
+        sessionId: "pc-1",
+        title: "Run shell",
+        options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+      },
+    });
+    fakeWs.emitMessage({ type: "permission_resolved", sessionId: "pc-1", requestId: "node:pc:perm-2" });
+    assert.equal(remoteCached.pendingPermissions.length, 0);
+
+    // permission_auto_approved clears matching pending permissions silently without popping a toast
+    const toastRegion = getEl("toast-region");
+    const prevToastCount = toastRegion.childNodes.length;
+    fakeWs.emitMessage({
+      type: "permission_request",
+      sessionId: "pc-1",
+      request: {
+        requestId: "node:pc:perm-auto-1",
+        sessionId: "pc-1",
+        toolCallId: "tc-auto-1",
+        title: "Run shell",
+        options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+      },
+    });
+    assert.equal(remoteCached.pendingPermissions.length, 1);
+    fakeWs.emitMessage({
+      type: "permission_auto_approved",
+      sessionId: "pc-1",
+      toolCallId: "tc-auto-1",
+      rule: "mode(turbo)",
+    });
+    assert.equal(remoteCached.pendingPermissions.length, 0);
+    assert.equal(
+      toastRegion.childNodes.slice(prevToastCount).some((n) => /Auto-approved/i.test(n.textContent || "")),
+      false,
+    );
+
+    // Settings Permissions & Sandbox controls for native CLI settings sync + --dangerously-skip-permissions bind cleanly
+    assert.ok(idxHtml.includes('id="set-cli-tool-permission"'));
+    assert.ok(idxHtml.includes('id="set-skip-permissions"'));
+    const defOptMock = { value: "default", textContent: "Default (per settings)" };
+    getEl("set-default-mode").options = [defOptMock];
+    ex.state.acpStatus = { ...(ex.state.acpStatus || {}), dangerouslySkipPermissions: false };
+    ex.state.settings.cliToolPermission = "always-proceed";
+    ex.state.settings.dangerouslySkipPermissions = false;
+    ex.state.settings.cliSettings = {
+      exists: true,
+      toolPermission: "always-proceed",
+      allowNonWorkspaceAccess: true,
+    };
+    ex.syncSettingsUIFromState();
+    assert.equal(getEl("set-cli-tool-permission").value, "always-proceed");
+    assert.equal(getEl("set-skip-permissions").checked, false);
+    assert.ok(getEl("cli-tool-permission-desc").textContent.includes("always-proceed, non-workspace allowed"));
+    assert.equal(defOptMock.textContent, "Default (Always proceed (+ non-workspace))");
+
+    // Composer Mode dropdown rewrites raw descriptions cleanly and shows live Default resolution for Hub & Spokes
+    const getModeDescMap = () => {
+      const out = {};
+      for (const b of getEl("mode-menu-container").querySelectorAll("button")) {
+        out[b.dataset?.value] = b.querySelectorAll(".menu-item-desc")[0]?.textContent || "";
+      }
+      return out;
+    };
+    ex.state.activeChatId = "s-mode-live";
+    ex.state.activeSession = liveModeSess;
+    ex.state.loadedCache.set("s-mode-live", liveModeSess);
+    ex.state.settings.cliSettings = { exists: true, toolPermission: "always-proceed", allowNonWorkspaceAccess: false };
+    ex.syncComposerControls();
+    let modeDescs = getModeDescMap();
+    assert.equal(modeDescs.default, "Follows CLI settings · Always proceed");
+    assert.equal(modeDescs["accept-edits"], "Auto-approve workspace file edits");
+    assert.equal(modeDescs.plan, "Outline a plan before making edits");
+    assert.equal(modeDescs.turbo, "Auto-approve tools in this chat (asks on plans)");
+    assert.equal(getEl("mode-trigger").title, "Follows CLI settings · Always proceed");
+
+    ex.state.settings.cliSettings = { exists: true, toolPermission: "always-proceed", allowNonWorkspaceAccess: true };
+    ex.syncComposerControls();
+    assert.equal(getModeDescMap().default, "Follows CLI settings · Always proceed (+ non-workspace)");
+
+    ex.state.acpStatus = { ...(ex.state.acpStatus || {}), dangerouslySkipPermissions: true };
+    ex.syncComposerControls();
+    assert.equal(getModeDescMap().default, "Follows CLI settings · Skip all permissions");
+
+    ex.state.acpStatus = { ...(ex.state.acpStatus || {}), dangerouslySkipPermissions: false };
+    ex.state.nodes = [
+      ...(ex.state.nodes || []).filter((n) => n.id !== "pc"),
+      {
+        id: "pc",
+        label: "PC",
+        online: true,
+        capabilities: {},
+        machineConfig: { cliToolPermission: "request-review", allowNonWorkspaceAccess: false, dangerouslySkipPermissions: false },
+      },
+    ];
+    ex.state.activeChatId = "pc-1";
+    ex.state.activeSession = remoteCached;
+    ex.state.loadedCache.set("pc-1", remoteCached);
+    ex.syncComposerControls();
+    assert.equal(getModeDescMap().default, "Follows CLI settings · Request review");
+
+    // Milestone 3: Browser tab removed, Remote Terminal URL + cacheKey isolation, contractPath, offline & --no-terminal empty states
+    assert.equal(idxHtml.includes('data-inspector-tab="browser"'), false);
+    assert.equal(fs.readFileSync(path.join(ROOT_DIR, "public", "styles.css"), "utf8").includes(".browser-pane"), false);
+    assert.equal(ex.termCacheKey("local", "/home/u/proj"), "/home/u/proj");
+    assert.equal(ex.termCacheKey("pc", "C:\\Users\\ryan\\app"), "pc:C:\\Users\\ryan\\app");
+    assert.equal(ex.contractPath("C:\\Users\\ryan\\Projects\\app", "pc"), "~\\Projects\\app");
+    assert.equal(ex.contractPath("/Users/alice/Projects/app", "mac"), "~/Projects/app");
+
+    // Unassigned remote chat does NOT leak Hub Linux defaultCwd into terminal CWD
+    ex.state.settings.defaultCwd = "/home/linux/hub-only";
+    ex.state.nodes = [
+      ...(ex.state.nodes || []).filter((n) => n.id !== "pc"),
+      {
+        id: "pc",
+        label: "PC",
+        online: true,
+        capabilities: {},
+        machineConfig: { defaultCwd: "C:\\Users\\ryan" },
+      },
+    ];
+    ex.state.activeChatId = "pc-unassigned";
+    ex.state.activeSession = { sessionId: "pc-unassigned", nodeId: "pc", cwd: "", messages: [] };
+    assert.equal(ex.getActiveTerminalCwd(), "C:\\Users\\ryan");
+    ex.state.activeInspectorTab = "terminal";
+    ex.renderTerminalPane();
+    const remoteTerm = ex.state.terminalsByCwd.get("pc:C:\\Users\\ryan");
+    assert.ok(remoteTerm && remoteTerm.ws);
+    assert.ok(remoteTerm.ws.url.includes("nodeId=pc"));
+    assert.ok(remoteTerm.ws.url.includes("nodes=1"));
+    remoteTerm.ws.emitMessage({ type: "ready", cwd: "C:\\Users\\ryan\\Projects", backend: "conpty-py", cols: 80, rows: 24 });
+    assert.ok((remoteTerm.subbarLabelEl?.textContent || "").includes("PC ·"));
+
+    // --no-terminal capability renders clean flat empty state
+    ex.state.nodes = ex.state.nodes.map((n) =>
+      n.id === "pc" ? { ...n, capabilities: { noTerminal: true } } : n,
+    );
+    ex.renderTerminalPane();
+    assert.ok(inspectorContent.textContent.includes("--no-terminal"));
+
+    // Offline spoke renders offline empty state and online node_status reconnects
+    fakeWs.emitMessage({
+      type: "node_status",
+      nodeId: "pc",
+      label: "PC",
+      online: false,
+      capabilities: {},
+      machineConfig: { defaultCwd: "C:\\Users\\ryan" },
+    });
+    assert.ok(inspectorContent.textContent.includes("PC is offline"));
+
+    // Revoking node purges its cached terminals
+    assert.ok(ex.state.terminalsByCwd.has("pc:C:\\Users\\ryan"));
+    fakeWs.emitMessage({ type: "node_status", nodeId: "pc", revoked: true });
+    assert.equal(ex.state.terminalsByCwd.has("pc:C:\\Users\\ryan"), false);
+
+    // 4403 / 4429 close-code loop guards: local --no-terminal renders disabled state & stops retrying
+    ex.state.activeChatId = "local-1";
+    ex.state.activeSession = { sessionId: "local-1", cwd: "/tmp/loc", messages: [] };
+    ex.state.activeInspectorTab = "terminal";
+    ex.renderTerminalPane();
+    const locTerm = ex.state.terminalsByCwd.get("/tmp/loc");
+    assert.ok(locTerm && locTerm.ws);
+    const firstWs = locTerm.ws;
+    firstWs.readyState = 3;
+    firstWs.emitMessage({ type: "error", code: 4403, error: "Terminal is disabled on this node (--no-terminal)" });
+    firstWs.emitClose(4403, "Terminal is disabled on this node (--no-terminal)");
+    assert.ok(inspectorContent.textContent.includes("--no-terminal"));
+    ex.renderTerminalPane();
+    assert.equal(ex.state.terminalsByCwd.get("/tmp/loc").ws, null);
+
+    // 4429 prevents tight reconnect retries on re-render
+    ex.state.activeChatId = "local-2";
+    ex.state.activeSession = { sessionId: "local-2", cwd: "/tmp/loc2", messages: [] };
+    ex.renderTerminalPane();
+    const locTerm2 = ex.state.terminalsByCwd.get("/tmp/loc2");
+    locTerm2.ws.emitClose(4429, "Terminal cap reached");
+    ex.renderTerminalPane();
+    assert.equal(ex.state.terminalsByCwd.get("/tmp/loc2").ws, null);
+
+    // Milestone 4:
+    // 1. Background approval indicator dot (uncached sidebar row + collapsed folder) on permission_request & clear
+    ex.state.sessions = [
+      {
+        sessionId: "bg-appr-1",
+        cwd: "/tmp/bgproj",
+        projectKey: "bgproj",
+        projectName: "bgproj",
+        title: "Background approval",
+        busy: true,
+        updatedAt: "2026-12-03T12:00:00Z",
+      },
+    ];
+    ex.state.loadedCache.delete("bg-appr-1");
+    ex.renderChatList();
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-approval-dot").length, 0);
+
+    fakeWs.emitMessage({
+      type: "permission_request",
+      sessionId: "bg-appr-1",
+      request: { requestId: "req-bg-1", toolCallId: "tc-bg-1", title: "Edit file" },
+    });
+    assert.equal(ex.getSessionPendingApprovalCount(ex.state.sessions[0]).total, 1);
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-approval-dot").length, 1);
+
+    // Collapsing project folder bubbles amber dot to folder toggle
+    ex.state.collapsedProjects.add("bgproj");
+    ex.renderChatList();
+    const collapsedToggle = getEl("chat-list").querySelectorAll(".project-folder-toggle")[0];
+    assert.ok(collapsedToggle);
+    assert.equal(Array.from(collapsedToggle.querySelectorAll(".chat-approval-dot")).length, 1);
+    ex.state.collapsedProjects.delete("bgproj");
+
+    fakeWs.emitMessage({
+      type: "permission_resolved",
+      sessionId: "bg-appr-1",
+      requestId: "req-bg-1",
+    });
+    assert.equal(ex.getSessionPendingApprovalCount(ex.state.sessions[0]).total, 0);
+    assert.equal(getEl("chat-list").querySelectorAll(".chat-approval-dot").length, 0);
+
+    // 2. Remote intra-device /fork retains nodeId, nodeLabel, nodeOnline, offline in state.sessions & loadedCache
+    ex.state.nodes = [
+      {
+        id: "pc",
+        label: "Windows PC",
+        online: true,
+        platform: "win32",
+        arch: "x64",
+        appVersion: "0.3.34",
+        gitSha: "deadbeef123",
+        providers: {
+          agy: { enabled: true, connected: true, version: "1.5.25" },
+          opencode: { enabled: true, connected: true, version: "0.9.1" },
+        },
+        capabilities: { autoUpdate: true },
+        updateStatus: {
+          status: "updated_pending_restart",
+          currentSha: "deadbeef123",
+          checkedAt: "2026-12-03T12:00:00Z",
+        },
+        machineConfig: { defaultCwd: "C:\\Users\\ryan", opencodeEnabled: true },
+      },
+    ];
+    ex.state.nodeDefaults = {
+      pc: { label: "Windows PC", online: true, platform: "win32", pathSep: "\\", defaultParentDir: "C:\\Users\\ryan\\Projects" },
+    };
+    const pcOrigin = {
+      sessionId: "pc-orig-1",
+      nodeId: "pc",
+      nodeLabel: "Windows PC",
+      nodeOnline: true,
+      offline: false,
+      provider: "agy",
+      cwd: "C:\\Users\\ryan\\proj",
+      projectKey: "pc:C:\\Users\\ryan\\proj",
+      projectName: "proj",
+      messages: [],
+    };
+    ex.state.loadedCache.set("pc-orig-1", pcOrigin);
+    ex.state.activeChatId = "pc-orig-1";
+    ex.state.activeSession = pcOrigin;
+    await ex.forkConversation(pcOrigin);
+    const forkedItem = ex.state.sessions.find((s) => s.sessionId === "pc-orig-1-fork");
+    assert.ok(forkedItem);
+    assert.equal(forkedItem.nodeId, "pc");
+    assert.equal(forkedItem.nodeLabel, "Windows PC");
+    assert.equal(forkedItem.nodeOnline, true);
+    assert.equal(forkedItem.offline, false);
+    assert.equal(ex.state.loadedCache.get("pc-orig-1-fork")?.nodeId, "pc");
+
+    // 3. Windows spoke file picker joins attachments with \ and folder dialog uses Windows placeholder
+    ex.state.attachments = [];
+    ex.state.treeCache.set(ex.treeCacheKey("pc", "C:\\Users\\ryan\\proj"), {
+      sessionId: "pc-orig-1-fork",
+      nodes: [{ type: "file", path: "src/main.js", source: "workspace" }],
+    });
+    await ex.openFilePickerDialog();
+    const pickerBtns = Array.from(getEl("file-picker-list").querySelectorAll("button"));
+    assert.equal(pickerBtns.length, 1);
+    await pickerBtns[0].dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(ex.state.attachments[0]?.path, "C:\\Users\\ryan\\proj\\src\\main.js");
+
+    ex.openFolderDialog();
+    assert.equal(getEl("folder-dialog-input").placeholder, "C:\\Users\\user\\Projects\\repo");
+
+    // 4. Devices panel shows opencode status, gitSha, capability/update tags, Restart ACP & Update; Pair dialog shows autostart command
+    ex.renderDevicesPanel();
+    const devicesHtmlText = getEl("devices-list").textContent;
+    assert.ok(devicesHtmlText.includes("opencode 0.9.1"));
+    assert.ok(devicesHtmlText.includes("deadbee"));
+    assert.ok(devicesHtmlText.includes("auto-update"));
+    assert.ok(devicesHtmlText.includes("Updated -> deadbee (restart pending)"));
+    const devBtns = Array.from(getEl("devices-list").querySelectorAll("button")).map((b) => b.textContent);
+    assert.ok(devBtns.includes("Restart ACP"));
+    assert.ok(devBtns.includes("Update"));
+
+    ex.renderPairDialogResult({ code: "PAIR-9999", expiresAt: "2026-12-03T12:15:00Z" });
+    assert.equal(getEl("pair-autostart-cmd").textContent, "node server.js --install-autostart --auto-update");
+
+    // 5. Tail-scoped assistant upsert prevents colliding historical msg-N ID from mutating older turns
+    const colSess = {
+      sessionId: "col-1",
+      busy: true,
+      messages: [
+        { id: "msg-1", role: "user", text: "Turn 0" },
+        { id: "msg-2", role: "assistant", blocks: [{ type: "prose", markdown: "Old answer" }] },
+        { id: "msg-1000", role: "user", text: "Turn 1", _optimistic: true },
+      ],
+    };
+    ex.state.loadedCache.set("col-1", colSess);
+    ex.state.activeChatId = "col-1";
+    ex.state.activeSession = colSess;
+    fakeWs.emitMessage({
+      type: "session_update",
+      updateKind: "user_message",
+      sessionId: "col-1",
+      busy: true,
+      tailMessage: { id: "msg-1", role: "user", text: "Turn 1", attachments: [] },
+    });
+    assert.equal(colSess.messages[0].text, "Turn 0");
+    assert.equal(colSess.messages[2].text, "Turn 1");
+    assert.equal(colSess.messages[2]._optimistic, undefined);
+
+    fakeWs.emitMessage({
+      type: "session_update",
+      updateKind: "tool",
+      sessionId: "col-1",
+      busy: true,
+      tailMessage: {
+        id: "msg-2",
+        role: "assistant",
+        blocks: [{ type: "commands", items: [{ command: "ls", status: "completed", exitCode: 0 }] }],
+      },
+    });
+    assert.equal(colSess.messages[1].blocks[0].type, "prose");
+    assert.equal(colSess.messages.length, 4);
+    assert.equal(colSess.messages[3].blocks[0].type, "commands");
+
+    // 6. Firefox/Gecko restricted selection container never throws Node.contains or poisons Environment refresh
+    const origGetSelEnv = win.getSelection;
+    const origPromptContains = getEl("prompt-input").contains;
+    const origFetchEnv = win.fetch;
+    try {
+      const restrictedObj = {};
+      getEl("prompt-input").contains = (target) => {
+        if (target === restrictedObj) {
+          throw new TypeError("Node.contains: Argument 1 does not implement interface Node.");
+        }
+        return origPromptContains.call(getEl("prompt-input"), target);
+      };
+      win.getSelection = () => ({
+        rangeCount: 1,
+        getRangeAt: () => ({ commonAncestorContainer: restrictedObj }),
+      });
+      assert.equal(ex.safeNodeContains(getEl("prompt-input"), restrictedObj), false);
+      assert.equal(ex.getComposerSelectionRange(), null);
+
+      win.fetch = async (url, init) => {
+        if (String(url).startsWith("/api/workspace/environment")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                environment: [["Workspace", "~/Projects/agyremote"]],
+                context: { used: 1000, size: 1048576, usedPct: 0.1 },
+                rules: [],
+                skills: [],
+                skillCommands: [{ name: "/safe-skill", desc: "Safe skill", scope: "global" }],
+              }),
+          };
+        }
+        return origFetchEnv(url, init);
+      };
+      ex.state.draftNewChat = false;
+      ex.state.activeInspectorTab = "environment";
+      ex.state.activeChatId = "s-gecko-env";
+      ex.state.activeSession = {
+        sessionId: "s-gecko-env",
+        provider: "agy",
+        cwd: "/home/u/Projects/agyremote",
+        messages: [],
+      };
+      await ex.refreshEnvironment({ force: true });
+      assert.equal(ex.state.envState.error, null);
+      assert.ok(ex.state.envState.data);
+      assert.ok(ex.state.skillCommands.some((c) => c.name === "/safe-skill"));
+      assert.equal(
+        getEl("inspector-content").textContent.includes("Environment refresh failed"),
+        false,
+      );
+    } finally {
+      win.getSelection = origGetSelEnv;
+      getEl("prompt-input").contains = origPromptContains;
+      win.fetch = origFetchEnv;
+    }
+
+    // 7. Devices panel renders global rules & skills sync toggle, Hub summary, Sync now state & per-spoke badges
+    ex.state.settings.syncGlobalCustomizations = true;
+    ex.state.customizationsSummary = {
+      enabled: true,
+      bundleHash: "hub-hash-1",
+      counts: { hasGeminiMd: true, ruleFiles: 1, skills: 2, skillNames: ["s1", "s2"], files: 4 },
+    };
+    ex.state.nodes = [
+      {
+        id: "pc",
+        label: "Windows",
+        online: true,
+        capabilities: { autoUpdate: true, customizationsSync: true },
+        customizationsStatus: { bundleHash: "hub-hash-1", fileCount: 4 },
+      },
+      {
+        id: "mac-old",
+        label: "OldMac",
+        online: true,
+        capabilities: { customizationsSync: false },
+      },
+    ];
+    ex.renderDevicesPanel();
+    assert.equal(getEl("set-sync-global-customizations").checked, true);
+    assert.equal(getEl("btn-sync-customizations-now").disabled, false);
+    assert.match(getEl("sync-customizations-desc").textContent, /GEMINI\.md · 2 skills/);
+    const devBadgesText = getEl("devices-list").textContent;
+    assert.ok(devBadgesText.includes("Rules & skills synced"));
+    assert.ok(devBadgesText.includes("Skills sync needs v0.3.35+"));
+
+    ex.state.nodes[0].customizationsStatus = { bundleHash: "older-hash", fileCount: 2 };
+    ex.renderDevicesPanel();
+    assert.ok(getEl("devices-list").textContent.includes("Rules & skills out of sync"));
+
+    // 31. Universal Google Sans typography, Material SVG sprite & Settings nav, and redesigned Devices interactions
+    assert.match(stylesCss, /\bkbd\s*\{\s*font-family:\s*var\(--font-sans\);/);
+    for (const sansSel of [
+      ".kbd-trigger-btn",
+      ".chat-provider-tag",
+      ".msg-metric-item",
+      ".msg-metrics-detail",
+      ".tool-detail-label",
+      ".provider-switch-meta",
+      ".file-external-badge",
+      ".slash-cmd",
+      ".chip.is-command",
+      ".model-row-sub",
+      ".changes-branch-pill",
+      ".changes-file-dir",
+      ".changes-status-badge",
+      ".changes-all-path",
+      ".term-dims",
+      ".term-touch-key",
+      ".swarm-playback-banner-label",
+      ".swarm-agent-pill",
+      ".swarm-seq",
+      ".swarm-brief-tag",
+      ".swarm-mention",
+      ".swarm-graph-edge-pill-text",
+      ".swarm-graph-node-label",
+      ".swarm-graph-node-count",
+      ".swarm-playback-status",
+      ".kbd-hint-btn",
+      ".cmd-palette-kbd",
+      ".cmd-palette-footer kbd",
+      ".ui-tooltip-kbd",
+      ".ui-tooltip-path",
+      ".device-card-meta",
+      ".device-card-badges",
+    ]) {
+      const escaped = sansSel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const block = new RegExp(`${escaped}\\s*\\{[\\s\\S]*?\\}`).exec(stylesCss)?.[0] || "";
+      assert.ok(block.includes("font-family: var(--font-sans);"), `${sansSel} should use Google Sans`);
+      assert.equal(block.includes("var(--font-mono)"), false, `${sansSel} must not use var(--font-mono)`);
+    }
+    const usageNumCssRule = /\.usage-num\s*\{[\s\S]*?\}/.exec(stylesCss)?.[0] || "";
+    assert.ok(usageNumCssRule.includes("font-family: var(--font-sans);"));
+
+    for (const symId of ["ms-tune", "ms-devices", "ms-hub", "ms-laptop", "ms-desktop", "ms-cloud-sync", "ms-more-vert"]) {
+      assert.ok(html.includes(`id="${symId}"`), `expected inline Material SVG symbol #${symId}`);
+    }
+    assert.ok(html.includes('id="device-item-menu" class="menu-popover device-action-menu" popover="auto"'));
+    assert.ok(html.includes('href="#ms-devices"'));
+
+    ex.state.localNodeLabel = "Workstation";
+    ex.state.nodes = [
+      {
+        id: "pc",
+        label: "Windows",
+        online: true,
+        platform: "win32",
+        arch: "x64",
+        appVersion: "0.3.36",
+        gitSha: "abc1234",
+        capabilities: { autoUpdate: true, customizationsSync: true, lockMachineConfig: false },
+        machineConfig: { agyBin: "agy", opencodeEnabled: true, sandbox: false },
+      },
+      {
+        id: "mac",
+        label: "MacBook",
+        online: false,
+        platform: "darwin",
+        arch: "arm64",
+        lastSeenAt: new Date(Date.now() - 3600_000).toISOString(),
+        capabilities: { lockMachineConfig: true },
+        machineConfig: { agyBin: "agy" },
+      },
+    ];
+    ex.state.openDeviceConfigIds.clear();
+    ex.state.editingDeviceLabelId = null;
+    ex.state.pendingRevokeDeviceId = null;
+    ex.renderDevicesPanel();
+
+    assert.equal(getEl("devices-hub-summary").textContent, "1 of 2 online");
+    assert.equal(getEl("devices-spokes-count").textContent, "2");
+    assert.equal(getEl("devices-list").querySelectorAll(".device-label-input").length, 0);
+    assert.equal(getEl("devices-list").querySelectorAll(".device-name-text")[0].textContent, "Windows");
+    assert.equal(getEl("devices-list").querySelectorAll(".device-avatar").length, 2);
+
+    // Inline rename: open -> Escape cancels cleanly -> reopen & save dispatches PATCH /api/nodes/pc
+    const winCard = () =>
+      getEl("devices-list").querySelectorAll(".device-card").find((c) => c.dataset.nodeId === "pc");
+    winCard().querySelectorAll(".device-rename-trigger")[0].dispatchEvent({ type: "click" });
+    let renameInp = winCard().querySelectorAll(".device-label-input")[0];
+    assert.ok(renameInp);
+    renameInp.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {}, stopPropagation() {} });
+    assert.equal(winCard().querySelectorAll(".device-label-input").length, 0);
+
+    win.__fetchLog.length = 0;
+    winCard().querySelectorAll(".device-rename-trigger")[0].dispatchEvent({ type: "click" });
+    renameInp = winCard().querySelectorAll(".device-label-input")[0];
+    renameInp.value = "Gaming PC";
+    renameInp.dispatchEvent({ type: "input" });
+    winCard().querySelectorAll(".device-rename-save")[0].dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(win.__fetchLog.some((f) => f.url === "/api/nodes/pc" && f.method === "PATCH"));
+    assert.equal(winCard().querySelectorAll(".device-name-text")[0].textContent, "Gaming PC");
+
+    // Machine config details expansion & .ui-switch controls survive live re-renders
+    const mcEl = winCard().querySelectorAll(".device-machine-config")[0];
+    assert.equal(mcEl.open, false);
+    assert.equal(mcEl.querySelectorAll(".ui-switch").length, 2);
+    mcEl.open = true;
+    mcEl.dispatchEvent({ type: "toggle" });
+    ex.renderDevicesPanel();
+    assert.equal(winCard().querySelectorAll(".device-machine-config")[0].open, true);
+
+    // Overflow menu -> Revoke opens inline two-step confirmation without deleting until confirmed
+    win.__fetchLog.length = 0;
+    const moreBtn = winCard().querySelectorAll(".device-more-btn")[0];
+    moreBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(moreBtn.getAttribute("aria-expanded"), "true");
+    assert.equal(getEl("device-item-menu").matches(":popover-open"), true);
+    getEl("device-menu-revoke").dispatchEvent({ type: "click" });
+    assert.equal(winCard().querySelectorAll(".device-revoke-confirm").length, 1);
+    assert.equal(winCard().querySelectorAll(".device-revoke-preserve-row").length, 1);
+    assert.equal(win.__fetchLog.some((f) => f.method === "DELETE"), false);
+    winCard().querySelectorAll(".device-revoke-confirm-btn")[0].dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(win.__fetchLog.some((f) => f.url === "/api/nodes/pc?preserveUsage=1" && f.method === "DELETE"));
+    assert.equal(ex.state.nodes.some((n) => n.id === "pc"), false);
+    assert.equal(getEl("devices-spokes-count").textContent, "1");
+
+    // 30. Chat Markdown LaTeX MathML rendering, false-positive currency/shell guards, table pipes, and copy button
+    const mathHost = win.document.createElement("div");
+    const richMathMd = [
+      "Let $a^2 + b^2 = c^2$ and \\(E = mc^2\\) hold.",
+      "",
+      "Price is $12.50 out of $100.00 (save \\$5) using $HOME and $PATH, while `$x + y$` stays code.",
+      "",
+      "Intro before block:",
+      "$$",
+      "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}",
+      "$$",
+      "",
+      "\\[",
+      "\\sum_{i=1}^n i = \\frac{n(n+1)}{2}",
+      "\\]",
+      "",
+      "```math",
+      "\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}",
+      "```",
+      "",
+      "```latex",
+      "\\frac{1}{2}",
+      "```",
+      "",
+      "\\begin{equation}",
+      "f(x) = \\int_0^x t\\,dt",
+      "\\end{equation}",
+      "",
+      "| Expr | Meaning |",
+      "| --- | --- |",
+      "| $|x|$ | abs |",
+    ].join("\n");
+    mathHost.appendChild(ex.renderMarkdownToFragment(richMathMd));
+
+    const inlineMaths = mathHost.querySelectorAll(".md-math-inline");
+    assert.equal(inlineMaths.length, 3); // a^2+b^2=c^2, E=mc^2, |x|
+    assert.equal(inlineMaths[0].querySelectorAll("math")[0].namespaceURI, "http://www.w3.org/1998/Math/MathML");
+    assert.equal(inlineMaths[0].querySelectorAll("math")[0].getAttribute("display"), "inline");
+
+    const blockMaths = mathHost.querySelectorAll(".md-math-block");
+    assert.equal(blockMaths.length, 4); // $$, \[, ```math, \begin{equation}
+    assert.equal(blockMaths[0].querySelectorAll("math")[0].getAttribute("display"), "block");
+
+    // Copy button on block math copies raw LaTeX
+    const prevCopiedCount = copiedTexts.length;
+    blockMaths[0].querySelectorAll(".md-math-copy-btn")[0].dispatchEvent({ type: "click" });
+    assert.equal(copiedTexts[prevCopiedCount], "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}");
+
+    // Currency, escaped \$, shell vars, and backtick code / ```latex block remain uncorrupted
+    const codeBlocks = mathHost.querySelectorAll(".code-block");
+    assert.equal(codeBlocks.length, 1);
+    assert.ok(codeBlocks[0].textContent.includes("\\frac{1}{2}"));
+    assert.ok(mathHost.textContent.includes("$12.50 out of $100.00 (save $5) using $HOME and $PATH"));
+    assert.equal(mathHost.querySelectorAll("code").some((c) => c.textContent === "$x + y$"), true);
+
+    // Table cell with $|x|$ stays two columns instead of splitting on inner pipe
+    const tdCells = mathHost.querySelectorAll("td");
+    assert.equal(tdCells.length, 2);
+    assert.equal(tdCells[1].textContent, "abs");
+
+    // Mid-stream unclosed $$ does not emit a broken math block
+    const streamHost = win.document.createElement("div");
+    streamHost.appendChild(ex.renderMarkdownToFragment("Streaming:\n$$\n\\frac{a}{b"));
+    assert.equal(streamHost.querySelectorAll(".md-math-block").length, 0);
+
+    // 29. v0.4.1 CSS invariants & ordered list / brand icon / animated details / provider filter / project candidate regressions
+    // Only .term-underline may carry text-decoration: underline in styles.css
+    const underlineMatches = [...stylesCss.matchAll(/([^{}]+)\{[^{}]*text-decoration\s*:\s*underline/g)].map((m) =>
+      m[1].trim(),
+    );
+    assert.deepEqual(underlineMatches, [".term-underline"]);
+
+    // Cross-browser Safari .ui-select styling sits outside @supports (appearance: base-select)
+    const beforeBaseSelect = stylesCss.split("@supports (appearance: base-select)")[0] || "";
+    assert.match(beforeBaseSelect, /\.ui-select\s*\{[^}]*-webkit-appearance:\s*none;/);
+    assert.match(beforeBaseSelect, /\.ui-select\s*\{[^}]*cursor:\s*default;/);
+
+    // Loose ordered lists stay in one <ol> and explicit start !== 1 sets ol.start
+    const looseListHost = win.document.createElement("div");
+    looseListHost.appendChild(ex.renderMarkdownToFragment("1. Alpha\n\n2. Beta\n\n3. Gamma"));
+    const looseOls = looseListHost.querySelectorAll("ol");
+    assert.equal(looseOls.length, 1);
+    assert.equal(looseOls[0].querySelectorAll("li").length, 3);
+
+    const resumedListHost = win.document.createElement("div");
+    resumedListHost.appendChild(ex.renderMarkdownToFragment("Intro paragraph\n\n4. Fourth\n5. Fifth"));
+    const resumedOls = resumedListHost.querySelectorAll("ol");
+    assert.equal(resumedOls.length, 1);
+    assert.equal(resumedOls[0].start, 4);
+
+    // getModelBrand returns gemini for Gemini & native orchestrator presets, agyremote for Orchestrator (Custom), claude for Claude, and null for OpenCode
+    assert.equal(ex.getModelBrand("gemini-3.1-pro"), "gemini");
+    assert.equal(ex.getModelBrand("Gemini 4 Neon"), "gemini");
+    assert.equal(ex.getModelBrand("claude-sonnet-4-6-high"), "claude");
+    assert.equal(ex.getModelBrand("gemini-pro-orchestrator"), "gemini");
+    assert.equal(ex.getModelBrand("gemini-pro-orchestrator-neon"), "gemini");
+    assert.equal(ex.getModelBrand("Orchestrator (Custom)"), "agyremote");
+    assert.equal(ex.getModelBrand("orchestrator"), "agyremote");
+    assert.equal(ex.getModelBrand("claude-3-5-sonnet", { provider: "opencode" }), null);
+
+    // isMissingRoute404 distinguishes missing routes from entity-level 404 errors
+    assert.equal(ex.isMissingRoute404({ status: 404, message: "Unknown API route: POST /api/x" }), true);
+    assert.equal(ex.isMissingRoute404({ status: 404, message: "Not Found" }), true);
+    assert.equal(ex.isMissingRoute404({ status: 404, message: "Directory not found: ~/x" }), false);
+    assert.equal(ex.isMissingRoute404({ status: 404, message: "Project not found: p1" }), false);
+
+    // wireAnimatedDetails animates open/close via WAAPI and ignores interactive buttons in <summary>
+    const det = win.document.createElement("details");
+    det.open = false;
+    det.offsetHeight = 28;
+    det.scrollHeight = 140;
+    const sum = win.document.createElement("summary");
+    sum.offsetHeight = 28;
+    const innerBtn = win.document.createElement("button");
+    sum.appendChild(innerBtn);
+    det.appendChild(sum);
+    let hydCalls = 0;
+    const animCalls = [];
+    det.animate = (frames, opts) => {
+      const a = {
+        frames,
+        opts,
+        cancelled: false,
+        cancel() { this.cancelled = true; },
+        onfinish: null,
+        oncancel: null,
+      };
+      animCalls.push(a);
+      return a;
+    };
+    ex.wireAnimatedDetails(det, {
+      hydrate: () => {
+        hydCalls += 1;
+        const body = win.document.createElement("div");
+        det.appendChild(body);
+      },
+    });
+    // Clicking nested button in summary does NOT toggle or animate details
+    let defPreventedBtn = false;
+    sum.dispatchEvent({ type: "click", target: innerBtn, preventDefault() { defPreventedBtn = true; } });
+    assert.equal(defPreventedBtn, false);
+    assert.equal(det.open, false);
+
+    // Clicking summary animates open and hydrates body
+    sum.dispatchEvent({ type: "click", target: sum, preventDefault() {} });
+    assert.equal(hydCalls, 1);
+    assert.equal(det.open, true);
+    assert.equal(animCalls.length, 1);
+    animCalls[0].onfinish?.();
+    assert.equal(det.style.overflow, "");
+
+    // Clicking summary again animates close and clears .is-closing on finish
+    det.offsetHeight = 140;
+    sum.dispatchEvent({ type: "click", target: sum, preventDefault() {} });
+    assert.equal(det.classList.contains("is-closing"), true);
+    assert.equal(det.open, true);
+    animCalls[1].onfinish?.();
+    assert.equal(det.open, false);
+    assert.equal(det.classList.contains("is-closing"), false);
+
+    // Expand Thinking switch stays enabled under low and normal verbosity
+    const expThinkEl = getEl("set-expand-thinking");
+    ex.state.settings.traceVerbosity = "low";
+    ex.syncSettingsUIFromState();
+    assert.equal(expThinkEl.disabled, false);
+    ex.state.settings.traceVerbosity = "normal";
+    ex.syncSettingsUIFromState();
+    assert.equal(expThinkEl.disabled, false);
+
+    // Per-device OpenCode filter grays out & disables #filter-provider-opencode when selected device lacks OpenCode
+    const prevNodesPf = ex.state.nodes;
+    const prevDevPf = ex.state.deviceFilter;
+    const prevProvPf = ex.state.providerFilter;
+    const prevSessPf = ex.state.sessions;
+    ex.state.nodes = [
+      { id: "win-pc", label: "WinPC", online: true, capabilities: {}, machineConfig: { opencodeEnabled: false, opencodeDetected: false } },
+    ];
+    ex.state.sessions = [
+      { sessionId: "s-oc-hub", nodeId: "local", provider: "opencode", cwd: "/home/u/proj", updatedAt: "2026-12-01T10:00:00Z", archived: false },
+      { sessionId: "s-agy-win", nodeId: "win-pc", provider: "agy", cwd: "C:\\Users\\u\\proj", updatedAt: "2026-12-01T10:00:00Z", archived: false },
+    ];
+    ex.state.deviceFilter = "win-pc";
+    ex.state.providerFilter = "opencode";
+    ex.syncProviderFilterUI();
+    assert.equal(ex.state.providerFilter, "all");
+    assert.equal(getEl("filter-provider-opencode").disabled, true);
+    assert.equal(getEl("filter-provider-opencode").classList.contains("is-unavailable"), true);
+    ex.state.deviceFilter = "all";
+    ex.syncProviderFilterUI();
+    assert.equal(getEl("filter-provider-opencode").disabled, false);
+    assert.equal(getEl("filter-provider-opencode").classList.contains("is-unavailable"), false);
+    ex.state.nodes = prevNodesPf;
+    ex.state.deviceFilter = prevDevPf;
+    ex.state.providerFilter = prevProvPf;
+    ex.state.sessions = prevSessPf;
+
+    // buildProjectCandidatesForNode filters sentinel/temp/missing-ws projects, keeps folderless SQL projects, and deduplicates normalized paths
+    const prevProjsCand = ex.state.projects;
+    ex.state.projects = [
+      { id: "outside-of-project", key: "outside-of-project", name: "outside-of-project", nodeId: "local", cwd: "/home/u/Projects/outside-of-project" },
+      { id: "default-cli-project", key: "default-cli-project", name: "default-cli-project", nodeId: "local", cwd: "/tmp/default-cli-project" },
+      { id: "p-temp", key: "p-temp", name: "Temp", nodeId: "local", cwd: "/tmp/x", isTemp: true },
+      { id: "proj-gen", key: "proj-gen", name: "general", nodeId: "local", cwd: "", cwdExists: false },
+      { id: "", key: "ws:/home/u/missing-dir", name: "missing-dir", nodeId: "local", cwd: "/home/u/missing-dir", cwdExists: false },
+      { id: "p-real-1", key: "p-real-1", name: "RealApp", nodeId: "local", cwd: "/home/u/code/app" },
+      { id: "p-real-dup", key: "p-real-dup", name: "RealAppDup", nodeId: "local", cwd: "/home/u/code/app/" },
+    ];
+    const filteredCands = ex.buildProjectCandidatesForNode("local");
+    assert.equal(filteredCands.some((c) => c.id === "outside-of-project" || c.id === "default-cli-project" || c.id === "p-temp"), false);
+    assert.equal(filteredCands.some((c) => c.id === "proj-gen" && c.name === "general"), true);
+    assert.equal(filteredCands.some((c) => c.key === "ws:/home/u/missing-dir"), false);
+    assert.equal(filteredCands.filter((c) => c.cwd.startsWith("/home/u/code/app")).length, 1);
+    ex.state.projects = prevProjsCand;
+
+    // renderChecklistCard expands/collapses Turn Plan items with WAAPI animation via animateCollapsiblePanel
+    const origDocCreate = win.document.createElement;
+    const checklistAnims = [];
+    win.document.createElement = (tag) => {
+      const node = origDocCreate(tag);
+      node.offsetHeight = 68;
+      node.scrollHeight = 68;
+      node.animate = (frames, opts) => {
+        const a = { frames, opts, onfinish: null, oncancel: null, cancel() {} };
+        checklistAnims.push(a);
+        return a;
+      };
+      return node;
+    };
+    try {
+      const planCard = ex.renderChecklistCard(
+        {
+          title: "Turn Plan",
+          steps: [
+            { title: "Step 1", status: "done" },
+            { title: "Step 2", status: "in_progress" },
+          ],
+        },
+        { key: "k-plan-anim", defaultExpanded: false },
+      );
+      assert.equal(planCard.querySelectorAll(".checklist-items").length, 0);
+      const planBtn = planCard.querySelectorAll(".checklist-mini-btn")[0];
+      planBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+      assert.equal(checklistAnims.length, 1);
+      assert.equal(planCard.querySelectorAll(".checklist-items").length, 1);
+      checklistAnims[0].onfinish?.();
+      planBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+      assert.equal(checklistAnims.length, 2);
+      assert.equal(planCard.querySelectorAll(".checklist-items").length, 1);
+      checklistAnims[1].onfinish?.();
+      assert.equal(planCard.querySelectorAll(".checklist-items").length, 0);
+    } finally {
+      win.document.createElement = origDocCreate;
+    }
+
+    // beginBottomScrollAnchor pulls #message-scroll down on open near bottom, clamps tall cards, and pushes up on close
+    const scrollBox = getEl("message-scroll");
+    const prevScrollH = scrollBox.scrollHeight;
+    const prevClientH = scrollBox.clientHeight;
+    const prevScrollTop = scrollBox.scrollTop;
+    const anchorTarget = win.document.createElement("div");
+    anchorTarget.getBoundingClientRect = () => ({ top: 320, left: 0, right: 100, bottom: 356, width: 100, height: 36 });
+    scrollBox.appendChild(anchorTarget);
+    scrollBox.scrollHeight = 1000;
+    scrollBox.clientHeight = 400;
+    scrollBox.scrollTop = 595; // distBefore = 5 <= 48
+    const anchor = ex.beginBottomScrollAnchor(anchorTarget);
+    scrollBox.scrollHeight = 1120;
+    const stopAnchorOpen = anchor.track(null, "open");
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(scrollBox.scrollTop, 715); // 1120 - 400 - 5
+    stopAnchorOpen(true);
+    scrollBox.scrollHeight = 1000;
+    anchor.snap("close");
+    assert.equal(scrollBox.scrollTop, 595);
+
+    // Tall section whose top is near viewport top clamps instead of scrolling header out of view
+    anchorTarget.getBoundingClientRect = () => ({ top: 40, left: 0, right: 100, bottom: 380, width: 100, height: 340 });
+    const tallAnchor = ex.beginBottomScrollAnchor(anchorTarget);
+    scrollBox.scrollHeight = 1400;
+    tallAnchor.snap("open");
+    assert.equal(scrollBox.scrollTop, 619); // 595 + 40 - 16
+    anchorTarget.remove();
+    scrollBox.scrollHeight = prevScrollH;
+    scrollBox.clientHeight = prevClientH;
+    scrollBox.scrollTop = prevScrollTop;
+
+    // toggleArchiveSession runs upward-compression WAAPI, defers renderChatList while animating, and cancels on error
+    const prevSessionsArch = ex.state.sessions;
+    ex.state.sessions = [
+      { sessionId: "arch-ok", cwd: "/home/u/proj-arch", title: "Arch OK", updatedAt: "2026-12-01T10:00:00Z", archived: false },
+      { sessionId: "arch-fail", cwd: "/home/u/proj-arch", title: "Arch Fail", updatedAt: "2026-12-01T09:00:00Z", archived: false },
+    ];
+    ex.renderChatList();
+    const archWraps = getEl("chat-list").querySelectorAll(".chat-item-wrap");
+    assert.equal(archWraps.length, 2);
+    const archAnims = [];
+    for (const w of archWraps) {
+      w.offsetHeight = 36;
+      w.scrollHeight = 36;
+      w.animate = (frames, opts) => {
+        let resolveFin;
+        const finished = new Promise((r) => { resolveFin = r; });
+        const a = {
+          sid: w.dataset.sessionId,
+          frames,
+          opts,
+          finished,
+          cancelled: false,
+          onfinish: null,
+          oncancel: null,
+          finish() { resolveFin(); this.onfinish?.(); },
+          cancel() { this.cancelled = true; resolveFin(); this.oncancel?.(); },
+        };
+        archAnims.push(a);
+        return a;
+      };
+    }
+    const okArchP = ex.toggleArchiveSession(ex.state.sessions[0]);
+    assert.equal(ex.state.animatingArchiveIds.has("arch-ok"), true);
+    assert.equal(archAnims.length, 1);
+    assert.equal(archAnims[0].frames[1].transform, "translateY(-4px)");
+    archAnims[0].finish();
+    await okArchP;
+    assert.equal(ex.state.animatingArchiveIds.has("arch-ok"), false);
+
+    // HTTP failure cancels archive animation cleanly and unlocks session
+    ex.renderChatList();
+    const failWrap = getEl("chat-list").querySelectorAll(".chat-item-wrap").find((w) => w.dataset.sessionId === "arch-fail");
+    assert.ok(failWrap);
+    failWrap.offsetHeight = 36;
+    failWrap.scrollHeight = 36;
+    failWrap.animate = (frames, opts) => {
+      let resolveFin;
+      const finished = new Promise((r) => { resolveFin = r; });
+      const a = {
+        sid: "arch-fail",
+        frames,
+        opts,
+        finished,
+        cancelled: false,
+        onfinish: null,
+        oncancel: null,
+        cancel() { this.cancelled = true; resolveFin(); this.oncancel?.(); },
+      };
+      archAnims.push(a);
+      return a;
+    };
+    await ex.toggleArchiveSession(ex.state.sessions.find((s) => s.sessionId === "arch-fail"));
+    assert.equal(archAnims[1].cancelled, true);
+    assert.equal(ex.state.animatingArchiveIds.has("arch-fail"), false);
+    ex.state.sessions = prevSessionsArch;
+    ex.renderChatList();
+
+    // Arbitrary file attachments: #attach-image-input allows multiple files of any type, attachLocalFile handles text/binary/image & > 6 MiB rejection
+    assert.match(html, /<input id="attach-image-input" type="file" multiple hidden>/);
+    assert.equal(/<input id="attach-image-input"[^>]*\baccept=/i.test(html), false);
+    ex.state.attachments = [];
+    const logAtt = await ex.attachLocalFile({
+      name: "app.log",
+      type: "text/plain",
+      size: 12,
+      arrayBuffer: async () => new TextEncoder().encode("line1\nline2\n").buffer,
+    });
+    assert.equal(logAtt?.kind, "file");
+    assert.equal(logAtt?.text, "line1\nline2\n");
+
+    const pdfAtt = await ex.attachLocalFile({
+      name: "report.pdf",
+      type: "application/pdf",
+      size: 6,
+      arrayBuffer: async () => new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x00, 0x01]).buffer,
+    });
+    assert.equal(pdfAtt?.kind, "file");
+    assert.equal(typeof pdfAtt?.data, "string");
+    assert.equal(pdfAtt?.text, undefined);
+
+    const pngAtt = await ex.attachLocalFile({
+      name: "shot.png",
+      type: "image/png",
+      size: 4,
+      arrayBuffer: async () => new Uint8Array([137, 80, 78, 71]).buffer,
+    });
+    assert.equal(pngAtt?.kind, "image");
+    assert.equal(ex.state.attachments.length, 3);
+    assert.equal(getEl("attachment-chips").querySelectorAll(".chip-icon").length, 2);
+    assert.equal(getEl("attachment-chips").querySelectorAll(".chip-thumb").length, 1);
+
+    const bigReject = await ex.attachLocalFile({
+      name: "huge.zip",
+      type: "application/zip",
+      size: 6 * 1024 * 1024 + 5,
+    });
+    assert.equal(bigReject, null);
+    assert.equal(ex.state.attachments.length, 3);
+
+    const dropped = ex.extractFilesFromDataTransfer({
+      items: [{ kind: "file", getAsFile: () => ({ name: "crash.log", type: "text/plain" }) }],
+    });
+    assert.equal(dropped.length, 1);
+    assert.equal(dropped[0].name, "crash.log");
+    ex.state.attachments = [];
+    ex.renderAttachmentChips();
+
+    // Cold boot without attached ACP session omits retired models while retaining legacy display formatting and hydrating live agy catalogs
+    const prevActSessCat = ex.state.activeSession;
+    const prevDraftCat = ex.state.draftNewChat;
+    const prevCatMap = { ...ex.state.providerCatalogs };
+    ex.state.activeSession = { sessionId: "s-unattached", provider: "agy", configOptions: [], cwd: "/home/u/proj" };
+    ex.state.draftNewChat = false;
+    delete ex.state.providerCatalogs.agy;
+    ex.syncComposerControls();
+    ex.syncSettingsModelAndEffortOptions();
+    const coldFallbackIds = ex.getEffectiveConfigOptions()
+      .find((o) => o.id === "model")
+      .options.map((o) => o.value);
+    assert.equal(coldFallbackIds.includes("gemini-4-argon"), false);
+    assert.equal(coldFallbackIds.includes("gemini-3.8-flash"), false);
+    assert.equal(coldFallbackIds.includes("gpt-oss-120b-medium"), false);
+    assert.equal(ex.formatModelShortName("gemini-3.8-flash"), "Gemini 3.8 Flash");
+    assert.equal(ex.formatModelShortName("gemini-4-argon"), "Gemini 4 Argon");
+    assert.equal(ex.formatModelShortName("gpt-oss-120b-medium"), "GPT-OSS 120B (Medium)");
+
+    // WS acp_status with providerCatalogs.agy dynamically updates composer & Settings dropdowns and per-model effort tiers
+    fakeWs.emitMessage({
+      type: "acp_status",
+      status: { connected: true, version: "1.5.25" },
+      providers: { agy: { connected: true, version: "1.5.25" } },
+      providerCatalogs: {
+        agy: {
+          provider: "agy",
+          enabled: true,
+          connected: true,
+          configOptions: [
+            {
+              id: "model",
+              currentValue: "gemini-4-neon",
+              options: [
+                { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { value: "gemini-5-alpha", name: "Gemini 5 Alpha" },
+              ],
+            },
+            {
+              id: "mode",
+              currentValue: "default",
+              options: [{ value: "default", name: "Default" }],
+            },
+          ],
+          modelEfforts: {
+            "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+            "gemini-5-alpha": ["low", "high", "xhigh"],
+          },
+        },
+      },
+    });
+    const hydratedIds = ex.getEffectiveConfigOptions()
+      .find((o) => o.id === "model")
+      .options.map((o) => o.value);
+    assert.deepEqual(hydratedIds, ["gemini-4-neon", "gemini-5-alpha"]);
+    assert.deepEqual([...ex.getValidEffortsForModel("gemini-5-alpha")], ["low", "high", "xhigh"]);
+    assert.ok(getEl("model-menu").textContent.includes("Gemini 5 Alpha"));
+    assert.ok(getEl("set-default-model").textContent.includes("Gemini 5 Alpha"));
+
+    // ensureProviderCatalog("agy", { force: true }) fetches /api/providers/agy/catalog dynamically
+    win.__agyCatalogPayload = {
+      provider: "agy",
+      enabled: true,
+      connected: true,
+      configOptions: [
+        {
+          id: "model",
+          currentValue: "gemini-4-neon",
+          options: [
+            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+            { value: "gemini-5-pro", name: "Gemini 5 Pro" },
+          ],
+        },
+      ],
+      modelEfforts: { "gemini-5-pro": ["medium", "xhigh"] },
+    };
+    await ex.ensureProviderCatalog("agy", { force: true });
+    assert.ok(
+      ex.getEffectiveConfigOptions()
+        .find((o) => o.id === "model")
+        .options.some((o) => o.value === "gemini-5-pro"),
+    );
+    delete win.__agyCatalogPayload;
+    ex.state.activeSession = prevActSessCat;
+    ex.state.draftNewChat = prevDraftCat;
+    ex.state.providerCatalogs = prevCatMap;
+    ex.syncComposerControls();
+    ex.syncSettingsModelAndEffortOptions();
   } finally {
     for (const id of timers) clearTimeout(id);
+  }
+});
+
+test("public/app.js persists active chat across reloads, coordinates with usage_ui URL state, and isolates unsent composer drafts per chat", async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const usageJs = fs.readFileSync(path.join(ROOT_DIR, "public/usage_ui.js"), "utf8");
+  const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
+  const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
+  const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+
+  function wireParent(parent, nodes, refNode = null) {
+    let idx = refNode ? parent.childNodes.indexOf(refNode) : parent.childNodes.length;
+    if (idx < 0) idx = parent.childNodes.length;
+    const flat = [];
+    for (const n of nodes) {
+      if (!n) continue;
+      if (n.nodeType === 11) {
+        flat.push(...(n.childNodes || []));
+        n.childNodes = [];
+      } else {
+        flat.push(n);
+      }
+    }
+    for (const n of flat) {
+      if (n.parentNode) n.remove();
+      n.parentNode = parent;
+    }
+    parent.childNodes.splice(idx, 0, ...flat);
+    parent.children = parent.childNodes.filter((c) => c.nodeType === 1);
+    parent.childElementCount = parent.childNodes.length;
+    return flat[0] || null;
+  }
+
+  function makeNodeBase() {
+    return {
+      parentNode: null,
+      childNodes: [],
+      get firstChild() { return this.childNodes[0] || null; },
+      get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; },
+      get previousSibling() {
+        const siblings = this.parentNode?.childNodes || [];
+        const i = siblings.indexOf(this);
+        return i > 0 ? siblings[i - 1] : null;
+      },
+      get nextSibling() {
+        const siblings = this.parentNode?.childNodes || [];
+        const i = siblings.indexOf(this);
+        return i >= 0 && i + 1 < siblings.length ? siblings[i + 1] : null;
+      },
+      get previousElementSibling() {
+        let p = this.previousSibling;
+        while (p && p.nodeType !== 1) p = p.previousSibling;
+        return p || null;
+      },
+      get nextElementSibling() {
+        let n = this.nextSibling;
+        while (n && n.nodeType !== 1) n = n.nextSibling;
+        return n || null;
+      },
+      get isConnected() {
+        let cur = this;
+        while (cur?.parentNode) cur = cur.parentNode;
+        return cur?.id === "body" || cur?.tagName === "BODY" || Boolean(cur?._isDocRoot);
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const arr = this.parentNode.childNodes;
+        const i = arr.indexOf(this);
+        if (i >= 0) arr.splice(i, 1);
+        this.parentNode = null;
+      },
+      replaceWith(...nodes) {
+        if (!this.parentNode) return;
+        wireParent(this.parentNode, nodes, this);
+        this.remove();
+      },
+    };
+  }
+
+  function bootTab({
+    initialSearch = "",
+    initialHash = "",
+    sessionStore = new Map(),
+    localStore = new Map(),
+    sessions = [
+      { sessionId: "chat-new", cwd: "/home/u/proj-a", title: "Newest Chat", updatedAt: "2026-12-03T12:00:00Z", archived: false },
+      { sessionId: "chat-old", cwd: "/home/u/proj-b", title: "Older Chat", updatedAt: "2026-12-03T10:00:00Z", archived: false },
+      { sessionId: "chat-arch", cwd: "/home/u/proj-a", title: "Archived Chat", updatedAt: "2026-12-01T10:00:00Z", archived: true },
+    ],
+    promptFetchOverride = null,
+  } = {}) {
+    function makeText(s, parent = null) {
+      return Object.assign(makeNodeBase(), {
+        nodeType: 3,
+        parentNode: parent,
+        data: String(s ?? ""),
+        get nodeValue() { return this.data; },
+        set nodeValue(v) { this.data = String(v ?? ""); },
+        get textContent() { return this.data; },
+        set textContent(v) { this.data = String(v ?? ""); },
+      });
+    }
+
+    const makeEl = (tag = "DIV", id = "") => {
+      const attrs = new Map();
+      const classes = new Set();
+      const listeners = new Map();
+    let popoverOpen = false;
+      const el = Object.assign(makeNodeBase(), {
+        nodeType: 1,
+        id,
+        tagName: tag,
+        _isDocRoot: id === "prompt-input",
+        dataset: {},
+        style: { setProperty() {}, removeProperty() {} },
+        classList: {
+          add(...xs) { xs.forEach((x) => classes.add(x)); el.className = [...classes].join(" "); },
+          remove(...xs) { xs.forEach((x) => classes.delete(x)); el.className = [...classes].join(" "); },
+          toggle(x, f) {
+            const on = f === undefined ? !classes.has(x) : Boolean(f);
+            if (on) classes.add(x); else classes.delete(x);
+            el.className = [...classes].join(" ");
+          },
+          contains(x) { return classes.has(x); },
+        },
+        hidden: false,
+        innerHTML: "",
+        value: "",
+        checked: false,
+        disabled: false,
+        open: false,
+        scrollTop: 0,
+        scrollHeight: 0,
+        clientHeight: 600,
+        children: [],
+        childElementCount: 0,
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        removeEventListener() {},
+        dispatchEvent(ev) {
+          for (const fn of listeners.get(ev.type) || []) fn(ev);
+        },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.get(k) ?? null; },
+        removeAttribute(k) { attrs.delete(k); },
+        hasAttribute(k) { return attrs.has(k); },
+        contains(target) {
+          if (target === el) return true;
+          return (el.childNodes || []).some((c) => c === target || c.contains?.(target));
+        },
+        closest() { return null; },
+        querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+        querySelectorAll(sel) {
+          const parts = String(sel || "").split(",").map((s) => s.trim());
+          const out = [];
+          const walk = (n) => {
+            for (const c of n.childNodes || []) {
+              if (c.nodeType === 1) {
+                const hit = parts.some((p) => {
+                  if (p.startsWith(".")) return c.classList.contains(p.slice(1));
+                  return c.tagName.toLowerCase() === p.toLowerCase();
+                });
+                if (hit) out.push(c);
+                walk(c);
+              }
+            }
+          };
+          walk(el);
+          return out;
+        },
+        append(...nodes) { wireParent(el, nodes); },
+        appendChild(c) { wireParent(el, [c]); return c; },
+        insertBefore(n, ref) { return wireParent(el, [n], ref); },
+        replaceChildren(...nodes) { el.childNodes = []; wireParent(el, nodes); },
+        focus() {},
+        select() {},
+        scrollTo(opts) { if (opts && typeof opts.top === "number") el.scrollTop = opts.top; },
+        scrollIntoView() {},
+        getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
+        matches() { return false; },
+        getAnimations() { return []; },
+        showPopover() {},
+        hidePopover() {},
+        showModal() { el.open = true; },
+        close() { el.open = false; },
+      });
+      Object.defineProperties(el, {
+        className: {
+          enumerable: true,
+          get() { return [...classes].join(" "); },
+          set(v) {
+            classes.clear();
+            String(v || "").split(/\s+/).filter(Boolean).forEach((x) => classes.add(x));
+          },
+        },
+        textContent: {
+          enumerable: true,
+          get() {
+            return (el.childNodes || [])
+              .map((c) => (c.nodeType === 3 ? (c.data ?? c.nodeValue ?? "") : c.textContent))
+              .join("");
+          },
+          set(v) {
+            const s = String(v ?? "");
+            el.childNodes = s ? [makeText(s, el)] : [];
+            el.children = [];
+            el.childElementCount = el.childNodes.length;
+          },
+        },
+      });
+      return el;
+    };
+
+    const elCache = new Map();
+    const getEl = (id) => {
+      if (!htmlIds.has(id)) return null;
+      if (!elCache.has(id)) elCache.set(id, makeEl("DIV", id));
+      return elCache.get(id);
+    };
+
+    const timers = [];
+    const loc = {
+      protocol: "http:",
+      host: "127.0.0.1:5003",
+      pathname: "/",
+      search: initialSearch,
+      hash: initialHash,
+      origin: "http://127.0.0.1:5003",
+      replace(u) {
+        const parsed = new URL(String(u), "http://127.0.0.1:5003");
+        loc.pathname = parsed.pathname;
+        loc.search = parsed.search;
+        loc.hash = parsed.hash;
+      },
+    };
+    const historyCalls = [];
+    const history = {
+      replaceState(_st, _title, nextUrl) {
+        const str = String(nextUrl ?? "");
+        historyCalls.push(str);
+        const parsed = new URL(str, "http://127.0.0.1:5003");
+        loc.pathname = parsed.pathname;
+        loc.search = parsed.search;
+        loc.hash = parsed.hash;
+      },
+    };
+
+    const win = {
+      __historyCalls: historyCalls,
+      navigator: { clipboard: { async writeText() {} } },
+      document: {
+        hidden: false,
+        documentElement: makeEl("HTML", "html"),
+        body: makeEl("BODY", "body"),
+        fonts: { ready: Promise.resolve() },
+        getElementById: (id) => getEl(id),
+        querySelector: () => makeEl(),
+        querySelectorAll: () => [],
+        createElement: (tag) => makeEl(String(tag || "div").toUpperCase()),
+        createElementNS: (_ns, tag) => makeEl(String(tag || "svg").toUpperCase()),
+        createTextNode: (t) => makeText(t),
+        createDocumentFragment: () => Object.assign(makeEl("#FRAG"), { nodeType: 11 }),
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      location: loc,
+      history,
+      innerWidth: 1280,
+      innerHeight: 800,
+      sessionStorage: {
+        getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
+        setItem: (k, v) => sessionStore.set(k, String(v)),
+        removeItem: (k) => sessionStore.delete(k),
+      },
+      localStorage: {
+        getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+        setItem: (k, v) => localStore.set(k, String(v)),
+        removeItem: (k) => localStore.delete(k),
+      },
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      CSS: { supports: () => true, escape: (s) => String(s) },
+      HTMLElement: { prototype: {} },
+      HTMLButtonElement: { prototype: {} },
+      ResizeObserver: class { observe() {} disconnect() {} },
+      WebSocket: class {
+        static OPEN = 1;
+        constructor() { this.readyState = 1; }
+        addEventListener() {}
+        send() {}
+        close() {}
+      },
+      requestAnimationFrame: (fn) => { const id = setTimeout(fn, 0); timers.push(id); return id; },
+      cancelAnimationFrame: (id) => clearTimeout(id),
+      setTimeout: (fn, ms) => { if (ms > 100) return 0; const id = setTimeout(fn, ms); timers.push(id); return id; },
+      clearTimeout: (id) => clearTimeout(id),
+      setInterval: () => 1,
+      clearInterval() {},
+      __winListeners: {},
+      addEventListener(t, fn) { (win.__winListeners[t] ||= []).push(fn); },
+      removeEventListener(t, fn) {
+        if (win.__winListeners[t]) win.__winListeners[t] = win.__winListeners[t].filter((f) => f !== fn);
+      },
+      dispatchEvent(ev) {
+        for (const fn of win.__winListeners[ev.type] || []) fn(ev);
+      },
+      getComputedStyle: () => ({ display: "block" }),
+      fetch: async (url, init = {}) => {
+        const clean = String(url).split("?")[0];
+        if (clean === "/api/bootstrap") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                version: "0.3.36",
+                acp: { connected: true, version: "1.5.25", name: "Mock ACP" },
+                sessions: structuredClone(sessions),
+                workspaces: [],
+                projects: [],
+                skillCommands: [],
+                settings: { defaultCwd: "/home/u/proj-a", allowlist: [] },
+                usingDefaultPassword: false,
+                bindAddr: "127.0.0.1:5003",
+              }),
+          };
+        }
+        const histM = /^\/api\/sessions\/([^/]+)\/history$/.exec(clean);
+        if (histM) {
+          const sid = decodeURIComponent(histM[1]);
+          const found = sessions.find((s) => s.sessionId === sid);
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                hasDiskHistory: true,
+                source: "disk",
+                sessionId: sid,
+                cwd: found?.cwd || "/home/u/proj-a",
+                title: found?.title || sid,
+                messages: [{ id: "m-1", role: "user", text: `hi ${sid}` }],
+                acpAttached: true,
+              }),
+          };
+        }
+        const promptM = /^\/api\/sessions\/([^/]+)\/prompt$/.exec(clean);
+        if (promptM && promptFetchOverride) {
+          return promptFetchOverride(decodeURIComponent(promptM[1]), init);
+        }
+        if (/^\/api\/sessions\/([^/]+)\/resume$/.test(clean)) {
+          const sid = decodeURIComponent(/^\/api\/sessions\/([^/]+)\/resume$/.exec(clean)[1]);
+          return { ok: true, status: 200, text: async () => JSON.stringify({ sessionId: sid, acpAttached: true }) };
+        }
+        if (clean.startsWith("/api/usage")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                summary: { total_cost: 0, total_tokens: 0, gemini_cost: 0, claude_cost: 0, monitor_cost: 0 },
+                chats: [],
+                models: [],
+                buckets: [],
+                rate_cards: [],
+                scan: { transcript_count: 0, scan_ms: 1, scanned_at: "2026-12-04T00:00:00Z" },
+              }),
+          };
+        }
+        if (clean.startsWith("/api/quota")) {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ available: false, buckets: [] }) };
+        }
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, isGitRepo: false, files: [], nodes: [], available: false, members: [], messages: [] }) };
+      },
+    };
+    win.window = win;
+    win.globalThis = win;
+    win.console = console;
+    win.AbortController = AbortController;
+    win.URL = URL;
+    win.URLSearchParams = URLSearchParams;
+    win.structuredClone = structuredClone;
+    win.TextEncoder = TextEncoder;
+
+    vm.runInNewContext(usageJs, win, { filename: "public/usage_ui.js" });
+    vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
+    vm.runInNewContext(
+      js +
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, openNewChatDraft, removeDeletedSessionFromState, sendPromptText, setView, getComposerMarkdown, setComposerMarkdown, saveComposerDraftForKey, restoreComposerDraftForKey, clearComposerDraftForKey, readPersistedChatId, persistActiveChatId, syncSendButtonState };",
+      win,
+      { filename: "public/app.js" },
+    );
+    return { win, timers, loc, getEl };
+  }
+
+  const sharedLocal = new Map();
+  const tab1Session = new Map();
+  const cleanupTimers = [];
+
+  try {
+    // 1. Fresh boot selects newest non-archived session & persists URL + sessionStorage + localStorage
+    const t1 = bootTab({ sessionStore: tab1Session, localStore: sharedLocal });
+    cleanupTimers.push(t1.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    let ex = t1.win.__testExports;
+    assert.equal(ex.state.activeChatId, "chat-new");
+    assert.equal(t1.loc.search, "?chat=chat-new");
+    assert.equal(tab1Session.get("agyremote.activeChatId"), "chat-new");
+    assert.equal(sharedLocal.get("agyremote.activeChatId"), "chat-new");
+
+    // 2. Switch to chat-old, simulate same-tab F5 reload with ?chat=chat-old
+    await ex.selectSession("chat-old", "/home/u/proj-b");
+    assert.equal(t1.loc.search, "?chat=chat-old");
+    assert.equal(tab1Session.get("agyremote.activeChatId"), "chat-old");
+    assert.equal(sharedLocal.get("agyremote.activeChatId"), "chat-old");
+
+    const t1Reload = bootTab({ initialSearch: t1.loc.search, sessionStore: tab1Session, localStore: sharedLocal });
+    cleanupTimers.push(t1Reload.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    ex = t1Reload.win.__testExports;
+    assert.equal(ex.state.activeChatId, "chat-old");
+    assert.equal(t1Reload.loc.search, "?chat=chat-old");
+
+    // 3. Multi-tab isolation & /login redirect fallback (per-tab sessionStorage beats shared localStorage)
+    const tab2Session = new Map();
+    const t2 = bootTab({ initialSearch: "?chat=chat-new", sessionStore: tab2Session, localStore: sharedLocal });
+    cleanupTimers.push(t2.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(t2.win.__testExports.state.activeChatId, "chat-new");
+    assert.equal(sharedLocal.get("agyremote.activeChatId"), "chat-new");
+
+    // Fresh Tab 3 (empty search + empty sessionStorage) uses shared localStorage fallback ("chat-new")
+    const t3 = bootTab({ initialSearch: "", sessionStore: new Map(), localStore: sharedLocal });
+    cleanupTimers.push(t3.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(t3.win.__testExports.state.activeChatId, "chat-new");
+    assert.equal(t3.loc.search, "?chat=chat-new");
+
+    // Simulate Tab 1 bouncing through /login and landing back on bare "/" (empty search, but tab1Session="chat-old")
+    const t1AfterLogin = bootTab({ initialSearch: "", sessionStore: tab1Session, localStore: sharedLocal });
+    cleanupTimers.push(t1AfterLogin.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(t1AfterLogin.win.__testExports.state.activeChatId, "chat-old");
+    assert.equal(t1AfterLogin.loc.search, "?chat=chat-old");
+
+    // 4. Stale/deleted ?chat= falls back cleanly to newest active; empty sessions clears stale ?chat=
+    const tDeleted = bootTab({ initialSearch: "?chat=missing-999", sessionStore: new Map(), localStore: new Map() });
+    cleanupTimers.push(tDeleted.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(tDeleted.win.__testExports.state.activeChatId, "chat-new");
+    assert.equal(tDeleted.loc.search, "?chat=chat-new");
+
+    const tEmpty = bootTab({
+      initialSearch: "?chat=missing-999&view=usage",
+      sessionStore: new Map([["agyremote.activeChatId", "missing-999"]]),
+      localStore: new Map([["agyremote.activeChatId", "missing-999"]]),
+      sessions: [],
+    });
+    cleanupTimers.push(tEmpty.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(tEmpty.win.__testExports.state.activeChatId, null);
+    assert.equal(new URLSearchParams(tEmpty.loc.search).get("chat"), null);
+    assert.equal(new URLSearchParams(tEmpty.loc.search).get("view"), "usage");
+    assert.equal(tEmpty.win.__testExports.state.inUsage, true);
+
+    // 5. Usage URL coexistence (?chat= survives setView("usage") + setView("chat") clearUsageUrl)
+    const tUsage = bootTab({ initialSearch: "?chat=chat-old", sessionStore: new Map(), localStore: new Map() });
+    cleanupTimers.push(tUsage.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    let uex = tUsage.win.__testExports;
+    uex.setView("usage");
+    await new Promise((r) => setTimeout(r, 20));
+    const usageParams = new URLSearchParams(tUsage.loc.search);
+    assert.equal(usageParams.get("chat"), "chat-old");
+    assert.equal(usageParams.get("view"), "usage");
+    uex.setView("chat");
+    const afterChatParams = new URLSearchParams(tUsage.loc.search);
+    assert.equal(afterChatParams.get("chat"), "chat-old");
+    assert.equal(afterChatParams.get("view"), null);
+
+    // openNewChatDraft clears ?chat & sessionStorage while keeping localStorage fallback
+    const lsDraft = new Map();
+    const ssDraft = new Map();
+    const tDraftNav = bootTab({ sessionStore: ssDraft, localStore: lsDraft });
+    cleanupTimers.push(tDraftNav.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    let dex = tDraftNav.win.__testExports;
+    assert.equal(lsDraft.get("agyremote.activeChatId"), "chat-new");
+    dex.openNewChatDraft();
+    assert.equal(tDraftNav.loc.search, "");
+    assert.equal(ssDraft.get("agyremote.activeChatId"), undefined);
+    assert.equal(lsDraft.get("agyremote.activeChatId"), "chat-new");
+
+    // removeDeletedSessionFromState cleans deleted stored ID & draft before picking next session
+    await dex.selectSession("chat-old", "/home/u/proj-b");
+    dex.setComposerMarkdown("Unsent deleted text", { focus: false });
+    dex.saveComposerDraftForKey("chat-old");
+    dex.removeDeletedSessionFromState("chat-old");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(dex.state.activeChatId, "chat-new");
+    assert.equal(dex.state.composerDrafts.has("chat-old"), false);
+    assert.equal(dex.getComposerMarkdown(), "");
+
+    // 6. Per-chat composer draft isolation (multiline + code fence + attachments + pagehide reload + cross-chat error rollback)
+    let rejectPendingSend;
+    const promptFailOnce = () =>
+      new Promise((resolve) => {
+        rejectPendingSend = () =>
+          resolve({
+            ok: false,
+            status: 500,
+            text: async () => JSON.stringify({ error: "Simulated prompt HTTP 500" }),
+          });
+      });
+    const draftSessionStore = new Map();
+    const tComp = bootTab({
+      sessionStore: draftSessionStore,
+      localStore: new Map(),
+    });
+    cleanupTimers.push(tComp.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    let cex = tComp.win.__testExports;
+    const chatNewCodeDraft = "Inspect `foo`\n\n```js\nconst a = 1;\n```";
+    cex.setComposerMarkdown(chatNewCodeDraft, { focus: false });
+    cex.state.attachments = [{ kind: "file", name: "notes.txt", text: "hi" }];
+    cex.syncSendButtonState();
+
+    // Switch to chat-old: saves chat-new's markdown & attachments and starts chat-old clean
+    await cex.selectSession("chat-old", "/home/u/proj-b");
+    assert.equal(cex.getComposerMarkdown(), "");
+    assert.equal(cex.state.attachments.length, 0);
+
+    cex.setComposerMarkdown("Draft for old chat", { focus: false });
+    cex.openNewChatDraft({ project: { key: "proj-a", name: "proj-a", cwd: "/home/u/proj-a" } });
+    assert.equal(cex.getComposerMarkdown(), "");
+    cex.setComposerMarkdown("New conversation prompt", { focus: false });
+    // Clicking "Change project" (openNewChatDraft again while already in __draft__) keeps __draft__ intact
+    cex.openNewChatDraft();
+    assert.equal(cex.getComposerMarkdown(), "New conversation prompt");
+
+    // Return to chat-new: exact markdown + attachments return
+    await cex.selectSession("chat-new", "/home/u/proj-a");
+    assert.equal(cex.getComposerMarkdown(), chatNewCodeDraft);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(cex.state.attachments.map((a) => a.name))),
+      ["notes.txt"],
+    );
+
+    // Flush via pagehide and reload a fresh tab context sharing draftSessionStore
+    tComp.win.dispatchEvent({ type: "pagehide" });
+    const tCompReload = bootTab({
+      initialSearch: tComp.loc.search,
+      sessionStore: draftSessionStore,
+      localStore: new Map(),
+      promptFetchOverride: promptFailOnce,
+    });
+    cleanupTimers.push(tCompReload.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    let rex = tCompReload.win.__testExports;
+    assert.equal(rex.state.activeChatId, "chat-new");
+    assert.equal(rex.getComposerMarkdown(), chatNewCodeDraft);
+    // Attachments are memory-only across full page reloads
+    assert.equal(rex.state.attachments.length, 0);
+
+    // Cross-chat failed-send rollback: send in chat-new, immediately switch to chat-old BEFORE reject
+    const sendPromise = rex.sendPromptText();
+    await new Promise((r) => setTimeout(r, 15));
+    await rex.selectSession("chat-old", "/home/u/proj-b");
+    assert.equal(rex.getComposerMarkdown(), "Draft for old chat");
+    rejectPendingSend();
+    await sendPromise;
+
+    // chat-old's live composer must remain completely intact; chat-new gets its failed draft restored
+    assert.equal(rex.getComposerMarkdown(), "Draft for old chat");
+    await rex.selectSession("chat-new", "/home/u/proj-a");
+    assert.equal(rex.getComposerMarkdown(), chatNewCodeDraft);
+
+    // Successful send clears that chat's stored draft from memory and sessionStorage
+    const tSendClear = bootTab({ sessionStore: draftSessionStore, localStore: new Map() });
+    cleanupTimers.push(tSendClear.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    const sex = tSendClear.win.__testExports;
+    assert.equal(sex.state.activeChatId, "chat-new");
+    assert.equal(sex.getComposerMarkdown(), chatNewCodeDraft);
+    await sex.sendPromptText();
+    assert.equal(sex.getComposerMarkdown(), "");
+    assert.equal(sex.state.composerDrafts.has("chat-new"), false);
+    const persistedAfterSend = JSON.parse(draftSessionStore.get("agyremote.composerDrafts") || "{}");
+    assert.equal(persistedAfterSend["chat-new"], undefined);
+    assert.equal(persistedAfterSend["chat-old"], "Draft for old chat");
+  } finally {
+    for (const arr of cleanupTimers) {
+      for (const id of arr) clearTimeout(id);
+    }
+  }
+});
+
+test("public web desktop ergonomics: native cursors, window focus dimming, sidebar resize, scroll memory, hover prefetch, command palette & global shortcuts", async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const stylesCss = fs.readFileSync(path.join(ROOT_DIR, "public/styles.css"), "utf8");
+  const usageJs = fs.readFileSync(path.join(ROOT_DIR, "public/usage_ui.js"), "utf8");
+  const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
+  const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
+  const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+
+  // 1. CSS desktop-physics & cursor audit
+  assert.match(stylesCss, /button\s*\{\s*cursor:\s*default;/);
+  assert.match(stylesCss, /a\[href\]\s*\{\s*cursor:\s*pointer;/);
+  assert.match(stylesCss, /\.inline-link-btn\s*\{[^}]*cursor:\s*pointer;/);
+  assert.match(stylesCss, /\.md-file-link\s*\{[^}]*cursor:\s*pointer;/);
+  const pointerRules = [...stylesCss.matchAll(/([^\n{}]+)\s*\{[^}]*cursor:\s*pointer;/g)].map((m) => m[1].trim());
+  assert.deepEqual(pointerRules, ["a[href]", ".inline-link-btn", ".md-file-link"]);
+  assert.match(stylesCss, /::selection\s*\{[^}]*background:\s*var\(--selection-bg\)/);
+  assert.match(stylesCss, /scrollbar-color:\s*var\(--scrollbar-thumb\)\s+var\(--scrollbar-track\)/);
+  assert.match(stylesCss, /@supports\s+not\s*\(scrollbar-color:\s*auto\)\s*\{[^}]*scrollbar-width:\s*auto;/);
+  assert.match(stylesCss, /body\.window-unfocused\s+\.topbar-title/);
+  assert.match(stylesCss, /\.sidebar-resizer\s*\{[^}]*cursor:\s*col-resize;/);
+  assert.match(stylesCss, /\.cmd-palette-dialog\[open\]\s*\{[^}]*display:\s*flex;/);
+  assert.match(stylesCss, /\.cmd-palette-dialog\s*\{[^}]*transition-behavior:\s*allow-discrete;/s);
+  assert.match(stylesCss, /\.cmd-palette-dialog\[open\]:where\(:not\(\[data-closing\]\)\)\s*\{[^}]*@starting-style\s*\{/s);
+  assert.equal(/transition:\s*[^;]*\ballow-discrete\b/.test(stylesCss), false);
+  assert.match(stylesCss, /\.ui-dialog\.settings-dialog\[open\]\s*\{[^}]*display:\s*flex;/);
+  assert.match(stylesCss, /\.ui-tooltip:is\(:popover-open,\s*\.is-open\)\s*\{[^}]*display:\s*flex;/);
+  assert.match(stylesCss, /@supports not selector\(:popover-open\)\s*\{[^}]*\.ui-tooltip:not\(\.is-open\)\s*\{[^}]*display:\s*none;/);
+  assert.match(html, /<dialog id="settings-dialog" class="ui-dialog settings-dialog" closedby="any" aria-labelledby="settings-dialog-title">/);
+  assert.equal(html.includes('id="view-settings"'), false);
+  assert.equal(html.includes('id="btn-settings-back"'), false);
+  assert.match(html, /<div id="toast-region" class="toast-region" popover="manual" aria-live="polite"><\/div>/);
+  assert.match(html, /<div id="ui-tooltip" class="ui-tooltip" popover="hint" role="tooltip"><\/div>/);
+  assert.equal(/id="btn-command-palette"[^>]*\btitle=/.test(html), false);
+  assert.match(stylesCss, /\.settings-header h1:focus,\s*\n\.settings-header h1:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+  assert.equal(/\.settings-header h1:focus-visible\s*\{[^}]*var\(--accent\)/.test(stylesCss), false);
+  assert.match(stylesCss, /\.usage-header h1:focus,\s*\n\.usage-header h1:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+  assert.equal(/\.usage-header h1:focus-visible\s*\{[^}]*var\(--accent\)/.test(stylesCss), false);
+  assert.match(stylesCss, /\.cmd-palette-input:focus,\s*\n\.cmd-palette-input:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+  assert.match(stylesCss, /\.ui-input:focus,\s*\n\.ui-input:focus-visible\s*\{[^}]*outline:\s*none;[^}]*border-color:\s*var\(--border-strong\);/s);
+  assert.match(stylesCss, /\.ui-textarea:focus,\s*\n\.ui-textarea:focus-visible\s*\{[^}]*outline:\s*none;[^}]*border-color:\s*var\(--border-strong\);/s);
+  assert.match(stylesCss, /\.model-picker-search:focus,\s*\n\.model-picker-search:focus-visible\s*\{[^}]*outline:\s*none;[^}]*border-color:\s*var\(--border-strong\);/s);
+  assert.match(stylesCss, /button:focus-visible,\s*\nselect:focus-visible,\s*\ninput\[type="checkbox"\]:focus-visible,\s*\ninput\[type="radio"\]:focus-visible,\s*\ninput\[type="range"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent\);/s);
+  assert.match(stylesCss, /input:where\(:not\(\[type="checkbox"\],\s*\[type="radio"\],\s*\[type="range"\]\)\):focus,\s*\ninput:where\(:not\(\[type="checkbox"\],\s*\[type="radio"\],\s*\[type="range"\]\)\):focus-visible,\s*\ntextarea:focus,\s*\ntextarea:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+  const accentOutlineBlocks = [...stylesCss.matchAll(/([^{}]+)\{[^}]*outline:\s*2px solid var\(--accent\)/g)].map((m) => m[1]);
+  assert.equal(accentOutlineBlocks.some((sel) => /(^|[\s,])(input|textarea):focus-visible\b/.test(sel)), false);
+  assert.equal(/color-mix\(/i.test(stylesCss), false);
+  assert.equal(/--[a-z0-9-]+-soft/i.test(stylesCss), false);
+  assert.equal(/text-transform:\s*uppercase/i.test(stylesCss), false);
+  assert.equal(/font-weight:\s*(600|700)\b/i.test(stylesCss), false);
+  assert.equal(/\bblur\(/i.test(stylesCss), false);
+
+  function wireParent(parent, nodes, refNode = null) {
+    let idx = refNode ? parent.childNodes.indexOf(refNode) : parent.childNodes.length;
+    if (idx < 0) idx = parent.childNodes.length;
+    const flat = [];
+    for (const n of nodes) {
+      if (!n) continue;
+      if (n.nodeType === 11) {
+        flat.push(...(n.childNodes || []));
+        n.childNodes = [];
+      } else {
+        flat.push(n);
+      }
+    }
+    for (const n of flat) {
+      if (n.parentNode) n.remove();
+      n.parentNode = parent;
+    }
+    parent.childNodes.splice(idx, 0, ...flat);
+    parent.children = parent.childNodes.filter((c) => c.nodeType === 1);
+    parent.childElementCount = parent.childNodes.length;
+    return flat[0] || null;
+  }
+
+  function makeNodeBase() {
+    return {
+      parentNode: null,
+      childNodes: [],
+      get firstChild() { return this.childNodes[0] || null; },
+      get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; },
+      remove() {
+        if (!this.parentNode) return;
+        const arr = this.parentNode.childNodes;
+        const i = arr.indexOf(this);
+        if (i >= 0) arr.splice(i, 1);
+        this.parentNode = null;
+      },
+      replaceWith(...nodes) {
+        if (!this.parentNode) return;
+        wireParent(this.parentNode, nodes, this);
+        this.remove();
+      },
+    };
+  }
+
+  function makeText(s, parent = null) {
+    return Object.assign(makeNodeBase(), {
+      nodeType: 3,
+      parentNode: parent,
+      data: String(s ?? ""),
+      get nodeValue() { return this.data; },
+      set nodeValue(v) { this.data = String(v ?? ""); },
+      get textContent() { return this.data; },
+      set textContent(v) { this.data = String(v ?? ""); },
+    });
+  }
+
+  let allowOverlaySupport = true;
+  let win;
+  const makeEl = (tag = "DIV", id = "") => {
+    const attrs = new Map();
+    const classes = new Set();
+    const listeners = new Map();
+    const styleProps = new Map();
+    let popoverOpen = false;
+    const el = Object.assign(makeNodeBase(), {
+      nodeType: 1,
+      id,
+      tagName: tag,
+      _isDocRoot: id === "prompt-input",
+      dataset: {},
+      style: {
+        setProperty(k, v) { styleProps.set(k, String(v)); },
+        getPropertyValue(k) { return styleProps.get(k) || ""; },
+        removeProperty(k) { styleProps.delete(k); },
+      },
+      classList: {
+        add(...xs) { xs.forEach((x) => classes.add(x)); el.className = [...classes].join(" "); },
+        remove(...xs) { xs.forEach((x) => classes.delete(x)); el.className = [...classes].join(" "); },
+        toggle(x, f) {
+          const on = f === undefined ? !classes.has(x) : Boolean(f);
+          if (on) classes.add(x); else classes.delete(x);
+          el.className = [...classes].join(" ");
+        },
+        contains(x) { return classes.has(x); },
+      },
+      hidden: false,
+      innerHTML: "",
+      value: "",
+      checked: false,
+      disabled: false,
+      open: false,
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 600,
+      children: [],
+      childElementCount: 0,
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      dispatchEvent(ev) {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+      contains(target) {
+        if (target === el) return true;
+        return (el.childNodes || []).some((c) => c === target || c.contains?.(target));
+      },
+      closest(sel) {
+        const wanted = String(sel || "").split(",").map((s) => s.trim().toLowerCase());
+        let cur = el;
+        while (cur) {
+          if (cur.nodeType === 1) {
+            const t = cur.tagName.toLowerCase();
+            if (
+              wanted.some(
+                (w) =>
+                  w === t ||
+                  (w.startsWith("#") && cur.id === w.slice(1)) ||
+                  (w.startsWith(".") && cur.classList.contains(w.slice(1))),
+              )
+            ) {
+              return cur;
+            }
+          }
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const parts = String(sel || "").split(",").map((s) => s.trim());
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.childNodes || []) {
+            if (c.nodeType === 1) {
+              const hit = parts.some((p) => {
+                if (p.startsWith(".")) return c.classList.contains(p.slice(1));
+                if (p.startsWith("#")) return c.id === p.slice(1);
+                return c.tagName.toLowerCase() === p.toLowerCase();
+              });
+              if (hit) out.push(c);
+              walk(c);
+            }
+          }
+        };
+        walk(el);
+        return out;
+      },
+      append(...nodes) { wireParent(el, nodes); },
+      appendChild(c) { wireParent(el, [c]); return c; },
+      insertBefore(n, ref) { return wireParent(el, [n], ref); },
+      replaceChildren(...nodes) { el.childNodes = []; wireParent(el, nodes); },
+      focus() { if (win) win.document.activeElement = el; },
+      blur() { if (win && win.document.activeElement === el) win.document.activeElement = win.document.body; },
+      select() {},
+      click() { el.dispatchEvent({ type: "click", target: el, preventDefault() {}, stopPropagation() {} }); },
+      scrollTo(opts) { if (opts && typeof opts.top === "number") el.scrollTop = opts.top; },
+      scrollIntoView() {},
+      getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
+      matches(sel) { return sel === ":popover-open" ? popoverOpen : false; },
+      getAnimations() { return []; },
+      showPopover() { popoverOpen = true; },
+      hidePopover() { popoverOpen = false; },
+      showModal() { el.open = true; },
+      close() {
+        if (!el.open) return;
+        el.open = false;
+        el.dispatchEvent({ type: "close", target: el });
+      },
+    });
+    Object.defineProperties(el, {
+      className: {
+        enumerable: true,
+        get() { return [...classes].join(" "); },
+        set(v) {
+          classes.clear();
+          String(v || "").split(/\s+/).filter(Boolean).forEach((x) => classes.add(x));
+        },
+      },
+      textContent: {
+        enumerable: true,
+        get() {
+          return (el.childNodes || [])
+            .map((c) => (c.nodeType === 3 ? (c.data ?? c.nodeValue ?? "") : c.textContent))
+            .join("");
+        },
+        set(v) {
+          const s = String(v ?? "");
+          el.childNodes = s ? [makeText(s, el)] : [];
+          el.children = [];
+          el.childElementCount = el.childNodes.length;
+        },
+      },
+      isConnected: {
+        enumerable: true,
+        get() {
+          let cur = el;
+          while (cur?.parentNode) cur = cur.parentNode;
+          return Boolean(
+            (cur?.id && htmlIds.has(cur.id)) ||
+              cur?.id === "body" ||
+              cur?.tagName === "BODY" ||
+              cur?._isDocRoot,
+          );
+        },
+      },
+    });
+    return el;
+  };
+
+  const elCache = new Map();
+  const getEl = (id) => {
+    if (!htmlIds.has(id)) return null;
+    if (!elCache.has(id)) {
+      const tag = id === "cmd-palette-input" || id === "chat-search" ? "INPUT" : id.endsWith("-dialog") ? "DIALOG" : "DIV";
+      elCache.set(id, makeEl(tag, id));
+    }
+    return elCache.get(id);
+  };
+
+  const timers = [];
+  const fetchLog = [];
+  const localStore = new Map();
+  const sessionStore = new Map();
+  const docEl = makeEl("HTML", "html");
+  const bodyEl = makeEl("BODY", "body");
+
+  let releaseSlowHistory = null;
+  const slowHistoryGate = new Promise((r) => { releaseSlowHistory = r; });
+  let slowHistoryUsed = false;
+  const deferredHistoryBySid = new Map();
+  const deferredEnvBySid = new Map();
+  let activeStartViewTransition = null;
+
+  const sessions = [
+    { sessionId: "chat-a", cwd: "/home/u/proj-a", title: "Alpha Refactor", updatedAt: "2026-12-05T12:00:00Z", archived: false },
+    { sessionId: "chat-b", cwd: "/home/u/proj-a", title: "Beta Fix", updatedAt: "2026-12-05T11:00:00Z", archived: false },
+    { sessionId: "chat-prefetch", cwd: "/home/u/proj-b", title: "Prefetch Target", updatedAt: "2026-12-05T10:00:00Z", archived: false },
+  ];
+
+  const settingsPanels = ["general", "models", "permissions", "acp", "storage", "devices", "security"].map((name) => {
+    const navBtn = makeEl("BUTTON");
+    navBtn.dataset.panel = name;
+    if (name === "general") navBtn.setAttribute("aria-current", "page");
+    const panelEl = makeEl("DIV");
+    panelEl.dataset.panel = name;
+    panelEl.hidden = name !== "general";
+    return { navBtn, panelEl };
+  });
+  const btnCloseSettings = getEl("btn-close-settings");
+  if (btnCloseSettings) btnCloseSettings.dataset.dialogClose = "settings-dialog";
+
+  win = {
+    navigator: { platform: "Linux x86_64", userAgent: "Mozilla/5.0", clipboard: { async writeText() {} } },
+    document: {
+      hidden: false,
+      activeElement: bodyEl,
+      hasFocus: () => true,
+      documentElement: docEl,
+      body: bodyEl,
+      fonts: { ready: Promise.resolve() },
+      getElementById: (id) => getEl(id),
+      querySelector: () => makeEl(),
+      querySelectorAll: (sel) => {
+        if (sel === "dialog") {
+          return [
+            getEl("command-palette-dialog"),
+            getEl("settings-dialog"),
+            getEl("pair-device-dialog"),
+          ].filter(Boolean);
+        }
+        if (sel === "[data-dialog-close]") return [btnCloseSettings].filter(Boolean);
+        if (sel === "#settings-nav [data-panel]") return settingsPanels.map((p) => p.navBtn);
+        if (sel === ".settings-panel") return settingsPanels.map((p) => p.panelEl);
+        return [];
+      },
+      createElement: (tag) => makeEl(String(tag || "div").toUpperCase()),
+      createElementNS: (_ns, tag) => makeEl(String(tag || "svg").toUpperCase()),
+      createTextNode: (t) => makeText(t),
+      createDocumentFragment: () => Object.assign(makeEl("#FRAG"), { nodeType: 11 }),
+      addEventListener() {},
+      removeEventListener() {},
+      startViewTransition: (arg) => {
+        if (typeof activeStartViewTransition === "function") {
+          return activeStartViewTransition(arg);
+        }
+        if (typeof arg === "function") arg();
+        else if (typeof arg?.update === "function") arg.update();
+        return {
+          ready: Promise.resolve(),
+          updateCallbackDone: Promise.resolve(),
+          finished: Promise.resolve(),
+          skipTransition() {},
+        };
+      },
+    },
+    location: { protocol: "http:", host: "127.0.0.1:5003", pathname: "/", search: "", hash: "", origin: "http://127.0.0.1:5003", replace() {} },
+    history: { replaceState() {} },
+    innerWidth: 1440,
+    innerHeight: 900,
+    sessionStorage: {
+      getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
+      setItem: (k, v) => sessionStore.set(k, String(v)),
+      removeItem: (k) => sessionStore.delete(k),
+    },
+    localStorage: {
+      getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+      setItem: (k, v) => localStore.set(k, String(v)),
+      removeItem: (k) => localStore.delete(k),
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    CSS: { supports: (prop) => (prop === "overlay" ? allowOverlaySupport : true), escape: (s) => String(s) },
+    HTMLElement: { prototype: {} },
+    HTMLButtonElement: { prototype: {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    WebSocket: class {
+      static OPEN = 1;
+      constructor() { this.readyState = 1; }
+      addEventListener() {}
+      send() {}
+      close() {}
+    },
+    requestAnimationFrame: (fn) => { const id = setTimeout(fn, 0); timers.push(id); return id; },
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    setTimeout: (fn, ms) => { const id = setTimeout(fn, ms); timers.push(id); return id; },
+    clearTimeout: (id) => clearTimeout(id),
+    setInterval: () => 1,
+    clearInterval() {},
+    __winListeners: {},
+    addEventListener(t, fn) { (win.__winListeners[t] ||= []).push(fn); },
+    removeEventListener(t, fn) {
+      if (win.__winListeners[t]) win.__winListeners[t] = win.__winListeners[t].filter((f) => f !== fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of win.__winListeners[ev.type] || []) fn(ev);
+    },
+    getComputedStyle: () => ({
+      display: "block",
+      getPropertyValue(k) { return docEl.style.getPropertyValue(k); },
+    }),
+    fetch: async (url, init = {}) => {
+      const clean = String(url).split("?")[0];
+      const method = init.method || "GET";
+      const reqEntry = { url: clean, fullUrl: String(url), method, hasSignal: Boolean(init?.signal), signal: init?.signal || null };
+      fetchLog.push(reqEntry);
+      if (clean === "/api/bootstrap") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              version: "0.3.36",
+              acp: { connected: true, version: "1.5.25", name: "Mock ACP" },
+              sessions: structuredClone(sessions),
+              workspaces: [],
+              projects: [],
+              skillCommands: [],
+              settings: { defaultCwd: "/home/u/proj-a", allowlist: [] },
+              usingDefaultPassword: false,
+              bindAddr: "127.0.0.1:5003",
+            }),
+        };
+      }
+      const histM = /^\/api\/sessions\/([^/]+)\/history$/.exec(clean);
+      if (histM) {
+        const sid = decodeURIComponent(histM[1]);
+        if (sid === "chat-prefetch" && !slowHistoryUsed) {
+          slowHistoryUsed = true;
+          await slowHistoryGate;
+        }
+        if (deferredHistoryBySid.has(sid)) {
+          await deferredHistoryBySid.get(sid);
+        }
+        const found = sessions.find((s) => s.sessionId === sid) || null;
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              hasDiskHistory: true,
+              source: "disk",
+              sessionId: sid,
+              cwd: found?.cwd || "/home/u/proj-a",
+              title: found?.title || sid,
+              messages: [{ id: `m-${sid}-1`, role: "user", text: `hello ${sid}` }],
+              acpAttached: true,
+            }),
+        };
+      }
+      if (clean === "/api/workspace/environment") {
+        const uObj = new URL(url, "http://127.0.0.1");
+        const qSid = uObj.searchParams.get("sessionId") || "";
+        const qCwd = uObj.searchParams.get("cwd") || "";
+        if (deferredEnvBySid.has(qSid)) {
+          await deferredEnvBySid.get(qSid);
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              environment: [
+                ["Project", qSid || "proj"],
+                ["Workspace", qCwd || "None"],
+              ],
+              context: {
+                used: 1234,
+                size: 1048576,
+                usedPct: 0,
+                freeTokens: 1047342,
+                breakdown: [],
+                topConsumers: [],
+              },
+              loaded: [],
+            }),
+        };
+      }
+      if (/^\/api\/sessions\/([^/]+)\/resume$/.test(clean)) {
+        const sid = decodeURIComponent(/^\/api\/sessions\/([^/]+)\/resume$/.exec(clean)[1]);
+        return { ok: true, status: 200, text: async () => JSON.stringify({ sessionId: sid, acpAttached: true }) };
+      }
+      if (clean === "/api/settings") {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ defaultCwd: "/home/u/proj-a", allowlist: [] }) };
+      }
+      if (clean === "/api/auth/sessions") {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ sessions: [] }) };
+      }
+      if (/^\/api\/sessions\/([^/]+)\/prompt$/.test(clean)) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, busy: true }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, isGitRepo: false, files: [], nodes: [], available: false, members: [], messages: [] }) };
+    },
+  };
+  win.window = win;
+  win.globalThis = win;
+  win.console = console;
+  win.AbortController = AbortController;
+  win.URL = URL;
+  win.URLSearchParams = URLSearchParams;
+  win.structuredClone = structuredClone;
+  win.TextEncoder = TextEncoder;
+
+  try {
+    vm.runInNewContext(usageJs, win, { filename: "public/usage_ui.js" });
+    vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
+    vm.runInNewContext(
+      js +
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, sendPromptText, setView, openSettingsView, closeSettingsModal, showToast, applySidebarWidth, clampInspectorWidth, scoreFuzzyMatch, scheduleSessionPrefetch, cancelScheduledSessionPrefetch, saveScrollPositionForSession, restoreScrollPositionForSession, getOrderedVisibleSidebarSessions, refreshEnvironment, renderEnvironmentPane, reconcileCachedSession, switchInspectorTab, normalizeHexColor, getContrastingFg, computeCustomAccentVars, computeCustomBgVars, applyAppearanceColors, RECONCILE_FRESH_MS };",
+      win,
+      { filename: "public/app.js" },
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    const ex = win.__testExports;
+    assert.equal(ex.state.activeChatId, "chat-a");
+
+    // 2. Window focus dimming
+    assert.equal(bodyEl.classList.contains("window-unfocused"), false);
+    win.dispatchEvent({ type: "blur" });
+    assert.equal(bodyEl.classList.contains("window-unfocused"), true);
+    win.dispatchEvent({ type: "focus" });
+    assert.equal(bodyEl.classList.contains("window-unfocused"), false);
+
+    // 3. Left sidebar resizing & clamping + dblclick reset
+    assert.equal(ex.applySidebarWidth(100, true), 210);
+    assert.equal(ex.applySidebarWidth(340, true), 340);
+    assert.equal(localStore.get("agyremote_sidebar_width"), "340");
+    assert.equal(docEl.style.getPropertyValue("--sidebar-width"), "340px");
+    // Inspector clamping respects custom sidebar width (1440 - 340 - 300 = 800)
+    assert.equal(ex.clampInspectorWidth(900), 800);
+    getEl("sidebar-resizer").dispatchEvent({ type: "dblclick" });
+    assert.equal(docEl.style.getPropertyValue("--sidebar-width"), "264px");
+    assert.equal(localStore.get("agyremote_sidebar_width"), "264");
+
+    // 4. Per-chat scroll position memory
+    const msgScroll = getEl("message-scroll");
+    msgScroll.scrollHeight = 2200;
+    msgScroll.clientHeight = 600;
+    msgScroll.scrollTop = 410; // dist = 1190 >= 90 -> saved as scrolled-up
+    await ex.selectSession("chat-b", "/home/u/proj-a");
+    assert.equal(ex.state.scrollPositions.get("chat-a")?.scrollTop, 410);
+    assert.equal(ex.state.scrollPositions.get("chat-a")?.atBottom, false);
+    // chat-b starts at bottom
+    msgScroll.scrollTop = 1600;
+    await ex.selectSession("chat-a", "/home/u/proj-a");
+    assert.equal(msgScroll.scrollTop, 410);
+    // Sending a prompt clears saved scroll memory
+    await ex.sendPromptText("Follow up");
+    assert.equal(ex.state.scrollPositions.has("chat-a"), false);
+    ex.state.activeSession.busy = false;
+
+    // 5. Hover-prefetching uncached chats & coalescing mid-flight clicks
+    // Hovering active or cached chats emits zero /history fetches
+    const logBeforeSkip = fetchLog.length;
+    ex.scheduleSessionPrefetch(sessions[0]); // active chat-a
+    await new Promise((r) => setTimeout(r, 150));
+    ex.scheduleSessionPrefetch(sessions[1]); // already cached chat-b
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(
+      fetchLog.slice(logBeforeSkip).some((r) => r.url.endsWith("/history")),
+      false,
+    );
+
+    // Hovering uncached chat-prefetch triggers 1 read-only GET /history and coalesces with selectSession()
+    const chatPrefetchRowBtn = getEl("chat-list").querySelectorAll(".chat-item").find((b) =>
+      (b.textContent || "").includes("Prefetch Target"),
+    );
+    assert.ok(chatPrefetchRowBtn);
+    const logBeforePrefetch = fetchLog.length;
+    chatPrefetchRowBtn.dispatchEvent({ type: "pointerenter", pointerType: "mouse" });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(
+      fetchLog.filter((r, i) => i >= logBeforePrefetch && r.url.endsWith("/chat-prefetch/history") && r.method === "GET").length,
+      1,
+    );
+    assert.equal(
+      fetchLog.slice(logBeforePrefetch).some((r) => r.url.endsWith("/load")),
+      false,
+    );
+
+    const clickSelectPromise = ex.selectSession("chat-prefetch", "/home/u/proj-b");
+    releaseSlowHistory();
+    await clickSelectPromise;
+    // Still exactly 1 GET /history call (coalesced, zero duplicate fetch)
+    assert.equal(
+      fetchLog.filter((r, i) => i >= logBeforePrefetch && r.url.endsWith("/chat-prefetch/history")).length,
+      1,
+    );
+    assert.equal(ex.state.activeChatId, "chat-prefetch");
+    assert.equal(ex.state.loadedCache.has("chat-prefetch"), true);
+
+    // 6. Command palette fuzzy scoring & keyboard workflow + global shortcuts
+    assert.ok(ex.scoreFuzzyMatch("alpha", "Alpha Refactor") > ex.scoreFuzzyMatch("ar", "Alpha Refactor"));
+    assert.equal(ex.scoreFuzzyMatch("zzz", "Alpha Refactor"), -1);
+
+    const fireKey = (opts) => {
+      let prevented = false;
+      win.dispatchEvent({
+        type: "keydown",
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        defaultPrevented: false,
+        isComposing: false,
+        keyCode: 0,
+        preventDefault() { prevented = true; },
+        ...opts,
+      });
+      return prevented;
+    };
+
+    const paletteDialog = getEl("command-palette-dialog");
+    const paletteInput = getEl("cmd-palette-input");
+    const uiTooltip = getEl("ui-tooltip");
+    const cmdBtn = getEl("btn-command-palette");
+
+    // Hovering sidebar Ctrl-K trigger opens #ui-tooltip without native title duplication
+    assert.equal(cmdBtn.hasAttribute("title"), false);
+    cmdBtn.dispatchEvent({ type: "pointerenter", pointerType: "mouse" });
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(uiTooltip.classList.contains("is-open"), true);
+    assert.match(uiTooltip.textContent, /Command palette/);
+    assert.match(uiTooltip.textContent, /Ctrl\+K/);
+    assert.equal(cmdBtn.getAttribute("aria-describedby"), "ui-tooltip");
+    cmdBtn.dispatchEvent({ type: "pointerleave" });
+    await new Promise((r) => setTimeout(r, 130));
+    assert.equal(uiTooltip.classList.contains("is-open"), false);
+    assert.equal(cmdBtn.getAttribute("aria-describedby"), null);
+
+    assert.equal(fireKey({ ctrlKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.open, true);
+
+    // Hovering Ctrl-K items shows rich tooltip; moving to sibling switches in 0ms; scroll/input hides it
+    const paletteRows = getEl("cmd-palette-list").querySelectorAll(".cmd-palette-item");
+    assert.ok(paletteRows.length >= 2);
+    paletteRows[0].dispatchEvent({ type: "pointerenter", pointerType: "mouse" });
+    await new Promise((r) => setTimeout(r, 230));
+    assert.equal(uiTooltip.classList.contains("is-open"), true);
+    assert.match(uiTooltip.textContent, /Alpha Refactor/);
+    assert.match(uiTooltip.textContent, /~\/proj-a/);
+    assert.match(uiTooltip.textContent, /Antigravity/);
+    assert.equal(paletteRows[0].getAttribute("aria-describedby"), "ui-tooltip");
+
+    paletteRows[1].dispatchEvent({ type: "pointerenter", pointerType: "mouse" });
+    assert.equal(uiTooltip.classList.contains("is-open"), true);
+    assert.match(uiTooltip.textContent, /Beta Fix/);
+    assert.equal(paletteRows[0].getAttribute("aria-describedby"), null);
+    assert.equal(paletteRows[1].getAttribute("aria-describedby"), "ui-tooltip");
+
+    getEl("cmd-palette-list").dispatchEvent({ type: "scroll" });
+    assert.equal(uiTooltip.classList.contains("is-open"), false);
+
+    // Keyboard navigation reveals tooltip after short dwell, and filtering hides it immediately
+    paletteInput.dispatchEvent({
+      type: "keydown",
+      key: "ArrowDown",
+      code: "ArrowDown",
+      isComposing: false,
+      keyCode: 40,
+      preventDefault() {},
+    });
+    await new Promise((r) => setTimeout(r, 380));
+    assert.equal(uiTooltip.classList.contains("is-open"), true);
+
+    // Filter to Terminal command and run via Enter
+    paletteInput.value = "terminal";
+    paletteInput.dispatchEvent({ type: "input" });
+    assert.equal(uiTooltip.classList.contains("is-open"), false);
+    paletteInput.dispatchEvent({
+      type: "keydown",
+      key: "Enter",
+      code: "Enter",
+      isComposing: false,
+      keyCode: 13,
+      preventDefault() {},
+    });
+    assert.equal(paletteDialog.open, false);
+    assert.equal(uiTooltip.classList.contains("is-open"), false);
+    assert.equal(bodyEl.classList.contains("inspector-collapsed"), false);
+    assert.equal(ex.state.activeInspectorTab, "terminal");
+
+    // Re-open & toggle closed with Cmd/Ctrl+K (both modern top-layer and [data-closing] fallback)
+    assert.equal(fireKey({ metaKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.open, true);
+    assert.equal(fireKey({ metaKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.open, false);
+
+    // Simulate browser without CSS.supports("overlay") using [data-closing] exit fallback + mid-close re-open
+    allowOverlaySupport = false;
+    let releasePaletteAnim = null;
+    paletteDialog.getAnimations = () => [{
+      finished: new Promise((r) => { releasePaletteAnim = r; }),
+    }];
+    let showModalCalls = 0;
+    const origShowModal = paletteDialog.showModal;
+    paletteDialog.showModal = () => {
+      if (paletteDialog.open) throw new Error("InvalidStateError: dialog already open");
+      showModalCalls += 1;
+      origShowModal();
+    };
+    assert.equal(fireKey({ ctrlKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.open, true);
+    assert.equal(showModalCalls, 1);
+    assert.equal(fireKey({ ctrlKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.hasAttribute("data-closing"), true);
+    assert.equal(paletteDialog.open, true);
+    // Re-open mid-close via Ctrl+K must clear [data-closing] and NOT call showModal again while open
+    assert.equal(fireKey({ ctrlKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.hasAttribute("data-closing"), false);
+    assert.equal(paletteDialog.open, true);
+    assert.equal(showModalCalls, 1);
+    releasePaletteAnim?.();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(paletteDialog.open, true);
+
+    // Close again and let fallback animation finish -> closes dialog cleanly
+    assert.equal(fireKey({ ctrlKey: true, key: "k", code: "KeyK" }), true);
+    assert.equal(paletteDialog.hasAttribute("data-closing"), true);
+    releasePaletteAnim?.();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(paletteDialog.hasAttribute("data-closing"), false);
+    assert.equal(paletteDialog.open, false);
+    allowOverlaySupport = true;
+    paletteDialog.getAnimations = () => [];
+    paletteDialog.showModal = origShowModal;
+
+    // Cmd/Ctrl+B toggles sidebar; Cmd/Ctrl+\ toggles inspector
+    assert.equal(fireKey({ ctrlKey: true, key: "b", code: "KeyB" }), true);
+    assert.equal(bodyEl.classList.contains("sidebar-collapsed"), true);
+    assert.equal(fireKey({ ctrlKey: true, key: "b", code: "KeyB" }), true);
+    assert.equal(bodyEl.classList.contains("sidebar-collapsed"), false);
+
+    assert.equal(fireKey({ ctrlKey: true, key: "\\", code: "Backslash" }), true);
+    assert.equal(bodyEl.classList.contains("inspector-collapsed"), true);
+
+    // Alt+1..5 switches inspector tabs (including macOS Option special character with Digit5)
+    assert.equal(fireKey({ altKey: true, key: "∞", code: "Digit5" }), true);
+    assert.equal(bodyEl.classList.contains("inspector-collapsed"), false);
+    assert.equal(ex.state.activeInspectorTab, "files");
+
+    // Alt+ArrowUp / Alt+ArrowDown steps through visible sidebar chats
+    await ex.selectSession("chat-a", "/home/u/proj-a");
+    assert.equal(fireKey({ altKey: true, key: "ArrowDown", code: "ArrowDown" }), true);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(ex.state.activeChatId, "chat-b");
+    assert.equal(fireKey({ altKey: true, key: "ArrowUp", code: "ArrowUp" }), true);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(ex.state.activeChatId, "chat-a");
+
+    // '/' focuses composer outside editable controls, but NOT inside an input or Terminal
+    bodyEl.focus();
+    assert.equal(fireKey({ key: "/", code: "Slash" }), true);
+    assert.equal(win.document.activeElement, getEl("prompt-input"));
+
+    getEl("chat-search").focus();
+    assert.equal(fireKey({ key: "/", code: "Slash" }), false);
+
+    const termHost = makeEl("DIV");
+    termHost.classList.add("term-input");
+    termHost.focus();
+    assert.equal(fireKey({ ctrlKey: true, key: "k", code: "KeyK" }), false);
+    assert.equal(paletteDialog.open, false);
+
+    // Alt+N opens New Chat draft
+    bodyEl.focus();
+    assert.equal(fireKey({ altKey: true, key: "n", code: "KeyN" }), true);
+    assert.equal(ex.state.draftNewChat, true);
+
+    // 7. Floating Settings modal popup (#settings-dialog) & top-layer toast promotion
+    const settingsDialog = getEl("settings-dialog");
+    const openSettingsBtn = getEl("btn-open-settings");
+    const pairDialog = getEl("pair-device-dialog");
+    const toastRegion = getEl("toast-region");
+    const viewChat = getEl("view-chat");
+
+    assert.equal(fireKey({ ctrlKey: true, key: ",", code: "Comma" }), true);
+    assert.equal(settingsDialog.open, true);
+    assert.equal(ex.state.inSettings, true);
+    assert.equal(ex.state.activeView, "chat");
+    assert.equal(viewChat.hidden, false);
+    assert.equal(openSettingsBtn.getAttribute("aria-expanded"), "true");
+
+    // Toast promotes #toast-region above modal backdrop
+    ex.showToast("Settings saved");
+    assert.equal(toastRegion.matches(":popover-open"), true);
+
+    // Stacked child modal prevents Cmd/Ctrl+, from closing #settings-dialog underneath
+    pairDialog.showModal();
+    assert.equal(fireKey({ ctrlKey: true, key: ",", code: "Comma" }), false);
+    assert.equal(settingsDialog.open, true);
+    pairDialog.close();
+
+    // Cmd/Ctrl+, toggles Settings modal closed cleanly
+    assert.equal(fireKey({ ctrlKey: true, key: ",", code: "Comma" }), true);
+    assert.equal(settingsDialog.open, false);
+    assert.equal(ex.state.inSettings, false);
+    assert.equal(openSettingsBtn.getAttribute("aria-expanded"), "false");
+
+    // Clicking sidebar trigger opens modal, close button dismisses it, and spoke shortcut targets Devices
+    openSettingsBtn.click();
+    assert.equal(settingsDialog.open, true);
+    getEl("btn-close-settings").click();
+    assert.equal(settingsDialog.open, false);
+    assert.equal(ex.state.inSettings, false);
+
+    ex.openSettingsView("devices");
+    assert.equal(settingsDialog.open, true);
+    assert.equal(ex.state.activeSettingsPanel, "devices");
+    ex.setView("chat");
+    assert.equal(settingsDialog.open, false);
+
+    // 8. Rapid cycling across uncached/cached chats: zero aborted GET /history, coalescing, cache warming, and reconcile freshness/dedupe
+    const cycleSessions = [
+      { sessionId: "cycle-a", cwd: "/home/u/proj-a", title: "Cycle A", updatedAt: "2026-12-06T12:00:00Z", archived: false },
+      { sessionId: "cycle-b", cwd: "/home/u/proj-b", title: "Cycle B", updatedAt: "2026-12-06T11:00:00Z", archived: false },
+      { sessionId: "cycle-c", cwd: "/home/u/proj-a", title: "Cycle C", updatedAt: "2026-12-06T10:00:00Z", archived: false },
+      { sessionId: "cycle-fresh", cwd: "/home/u/proj-a", title: "Cycle Fresh", updatedAt: "2026-12-06T09:00:00Z", archived: false },
+    ];
+    sessions.push(...cycleSessions);
+    ex.state.sessions.push(...cycleSessions);
+    for (const s of cycleSessions) ex.state.loadedCache.delete(s.sessionId);
+
+    const makeGate = () => {
+      let release;
+      const promise = new Promise((r) => { release = r; });
+      return { promise, release };
+    };
+    const gateA = makeGate();
+    const gateB = makeGate();
+    const gateC = makeGate();
+    deferredHistoryBySid.set("cycle-a", gateA.promise);
+    deferredHistoryBySid.set("cycle-b", gateB.promise);
+    deferredHistoryBySid.set("cycle-c", gateC.promise);
+
+    const logCycleStart = fetchLog.length;
+    const pCycleA1 = ex.selectSession("cycle-a", "/home/u/proj-a");
+    const pCycleA2 = ex.selectSession("cycle-a", "/home/u/proj-a");
+    const pCycleB = ex.selectSession("cycle-b", "/home/u/proj-b");
+    const pCycleC = ex.selectSession("cycle-c", "/home/u/proj-a");
+
+    assert.equal(ex.state.activeChatId, "cycle-c");
+    const cycleHistReqs = fetchLog.slice(logCycleStart).filter((r) => r.method === "GET" && r.url.endsWith("/history"));
+    assert.equal(cycleHistReqs.length, 3);
+    assert.equal(cycleHistReqs.every((r) => r.hasSignal === false && !r.signal?.aborted), true);
+    assert.equal(cycleHistReqs.filter((r) => r.url.includes("/cycle-a/")).length, 1);
+
+    // Resolving cycle-a while cycle-c is active warms loadedCache without clobbering active cycle-c DOM
+    deferredHistoryBySid.delete("cycle-a");
+    gateA.release();
+    await Promise.all([pCycleA1, pCycleA2]);
+    assert.equal(ex.state.loadedCache.has("cycle-a"), true);
+    assert.equal(ex.state.activeChatId, "cycle-c");
+    assert.equal(getEl("active-chat-title").textContent, "Cycle C");
+
+    deferredHistoryBySid.delete("cycle-b");
+    deferredHistoryBySid.delete("cycle-c");
+    gateB.release();
+    gateC.release();
+    await Promise.all([pCycleB, pCycleC]);
+    assert.equal(ex.state.activeChatId, "cycle-c");
+
+    // Switching back to freshly cached cycle-a within RECONCILE_FRESH_MS skips redundant GET /history reconcile
+    const logFreshCached = fetchLog.length;
+    await ex.selectSession("cycle-a", "/home/u/proj-a");
+    assert.equal(
+      fetchLog.slice(logFreshCached).filter((r) => r.url.includes("/cycle-a/history")).length,
+      0,
+    );
+
+    // Hover-prefetching cycle-fresh then selecting it skips redundant reconcile too
+    const logHoverFresh = fetchLog.length;
+    ex.scheduleSessionPrefetch(cycleSessions[3]);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(ex.state.loadedCache.has("cycle-fresh"), true);
+    await ex.selectSession("cycle-fresh", "/home/u/proj-a");
+    assert.equal(
+      fetchLog.slice(logHoverFresh).filter((r) => r.url.includes("/cycle-fresh/history")).length,
+      1,
+    );
+
+    // Concurrent reconcileCachedSession calls deduplicate via state.reconcileInFlight
+    const gateRec = makeGate();
+    deferredHistoryBySid.set("cycle-a", gateRec.promise);
+    const logRecStart = fetchLog.length;
+    const rec1 = ex.reconcileCachedSession("cycle-a", "/home/u/proj-a");
+    const rec2 = ex.reconcileCachedSession("cycle-a", "/home/u/proj-a");
+    assert.equal(ex.state.reconcileInFlight.has("cycle-a"), true);
+    assert.equal(
+      fetchLog.slice(logRecStart).filter((r) => r.url.includes("/cycle-a/history")).length,
+      1,
+    );
+    deferredHistoryBySid.delete("cycle-a");
+    gateRec.release();
+    await Promise.all([rec1, rec2]);
+    assert.equal(ex.state.reconcileInFlight.has("cycle-a"), false);
+
+    // 9. Environment parallel load, loading indicator, envCache instant switch & stale loading deadlock recovery
+    const envCycleSessions = [
+      { sessionId: "env-1", cwd: "/home/u/proj-a", title: "Env One", updatedAt: "2026-12-06T12:00:00Z", archived: false },
+      { sessionId: "env-2", cwd: "/home/u/proj-b", title: "Env Two", updatedAt: "2026-12-06T11:00:00Z", archived: false },
+    ];
+    sessions.push(...envCycleSessions);
+    ex.state.sessions.push(...envCycleSessions);
+    ex.state.activeInspectorTab = "environment";
+    const gateEnv1Hist = makeGate();
+    const gateEnv1Data = makeGate();
+    deferredHistoryBySid.set("env-1", gateEnv1Hist.promise);
+    deferredEnvBySid.set("env-1", gateEnv1Data.promise);
+
+    const logEnvStart = fetchLog.length;
+    const pEnv1 = ex.selectSession("env-1", "/home/u/proj-a");
+    await new Promise((r) => setTimeout(r, 5));
+    // /api/workspace/environment starts immediately in parallel with /history
+    assert.equal(
+      fetchLog.slice(logEnvStart).filter((r) => r.url === "/api/workspace/environment" && r.fullUrl.includes("sessionId=env-1")).length,
+      1,
+    );
+    const loadingText = getEl("inspector-content").textContent;
+    assert.match(loadingText, /Loading environment…/);
+    assert.match(loadingText, /Context window · Loading…/);
+    assert.match(loadingText, /Loading artifacts and rules…/);
+    assert.equal(loadingText.includes("0 / 1.0M (0%)"), false);
+
+    deferredHistoryBySid.delete("env-1");
+    deferredEnvBySid.delete("env-1");
+    gateEnv1Hist.release();
+    gateEnv1Data.release();
+    await pEnv1;
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(
+      fetchLog.slice(logEnvStart).filter((r) => r.url === "/api/workspace/environment" && r.fullUrl.includes("sessionId=env-1")).length,
+      1,
+    );
+    assert.equal(ex.state.envState.dataKey, "env-1:/home/u/proj-a:agy");
+    assert.equal(ex.state.envCache.has("env-1:/home/u/proj-a:agy"), true);
+    assert.match(getEl("inspector-content").textContent, /1\.2K \/ 1\.0M/);
+
+    await ex.selectSession("env-2", "/home/u/proj-b");
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Returning to env-1 renders cached envData instantaneously even while background refresh is deferred
+    const gateEnv1Revisit = makeGate();
+    deferredEnvBySid.set("env-1", gateEnv1Revisit.promise);
+    await ex.selectSession("env-1", "/home/u/proj-a");
+    assert.match(getEl("inspector-content").textContent, /1\.2K \/ 1\.0M/);
+    assert.equal(getEl("inspector-content").textContent.includes("Loading environment…"), false);
+    deferredEnvBySid.delete("env-1");
+    gateEnv1Revisit.release();
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Stale refreshEnvironment response (cwd changes mid-flight while reqId === reqSeq) never deadlocks loading=true
+    const gateEnvStale = makeGate();
+    deferredEnvBySid.set("env-1", gateEnvStale.promise);
+    const pStaleEnv = ex.refreshEnvironment({ force: true });
+    assert.equal(ex.state.envState.loading, true);
+    ex.state.activeSession.cwd = "/home/u/proj-b";
+    deferredEnvBySid.delete("env-1");
+    gateEnvStale.release();
+    await pStaleEnv;
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(ex.state.envState.loading, false);
+    assert.equal(ex.state.envState.dataKey, "env-1:/home/u/proj-b:agy");
+
+    // 10. Rapid switchInspectorTab() skips overlapping View Transitions, survives rejected promises & throwing startViewTransition
+    bodyEl.classList.remove("inspector-collapsed");
+    ex.state.inUsage = false;
+    ex.state.activeInspectorTab = "environment";
+    let skipCalls = 0;
+    let releaseVt1;
+    const vt1Finished = new Promise((r) => { releaseVt1 = r; });
+    activeStartViewTransition = ({ update }) => {
+      update();
+      return {
+        ready: Promise.reject(new Error("vt ready aborted")),
+        updateCallbackDone: Promise.reject(new Error("vt update aborted")),
+        finished: vt1Finished,
+        skipTransition() { skipCalls += 1; },
+      };
+    };
+    ex.switchInspectorTab("changes", { animate: true });
+    assert.equal(ex.state.activeInspectorTab, "changes");
+    ex.switchInspectorTab("environment", { animate: true });
+    assert.equal(skipCalls, 1);
+    assert.equal(ex.state.activeInspectorTab, "environment");
+    assert.match(getEl("inspector-content").textContent, /1\.2K \/ 1\.0M/);
+    releaseVt1();
+    await new Promise((r) => setTimeout(r, 10));
+
+    activeStartViewTransition = () => {
+      throw new Error("startViewTransition unsupported");
+    };
+    ex.switchInspectorTab("files", { animate: true });
+    assert.equal(ex.state.activeInspectorTab, "files");
+    activeStartViewTransition = null;
+
+    // 11. Settings navigation highlights active tab with aria-current="page" and clears inactive tabs
+    const navBtns63 = settingsPanels.map((p) => p.navBtn);
+    const settingsNav = getEl("settings-nav");
+    settingsNav.dispatchEvent({ type: "click", target: { closest: () => navBtns63[0] } });
+    assert.equal(navBtns63[0].getAttribute("aria-current"), "page");
+    settingsNav.dispatchEvent({ type: "click", target: { closest: () => navBtns63[1] } });
+    assert.equal(navBtns63[0].getAttribute("aria-current"), null);
+    assert.equal(navBtns63[1].getAttribute("aria-current"), "page");
+    assert.equal(settingsPanels[1].panelEl.hidden, false);
+    assert.equal(settingsPanels[0].panelEl.hidden, true);
+
+    // 12. Accent color & Background color appearance presets + custom hex derivation
+    assert.equal(ex.normalizeHexColor("#3a7bd5"), "#3A7BD5");
+    assert.equal(ex.normalizeHexColor("  c96442 "), "#C96442");
+    assert.equal(ex.normalizeHexColor("bad"), null);
+    assert.equal(ex.getContrastingFg("#2B6CB0"), "#ffffff");
+    assert.equal(ex.getContrastingFg("#E6E4DE"), "#1a1917");
+
+    ex.applyAppearanceColors({ accentPreset: "blue", accentCustom: "", bgPreset: "slate", bgCustom: "" });
+    assert.equal(docEl.dataset.accent, "blue");
+    assert.equal(docEl.dataset.bgTheme, "slate");
+    assert.equal(localStore.get("agyremote-accent-preset"), "blue");
+    assert.equal(localStore.get("agyremote-bg-preset"), "slate");
+
+    ex.applyAppearanceColors({ accentCustom: "#E6E4DE", bgCustom: "#05070A" });
+    assert.equal(docEl.dataset.accent, undefined);
+    assert.equal(docEl.dataset.bgTheme, undefined);
+    assert.equal(docEl.style.getPropertyValue("--accent"), "#E6E4DE");
+    assert.equal(docEl.style.getPropertyValue("--accent-fg"), "#1a1917");
+    assert.equal(docEl.style.getPropertyValue("--bg-canvas"), "#05070A");
+    assert.equal(docEl.style.getPropertyValue("color-scheme"), "dark");
+    assert.equal(localStore.get("agyremote-custom-color-scheme"), "dark");
+    assert.ok(localStore.has("agyremote-custom-theme-vars"));
+
+    ex.applyAppearanceColors({ accentPreset: "default", accentCustom: "", bgPreset: "default", bgCustom: "" });
+    assert.equal(docEl.dataset.accent, undefined);
+    assert.equal(docEl.dataset.bgTheme, undefined);
+    assert.equal(docEl.style.getPropertyValue("--accent"), "");
+    assert.equal(docEl.style.getPropertyValue("--bg-canvas"), "");
+    assert.equal(localStore.has("agyremote-custom-color-scheme"), false);
+    assert.equal(localStore.has("agyremote-custom-theme-vars"), false);
+  } finally {
+    for (const id of timers) clearTimeout(id);
+  }
+});
+
+test("public/app.js Option A New Chat composer project picker exposes all SQL projects, persists last choice with Linux-first default, and supports folderless creation", async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const usageJs = fs.readFileSync(path.join(ROOT_DIR, "public/usage_ui.js"), "utf8");
+  const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
+  const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
+  const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+
+  function wireParent(parent, nodes, refNode = null) {
+    let idx = refNode ? parent.childNodes.indexOf(refNode) : parent.childNodes.length;
+    if (idx < 0) idx = parent.childNodes.length;
+    const flat = [];
+    for (const n of nodes) {
+      if (!n) continue;
+      if (n.nodeType === 11) {
+        flat.push(...(n.childNodes || []));
+        n.childNodes = [];
+      } else {
+        flat.push(n);
+      }
+    }
+    for (const n of flat) {
+      if (n.parentNode) n.remove();
+      n.parentNode = parent;
+    }
+    parent.childNodes.splice(idx, 0, ...flat);
+    parent.children = parent.childNodes.filter((c) => c.nodeType === 1);
+    parent.childElementCount = parent.childNodes.length;
+    return flat[0] || null;
+  }
+
+  function makeNodeBase() {
+    return {
+      parentNode: null,
+      childNodes: [],
+      get firstChild() { return this.childNodes[0] || null; },
+      get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; },
+      remove() {
+        if (!this.parentNode) return;
+        const arr = this.parentNode.childNodes;
+        const i = arr.indexOf(this);
+        if (i >= 0) arr.splice(i, 1);
+        this.parentNode = null;
+      },
+      contains(target) {
+        if (!target) return false;
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      },
+    };
+  }
+
+  function makeText(s, parent = null) {
+    return Object.assign(makeNodeBase(), { nodeType: 3, data: String(s ?? ""), parentNode: parent });
+  }
+
+  function bootDraftTab({ localStore, pcOnline = true, zeroActivity = false } = {}) {
+    const classesMap = new WeakMap();
+    const makeEl = (tagName = "DIV", id = "") => {
+      const classes = new Set();
+      const listeners = {};
+      const attrs = {};
+      let popoverOpen = false;
+      const el = Object.assign(makeNodeBase(), {
+        nodeType: 1,
+        tagName: String(tagName || "DIV").toUpperCase(),
+        id,
+        dataset: {},
+        style: { setProperty() {}, removeProperty() {}, getPropertyValue() { return ""; } },
+        hidden: false,
+        disabled: false,
+        value: "",
+        placeholder: "",
+        title: "",
+        contentEditable: "false",
+        classList: {
+          add(...n) { n.forEach((x) => classes.add(x)); },
+          remove(...n) { n.forEach((x) => classes.delete(x)); },
+          toggle(x, f) { if (f === undefined) { if (classes.has(x)) classes.delete(x); else classes.add(x); } else if (f) classes.add(x); else classes.delete(x); },
+          contains(x) { return classes.has(x); },
+        },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return Object.hasOwn(attrs, k) ? attrs[k] : null; },
+        removeAttribute(k) { delete attrs[k]; },
+        addEventListener(t, fn) { (listeners[t] ||= []).push(fn); },
+        removeEventListener(t, fn) {
+          if (listeners[t]) listeners[t] = listeners[t].filter((x) => x !== fn);
+        },
+        dispatchEvent(ev) {
+          const eventObj = { target: el, preventDefault() {}, stopPropagation() {}, ...ev };
+          for (const fn of listeners[ev.type] || []) fn(eventObj);
+        },
+        querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+        querySelectorAll(sel) {
+          const out = [];
+          const wantClass = sel.startsWith(".") ? sel.slice(1) : null;
+          const walk = (n) => {
+            for (const c of n.childNodes || []) {
+              if (c.nodeType !== 1) continue;
+              if (wantClass ? c.classList.contains(wantClass) : c.tagName.toLowerCase() === sel.toLowerCase()) out.push(c);
+              walk(c);
+            }
+          };
+          walk(el);
+          return out;
+        },
+        closest(sel) {
+          let cur = el;
+          const wantClass = sel.startsWith(".") ? sel.slice(1) : null;
+          while (cur && cur.nodeType === 1) {
+            if (wantClass ? cur.classList.contains(wantClass) : cur.tagName.toLowerCase() === sel.toLowerCase()) return cur;
+            cur = cur.parentNode;
+          }
+          return null;
+        },
+        append(...nodes) { wireParent(el, nodes); },
+        appendChild(c) { wireParent(el, [c]); return c; },
+        replaceChildren(...nodes) { el.childNodes = []; wireParent(el, nodes); },
+        focus() {},
+        scrollTo() {},
+        getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
+        matches(sel) { return sel === ":popover-open" ? popoverOpen : false; },
+        showPopover() { popoverOpen = true; },
+        hidePopover() { popoverOpen = false; },
+        showModal() { el.open = true; },
+        close() { el.open = false; },
+      });
+      classesMap.set(el, classes);
+      Object.defineProperties(el, {
+        className: {
+          get() { return [...classes].join(" "); },
+          set(v) { classes.clear(); String(v || "").split(/\s+/).filter(Boolean).forEach((x) => classes.add(x)); },
+        },
+        textContent: {
+          get() { return (el.childNodes || []).map((c) => (c.nodeType === 3 ? c.data : c.textContent)).join(""); },
+          set(v) { el.childNodes = v ? [makeText(String(v), el)] : []; },
+        },
+      });
+      return el;
+    };
+
+    const elCache = new Map();
+    const getEl = (id) => {
+      if (!htmlIds.has(id)) return null;
+      if (!elCache.has(id)) elCache.set(id, makeEl("DIV", id));
+      return elCache.get(id);
+    };
+    const draftMenu = getEl("draft-project-menu");
+    const draftMenuBox = getEl("draft-project-menu-container");
+    draftMenuBox.dataset.menuKind = "draft-project";
+    draftMenuBox.append(
+      getEl("draft-project-device-chips"),
+      getEl("draft-project-list"),
+      getEl("draft-project-new-folder-btn"),
+    );
+    draftMenu.appendChild(draftMenuBox);
+    draftMenu.querySelector = (sel) => (sel === "[data-menu-kind]" ? draftMenuBox : draftMenu.querySelectorAll(sel)[0] || null);
+
+    const fetchLog = [];
+    const timers = [];
+    const sessionStore = new Map();
+    const bootProjects = [
+      { id: "proj-loc-alpha", key: "proj-loc-alpha", name: "alpha", cwd: "/home/u/Projects/alpha", cwdExists: true, workspacePaths: ["/home/u/Projects/alpha"], count: zeroActivity ? 0 : 1 },
+      { id: "proj-agy", key: "proj-agy", name: "agyremote", cwd: "/home/u/Projects/agyremote", cwdExists: true, workspacePaths: ["/home/u/Projects/agyremote"], count: zeroActivity ? 0 : 3 },
+      { id: "proj-gen", key: "proj-gen", name: "general", cwd: "", cwdExists: false, workspacePaths: [], count: zeroActivity ? 0 : 1 },
+      { id: "", key: "ws:/tmp/scrap-tmp", name: "scrap-tmp", cwd: "/tmp/scrap-tmp", cwdExists: false, isTemp: true, workspacePaths: ["/tmp/scrap-tmp"], count: 1 },
+      { id: "node:pc:pc-beampilot", key: "node:pc:pc-beampilot", nodeId: "pc", nodeLabel: "PC", nodeOnline: pcOnline, name: "beampilot", cwd: "C:\\Users\\ryanj\\Projects\\beampilot", cwdExists: true, workspacePaths: ["C:\\Users\\ryanj\\Projects\\beampilot"], count: zeroActivity ? 0 : 2 },
+      { id: "node:pc:pc-swarm", key: "node:pc:pc-swarm", nodeId: "pc", nodeLabel: "PC", nodeOnline: pcOnline, name: "swarm/swarm_board", cwd: "", cwdExists: false, workspacePaths: [], count: zeroActivity ? 0 : 1 },
+    ];
+    const bootSessions = zeroActivity
+      ? []
+      : [
+          { sessionId: "s-pc-latest", nodeId: "pc", nodeLabel: "PC", nodeOnline: pcOnline, offline: !pcOnline, cwd: "C:\\Users\\ryanj\\Projects\\beampilot", projectId: "pc-beampilot", projectKey: "node:pc:pc-beampilot", projectName: "beampilot", title: "PC work", updatedAt: "2026-12-08T10:30:00Z" },
+          { sessionId: "s-loc-agy", cwd: "/home/u/Projects/agyremote", projectId: "proj-agy", projectKey: "proj-agy", projectName: "agyremote", title: "Linux agy", updatedAt: "2026-12-08T10:00:00Z" },
+          { sessionId: "s-loc-alpha", cwd: "/home/u/Projects/alpha", projectId: "proj-loc-alpha", projectKey: "proj-loc-alpha", projectName: "alpha", title: "Linux alpha", updatedAt: "2026-12-08T09:00:00Z" },
+        ];
+
+    const win = {
+      navigator: { clipboard: { async writeText() {} } },
+      document: {
+        hidden: false,
+        documentElement: makeEl("HTML", "html"),
+        body: makeEl("BODY", "body"),
+        fonts: { ready: Promise.resolve() },
+        getElementById: (id) => getEl(id),
+        querySelector: () => makeEl(),
+        querySelectorAll: () => [],
+        createElement: (tag) => makeEl(tag),
+        createElementNS: (_ns, tag) => makeEl(tag),
+        createTextNode: (t) => makeText(t),
+        createDocumentFragment: () => Object.assign(makeEl("#FRAG"), { nodeType: 11 }),
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      location: { protocol: "http:", host: "127.0.0.1:5003", pathname: "/", search: "", hash: "", origin: "http://127.0.0.1:5003", replace() {} },
+      history: { replaceState() {} },
+      innerWidth: 1280,
+      innerHeight: 800,
+      sessionStorage: {
+        getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
+        setItem: (k, v) => sessionStore.set(k, String(v)),
+        removeItem: (k) => sessionStore.delete(k),
+      },
+      localStorage: {
+        getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+        setItem: (k, v) => localStore.set(k, String(v)),
+        removeItem: (k) => localStore.delete(k),
+      },
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      CSS: { supports: () => true, escape: (s) => String(s) },
+      HTMLElement: { prototype: {} },
+      HTMLButtonElement: { prototype: {} },
+      ResizeObserver: class { observe() {} disconnect() {} },
+      WebSocket: class { static OPEN = 1; constructor() { this.readyState = 1; } addEventListener() {} send() {} close() {} },
+      requestAnimationFrame: (fn) => { const id = setTimeout(fn, 0); timers.push(id); return id; },
+      cancelAnimationFrame: (id) => clearTimeout(id),
+      setTimeout: (fn, ms) => { if (ms > 100) return 0; const id = setTimeout(fn, ms); timers.push(id); return id; },
+      clearTimeout: (id) => clearTimeout(id),
+      setInterval: () => 1,
+      clearInterval() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {},
+      getComputedStyle: () => ({ display: "block" }),
+      fetch: async (url, init = {}) => {
+        const clean = String(url).split("?")[0];
+        const method = String(init?.method || "GET").toUpperCase();
+        const body = typeof init?.body === "string" && init.body ? JSON.parse(init.body) : null;
+        fetchLog.push({ method, url: clean, body });
+        if (clean === "/api/bootstrap") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({
+              version: "0.4.5",
+              acp: { connected: true, version: "1.5.25", name: "Mock ACP" },
+              providers: { agy: { enabled: true, connected: true }, opencode: { enabled: true, connected: true } },
+              sessions: bootSessions,
+              workspaces: [],
+              projects: bootProjects,
+              skillCommands: [],
+              localNodeLabel: "Linux",
+              nodes: [
+                {
+                  id: "pc",
+                  label: "PC",
+                  online: pcOnline,
+                  platform: "win32",
+                  providers: { agy: { enabled: true, connected: true }, opencode: { enabled: false, connected: false } },
+                  machineConfig: { opencodeEnabled: false, opencodeDetected: false, defaultCwd: "C:\\Users\\ryanj\\Projects" },
+                },
+              ],
+              nodeDefaults: {
+                local: { label: "Linux", online: true, platform: "linux", defaultParentDir: "~/Projects", pathSep: "/" },
+                pc: { label: "PC", online: pcOnline, platform: "win32", defaultParentDir: "C:\\Users\\ryanj\\Projects", pathSep: "\\" },
+              },
+              settings: { defaultCwd: "/home/u/Projects/agyremote", allowlist: [], opencodeEnabled: true, opencodeDetected: true },
+              usingDefaultPassword: false,
+              bindAddr: "127.0.0.1:5003",
+            }),
+          };
+        }
+        if (clean === "/api/sessions" && method === "POST") {
+          const isGen = body?.projectId === "proj-gen";
+          return {
+            ok: true,
+            status: 201,
+            text: async () => JSON.stringify({
+              sessionId: isGen ? "s-gen-created" : "s-other-created",
+              cwd: body?.cwd || "",
+              projectId: isGen ? "proj-gen" : "proj-agy",
+              projectName: isGen ? "general" : "agyremote",
+              projectKey: isGen ? "proj-gen" : "proj-agy",
+              projectCwd: isGen ? "" : (body?.cwd || ""),
+              projectWorkspacePaths: [],
+              title: "New conversation",
+              messages: [],
+              acpAttached: true,
+            }),
+          };
+        }
+        if (clean === "/api/projects" && method === "GET") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({
+              projects: bootProjects.filter((p) => p.id).map((p) => ({
+                id: p.id,
+                name: p.name,
+                primaryCwd: p.cwd || "",
+                workspacePaths: p.workspacePaths || [],
+              })),
+            }),
+          };
+        }
+        if (clean === "/api/projects" && method === "POST") {
+          const isFolderless = body?.mode === "folderless";
+          const createdProj = {
+            id: isFolderless ? "proj-folderless-created" : "proj-created",
+            nodeId: body?.nodeId || "local",
+            name: body?.name || "Unnamed",
+            primaryCwd: isFolderless ? "" : body?.path || "",
+            workspacePaths: isFolderless || !body?.path ? [] : [body.path],
+          };
+          return {
+            ok: true,
+            status: 201,
+            text: async () => JSON.stringify({ ok: true, created: true, project: createdProj, workspacePath: createdProj.primaryCwd }),
+          };
+        }
+        const patchMetaMatch = /^\/api\/sessions\/([^/]+)\/meta$/.exec(clean);
+        if (patchMetaMatch && method === "PATCH") {
+          const sidMeta = decodeURIComponent(patchMetaMatch[1]);
+          const targetProj = bootProjects.find((p) => p.id === body?.projectId) || null;
+          const sRow = bootSessions.find((s) => s.sessionId === sidMeta);
+          if (sRow && targetProj) {
+            sRow.projectId = targetProj.id;
+            sRow.projectName = targetProj.name;
+            sRow.projectKey = targetProj.key;
+            sRow.projectCwd = targetProj.cwd || "";
+            sRow.projectWorkspacePaths = [...(targetProj.workspacePaths || [])];
+          }
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ ok: true, sessionId: sidMeta, meta: { projectOverrideId: targetProj?.id || null } }),
+          };
+        }
+        if (/\/history$/.test(clean)) {
+          const histSid = clean.split("/")[3];
+          const sRow = bootSessions.find((s) => s.sessionId === histSid);
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({
+              hasDiskHistory: true,
+              source: "disk",
+              sessionId: histSid,
+              cwd: sRow?.cwd || "",
+              projectId: sRow?.projectId || "",
+              projectName: sRow?.projectName || "",
+              projectKey: sRow?.projectKey || "",
+              projectCwd: sRow?.projectCwd || "",
+              projectWorkspacePaths: sRow?.projectWorkspacePaths || [],
+              messages: [],
+              acpAttached: true,
+            }),
+          };
+        }
+        if (/\/prompt$/.test(clean)) {
+          return { ok: true, status: 202, text: async () => JSON.stringify({ ok: true }) };
+        }
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, files: [], isGitRepo: false }) };
+      },
+    };
+    win.window = win;
+    win.globalThis = win;
+    win.console = console;
+    win.AbortController = AbortController;
+    win.URL = URL;
+    win.URLSearchParams = URLSearchParams;
+    win.structuredClone = structuredClone;
+    win.TextDecoder = TextDecoder;
+
+    vm.runInNewContext(usageJs, win, { filename: "public/usage_ui.js" });
+    vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
+    vm.runInNewContext(
+      js +
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), openNewChatDraft, handleMenuSelection, selectDraftProject, sendPromptText, syncComposerControls, buildDraftProjectOptions, resolveDefaultDraftProject, readLastDraftProject, setComposerMarkdown, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, selectSession };",
+      win,
+      { filename: "public/app.js" },
+    );
+    return { win, timers, getEl, fetchLog };
+  }
+
+  const sharedLocal = new Map();
+  const cleanups = [];
+  try {
+    // 1 + 2: First-time New Chat picks Linux even when PC has newer activity; all SQL projects appear (including folderless) and /tmp scraps stay excluded
+    const tab1 = bootDraftTab({ localStore: sharedLocal, pcOnline: true });
+    cleanups.push(tab1.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    const ex1 = tab1.win.__testExports;
+    tab1.fetchLog.length = 0;
+
+    ex1.openNewChatDraft();
+    assert.equal(ex1.state.draftNewChat, true);
+    assert.equal(ex1.state.draftProject?.nodeId, "local");
+    assert.equal(ex1.state.draftProject?.name, "agyremote");
+    assert.equal(tab1.getEl("draft-project-trigger-label").textContent, "agyremote");
+    assert.equal(tab1.fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"), false);
+
+    const listNames = tab1.getEl("draft-project-list").querySelectorAll(".menu-item-title").map((el) => el.textContent);
+    assert.equal(listNames.includes("agyremote"), true);
+    assert.equal(listNames.includes("general"), true);
+    assert.equal(listNames.includes("beampilot"), true);
+    assert.equal(listNames.includes("swarm/swarm_board"), true);
+    assert.equal(listNames.includes("scrap-tmp"), false);
+
+    // Zero-activity Linux SQL list prefers matching defaultCwd ("agyremote" over "alpha")
+    const zeroTab = bootDraftTab({ localStore: new Map(), pcOnline: true, zeroActivity: true });
+    cleanups.push(zeroTab.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    zeroTab.win.__testExports.openNewChatDraft();
+    assert.equal(zeroTab.win.__testExports.state.draftProject?.name, "agyremote");
+
+    // 3: Selecting PC · swarm/swarm_board persists to localStorage and returns after reload (unless PC is offline -> falls back to Linux)
+    const swarmOpt = tab1.getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.textContent.includes("swarm/swarm_board"));
+    assert.ok(swarmOpt);
+    await ex1.handleMenuSelection(tab1.getEl("draft-project-menu"), swarmOpt);
+    assert.equal(ex1.state.draftProject?.name, "swarm/swarm_board");
+    assert.equal(ex1.state.draftProject?.nodeId, "pc");
+    assert.equal(tab1.getEl("draft-project-trigger-label").textContent, "swarm/swarm_board · PC");
+    assert.equal(ex1.readLastDraftProject()?.key, "node:pc:pc-swarm");
+    assert.equal(tab1.fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"), false);
+
+    const tabReloadOnline = bootDraftTab({ localStore: sharedLocal, pcOnline: true });
+    cleanups.push(tabReloadOnline.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    tabReloadOnline.win.__testExports.openNewChatDraft();
+    assert.equal(tabReloadOnline.win.__testExports.state.draftProject?.key, "node:pc:pc-swarm");
+
+    const tabReloadOffline = bootDraftTab({ localStore: sharedLocal, pcOnline: false });
+    cleanups.push(tabReloadOffline.timers);
+    await new Promise((r) => setTimeout(r, 40));
+    tabReloadOffline.win.__testExports.openNewChatDraft();
+    assert.equal(tabReloadOffline.win.__testExports.state.draftProject?.nodeId, "local");
+    assert.equal(tabReloadOffline.win.__testExports.state.draftProject?.name, "agyremote");
+
+    // 5: Custom path entry under PC chip adapts placeholder to backslash and creates custom draft
+    const pcChip = tab1.getEl("draft-project-device-chips").querySelectorAll(".model-chip-btn").find((b) => b.dataset?.deviceFilter === "pc");
+    assert.ok(pcChip);
+    pcChip.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.ok(tab1.getEl("draft-project-search").placeholder.includes("C:\\"));
+    tab1.getEl("draft-project-search").value = "C:\\Users\\ryanj\\Projects\\custom";
+    tab1.getEl("draft-project-search").dispatchEvent({ type: "input" });
+    const customOpt = tab1.getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.dataset?.customPath === "1");
+    assert.ok(customOpt);
+    await ex1.handleMenuSelection(tab1.getEl("draft-project-menu"), customOpt);
+    assert.equal(ex1.state.draftProject?.cwd, "C:\\Users\\ryanj\\Projects\\custom");
+    assert.equal(ex1.state.draftProject?.nodeId, "pc");
+
+    // 6: OpenCode host gating in popover resets draftProvider to agy when PC chip clicked
+    tab1.getEl("draft-project-search").value = "";
+    tab1.getEl("draft-project-search").dispatchEvent({ type: "input" });
+    ex1.state.draftDeviceFilter = "all";
+    ex1.state.draftProvider = "opencode";
+    ex1.syncComposerControls();
+    const pcOptOc = tab1.getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.textContent.includes("beampilot"));
+    assert.equal(pcOptOc?.disabled, true);
+    assert.match(pcOptOc?.textContent || "", /No OpenCode/);
+    const pcChipOc = tab1.getEl("draft-project-device-chips").querySelectorAll(".model-chip-btn").find((b) => b.dataset?.deviceFilter === "pc");
+    pcChipOc.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(ex1.state.draftProvider, "agy");
+
+    // 4: Sending a prompt on folderless SQL project ("general") sends projectId without cwd
+    tab1.getEl("draft-project-device-chips").querySelectorAll(".model-chip-btn").find((b) => b.dataset?.deviceFilter === "all").dispatchEvent({ type: "click", stopPropagation() {} });
+    const genOpt = tab1.getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.textContent.includes("general"));
+    assert.ok(genOpt);
+    await ex1.handleMenuSelection(tab1.getEl("draft-project-menu"), genOpt);
+    tab1.fetchLog.length = 0;
+    await ex1.sendPromptText("hello folderless general");
+    await new Promise((r) => setTimeout(r, 25));
+    const genCreate = tab1.fetchLog.find((r) => r.method === "POST" && r.url === "/api/sessions");
+    assert.ok(genCreate);
+    assert.deepEqual(genCreate.body, { additionalDirectories: [], projectId: "proj-gen" });
+
+    // 7: resolveOrRegisterProjectId resolves folderless entries without id (SQL match & mode:"folderless" fallback)
+    const matchedFlId = await ex1.resolveOrRegisterProjectId({ id: "", key: "general", name: "general", cwd: "", nodeId: "local" });
+    assert.equal(matchedFlId, "proj-gen");
+    const createdFlId = await ex1.resolveOrRegisterProjectId({ id: "", key: "name:Scratchpad", name: "Scratchpad", cwd: "", nodeId: "local" });
+    assert.equal(createdFlId, "proj-folderless-created");
+    const flCreateReq = tab1.fetchLog.find((r) => r.method === "POST" && r.url === "/api/projects");
+    assert.deepEqual(flCreateReq?.body, { mode: "folderless", name: "Scratchpad", nodeId: "local" });
+
+    // 8: openMoveChatProjectDialog moves active repo chat to folderless general & refreshes topbar/cache/envCache
+    await ex1.selectSession("s-loc-agy", "/home/u/Projects/agyremote");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(ex1.state.activeChatId, "s-loc-agy");
+    const prevEnvKey = ex1.getCurrentEnvKey();
+    const staleSentinel = { environment: [["Project", "agyremote"]] };
+    ex1.state.envCache.set(prevEnvKey, staleSentinel);
+    tab1.fetchLog.length = 0;
+
+    await ex1.openMoveChatProjectDialog(ex1.state.activeSession);
+    const moveListBtns = tab1.getEl("move-chat-project-list").querySelectorAll(".dialog-list-btn");
+    const genMoveBtn = moveListBtns.find((b) => b.dataset?.value === "proj-gen");
+    assert.ok(genMoveBtn);
+    assert.match(genMoveBtn.textContent, /No folder/);
+    genMoveBtn.dispatchEvent({ type: "click" });
+    await tab1.getEl("move-chat-project-form").onsubmit({ preventDefault() {} });
+
+    const movePatch = tab1.fetchLog.find((r) => r.method === "PATCH" && r.url === "/api/sessions/s-loc-agy/meta");
+    assert.deepEqual(movePatch?.body, { projectId: "proj-gen", nodeId: "local" });
+    assert.equal(ex1.state.activeSession.projectId, "proj-gen");
+    assert.equal(ex1.state.activeSession.projectName, "general");
+    assert.equal(ex1.state.activeSession.projectCwd, "");
+    assert.equal(ex1.state.activeSession.cwd, "/home/u/Projects/agyremote");
+    assert.equal(ex1.state.loadedCache.get("s-loc-agy")?.projectId, "proj-gen");
+    assert.equal(tab1.getEl("active-chat-cwd").textContent, "general");
+    assert.notEqual(ex1.state.envCache.get(prevEnvKey), staleSentinel);
+    assert.equal(tab1.fetchLog.some((r) => r.url === "/api/workspace/environment"), true);
+  } finally {
+    for (const ts of cleanups) {
+      for (const id of ts) clearTimeout(id);
+    }
   }
 });
