@@ -607,6 +607,8 @@ const btnHandoffResetEl = document.getElementById("btn-handoff-reset");
 const btnHandoffCancelEl = document.getElementById("btn-handoff-cancel");
 const handoffDepthBtns = Array.from(document.querySelectorAll("[data-handoff-depth]"));
 
+const sidebarEl = document.getElementById("sidebar");
+const inspectorEl = document.getElementById("inspector");
 const viewChatEl = document.getElementById("view-chat");
 const viewUsageEl = document.getElementById("view-usage");
 const settingsDialogEl = document.getElementById("settings-dialog");
@@ -614,6 +616,7 @@ const settingsBodyEl = document.getElementById("settings-body");
 const btnOpenSettingsEl = document.getElementById("btn-open-settings");
 const btnCloseSettingsEl = document.getElementById("btn-close-settings");
 const btnOpenUsageEl = document.getElementById("btn-open-usage");
+const btnSwitchHostEl = document.getElementById("btn-switch-host");
 let usageController = null;
 const inspectorContentEl = document.getElementById("inspector-content");
 const toastRegionEl = document.getElementById("toast-region");
@@ -1894,6 +1897,17 @@ function applyAppearanceColors(partial = {}, { persist = true } = {}) {
   }
 
   syncAppearanceColorUI();
+  syncThemeColorMeta(canvasHex, effectiveDark);
+}
+
+function syncThemeColorMeta(canvasHex, isDark) {
+  const cleanHex = normalizeHexColor(canvasHex) || (isDark ? "#191918" : "#FAF9F5");
+  document.querySelector?.('meta[name="theme-color"]')?.setAttribute?.("content", cleanHex);
+  try {
+    window.AgyAndroid?.syncSystemBars?.(cleanHex, Boolean(isDark));
+  } catch {
+    // Ignore non-Android bridge errors
+  }
 }
 
 function applyTheme(theme) {
@@ -2028,7 +2042,515 @@ window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change"
   applyAppearanceColors({}, { persist: true });
 });
 
-// Responsive sidebar/inspector drawers
+// Responsive sidebar/inspector drawers, finger-tracking swipes & Universal Back
+const SWIPE_EDGE_GUARD_PX = 28;
+const SWIPE_LOCK_PX = 14;
+const SWIPE_SNAP_PROGRESS = 0.35;
+const SWIPE_SNAP_VELOCITY = 0.45;
+const SWIPE_YIELD_SCROLLER_CLASSES = [
+  "code-block",
+  "diff-table-wrap",
+  "usage-table-wrap",
+  "inspector-tabs",
+  "settings-nav",
+  "usage-tabbar",
+  "composer-bar",
+  "pane-scroll",
+];
+
+function isCoarseTouchDevice() {
+  try {
+    const coarse = Boolean(window.matchMedia?.("(pointer: coarse)")?.matches);
+    const hover = Boolean(window.matchMedia?.("(hover: hover)")?.matches);
+    return coarse && !hover;
+  } catch {
+    return false;
+  }
+}
+
+function getOpenModalDialogs() {
+  const open = new Set(
+    Array.from(document.querySelectorAll?.("dialog") || []).filter((d) => Boolean(d?.open)),
+  );
+  if (settingsDialogEl?.open) open.add(settingsDialogEl);
+  if (cmdPaletteDialogEl?.open) open.add(cmdPaletteDialogEl);
+  return [...open];
+}
+
+function hasDismissableMobileLayer() {
+  if (getOpenModalDialogs().length > 0) return true;
+  if (hasOpenPopover()) return true;
+  if (slashMenuEl && !slashMenuEl.hidden) return true;
+  if (state.inUsage) return true;
+  if (window.innerWidth <= 1060 && !document.body.classList.contains("inspector-collapsed")) return true;
+  if (window.innerWidth <= 780 && !document.body.classList.contains("sidebar-collapsed")) return true;
+  return false;
+}
+
+function syncAndroidBackState() {
+  try {
+    window.AgyAndroid?.setCanGoBack?.(hasDismissableMobileLayer());
+  } catch {
+    // Ignore non-Android environments
+  }
+}
+
+function handleMobileBackNavigation() {
+  const openDialogs = getOpenModalDialogs();
+  if (openDialogs.length > 0) {
+    const top = openDialogs[openDialogs.length - 1];
+    if (top === cmdPaletteDialogEl) {
+      void closeCommandPalette({ restoreFocus: false });
+    } else if (top === settingsDialogEl) {
+      closeSettingsModal();
+    } else {
+      top.close?.();
+    }
+    syncAndroidBackState();
+    return "consumed";
+  }
+
+  if (hasOpenPopover()) {
+    closeOpenPopovers();
+    syncAndroidBackState();
+    return "consumed";
+  }
+
+  if (slashMenuEl && !slashMenuEl.hidden) {
+    slashMenuEl.hidden = true;
+    syncAndroidBackState();
+    return "consumed";
+  }
+
+  if (state.inUsage) {
+    setView("chat");
+    syncAndroidBackState();
+    return "consumed";
+  }
+
+  if (window.innerWidth <= 1060 && !document.body.classList.contains("inspector-collapsed")) {
+    toggleInspector(false);
+    return "consumed";
+  }
+
+  if (window.innerWidth <= 780 && !document.body.classList.contains("sidebar-collapsed")) {
+    toggleSidebar(false);
+    return "consumed";
+  }
+
+  syncAndroidBackState();
+  return "unhandled";
+}
+
+function shouldYieldSwipeToTarget(target, dx = 0) {
+  if (getOpenModalDialogs().length > 0 || hasOpenPopover()) return true;
+  if (typeof window.getSelection === "function") {
+    const selectedText = String(window.getSelection()?.toString?.() || "").trim();
+    if (selectedText.length > 0) return true;
+  }
+
+  let cur = target;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const tag = String(cur.tagName || "").toUpperCase();
+    if (tag === "DIALOG" && cur.open) return true;
+    if (tag === "INPUT" && String(cur.type || "").toLowerCase() === "range") return true;
+    if (cur.dataset?.swipeIgnore !== undefined || cur.hasAttribute?.("data-swipe-ignore")) {
+      return true;
+    }
+    try {
+      if (cur.matches?.(":popover-open")) return true;
+    } catch {
+      // Ignore unsupported pseudo-classes
+    }
+    const cl = cur.classList;
+    if (
+      cl?.contains?.("term-stage") ||
+      cl?.contains?.("term-viewport") ||
+      cl?.contains?.("swarm-graph-view") ||
+      cl?.contains?.("menu-popover")
+    ) {
+      return true;
+    }
+
+    const sw = Number(cur.scrollWidth || 0);
+    const cw = Number(cur.clientWidth || 0);
+    if (sw > cw + 2) {
+      let cs = null;
+      try {
+        cs = window.getComputedStyle?.(cur);
+      } catch {
+        cs = null;
+      }
+      const ox = String(cs?.overflowX || "").toLowerCase();
+      const isKnownScroller =
+        tag === "PRE" ||
+        ox === "auto" ||
+        ox === "scroll" ||
+        SWIPE_YIELD_SCROLLER_CLASSES.some((cls) => cl?.contains?.(cls));
+      if (isKnownScroller) {
+        const sl = Number(cur.scrollLeft || 0);
+        const canScrollLeft = sl > 1;
+        const canScrollRight = sl + cw < sw - 1;
+        if (!dx || (dx > 0 && canScrollLeft) || (dx < 0 && canScrollRight)) {
+          return true;
+        }
+      }
+    }
+    cur = cur.parentElement || cur.parentNode || null;
+  }
+  return false;
+}
+
+function computeSwipeSnapDecision({ progress, velocityPxMs = 0, opening }) {
+  const clamped = Math.max(0, Math.min(1, Number(progress) || 0));
+  const vel = Number(velocityPxMs) || 0;
+  if (opening) {
+    return clamped >= SWIPE_SNAP_PROGRESS || vel >= SWIPE_SNAP_VELOCITY;
+  }
+  const closedProgress = 1 - clamped;
+  return !(closedProgress >= SWIPE_SNAP_PROGRESS || -vel >= SWIPE_SNAP_VELOCITY);
+}
+
+function initMobileDrawerSwipeGestures() {
+  if (typeof document.addEventListener !== "function") return;
+  let drag = null;
+
+  const clearDragStyles = (targetDrag) => {
+    if (!targetDrag) return;
+    const { drawerEl } = targetDrag;
+    document.body.classList.remove("is-swiping-drawer");
+    if (drawerEl?.style) {
+      drawerEl.style.removeProperty?.("transform");
+      drawerEl.style.removeProperty?.("opacity");
+      drawerEl.style.removeProperty?.("visibility");
+      drawerEl.style.removeProperty?.("pointer-events");
+    }
+    if (drawerBackdrop?.style) {
+      drawerBackdrop.style.removeProperty?.("opacity");
+    }
+  };
+
+  const getDrawerWidth = (drawerEl, fallback) => {
+    const w = Number(drawerEl?.getBoundingClientRect?.()?.width || 0);
+    return w > 0 ? w : fallback;
+  };
+
+  document.addEventListener(
+    "touchstart",
+    (e) => {
+      if (!e.touches || e.touches.length !== 1) {
+        if (drag) {
+          clearDragStyles(drag);
+          updateBackdrop();
+          drag = null;
+        }
+        return;
+      }
+      if (document.body.classList.contains("is-resizing")) return;
+      if (getOpenModalDialogs().length > 0 || hasOpenPopover()) return;
+      const t = e.touches[0];
+      const vw = Number(window.innerWidth || 0);
+      const sidebarOpen = vw <= 780 && !document.body.classList.contains("sidebar-collapsed");
+      const inspectorOpen = vw <= 1060 && !state.inUsage && !document.body.classList.contains("inspector-collapsed");
+      if (!sidebarOpen && !inspectorOpen) {
+        if (t.clientX < SWIPE_EDGE_GUARD_PX || t.clientX > vw - SWIPE_EDGE_GUARD_PX) {
+          return;
+        }
+      }
+      drag = {
+        startX: t.clientX,
+        startY: t.clientY,
+        lastX: t.clientX,
+        lastTime: Date.now(),
+        prevX: t.clientX,
+        prevTime: Date.now(),
+        target: e.target,
+        vw,
+        sidebarOpen,
+        inspectorOpen,
+        mode: null,
+        drawerEl: null,
+        width: 280,
+        progress: sidebarOpen || inspectorOpen ? 1 : 0,
+        aborted: false,
+      };
+    },
+    { passive: true },
+  );
+
+  document.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!drag || drag.aborted || !e.touches || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const dx = t.clientX - drag.startX;
+      const dy = t.clientY - drag.startY;
+      const now = Date.now();
+
+      if (!drag.mode) {
+        if (Math.abs(dx) < SWIPE_LOCK_PX && Math.abs(dy) < SWIPE_LOCK_PX) return;
+        if (Math.abs(dy) * 1.4 >= Math.abs(dx)) {
+          drag.aborted = true;
+          return;
+        }
+        if (shouldYieldSwipeToTarget(drag.target, dx)) {
+          drag.aborted = true;
+          return;
+        }
+
+        const startEl = drag.target;
+        const onBackdrop = Boolean(startEl && (startEl === drawerBackdrop || startEl.closest?.("#drawer-backdrop")));
+        const onSidebar = Boolean(startEl && (startEl === sidebarEl || startEl.closest?.("#sidebar")));
+        const onInspector = Boolean(startEl && (startEl === inspectorEl || startEl.closest?.("#inspector")));
+
+        if (drag.sidebarOpen && dx < 0 && (onSidebar || onBackdrop)) {
+          drag.mode = "sidebar-close";
+          drag.drawerEl = sidebarEl;
+          drag.width = getDrawerWidth(sidebarEl, Math.min(290, drag.vw * 0.86));
+        } else if (drag.inspectorOpen && dx > 0 && (onInspector || onBackdrop)) {
+          drag.mode = "inspector-close";
+          drag.drawerEl = inspectorEl;
+          drag.width = getDrawerWidth(inspectorEl, Math.min(460, drag.vw * 0.92));
+        } else if (!drag.sidebarOpen && !drag.inspectorOpen && dx > 0 && drag.vw <= 780 && sidebarEl) {
+          drag.mode = "sidebar-open";
+          drag.drawerEl = sidebarEl;
+          drag.width = getDrawerWidth(sidebarEl, Math.min(290, drag.vw * 0.86));
+        } else if (
+          !drag.sidebarOpen &&
+          !drag.inspectorOpen &&
+          dx < 0 &&
+          drag.vw <= 1060 &&
+          !state.inUsage &&
+          inspectorEl
+        ) {
+          drag.mode = "inspector-open";
+          drag.drawerEl = inspectorEl;
+          drag.width = getDrawerWidth(inspectorEl, Math.min(460, drag.vw * 0.92));
+        } else {
+          drag.aborted = true;
+          return;
+        }
+
+        document.body.classList.add("is-swiping-drawer");
+        if (drawerBackdrop) {
+          delete drawerBackdrop.dataset.animTarget;
+          drawerBackdrop.removeAttribute?.("data-closing");
+          drawerBackdrop.hidden = false;
+        }
+      }
+
+      if (e.cancelable) e.preventDefault();
+      drag.prevX = drag.lastX;
+      drag.prevTime = drag.lastTime;
+      drag.lastX = t.clientX;
+      drag.lastTime = now;
+
+      const w = Math.max(120, drag.width);
+      let progress = 0;
+      let tx = 0;
+      if (drag.mode === "sidebar-open") {
+        progress = Math.max(0, Math.min(1, dx / w));
+        tx = -(1 - progress) * w;
+      } else if (drag.mode === "sidebar-close") {
+        progress = Math.max(0, Math.min(1, 1 + dx / w));
+        tx = -(1 - progress) * w;
+      } else if (drag.mode === "inspector-open") {
+        progress = Math.max(0, Math.min(1, -dx / w));
+        tx = (1 - progress) * w;
+      } else if (drag.mode === "inspector-close") {
+        progress = Math.max(0, Math.min(1, 1 - dx / w));
+        tx = (1 - progress) * w;
+      }
+      drag.progress = progress;
+      if (drag.drawerEl?.style) {
+        drag.drawerEl.style.transform = `translate3d(${tx.toFixed(1)}px, 0, 0)`;
+        drag.drawerEl.style.opacity = "1";
+        drag.drawerEl.style.visibility = "visible";
+        drag.drawerEl.style.pointerEvents = "auto";
+      }
+      if (drawerBackdrop?.style) {
+        drawerBackdrop.style.opacity = progress.toFixed(3);
+      }
+    },
+    { passive: false },
+  );
+
+  const finishSwipe = (cancelled = false) => {
+    const activeDrag = drag;
+    drag = null;
+    if (!activeDrag || !activeDrag.mode) return;
+
+    const dt = Math.max(1, Date.now() - activeDrag.prevTime);
+    const rawVel = (activeDrag.lastX - activeDrag.prevX) / dt;
+    const isSidebar = activeDrag.mode.startsWith("sidebar-");
+    const opening = activeDrag.mode.endsWith("-open");
+    const directionalVel = isSidebar ? rawVel : -rawVel;
+    const nextOpen = cancelled
+      ? !opening
+      : computeSwipeSnapDecision({
+          progress: activeDrag.progress,
+          velocityPxMs: directionalVel,
+          opening,
+        });
+
+    clearDragStyles(activeDrag);
+    if (isSidebar) {
+      toggleSidebar(nextOpen);
+    } else {
+      toggleInspector(nextOpen);
+    }
+  };
+
+  document.addEventListener("touchend", () => finishSwipe(false), { passive: true });
+  document.addEventListener("touchcancel", () => finishSwipe(true), { passive: true });
+}
+
+function initMobileViewportSync() {
+  const vv = window.visualViewport;
+  if (!vv || typeof vv.addEventListener !== "function") return;
+  let lastHeight = Number(vv.height || 0);
+  vv.addEventListener("resize", () => {
+    const nextHeight = Number(vv.height || 0);
+    const shrank = lastHeight > 0 && nextHeight < lastHeight - 60;
+    lastHeight = nextHeight;
+    if (
+      shrank &&
+      window.innerWidth <= 780 &&
+      messageScrollEl &&
+      document.activeElement &&
+      safeNodeContains(promptInputEl, document.activeElement)
+    ) {
+      const distBottom =
+        Number(messageScrollEl.scrollHeight || 0) -
+        Number(messageScrollEl.scrollTop || 0) -
+        Number(messageScrollEl.clientHeight || 0);
+      if (distBottom <= 96) {
+        requestAnimationFrame(() => {
+          messageScrollEl.scrollTop = messageScrollEl.scrollHeight;
+        });
+      }
+    }
+  });
+}
+
+function receiveAndroidSharePayload(payload) {
+  if (!payload || typeof payload !== "object") {
+    return { addedText: false, addedAttachments: 0 };
+  }
+  if (state.inUsage) setView("chat");
+  if (window.innerWidth <= 780 && !document.body.classList.contains("sidebar-collapsed")) {
+    toggleSidebar(false);
+  }
+  if (window.innerWidth <= 1060 && !document.body.classList.contains("inspector-collapsed")) {
+    toggleInspector(false);
+  }
+
+  let addedText = false;
+  const sharedText = typeof payload.text === "string" ? payload.text.trim() : "";
+  if (sharedText) {
+    const cur = getComposerMarkdown().trimEnd();
+    const combined = cur ? `${cur}\n${sharedText}` : sharedText;
+    setComposerMarkdown(combined, { focus: true });
+    addedText = true;
+  }
+
+  let addedAttachments = 0;
+  const rawAtts = Array.isArray(payload.attachments) ? payload.attachments : [];
+  for (const raw of rawAtts) {
+    if (!raw || typeof raw !== "object") continue;
+    const size = Number(raw.size || 0);
+    if (size > MAX_ATTACH_FILE_BYTES) {
+      showToast(`${raw.name || "File"} exceeds 6 MB limit`);
+      continue;
+    }
+    const mime = String(raw.mimeType || "application/octet-stream").trim() || "application/octet-stream";
+    const isRasterImage =
+      raw.kind === "image" ||
+      RASTER_IMAGE_MIME_RE.test(mime) ||
+      RASTER_IMAGE_EXT_RE.test(String(raw.name || ""));
+    const attName = nextAttachedFileName({ name: raw.name || "", type: mime }, isRasterImage);
+    if (isRasterImage && typeof raw.data === "string" && raw.data) {
+      state.attachments.push({
+        kind: "image",
+        name: attName,
+        mimeType: mime,
+        size,
+        data: raw.data,
+        previewUrl: `data:${mime};base64,${raw.data}`,
+      });
+      addedAttachments += 1;
+    } else if (typeof raw.text === "string") {
+      state.attachments.push({
+        kind: "file",
+        name: attName,
+        mimeType: mime === "application/octet-stream" ? "text/plain" : mime,
+        size,
+        text: raw.text,
+      });
+      addedAttachments += 1;
+    } else if (typeof raw.data === "string" && raw.data) {
+      state.attachments.push({
+        kind: "file",
+        name: attName,
+        mimeType: mime,
+        size,
+        data: raw.data,
+      });
+      addedAttachments += 1;
+    }
+  }
+
+  if (addedAttachments > 0) {
+    renderAttachmentChips();
+  }
+  if (addedText || addedAttachments > 0) {
+    saveComposerDraftForKey(getCurrentComposerDraftKey());
+    syncSendButtonState();
+    promptInputEl?.focus?.();
+  }
+  return { addedText, addedAttachments };
+}
+
+function initAndroidBridge() {
+  window.__agyHandleBack = handleMobileBackNavigation;
+  window.__agyReceiveShare = receiveAndroidSharePayload;
+  window.__agyOpenSession = (sid) => {
+    const clean = String(sid || "").trim();
+    if (!clean) return;
+    if (state.inUsage) setView("chat");
+    if (window.innerWidth <= 780) toggleSidebar(false);
+    if (window.innerWidth <= 1060) toggleInspector(false);
+    const match = state.sessions.find((s) => s.sessionId === clean);
+    void selectSession(clean, match?.cwd);
+  };
+
+  if (btnSwitchHostEl) {
+    btnSwitchHostEl.hidden = !window.AgyAndroid;
+    btnSwitchHostEl.addEventListener("click", () => {
+      try {
+        window.AgyAndroid?.openHostSwitcher?.();
+      } catch {
+        // Ignore bridge errors
+      }
+    });
+  }
+
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("toggle", () => syncAndroidBackState(), true);
+    document.addEventListener("close", () => syncAndroidBackState(), true);
+  }
+  for (const dlg of Array.from(document.querySelectorAll?.("dialog") || [])) {
+    dlg?.addEventListener?.("close", () => syncAndroidBackState());
+  }
+  if (window.AgyAndroid && typeof MutationObserver === "function") {
+    const dlgObserver = new MutationObserver(() => syncAndroidBackState());
+    for (const dlg of Array.from(document.querySelectorAll?.("dialog") || [])) {
+      dlgObserver.observe(dlg, { attributes: true, attributeFilter: ["open"] });
+    }
+  }
+  syncAndroidBackState();
+}
+
 function updateBackdrop() {
   const narrow = window.innerWidth <= 1060;
   const veryNarrow = window.innerWidth <= 780;
@@ -2040,6 +2562,7 @@ function updateBackdrop() {
   }
   const show = (veryNarrow && sidebarOpen) || (narrow && inspectorOpen);
   setAnimatedVisible(drawerBackdrop, show);
+  syncAndroidBackState();
 }
 
 if (window.innerWidth <= 1060) {
@@ -3040,9 +3563,10 @@ async function closeCommandPalette({ restoreFocus = true } = {}) {
   }
   if (!cmdPaletteDialogEl.hasAttribute("data-closing")) return;
   cmdPaletteDialogEl.removeAttribute("data-closing");
-  if (cmdPaletteDialogEl.open) {
+  if (cmdPaletteDialogEl?.open) {
     cmdPaletteDialogEl.close?.();
   }
+  syncAndroidBackState();
 }
 
 function executeCommandPaletteItem(item) {
@@ -3063,6 +3587,7 @@ function openCommandPalette() {
   cmdPaletteState.items = buildCommandPaletteItems("");
   renderCommandPaletteList();
   if (!cmdPaletteDialogEl.open) cmdPaletteDialogEl.showModal?.();
+  syncAndroidBackState();
   cmdPaletteInputEl?.focus?.();
   cmdPaletteInputEl?.select?.();
 }
@@ -18886,6 +19411,7 @@ function clearComposer() {
   promptInputEl.replaceChildren();
   syncComposerEmptyState();
   slashMenuEl.hidden = true;
+  syncAndroidBackState();
 }
 
 let composerDraftSaveTimer = null;
@@ -19135,6 +19661,7 @@ function applySlashCommand(cmd) {
   slashMenuEl.hidden = true;
   syncComposerEmptyState();
   scheduleActiveComposerDraftSave();
+  syncAndroidBackState();
 }
 
 function updateSlashMenu() {
@@ -19142,6 +19669,7 @@ function updateSlashMenu() {
   if (!tok) {
     activeSlashToken = null;
     slashMenuEl.hidden = true;
+    syncAndroidBackState();
     return;
   }
   activeSlashToken = tok;
@@ -19160,6 +19688,7 @@ function updateSlashMenu() {
   const matches = [...prefixMatches, ...extraMatches];
   if (!matches.length) {
     slashMenuEl.hidden = true;
+    syncAndroidBackState();
     return;
   }
   if (state.slashIndex < 0 || state.slashIndex >= matches.length) {
@@ -19197,6 +19726,7 @@ function updateSlashMenu() {
   slashMenuEl.replaceChildren(frag);
   slashMenuEl.hidden = false;
   syncSlashMenuSelection();
+  syncAndroidBackState();
 }
 
 function renderQueuedMessagesBar() {
@@ -21107,6 +21637,7 @@ promptInputEl.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
       slashMenuEl.hidden = true;
+      syncAndroidBackState();
       return;
     }
     if (items.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey))) {
@@ -21380,7 +21911,7 @@ promptInputEl.addEventListener("keydown", (e) => {
       }
     }
 
-    if (e.shiftKey || !state.settings.enterToSend) {
+    if (e.shiftKey || !state.settings.enterToSend || isCoarseTouchDevice()) {
       e.preventDefault();
       insertComposerLineBreak(range);
       return;
@@ -22617,6 +23148,9 @@ function connectAcpWebSocket() {
         }
       }
       if (approvalChanged) renderChatList();
+      try {
+        window.AgyAndroid?.cancelNotification?.(evt.requestId);
+      } catch {}
     } else if (evt.type === "question_request" && evt.request?.requestId) {
       let approvalChanged = false;
       const reqId = evt.request.requestId;
@@ -22671,6 +23205,9 @@ function connectAcpWebSocket() {
         }
       }
       if (approvalChanged) renderChatList();
+      try {
+        window.AgyAndroid?.cancelNotification?.(evt.requestId);
+      } catch {}
     } else if (evt.type === "queue_updated" && cachedSess) {
       cachedSess.queuedMessages = Array.isArray(evt.queuedMessages) ? evt.queuedMessages : [];
       if (evt.sessionId === state.activeChatId && state.activeSession) {
@@ -23685,6 +24222,7 @@ function closeSettingsModal() {
   }
   state.inSettings = false;
   btnOpenSettingsEl?.setAttribute?.("aria-expanded", "false");
+  syncAndroidBackState();
 }
 
 function setView(view) {
@@ -23787,6 +24325,7 @@ function openSettingsView(panel = null) {
     settingsDialogEl.showModal?.();
     settingsDialogEl.querySelector?.("h1")?.focus?.({ preventScroll: true });
   }
+  syncAndroidBackState();
   loadSecurityPanelData();
   if (state.activeSettingsPanel === "storage") {
     loadStoragePanelData();
@@ -25772,6 +26311,9 @@ async function initApp() {
   setupMenuPopovers();
   setupSidebarResize();
   setupInspectorResize();
+  initMobileDrawerSwipeGestures();
+  initMobileViewportSync();
+  initAndroidBridge();
   syncThemeControlUI();
   applyAppearanceColors(readStoredAppearanceColors(), { persist: false });
   syncVerbosityControlUI();
@@ -25845,6 +26387,9 @@ async function initApp() {
       showToast(err.message);
     }
   } finally {
+    try {
+      window.AgyAndroid?.onWebAppReady?.();
+    } catch {}
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         document.body.classList.remove("preload");

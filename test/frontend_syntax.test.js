@@ -66,6 +66,7 @@ test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM I
       append(...nodes) { this.childNodes.push(...nodes); this.childElementCount = this.childNodes.length; },
       appendChild(c) { this.childNodes.push(c); this.childElementCount = this.childNodes.length; return c; },
       replaceChildren(...nodes) { this.childNodes = [...nodes]; this.childElementCount = this.childNodes.length; },
+      remove() {},
       focus() {},
       select() {},
       scrollTo(opts) {
@@ -9812,6 +9813,283 @@ test("pane resizers (#inspector-resizer / #sidebar-resizer) never get stuck in r
     const innerIdx = inspectorSlice.indexOf('<div class="inspector-inner">');
     const resizerIdx = inspectorSlice.indexOf('id="inspector-resizer"');
     assert.ok(innerIdx >= 0 && resizerIdx > innerIdx, "#inspector-resizer must follow .inspector-inner inside #inspector");
+  } finally {
+    for (const id of timers) clearTimeout(id);
+  }
+});
+
+test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and Android bridge hooks", async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const loginHtml = fs.readFileSync(path.join(ROOT_DIR, "public/login.html"), "utf8");
+  const manifestRaw = fs.readFileSync(path.join(ROOT_DIR, "public/manifest.json"), "utf8");
+  const iconSvg = fs.readFileSync(path.join(ROOT_DIR, "public/icon.svg"), "utf8");
+  const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
+  const usageJs = fs.readFileSync(path.join(ROOT_DIR, "public/usage_ui.js"), "utf8");
+  const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
+
+  const manifest = JSON.parse(manifestRaw);
+  assert.equal(manifest.name, "AgyRemote");
+  assert.equal(manifest.display, "standalone");
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.some((i) => i.src === "/icon.svg"));
+  assert.match(iconSvg, /<svg[\s\S]*viewBox="0 0 512 512"/);
+  assert.match(html, /viewport-fit=cover/);
+  assert.match(html, /<link rel="manifest" href="\/manifest\.json">/);
+  assert.match(html, /<meta name="theme-color"/);
+  assert.match(html, /id="btn-switch-host"/);
+  assert.match(loginHtml, /viewport-fit=cover/);
+  assert.match(loginHtml, /<link rel="manifest" href="\/manifest\.json">/);
+
+  const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+  const elCache = new Map();
+  const makeEl = (tag = "DIV", id = "") => {
+    const classes = new Set();
+    const attrs = new Map();
+    const listeners = {};
+    let popOpen = false;
+    const el = {
+      id,
+      nodeType: tag === "#FRAG" ? 11 : 1,
+      tagName: String(tag || "DIV").toUpperCase(),
+      dataset: {},
+      style: {
+        _props: new Map(),
+        setProperty(k, v) { this._props.set(k, String(v)); },
+        getPropertyValue(k) { return this._props.get(k) || ""; },
+        removeProperty(k) { this._props.delete(k); },
+      },
+      classList: {
+        add(...cs) { cs.forEach((c) => classes.add(c)); },
+        remove(...cs) { cs.forEach((c) => classes.delete(c)); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classes.has(c)) { classes.delete(c); return false; }
+            classes.add(c); return true;
+          }
+          if (force) classes.add(c); else classes.delete(c);
+          return Boolean(force);
+        },
+        contains(c) { return classes.has(c); },
+      },
+      hidden: false,
+      textContent: "",
+      innerHTML: "",
+      value: "",
+      open: false,
+      scrollTop: 0,
+      scrollLeft: 0,
+      scrollWidth: 320,
+      clientWidth: 320,
+      scrollHeight: 600,
+      clientHeight: 600,
+      childNodes: [],
+      children: [],
+      childElementCount: 0,
+      addEventListener(t, fn) { (listeners[t] ||= []).push(fn); },
+      removeEventListener() {},
+      dispatchEvent(ev) { for (const fn of listeners[ev.type] || []) fn(ev); },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      closest() { return null; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      append(...nodes) { this.childNodes.push(...nodes); this.childElementCount = this.childNodes.length; },
+      appendChild(c) { this.childNodes.push(c); this.childElementCount = this.childNodes.length; return c; },
+      replaceChildren(...nodes) { this.childNodes = [...nodes]; this.childElementCount = this.childNodes.length; },
+      remove() {},
+      focus() {},
+      select() {},
+      scrollTo() {},
+      scrollIntoView() {},
+      getBoundingClientRect() { return { top: 0, left: 0, right: 320, bottom: 600, width: 320, height: 600 }; },
+      matches(sel) { return sel === ":popover-open" ? popOpen : false; },
+      getAnimations() { return []; },
+      showPopover() { popOpen = true; },
+      hidePopover() { popOpen = false; },
+      showModal() { this.open = true; },
+      close() { this.open = false; },
+    };
+    return el;
+  };
+
+  const getEl = (id) => {
+    if (!htmlIds.has(id)) return null;
+    if (!elCache.has(id)) elCache.set(id, makeEl("DIV", id));
+    return elCache.get(id);
+  };
+
+  const docEl = makeEl("HTML", "html");
+  const bodyEl = makeEl("BODY", "body");
+  const themeMeta = makeEl("META", "theme-meta");
+  const backLog = [];
+  const barLog = [];
+  let webReadyCount = 0;
+  let hostSwitchedCount = 0;
+  const timers = [];
+  const store = new Map();
+
+  const win = {
+    innerWidth: 390,
+    innerHeight: 844,
+    document: {
+      documentElement: docEl,
+      body: bodyEl,
+      fonts: { ready: Promise.resolve() },
+      getElementById: (id) => getEl(id),
+      querySelector: (sel) => (sel === 'meta[name="theme-color"]' ? themeMeta : makeEl()),
+      querySelectorAll: (sel) => (sel === "dialog" ? [getEl("settings-dialog"), getEl("command-palette-dialog")] : []),
+      createElement: (tag) => makeEl(tag),
+      createElementNS: (_ns, tag) => makeEl(tag),
+      createTextNode: (t) => ({ nodeType: 3, data: String(t), nodeValue: String(t), textContent: String(t) }),
+      createDocumentFragment: () => makeEl("#FRAG"),
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    location: { protocol: "https:", host: "agy.example", pathname: "/", search: "", origin: "https://agy.example", replace() {} },
+    history: { replaceState() {} },
+    navigator: { clipboard: { async writeText() {} } },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    matchMedia: (q) => ({ matches: q === "(pointer: coarse)", addEventListener() {} }),
+    CSS: { supports: () => true, escape: (s) => String(s) },
+    HTMLElement: { prototype: {} },
+    HTMLButtonElement: { prototype: {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    WebSocket: class { constructor() { this.readyState = 1; } addEventListener() {} send() {} close() {} },
+    requestAnimationFrame: (fn) => { const id = setTimeout(fn, 0); timers.push(id); return id; },
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    setTimeout: (fn, ms) => { if (ms > 100) return 0; const id = setTimeout(fn, ms); timers.push(id); return id; },
+    clearTimeout: (id) => clearTimeout(id),
+    setInterval: () => 0,
+    clearInterval() {},
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle: (el) => ({ display: "block", overflowX: el?.dataset?.overflowX || "visible" }),
+    AgyAndroid: {
+      setCanGoBack(flag) { backLog.push(Boolean(flag)); },
+      syncSystemBars(bgHex, isDark) { barLog.push({ bgHex, isDark }); },
+      onWebAppReady() { webReadyCount += 1; },
+      openHostSwitcher() { hostSwitchedCount += 1; },
+      cancelNotification() {},
+    },
+    fetch: async (url) => {
+      if (String(url).startsWith("/api/bootstrap")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            acp: { connected: true },
+            sessions: [{ sessionId: "chat-m1", title: "Mobile Chat", cwd: "/tmp" }],
+            workspaces: ["/tmp"],
+            settings: { defaultCwd: "/tmp", defaultModel: "gemini-4-neon", defaultEffort: "high", defaultMode: "default", quotaTtl: "0" },
+          }),
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, messages: [] }) };
+    },
+  };
+  win.window = win;
+  win.globalThis = win;
+  win.console = console;
+  win.AbortController = AbortController;
+  win.URL = URL;
+  win.URLSearchParams = URLSearchParams;
+  win.structuredClone = structuredClone;
+  win.TextEncoder = TextEncoder;
+
+  try {
+    vm.runInNewContext(usageJs, win, { filename: "public/usage_ui.js" });
+    vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
+    vm.runInNewContext(
+      js +
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), setView, openSettingsView, toggleSidebar, toggleInspector, handleMobileBackNavigation, shouldYieldSwipeToTarget, computeSwipeSnapDecision, receiveAndroidSharePayload, isCoarseTouchDevice, getComposerMarkdown };",
+      win,
+      { filename: "public/app.js" },
+    );
+    for (let i = 0; i < 20 && webReadyCount === 0; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const ex = win.__testExports;
+
+    // Bridge initialization & Switch server button visibility
+    assert.equal(getEl("btn-switch-host").hidden, false);
+    assert.ok(webReadyCount >= 1);
+    assert.ok(barLog.length >= 1);
+    assert.equal(themeMeta.getAttribute("content"), barLog[barLog.length - 1].bgHex);
+    getEl("btn-switch-host").dispatchEvent({ type: "click" });
+    assert.equal(hostSwitchedCount, 1);
+
+    // Coarse-pointer mobile device detection (for newline Enter)
+    assert.equal(ex.isCoarseTouchDevice(), true);
+
+    // Universal Back priority stack: Settings -> Slash Menu -> Usage -> Inspector -> Sidebar -> Unhandled
+    ex.toggleSidebar(true);
+    ex.toggleInspector(true);
+    ex.setView("usage");
+    getEl("slash-menu").hidden = false;
+    ex.openSettingsView();
+    assert.equal(ex.handleMobileBackNavigation(), "consumed");
+    assert.equal(getEl("settings-dialog").open, false);
+
+    assert.equal(ex.handleMobileBackNavigation(), "consumed");
+    assert.equal(getEl("slash-menu").hidden, true);
+
+    assert.equal(ex.handleMobileBackNavigation(), "consumed");
+    assert.equal(ex.state.inUsage, false);
+
+    ex.toggleInspector(true);
+    ex.toggleSidebar(true);
+    assert.equal(ex.handleMobileBackNavigation(), "consumed");
+    assert.equal(bodyEl.classList.contains("inspector-collapsed"), true);
+    assert.equal(bodyEl.classList.contains("sidebar-collapsed"), false);
+
+    assert.equal(ex.handleMobileBackNavigation(), "consumed");
+    assert.equal(bodyEl.classList.contains("sidebar-collapsed"), true);
+    assert.equal(backLog[backLog.length - 1], false);
+    assert.equal(ex.handleMobileBackNavigation(), "unhandled");
+
+    // Swipe scroller yield guards
+    const preEl = makeEl("PRE");
+    preEl.scrollWidth = 900;
+    preEl.clientWidth = 300;
+    preEl.scrollLeft = 0;
+    preEl.dataset.overflowX = "auto";
+    assert.equal(ex.shouldYieldSwipeToTarget(preEl, -20), true); // can scroll right
+    assert.equal(ex.shouldYieldSwipeToTarget(preEl, 20), false); // already at left edge -> can open sidebar
+    preEl.scrollLeft = 40;
+    assert.equal(ex.shouldYieldSwipeToTarget(preEl, 20), true); // scrolled inside -> yield right swipe to scroll back
+    const termEl = makeEl("DIV");
+    termEl.classList.add("term-stage");
+    assert.equal(ex.shouldYieldSwipeToTarget(termEl, 30), true);
+    const plainP = makeEl("P");
+    assert.equal(ex.shouldYieldSwipeToTarget(plainP, 30), false);
+
+    // Swipe snap physics
+    assert.equal(ex.computeSwipeSnapDecision({ progress: 0.4, velocityPxMs: 0.05, opening: true }), true);
+    assert.equal(ex.computeSwipeSnapDecision({ progress: 0.15, velocityPxMs: 0.6, opening: true }), true);
+    assert.equal(ex.computeSwipeSnapDecision({ progress: 0.2, velocityPxMs: 0.1, opening: true }), false);
+    assert.equal(ex.computeSwipeSnapDecision({ progress: 0.55, velocityPxMs: -0.05, opening: false }), false);
+    assert.equal(ex.computeSwipeSnapDecision({ progress: 0.85, velocityPxMs: -0.6, opening: false }), false);
+    assert.equal(ex.computeSwipeSnapDecision({ progress: 0.85, velocityPxMs: -0.05, opening: false }), true);
+
+    // Share Sheet intake (text + image attachment + 6 MiB reject)
+    const shareRes = ex.receiveAndroidSharePayload({
+      text: "Check this log",
+      attachments: [
+        { kind: "image", name: "shot.png", mimeType: "image/png", size: 128, data: "aGVsbG8=" },
+        { kind: "file", name: "huge.bin", mimeType: "application/octet-stream", size: 8 * 1024 * 1024, data: "xx" },
+      ],
+    });
+    assert.equal(shareRes.addedText, true);
+    assert.equal(shareRes.addedAttachments, 1);
+    assert.equal(ex.getComposerMarkdown(), "Check this log");
+    assert.equal(ex.state.attachments.length, 1);
+    assert.equal(ex.state.attachments[0].name, "shot.png");
+    assert.equal(ex.state.attachments[0].previewUrl, "data:image/png;base64,aGVsbG8=");
   } finally {
     for (const id of timers) clearTimeout(id);
   }

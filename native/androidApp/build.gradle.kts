@@ -2,45 +2,19 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.androidApplication)
-    alias(libs.plugins.kotlinMultiplatform)
-    alias(libs.plugins.composeMultiplatform)
-    alias(libs.plugins.composeCompiler)
-}
-
-kotlin {
-    androidTarget {
-        compilerOptions {
-            jvmTarget.set(JvmTarget.JVM_17)
-        }
-    }
-
-    sourceSets {
-        val androidMain by getting {
-            dependencies {
-                implementation(projects.shared)
-                implementation(libs.androidx.activity.compose)
-                implementation(compose.runtime)
-                implementation(compose.foundation)
-                implementation(compose.ui)
-                implementation(compose.material3)
-            }
-        }
-    }
+    alias(libs.plugins.kotlinAndroid)
 }
 
 android {
     namespace = "org.ko6lvm.agyremote.android"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
 
-    sourceSets.getByName("main").manifest.srcFile("src/androidMain/AndroidManifest.xml")
-    sourceSets.getByName("main").res.srcDirs("src/androidMain/res")
-
     defaultConfig {
         applicationId = "org.ko6lvm.agyremote"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 16)
-        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.5.0"
+        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 17)
+        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.6.0"
     }
 
     signingConfigs {
@@ -72,4 +46,18 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
+dependencies {
+    implementation(projects.core)
+    implementation(libs.androidx.activity.ktx)
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.webkit)
+    implementation(libs.okhttp)
 }

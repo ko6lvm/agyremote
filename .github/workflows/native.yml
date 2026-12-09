@@ -108,7 +108,7 @@ jobs:
           path: desktop/dist/*.dmg
 
   native-android-tests:
-    name: Native KMP Shared Unit Tests
+    name: Android Core Unit Tests & Shell Checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -117,9 +117,15 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Run shared KMP unit tests
+      - name: Check Android shell JS syntax and CSS restraints
+        run: |
+          for f in native/androidApp/src/main/assets/*.js; do node --check "$f" || exit 1; done
+          if grep -nE "color-mix\(|--[a-z0-9-]+-soft\b|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter|transition:[^\n;]*allow-discrete" native/androidApp/src/main/assets/styles.css; then
+            exit 1
+          fi
+      - name: Run pure-JVM Android core unit tests
         working-directory: native
-        run: ./gradlew -PenableAndroid=false :shared:desktopTest --stacktrace
+        run: ./gradlew -PenableAndroid=false :core:test --stacktrace
 
   native-android:
     name: Native Android APK & AAB Build

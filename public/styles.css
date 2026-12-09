@@ -53,6 +53,11 @@
   --inspector-width: 460px;
   --radius-md: 11px;
   --radius-lg: 16px;
+  --safe-top: max(env(safe-area-inset-top, 0px), var(--android-inset-top, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px));
+  --safe-left: max(env(safe-area-inset-left, 0px), var(--android-inset-left, 0px));
+  --safe-right: max(env(safe-area-inset-right, 0px), var(--android-inset-right, 0px));
+  --android-ime-bottom: 0px;
 }
 
 :root:has(> head > meta[name="color-scheme"][content="dark"]) {
@@ -6425,7 +6430,7 @@ body.is-resizing-inspector .inspector-resizer::after {
     padding: 16px 12px 20px;
   }
   .composer-region {
-    padding: 6px 10px calc(10px + env(safe-area-inset-bottom, 0px));
+    padding: 6px 10px calc(10px + max(var(--safe-bottom), var(--android-ime-bottom)));
   }
   .composer-bar {
     flex-wrap: wrap;
@@ -11937,6 +11942,81 @@ body.window-unfocused .inspector {
 @media (max-width: 780px) {
   :root[data-desktop-titlebar="windows-overlay"]:not([data-desktop-fullscreen="true"]) .usage-header {
     padding-inline-end: calc(var(--win-titlebar-end-inset) + 12px);
+  }
+}
+
+/* Mobile Edge-to-Edge, Drawer Swipe & Coarse Touch Polish */
+body.is-swiping-drawer .sidebar,
+body.is-swiping-drawer .inspector,
+body.is-swiping-drawer .drawer-backdrop {
+  transition: none;
+  will-change: transform, opacity;
+}
+
+@media (max-width: 1060px) {
+  .main-area {
+    touch-action: pan-y;
+  }
+
+  .inspector-inner {
+    padding-top: var(--safe-top);
+    padding-bottom: var(--safe-bottom);
+    padding-inline-end: var(--safe-right);
+  }
+}
+
+@media (max-width: 780px) {
+  .sidebar-inner {
+    padding-top: var(--safe-top);
+    padding-bottom: var(--safe-bottom);
+    padding-inline-start: var(--safe-left);
+  }
+
+  .topbar {
+    padding-top: calc(8px + var(--safe-top));
+    min-height: calc(52px + var(--safe-top));
+    padding-inline-start: calc(10px + var(--safe-left));
+    padding-inline-end: calc(10px + var(--safe-right));
+  }
+
+  .usage-header {
+    padding-top: calc(8px + var(--safe-top));
+    padding-inline-start: calc(12px + var(--safe-left));
+    padding-inline-end: calc(12px + var(--safe-right));
+  }
+
+  .usage-body {
+    padding-bottom: calc(24px + var(--safe-bottom));
+  }
+
+  .ui-dialog.settings-dialog {
+    height: calc(100dvh - 20px - var(--safe-top) - var(--safe-bottom));
+    max-height: calc(100dvh - 16px - var(--safe-top) - var(--safe-bottom));
+  }
+}
+
+@media (max-width: 480px) {
+  #btn-inspector-toggle span {
+    display: none;
+  }
+
+  #btn-inspector-toggle {
+    padding: 6px 8px;
+    min-width: 38px;
+    justify-content: center;
+  }
+}
+
+@media (pointer: coarse) {
+  #cmd-palette-kbd {
+    display: none;
+  }
+
+  .topbar .icon-btn,
+  .inspector-tab,
+  .composer-icon-btn {
+    min-height: 40px;
+    min-width: 40px;
   }
 }
 

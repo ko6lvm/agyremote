@@ -30,7 +30,7 @@ It is built around Google Antigravity CLI, with  support for OpenCode and handof
 
 - **Your choice of ACP servers.** AgyRemote by default drives the `agy` and `opencode` [ACP](https://agentcommunicationprotocol.dev/introduction/welcome$0) servers, and can be easily customized to use any harness that supports ACP.
 - **Cross-harness functionality** Switch between `agy` and `opencode` (and with customization, any harness of your choice).
-- **Web, desktop, and Android.** One host server, and every client stays in sync. Use the web app in any browser, the sandboxed Electron app (macOS, Windows, Linux), or the native KMP Android app.
+- **Web, desktop, and Android.** One host server, and every client stays in sync. Use the web app in any browser, the sandboxed Electron app (macOS, Windows, Linux), or the Android WebView shell app.
 - **Remote and multi-device ready.** Run the main server over SSH, Tailscale, or Cloudflare Tunnel, then pair laptops and workstations outbound as spokes. Cached threads stay readable and organizable even when a machine is asleep.
 - **Built-in workspace inspector.** Review git diffs, browse workspace files and artifacts, open pooled PTY/ConPTY terminals on any host, and watch live Swarm boards and mention graphs right beside your chat.
 - **Honest usage and quota tracking for Antigravity.** Inspect per-step token spend, safety monitor burn, and live `agy usage` quotas across every paired machine in SQLite—history survives deleted chats and revoked spokes.
@@ -91,7 +91,7 @@ Standalone sandboxed Electron clients live in [`desktop/`](./desktop) and are bu
 
 ### Android
 
-The native Kotlin / Compose Multiplatform client lives in [`native/`](./native) (Android 8.0+ / API 26+). Build it with JDK 21 and Android SDK API 36, or install builds from CI / Firebase App Distribution, then point it at your Hub URL.
+The thin Android WebView client (`v0.6.0`, Android 8.0+ / API 26+) lives in [`native/`](./native). It renders the live Web UI inside an edge-to-edge `WebView` with `AndroidKeyStore` host encryption, Biometric App Lock, `AcpForegroundService` background approval notifications with inline **Allow / Deny** buttons, Android Share Sheet intake, and Predictive Back integration. Build it with JDK 21 and Android SDK API 36, or install builds from CI / Firebase App Distribution, then point it at your Hub URL.
 
 ## Documentation
 
@@ -113,8 +113,8 @@ npm test
 # Electron desktop checks & tests
 cd desktop && npm run check && npm test
 
-# Native KMP shared unit tests (no Android SDK required)
-cd native && ./gradlew -PenableAndroid=false :shared:desktopTest
+# Android Core pure-JVM unit tests (no Android SDK required)
+cd native && ./gradlew -PenableAndroid=false :core:test
 ~~~
 
 See [AGENTS.md](./AGENTS.md) for repository invariants and [docs/TESTING.md](./docs/TESTING.md) for more.

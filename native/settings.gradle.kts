@@ -34,7 +34,7 @@ fun hasAndroidSdk(rootDir: File): Boolean {
     return false
 }
 
-include(":shared")
+include(":core")
 if (hasAndroidSdk(rootDir)) {
     include(":androidApp")
 }

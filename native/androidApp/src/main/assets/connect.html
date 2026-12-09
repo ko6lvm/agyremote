@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:;">
+  <title>AgyRemote</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="page-shell">
+    <section class="shell-card">
+      <header class="brand-header">
+        <div class="brand-title-wrap">
+          <div class="brand-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <path d="M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.5l-1.9-5.9L4 10.7l6.1-1.9L12 3z"/>
+            </svg>
+          </div>
+          <div>
+            <h1>AgyRemote</h1>
+            <p class="subtitle">Connect to your AgyRemote server or switch saved host profiles</p>
+          </div>
+        </div>
+        <span id="app-version" class="version-pill">v0.6.0</span>
+      </header>
+
+      <div id="encryption-banner" class="enc-banner is-encrypted">
+        <span class="enc-dot" aria-hidden="true"></span>
+        <span id="encryption-text">Saved credentials and custom headers are encrypted via AndroidKeyStore AES-256-GCM.</span>
+      </div>
+
+      <section id="profiles-section" hidden>
+        <p class="section-label">Saved Servers</p>
+        <div id="profiles-list" class="profiles-list"></div>
+      </section>
+
+      <form id="profile-form" class="form-grid" novalidate>
+        <p id="form-heading" class="section-label">Add Server Profile</p>
+        <div class="field">
+          <label for="profile-name">Label</label>
+          <input id="profile-name" type="text" placeholder="e.g. Home Server" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="profile-url">Server URL</label>
+          <input id="profile-url" type="url" placeholder="https://agy.ko6lvm.org" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field">
+          <label for="profile-headers">Optional Custom Headers (origin-scoped)</label>
+          <textarea id="profile-headers" placeholder="CF-Access-Client-Id: ...&#10;CF-Access-Client-Secret: ..." spellcheck="false" autocapitalize="none"></textarea>
+          <span class="field-hint">Sent for the matching server origin (initial load, same-origin GETs, background watcher &amp; notifications). Interactive SSO cookies work automatically across all requests.</span>
+        </div>
+
+        <div id="status-msg" class="status-msg" hidden></div>
+
+        <div class="btn-row">
+          <div class="btn-group">
+            <button id="test-btn" type="button">Test Connection</button>
+            <button id="cancel-edit-btn" type="button" hidden>Cancel Edit</button>
+          </div>
+          <button id="save-connect-btn" class="primary" type="submit">Save &amp; Connect</button>
+        </div>
+      </form>
+
+      <section class="android-settings-card" aria-label="Android Shell Settings">
+        <p class="section-label">Android Shell</p>
+        <label class="toggle-row" for="toggle-keepalive">
+          <span class="toggle-copy">
+            <span class="toggle-title">Background Keep-Alive &amp; Approval Alerts</span>
+            <span class="toggle-sub">Maintains a foreground WebSocket when backgrounded so Allow / Deny notifications arrive reliably.</span>
+          </span>
+          <input id="toggle-keepalive" type="checkbox" checked>
+        </label>
+        <label id="biometric-row" class="toggle-row" for="toggle-biometric">
+          <span class="toggle-copy">
+            <span class="toggle-title">Biometric App Lock</span>
+            <span class="toggle-sub">Require fingerprint, face, or device PIN when opening AgyRemote.</span>
+          </span>
+          <input id="toggle-biometric" type="checkbox">
+        </label>
+      </section>
+    </section>
+  </main>
+  <script src="connect.js"></script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 # AgyRemote Backend Architecture, Storage & Security
 
-AgyRemote is a zero-dependency Node.js 22 ESM HTTP + RFC 6455 WebSocket server ([server.js](../server.js)), Multi-ACP orchestrator (`agy acp --stdio` + optional `opencode acp`), SQLite project/usage ledger ([lib/state_store.js](../lib/state_store.js)), optional outbound Hub/Spoke multi-device mesh ([FEDERATION.md](FEDERATION.md)), Web SPA ([WEB_UI.md](WEB_UI.md)), Electron Desktop shell (`desktop/`), and Kotlin/Compose Multiplatform Android client (`native/`).
+AgyRemote is a zero-dependency Node.js 22 ESM HTTP + RFC 6455 WebSocket server ([server.js](../server.js)), Multi-ACP orchestrator (`agy acp --stdio` + optional `opencode acp`), SQLite project/usage ledger ([lib/state_store.js](../lib/state_store.js)), optional outbound Hub/Spoke multi-device mesh ([FEDERATION.md](FEDERATION.md)), Web SPA ([WEB_UI.md](WEB_UI.md)), Electron Desktop shell (`desktop/`), and thin Android WebView shell (`native/`).
 
 ---
 
@@ -8,15 +8,11 @@ AgyRemote is a zero-dependency Node.js 22 ESM HTTP + RFC 6455 WebSocket server (
 
 ```mermaid
 flowchart TB
-  subgraph Client["Web & Desktop Clients"]
+  subgraph Client["Web, Desktop & Android Clients"]
     UI["public/index.html + app.js + usage_ui.js + math_renderer.js"]
     TermUI["TerminalView / TerminalBuffer (public/terminal_emulator.js)"]
     ElectronDesktop["desktop/ (Electron 45 Shell loading live Web SPA)"]
-  end
-
-  subgraph NativeClient["Native Android KMP/CMP Client"]
-    AndroidApp["native/androidApp (Foreground Service + Notifications)"]
-    SharedKmp["native/shared (Ktor CIO + AgyAppStore + Compose UI)"]
+    AndroidShell["native/ (Android WebView Shell + Background AcpForegroundService)"]
   end
 
   subgraph Spokes["Optional Remote Spokes (node server.js --spoke)"]
