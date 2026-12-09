@@ -3503,6 +3503,8 @@ function renderModelNameWithBrand(container, labelText, rawModel, { provider = "
   container.replaceChildren(wrap);
 }
 
+let activeDisclosureAnchorCount = 0;
+
 function beginBottomScrollAnchor(targetEl) {
   const noop = { track: () => () => {}, snap: () => {} };
   if (!messageScrollEl || !targetEl || !safeNodeContains(messageScrollEl, targetEl)) {
@@ -3545,6 +3547,9 @@ function beginBottomScrollAnchor(targetEl) {
     track(_anim, direction) {
       let stopped = false;
       let rafId = 0;
+      const trackStartedAt = Date.now();
+      const MAX_ANCHOR_TRACK_MS = 500;
+      activeDisclosureAnchorCount += 1;
       messageScrollEl.classList?.add?.("is-animating-disclosure");
 
       const stop = (snapFinal = false) => {
@@ -3553,7 +3558,10 @@ function beginBottomScrollAnchor(targetEl) {
         if (rafId && typeof window.cancelAnimationFrame === "function") {
           window.cancelAnimationFrame(rafId);
         }
-        messageScrollEl.classList?.remove?.("is-animating-disclosure");
+        activeDisclosureAnchorCount = Math.max(0, activeDisclosureAnchorCount - 1);
+        if (activeDisclosureAnchorCount === 0) {
+          messageScrollEl.classList?.remove?.("is-animating-disclosure");
+        }
         messageScrollEl.removeEventListener?.("wheel", onUserScroll);
         messageScrollEl.removeEventListener?.("touchstart", onUserScroll);
         messageScrollEl.removeEventListener?.("pointerdown", onUserScroll);
@@ -3568,6 +3576,14 @@ function beginBottomScrollAnchor(targetEl) {
 
       const step = () => {
         if (stopped) return;
+        if (
+          !safeNodeContains(messageScrollEl, targetEl) ||
+          (messageScrollEl.isConnected && targetEl?.isConnected === false) ||
+          Date.now() - trackStartedAt > MAX_ANCHOR_TRACK_MS
+        ) {
+          stop(false);
+          return;
+        }
         applyFrame(direction);
         if (typeof window.requestAnimationFrame === "function") {
           rafId = window.requestAnimationFrame(step);
@@ -3731,6 +3747,8 @@ function animateCollapsiblePanel(hostEl, panelEl, expand, { anchorTarget = hostE
   }
 }
 
+const MAX_ANIMATED_DETAILS_DELTA_PX = 1200;
+
 function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
   if (!det) return det;
   if (typeof hydrate === "function") {
@@ -3756,6 +3774,28 @@ function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
   }
   if (!summary || typeof summary.addEventListener !== "function") return det;
 
+  const cancelActiveAnimation = () => {
+    if (typeof det._stopAnchor === "function") {
+      const stopFn = det._stopAnchor;
+      det._stopAnchor = null;
+      stopFn(false);
+    }
+    if (det._anim) {
+      const oldAnim = det._anim;
+      det._anim = null;
+      oldAnim.onfinish = null;
+      oldAnim.oncancel = null;
+      try {
+        oldAnim.cancel();
+      } catch {
+        // ignore cancel failures on finished animations
+      }
+    }
+    det.style.overflow = "";
+    det.classList.remove("is-closing");
+  };
+  det._cancelAnimation = cancelActiveAnimation;
+
   const setExpanded = (wantOpen) => {
     const targetOpen = Boolean(wantOpen);
     const isCurrentlyOpen = Boolean(det.open) && !det.classList.contains("is-closing");
@@ -3764,16 +3804,7 @@ function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
     const anchor = beginBottomScrollAnchor(det);
     const reduceMotion = prefersReducedMotion();
     if (reduceMotion || typeof det.animate !== "function") {
-      if (det._anim) {
-        try {
-          det._anim.cancel();
-        } catch {
-          // ignore cancel failures on finished animations
-        }
-        det._anim = null;
-      }
-      det.classList.remove("is-closing");
-      det.style.overflow = "";
+      cancelActiveAnimation();
       if (targetOpen && typeof hydrate === "function") hydrate();
       det.open = targetOpen;
       onToggle?.(det.open);
@@ -3795,16 +3826,7 @@ function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
     const extraV = borderV + padV;
     const midHeight = det._anim ? det.offsetHeight || 0 : 0;
 
-    if (det._anim) {
-      try {
-        det._anim.cancel();
-      } catch {
-        // ignore cancel failures on finished animations
-      }
-      det._anim = null;
-    }
-    det.style.overflow = "";
-    det.classList.remove("is-closing");
+    cancelActiveAnimation();
 
     if (targetOpen) {
       const startH = midHeight || det.offsetHeight || (summary.offsetHeight || 0) + extraV;
@@ -3813,7 +3835,7 @@ function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
       onToggle?.(true);
       const naturalOpenH = Math.max(det.offsetHeight || 0, det.scrollHeight ? det.scrollHeight + borderV : 0);
       const endH = Math.max(naturalOpenH, startH);
-      if (endH <= startH + 1) {
+      if (endH <= startH + 1 || endH - startH > MAX_ANIMATED_DETAILS_DELTA_PX) {
         anchor.snap("open");
         return;
       }
@@ -3824,21 +3846,24 @@ function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
       );
       det._anim = anim;
       const stopAnchor = anchor.track(anim, "open");
+      det._stopAnchor = stopAnchor;
       const finishOpen = () => {
         if (det._anim === anim) det._anim = null;
+        if (det._stopAnchor === stopAnchor) det._stopAnchor = null;
         det.style.overflow = "";
         stopAnchor(true);
       };
       anim.onfinish = finishOpen;
       anim.oncancel = () => {
         if (det._anim === anim) det._anim = null;
+        if (det._stopAnchor === stopAnchor) det._stopAnchor = null;
         det.style.overflow = "";
         stopAnchor(false);
       };
     } else {
       const startH = midHeight || Math.max(det.offsetHeight || 0, det.scrollHeight ? det.scrollHeight + borderV : 0);
       const endH = (summary.offsetHeight || 0) + extraV;
-      if (startH <= endH + 1) {
+      if (startH <= endH + 1 || startH - endH > MAX_ANIMATED_DETAILS_DELTA_PX) {
         det.open = false;
         onToggle?.(false);
         anchor.snap("close");
@@ -3852,8 +3877,10 @@ function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
       );
       det._anim = anim;
       const stopAnchor = anchor.track(anim, "close");
+      det._stopAnchor = stopAnchor;
       anim.onfinish = () => {
         if (det._anim === anim) det._anim = null;
+        if (det._stopAnchor === stopAnchor) det._stopAnchor = null;
         det.open = false;
         det.classList.remove("is-closing");
         det.style.overflow = "";
@@ -3862,6 +3889,7 @@ function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
       };
       anim.oncancel = () => {
         if (det._anim === anim) det._anim = null;
+        if (det._stopAnchor === stopAnchor) det._stopAnchor = null;
         det.classList.remove("is-closing");
         det.style.overflow = "";
         stopAnchor(false);
@@ -7593,13 +7621,16 @@ function renderActivityBlockNode(blk, { verbosity = "low", detailKey = "" } = {}
     const sum = document.createElement("summary");
     sum.textContent = "Thought";
     det.appendChild(sum);
+    det._thinkingText = String(blk.text || "").trim();
+    det._thinkingBody = null;
     let hydrated = false;
     const hydrate = () => {
       if (hydrated) return;
       hydrated = true;
       const body = document.createElement("div");
       body.className = "thinking-body";
-      body.textContent = String(blk.text || "").trim();
+      body.textContent = det._thinkingText;
+      det._thinkingBody = body;
       det.appendChild(body);
     };
     return wireAnimatedDetails(det, { hydrate });
@@ -7611,12 +7642,165 @@ function renderActivityBlockNode(blk, { verbosity = "low", detailKey = "" } = {}
   return renderGenericToolCard(blk, { verbosity, detailKey });
 }
 
+function patchActivityBlockNodeInPlace(node, blk, verbosity = "low") {
+  if (!node || !blk) return false;
+  if (blk.type === "thinking" && node.classList?.contains?.("thinking-card")) {
+    const nextText = String(blk.text || "").trim();
+    node._thinkingText = nextText;
+    if (node._thinkingBody && node._thinkingBody.textContent !== nextText) {
+      node._thinkingBody.textContent = nextText;
+    }
+    return true;
+  }
+  if (blk.type === "reads" && node.classList?.contains?.("is-reads")) {
+    const items = blk.items || [];
+    node._readsBlk = blk;
+    if (node._readsDot) {
+      const anyFail = items.some((i) => i.status === "failed");
+      const anyRun = items.some((i) => i.status === "in_progress");
+      const nextDot = `tool-dot ${anyFail ? "failed" : anyRun ? "pending" : "done"}`;
+      if (node._readsDot.className !== nextDot) node._readsDot.className = nextDot;
+    }
+    if (node._readsTitle) {
+      const nextTitle = items.length === 1 ? "Explored 1 file" : `Explored ${items.length} files`;
+      if (node._readsTitle.textContent !== nextTitle) node._readsTitle.textContent = nextTitle;
+    }
+    if (node._readsPreview) {
+      const nextPreview = items.map((i) => truncatePathTail(i.file, 30)).join(", ");
+      if (node._readsPreview.textContent !== nextPreview) node._readsPreview.textContent = nextPreview;
+      node._readsPreview.title = items.map((i) => i.path || i.file).join("\n");
+    }
+    if (node._readsList) {
+      populateReadsListEl(node._readsList, items);
+    }
+    return true;
+  }
+  if (blk.type === "commands" && node.classList?.contains?.("is-commands")) {
+    const items = blk.items || [];
+    node._cmdBlk = blk;
+    const hasFail = items.some((i) => typeof i.exitCode === "number" && i.exitCode !== 0);
+    const hasRun = items.some((i) => i.exitCode === null);
+    if (node._cmdDot) {
+      const nextDot = `tool-dot ${hasFail ? "failed" : hasRun ? "pending" : "done"}`;
+      if (node._cmdDot.className !== nextDot) node._cmdDot.className = nextDot;
+    }
+    if (node._cmdTitle) {
+      const nextTitle = items.length === 1 ? "Ran 1 command" : `Ran ${items.length} commands`;
+      if (node._cmdTitle.textContent !== nextTitle) node._cmdTitle.textContent = nextTitle;
+    }
+    const passed = items.filter((i) => i.exitCode === 0).length;
+    const failed = items.filter((i) => typeof i.exitCode === "number" && i.exitCode !== 0).length;
+    if (node._cmdMeta) {
+      const nextMeta = `· ${passed} passed${failed > 0 ? ", " : ""}`;
+      if (node._cmdMeta.textContent !== nextMeta) node._cmdMeta.textContent = nextMeta;
+    }
+    if (failed > 0) {
+      if (!node._cmdFailSpan && node._cmdLeft) {
+        const failSpan = document.createElement("span");
+        failSpan.className = "text-danger tabular";
+        node._cmdLeft.appendChild(failSpan);
+        node._cmdFailSpan = failSpan;
+      }
+      if (node._cmdFailSpan) node._cmdFailSpan.textContent = `${failed} failed`;
+    } else if (node._cmdFailSpan) {
+      node._cmdFailSpan.remove();
+      node._cmdFailSpan = null;
+    }
+    if (node._cmdList) {
+      const list = node._cmdList;
+      const baseKey = node._cmdDetailKey || "cmds";
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const cmdKey = `${baseKey}:cmd:${item.toolCallId || i}`;
+        const cmdSig = computeCommandItemSig(item);
+        const curCmd = list.childNodes[i] || null;
+        if (curCmd && curCmd._cmdKey === cmdKey && curCmd._cmdSig === cmdSig) {
+          continue;
+        }
+        if (curCmd && curCmd._cmdKey === cmdKey) {
+          patchCommandItemEl(curCmd, item);
+          continue;
+        }
+        const freshCmd = buildCommandItemEl(item, cmdKey);
+        if (curCmd) {
+          const futureCmdKeys = new Set(
+            items.slice(i + 1).map((it, off) => `${baseKey}:cmd:${it.toolCallId || i + 1 + off}`),
+          );
+          if (futureCmdKeys.has(curCmd._cmdKey)) {
+            list.insertBefore(freshCmd, curCmd);
+          } else {
+            copyDetailsOpenState(curCmd, freshCmd);
+            cancelDetailsAnimations(curCmd);
+            curCmd.replaceWith(freshCmd);
+          }
+        } else {
+          list.appendChild(freshCmd);
+        }
+      }
+      while (list.childNodes.length > items.length) {
+        cancelDetailsAnimations(list.lastChild);
+        list.lastChild.remove();
+      }
+    }
+    return true;
+  }
+  if (blk.type === "tool" && node.classList?.contains?.("tool-card")) {
+    node._toolBlk = blk;
+    if (node._toolDot) {
+      const nextDot = `tool-dot ${blk.status}`;
+      if (node._toolDot.className !== nextDot) node._toolDot.className = nextDot;
+    }
+    if (node._toolName && node._toolName.textContent !== blk.name) {
+      node._toolName.textContent = blk.name;
+    }
+    if (node._toolDetail) {
+      const rawDetail = blk.detail || "";
+      const nextDetail = rawDetail.includes("/") ? truncatePathTail(rawDetail, 48) : rawDetail;
+      if (node._toolDetail.textContent !== nextDetail) node._toolDetail.textContent = nextDetail;
+      if (rawDetail) node._toolDetail.title = rawDetail;
+      else node._toolDetail.removeAttribute?.("title");
+    }
+    if (node._toolStat) {
+      const nextStat = blk.stat || "";
+      if (node._toolStat.textContent !== nextStat) node._toolStat.textContent = nextStat;
+    }
+    if (node._toolBody) {
+      const nextBody = blk.output || "";
+      if (node._toolBody.textContent !== nextBody) node._toolBody.textContent = nextBody;
+    }
+    return true;
+  }
+  if (blk.type === "edit" && node.classList?.contains?.("inline-edit-card")) {
+    node._editBlk = blk;
+    if (node._editDot) {
+      const editDotState =
+        blk.status === "failed" ? "failed" : blk.status && blk.status !== "completed" ? "pending" : "done";
+      const nextDot = `tool-dot ${editDotState}`;
+      if (node._editDot.className !== nextDot) node._editDot.className = nextDot;
+    }
+    if (node._editFile) {
+      node._editFile.textContent = truncatePathTail(blk.file, 44);
+      node._editFile.title = blk.path || blk.file;
+    }
+    if (node._editRange) node._editRange.textContent = blk.range || "";
+    if (node._editAdd) node._editAdd.textContent = `+${blk.addCount || 0}`;
+    if (node._editDel) node._editDel.textContent = `-${blk.delCount || 0}`;
+    if (node._editHydrated && node._editTableWrap) {
+      node._editTableWrap.replaceChildren(buildDiffTable(blk.lines));
+    }
+    return true;
+  }
+  return false;
+}
+
 function renderActivityGroup(items, { runKey = "", verbosity = "low" } = {}) {
   const blocks = items.map((x) => x.blk);
   const summary = summarizeActivityRun(blocks);
   const det = document.createElement("details");
   det.className = "activity-group";
   if (runKey) det.dataset.detailKey = runKey;
+  det._activityItems = items;
+  det._activityVerbosity = verbosity;
 
   const sum = document.createElement("summary");
   const caret = document.createElement("span");
@@ -7632,32 +7816,136 @@ function renderActivityGroup(items, { runKey = "", verbosity = "low" } = {}) {
   text.textContent = summary.label;
 
   sum.append(caret, dot, text);
+  let stats = null;
+  let addPill = null;
+  let delPill = null;
   if (summary.editFiles > 0) {
-    const stats = document.createElement("span");
+    stats = document.createElement("span");
     stats.className = "activity-group-stats tabular";
-    const addPill = document.createElement("span");
+    addPill = document.createElement("span");
     addPill.className = "stat-add";
     addPill.textContent = `+${summary.addTotal}`;
-    const delPill = document.createElement("span");
+    delPill = document.createElement("span");
     delPill.className = "stat-del";
     delPill.textContent = `-${summary.delTotal}`;
     stats.append(addPill, delPill);
     sum.appendChild(stats);
   }
   det.appendChild(sum);
+  det._summaryEl = sum;
+  det._summaryDot = dot;
+  det._summaryText = text;
+  det._summaryStats = stats;
+  det._summaryAdd = addPill;
+  det._summaryDel = delPill;
+  det._activityBody = null;
+  det._activityHydrated = false;
 
-  let hydrated = false;
   const hydrate = () => {
-    if (hydrated) return;
-    hydrated = true;
+    if (det._activityHydrated) return;
+    det._activityHydrated = true;
     const body = document.createElement("div");
     body.className = "activity-group-body";
-    for (const entry of items) {
-      body.appendChild(renderActivityBlockNode(entry.blk, { verbosity, detailKey: entry.detailKey }));
+    const curItems = det._activityItems || [];
+    const curVerbosity = det._activityVerbosity || "low";
+    for (const entry of curItems) {
+      const child = renderActivityBlockNode(entry.blk, {
+        verbosity: curVerbosity,
+        detailKey: entry.detailKey,
+      });
+      if (child) {
+        child._blockKey = entry.detailKey;
+        child._blockSig = `${curVerbosity}:${computeAssistantBlockSig(entry.blk)}`;
+        body.appendChild(child);
+      }
     }
+    det._activityBody = body;
     det.appendChild(body);
   };
   return wireAnimatedDetails(det, { hydrate });
+}
+
+function patchActivityGroupEl(det, items, verbosity = "low") {
+  det._activityItems = items;
+  det._activityVerbosity = verbosity;
+  const blocks = items.map((x) => x.blk);
+  const summary = summarizeActivityRun(blocks);
+
+  if (det._summaryDot) {
+    const nextDotClass = `tool-dot ${summary.status}`;
+    if (det._summaryDot.className !== nextDotClass) {
+      det._summaryDot.className = nextDotClass;
+    }
+  }
+  if (det._summaryText && det._summaryText.textContent !== summary.label) {
+    det._summaryText.textContent = summary.label;
+  }
+  if (summary.editFiles > 0) {
+    if (!det._summaryStats && det._summaryEl) {
+      const stats = document.createElement("span");
+      stats.className = "activity-group-stats tabular";
+      const addPill = document.createElement("span");
+      addPill.className = "stat-add";
+      const delPill = document.createElement("span");
+      delPill.className = "stat-del";
+      stats.append(addPill, delPill);
+      det._summaryEl.appendChild(stats);
+      det._summaryStats = stats;
+      det._summaryAdd = addPill;
+      det._summaryDel = delPill;
+    }
+    if (det._summaryAdd) det._summaryAdd.textContent = `+${summary.addTotal}`;
+    if (det._summaryDel) det._summaryDel.textContent = `-${summary.delTotal}`;
+  } else if (det._summaryStats) {
+    det._summaryStats.remove();
+    det._summaryStats = null;
+    det._summaryAdd = null;
+    det._summaryDel = null;
+  }
+
+  if (!det._activityHydrated || !det._activityBody) return;
+
+  const body = det._activityBody;
+  for (let i = 0; i < items.length; i++) {
+    const entry = items[i];
+    const childKey = entry.detailKey;
+    const childSig = `${verbosity}:${computeAssistantBlockSig(entry.blk)}`;
+    const curChild = body.childNodes[i] || null;
+    if (curChild && curChild._blockKey === childKey && curChild._blockSig === childSig) {
+      continue;
+    }
+    if (
+      curChild &&
+      curChild._blockKey === childKey &&
+      patchActivityBlockNodeInPlace(curChild, entry.blk, verbosity)
+    ) {
+      curChild._blockSig = childSig;
+      continue;
+    }
+    const freshChild = renderActivityBlockNode(entry.blk, {
+      verbosity,
+      detailKey: childKey,
+    });
+    if (!freshChild) continue;
+    freshChild._blockKey = childKey;
+    freshChild._blockSig = childSig;
+    if (curChild) {
+      const futureKeys = new Set(items.slice(i + 1).map((x) => x.detailKey));
+      if (futureKeys.has(curChild._blockKey)) {
+        body.insertBefore(freshChild, curChild);
+      } else {
+        copyDetailsOpenState(curChild, freshChild);
+        cancelDetailsAnimations(curChild);
+        curChild.replaceWith(freshChild);
+      }
+    } else {
+      body.appendChild(freshChild);
+    }
+  }
+  while (body.childNodes.length > items.length) {
+    cancelDetailsAnimations(body.lastChild);
+    body.lastChild.remove();
+  }
 }
 
 function getMessageChecklistContext(sess) {
@@ -7822,6 +8110,15 @@ function collectDetailsElements(root) {
   return out;
 }
 
+function cancelDetailsAnimations(root) {
+  if (!root) return;
+  for (const d of collectDetailsElements(root)) {
+    if (typeof d._cancelAnimation === "function") {
+      d._cancelAnimation();
+    }
+  }
+}
+
 function copyDetailsOpenState(oldRoot, newRoot) {
   if (!oldRoot || !newRoot) return;
   const oldDetails = collectDetailsElements(oldRoot);
@@ -7830,40 +8127,57 @@ function copyDetailsOpenState(oldRoot, newRoot) {
   const prevOpenByKey = new Map();
   const prevAnonOpen = [];
   for (const d of oldDetails) {
+    const isOpen = Boolean(d.open) && !d.classList?.contains?.("is-closing");
     const key = d.dataset?.detailKey || "";
-    if (key) prevOpenByKey.set(key, Boolean(d.open));
-    else prevAnonOpen.push(Boolean(d.open));
+    if (key) prevOpenByKey.set(key, isOpen);
+    else prevAnonOpen.push(isOpen);
   }
 
-  const applyKeyedOpenState = (root) => {
+  const appliedKeys = new Set();
+  for (let pass = 0; pass < 5; pass++) {
     let hydratedAny = false;
-    for (const d of collectDetailsElements(root)) {
+    for (const d of collectDetailsElements(newRoot)) {
       const key = d.dataset?.detailKey || "";
-      if (key && prevOpenByKey.has(key)) {
-        const wantOpen = prevOpenByKey.get(key);
-        d.open = wantOpen;
-        if (wantOpen && typeof d._hydrate === "function") {
-          d._hydrate();
-          hydratedAny = true;
-        }
+      if (!key || appliedKeys.has(key) || !prevOpenByKey.has(key)) continue;
+      appliedKeys.add(key);
+      const wantOpen = prevOpenByKey.get(key);
+      d.open = wantOpen;
+      if (wantOpen && typeof d._hydrate === "function") {
+        d._hydrate();
+        hydratedAny = true;
       }
     }
-    return hydratedAny;
-  };
-  if (applyKeyedOpenState(newRoot)) {
-    applyKeyedOpenState(newRoot);
+    if (!hydratedAny) break;
   }
 
   const newAnon = collectDetailsElements(newRoot).filter((d) => !d.dataset?.detailKey);
   prevAnonOpen.forEach((wasOpen, i) => {
-    if (newAnon[i] && wasOpen) newAnon[i].open = true;
+    if (newAnon[i] && wasOpen) {
+      newAnon[i].open = true;
+      if (typeof newAnon[i]._hydrate === "function") {
+        newAnon[i]._hydrate();
+      }
+    }
   });
+}
+
+function fastTextFingerprint(str) {
+  const s = String(str ?? "");
+  let h1 = 2166136261;
+  let h2 = 1315423911;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619);
+    h2 = Math.imul(h2 ^ ch, 2654435761);
+  }
+  return `${s.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
 }
 
 function computeAssistantBlockSig(blk) {
   if (!blk) return "";
-  if (blk.type === "prose") return `prose:${String(blk.markdown || "")}`;
-  if (blk.type === "thinking") return `thinking:${String(blk.text || "")}`;
+  if (blk.type === "prose") return `prose:${fastTextFingerprint(blk.markdown || "")}`;
+  if (blk.type === "thinking") return `thinking:${fastTextFingerprint(blk.text || "")}`;
   if (blk.type === "reads") {
     return `reads:${(blk.items || [])
       .map((it) => `${it.toolCallId || ""}:${it.file || ""}:${it.range || ""}:${it.status || ""}:${it.duration || ""}`)
@@ -7873,13 +8187,13 @@ function computeAssistantBlockSig(blk) {
     return `commands:${(blk.items || [])
       .map(
         (it) =>
-          `${it.toolCallId || ""}:${it.command || ""}:${it.exitCode}:${it.duration || ""}:${it.status || ""}:${it.output || ""}`,
+          `${it.toolCallId || ""}:${fastTextFingerprint(it.command || "")}:${it.exitCode}:${it.duration || ""}:${it.status || ""}:${fastTextFingerprint(it.output || "")}`,
       )
       .join("\u001d")}`;
   }
   if (blk.type === "edit") {
     const lineSig = (blk.lines || [])
-      .map((l) => `${l.kind || ""}:${l.oldLn ?? ""}:${l.newLn ?? ""}:${l.text || ""}`)
+      .map((l) => `${l.kind || ""}:${l.oldLn ?? ""}:${l.newLn ?? ""}:${fastTextFingerprint(l.text || "")}`)
       .join("\n");
     return `edit:${blk.toolCallId || ""}:${blk.file || ""}:${blk.status || ""}:${blk.addCount || 0}:${blk.delCount || 0}:${lineSig}`;
   }
@@ -7898,9 +8212,9 @@ function computeAssistantBlockSig(blk) {
     return `question:${blk.toolCallId || ""}:${blk.prompt || ""}:${blk.status || ""}:${Boolean(blk.resolved)}:${blk.answerText || ""}:${qSig}`;
   }
   if (blk.type === "plan_mode") {
-    return `plan_mode:${blk.toolCallId || ""}:${blk.action || ""}:${blk.status || ""}:${blk.duration || ""}:${blk.body || ""}`;
+    return `plan_mode:${blk.toolCallId || ""}:${blk.action || ""}:${blk.status || ""}:${blk.duration || ""}:${fastTextFingerprint(blk.body || "")}`;
   }
-  return `tool:${blk.toolCallId || ""}:${blk.name || ""}:${blk.detail || ""}:${blk.stat || ""}:${blk.status || ""}:${blk.output || ""}`;
+  return `tool:${blk.toolCallId || ""}:${blk.name || ""}:${blk.detail || ""}:${blk.stat || ""}:${blk.status || ""}:${fastTextFingerprint(blk.output || "")}`;
 }
 
 const MSG_COPY_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
@@ -8207,7 +8521,7 @@ function buildAssistantChildSpecs(msg, { sessionId = "", isLastAssistant = false
     if (cur.blk.type === "prose") {
       specs.push({
         key: `prose:${cur.idx}`,
-        sig: `${verbosity}:${String(cur.blk.markdown || "")}`,
+        sig: `${verbosity}:${fastTextFingerprint(cur.blk.markdown || "")}`,
         kind: "prose",
         markdown: cur.blk.markdown,
         build: () => renderFlowLeafBlock(cur.blk),
@@ -8269,6 +8583,8 @@ function buildAssistantChildSpecs(msg, { sessionId = "", isLastAssistant = false
             key: runKey,
             sig: runSig,
             kind: "activity-group",
+            items: run,
+            verbosity,
             build: () => renderActivityGroup(run, { runKey, verbosity }),
           });
         } else {
@@ -8278,6 +8594,8 @@ function buildAssistantChildSpecs(msg, { sessionId = "", isLastAssistant = false
             key: detailKey,
             sig: `${verbosity}:${computeAssistantBlockSig(blk)}`,
             kind: "activity",
+            blk,
+            verbosity,
             build: () => renderActivityBlockNode(blk, { verbosity, detailKey }),
           });
         }
@@ -8294,6 +8612,8 @@ function buildAssistantChildSpecs(msg, { sessionId = "", isLastAssistant = false
           key: detailKey,
           sig: `${verbosity}:${computeAssistantBlockSig(blk)}`,
           kind: "activity",
+          blk,
+          verbosity,
           build: () => renderActivityBlockNode(blk, { verbosity, detailKey }),
         });
       } else {
@@ -8332,7 +8652,7 @@ function buildAssistantChildSpecs(msg, { sessionId = "", isLastAssistant = false
       const metricsOpen = Boolean(mv.hasDetailToggle && state.expandedMetricsMessages.get(metricsKey));
       specs.push({
         key: "footer",
-        sig: `${mv.sig}\u001e${metricsOpen ? "1" : "0"}\u001e${copyText}`,
+        sig: `${mv.sig}\u001e${metricsOpen ? "1" : "0"}\u001e${fastTextFingerprint(copyText)}`,
         kind: "footer",
         build: () => {
           const footer = document.createElement("div");
@@ -8469,6 +8789,20 @@ function patchAssistantMessageEl(existingEl, msg, opts = {}) {
       curNode._blockSig = spec.sig;
       continue;
     }
+    if (curNode && curNode._blockKey === spec.key && spec.kind === "activity-group") {
+      patchActivityGroupEl(curNode, spec.items, spec.verbosity);
+      curNode._blockSig = spec.sig;
+      continue;
+    }
+    if (
+      curNode &&
+      curNode._blockKey === spec.key &&
+      spec.kind === "activity" &&
+      patchActivityBlockNodeInPlace(curNode, spec.blk, spec.verbosity)
+    ) {
+      curNode._blockSig = spec.sig;
+      continue;
+    }
     const freshNode = spec.build();
     if (!freshNode) continue;
     freshNode._blockKey = spec.key;
@@ -8479,6 +8813,7 @@ function patchAssistantMessageEl(existingEl, msg, opts = {}) {
         existingEl.insertBefore(freshNode, curNode);
       } else {
         copyDetailsOpenState(curNode, freshNode);
+        cancelDetailsAnimations(curNode);
         curNode.replaceWith(freshNode);
       }
     } else {
@@ -8486,6 +8821,7 @@ function patchAssistantMessageEl(existingEl, msg, opts = {}) {
     }
   }
   while (existingEl.childNodes.length > specs.length) {
+    cancelDetailsAnimations(existingEl.lastChild);
     existingEl.lastChild.remove();
   }
 }
@@ -9181,6 +9517,7 @@ function flushTailPatch() {
       });
       if (existingEl) {
         copyDetailsOpenState(existingEl, newEl);
+        cancelDetailsAnimations(existingEl);
         existingEl.replaceWith(newEl);
       } else {
         const insertBeforeEl = findInsertAnchor();
@@ -9195,7 +9532,7 @@ function flushTailPatch() {
   activeChatTitleEl.textContent = sess.title || "Conversation";
   if (scrollMode === "smooth") {
     scrollChatToBottom({ smooth: true, pinMs: 650 });
-  } else if (wasNearBottom) {
+  } else if (wasNearBottom && !messageScrollEl.classList?.contains?.("is-animating-disclosure")) {
     messageScrollEl.scrollTop = messageScrollEl.scrollHeight;
   }
   updateScrollBottomButton();
@@ -9509,7 +9846,10 @@ function renderMessages({ preserveScroll = true, smoothScroll = false, restoreSe
     );
   }
 
-  if (messageListEl) copyDetailsOpenState(messageListEl, frag);
+  if (messageListEl) {
+    copyDetailsOpenState(messageListEl, frag);
+    cancelDetailsAnimations(messageListEl);
+  }
   messageListEl.replaceChildren(frag);
   syncTailStreamingElements(sess);
   if (restoreSessionScroll && restoreScrollPositionForSession(sess.sessionId)) {
@@ -10626,6 +10966,34 @@ function buildExternalFileBadge() {
   return badge;
 }
 
+function populateReadsListEl(list, items) {
+  const frag = document.createDocumentFragment();
+  for (const item of items || []) {
+    const row = document.createElement("div");
+    row.className = "file-read-row";
+    const fLeft = document.createElement("div");
+    fLeft.className = "file-read-left";
+    const fileBtn = document.createElement("button");
+    fileBtn.type = "button";
+    fileBtn.className = "file-read-btn truncate";
+    fileBtn.textContent = truncatePathTail(item.file, 48);
+    fileBtn.title = item.path || item.file;
+    fileBtn.addEventListener("click", () => {
+      openWorkspaceFileInInspector(item.path || item.file);
+    });
+    fLeft.appendChild(fileBtn);
+    if (isExternalFilePath(item.path || item.file)) {
+      fLeft.appendChild(buildExternalFileBadge());
+    }
+    const fRight = document.createElement("span");
+    fRight.className = "tool-stat tabular";
+    fRight.textContent = [item.range, item.duration].filter(Boolean).join(" · ");
+    row.append(fLeft, fRight);
+    frag.appendChild(row);
+  }
+  list.replaceChildren(frag);
+}
+
 function renderReadsBlock(blk, { verbosity = "low", detailKey = "" } = {}) {
   const det = document.createElement("details");
   det.className = "tool-group is-reads";
@@ -10654,38 +11022,123 @@ function renderReadsBlock(blk, { verbosity = "low", detailKey = "" } = {}) {
   sum.appendChild(left);
   det.appendChild(sum);
 
+  det._readsBlk = blk;
+  det._readsDot = dot;
+  det._readsTitle = title;
+  det._readsPreview = preview;
+  det._readsList = null;
+
   let hydrated = false;
   const hydrate = () => {
     if (hydrated) return;
     hydrated = true;
     const list = document.createElement("div");
     list.className = "tool-group-list";
-    for (const item of blk.items) {
-      const row = document.createElement("div");
-      row.className = "file-read-row";
-      const fLeft = document.createElement("div");
-      fLeft.className = "file-read-left";
-      const fileBtn = document.createElement("button");
-      fileBtn.type = "button";
-      fileBtn.className = "file-read-btn truncate";
-      fileBtn.textContent = truncatePathTail(item.file, 48);
-      fileBtn.title = item.path || item.file;
-      fileBtn.addEventListener("click", () => {
-        openWorkspaceFileInInspector(item.path || item.file);
-      });
-      fLeft.appendChild(fileBtn);
-      if (isExternalFilePath(item.path || item.file)) {
-        fLeft.appendChild(buildExternalFileBadge());
-      }
-      const fRight = document.createElement("span");
-      fRight.className = "tool-stat tabular";
-      fRight.textContent = [item.range, item.duration].filter(Boolean).join(" · ");
-      row.append(fLeft, fRight);
-      list.appendChild(row);
-    }
+    populateReadsListEl(list, det._readsBlk?.items || []);
+    det._readsList = list;
     det.appendChild(list);
   };
   return wireAnimatedDetails(det, { hydrate });
+}
+
+function computeCommandItemSig(item) {
+  return `${item.toolCallId || ""}:${fastTextFingerprint(item.command || "")}:${item.exitCode}:${item.duration || ""}:${item.status || ""}:${fastTextFingerprint(item.output || "")}`;
+}
+
+function patchCommandItemEl(cmdDet, item) {
+  cmdDet._cmdItem = item;
+  cmdDet._cmdSig = computeCommandItemSig(item);
+  if (cmdDet._cmdDot) {
+    const nextDot = `tool-dot ${item.exitCode === 0 ? "done" : item.exitCode === null ? "pending" : "failed"}`;
+    if (cmdDet._cmdDot.className !== nextDot) cmdDet._cmdDot.className = nextDot;
+  }
+  if (cmdDet._cmdText && cmdDet._cmdText.textContent !== item.command) {
+    cmdDet._cmdText.textContent = item.command;
+  }
+  if (item.exitCode !== null) {
+    if (!cmdDet._cmdExit && cmdDet._cmdRight) {
+      const exitText = document.createElement("span");
+      if (cmdDet._cmdDur && cmdDet._cmdDur.parentNode === cmdDet._cmdRight) {
+        cmdDet._cmdRight.insertBefore(exitText, cmdDet._cmdDur);
+      } else {
+        cmdDet._cmdRight.appendChild(exitText);
+      }
+      cmdDet._cmdExit = exitText;
+    }
+    if (cmdDet._cmdExit) {
+      cmdDet._cmdExit.className = `cmd-exit ${item.exitCode === 0 ? "ok" : "fail"} tabular`;
+      cmdDet._cmdExit.textContent = `exit ${item.exitCode}`;
+    }
+  } else if (cmdDet._cmdExit) {
+    cmdDet._cmdExit.remove();
+    cmdDet._cmdExit = null;
+  }
+  if (cmdDet._cmdDur) {
+    const nextDur = item.duration || "";
+    if (cmdDet._cmdDur.textContent !== nextDur) cmdDet._cmdDur.textContent = nextDur;
+  }
+  if (cmdDet._cmdOutEl) {
+    const nextOut = item.output || "(no output)";
+    if (cmdDet._cmdOutEl.textContent !== nextOut) cmdDet._cmdOutEl.textContent = nextOut;
+  }
+}
+
+function buildCommandItemEl(item, cmdKey = "") {
+  const cmdDet = document.createElement("details");
+  cmdDet.className = "cmd-item";
+  if (cmdKey) cmdDet.dataset.detailKey = cmdKey;
+  cmdDet._cmdKey = cmdKey;
+  cmdDet._cmdItem = item;
+  cmdDet._cmdSig = computeCommandItemSig(item);
+
+  const cmdSum = document.createElement("summary");
+
+  const cLeft = document.createElement("span");
+  cLeft.className = "cmd-summary-left";
+  const cDot = document.createElement("span");
+  cDot.className = `tool-dot ${item.exitCode === 0 ? "done" : item.exitCode === null ? "pending" : "failed"}`;
+  const cText = document.createElement("span");
+  cText.className = "cmd-text truncate";
+  cText.textContent = item.command;
+  cLeft.append(cDot, cText);
+
+  const cRight = document.createElement("span");
+  cRight.className = "cmd-summary-right";
+  let exitText = null;
+  if (item.exitCode !== null) {
+    exitText = document.createElement("span");
+    exitText.className = `cmd-exit ${item.exitCode === 0 ? "ok" : "fail"} tabular`;
+    exitText.textContent = `exit ${item.exitCode}`;
+    cRight.appendChild(exitText);
+  }
+  const dur = document.createElement("span");
+  dur.className = "tool-stat tabular";
+  dur.textContent = item.duration || "";
+  cRight.appendChild(dur);
+
+  cmdSum.append(cLeft, cRight);
+  cmdDet.appendChild(cmdSum);
+
+  cmdDet._cmdDot = cDot;
+  cmdDet._cmdText = cText;
+  cmdDet._cmdRight = cRight;
+  cmdDet._cmdExit = exitText;
+  cmdDet._cmdDur = dur;
+  cmdDet._cmdOutEl = null;
+
+  let outHydrated = false;
+  wireAnimatedDetails(cmdDet, {
+    hydrate: () => {
+      if (outHydrated) return;
+      outHydrated = true;
+      const out = document.createElement("pre");
+      out.className = "cmd-output";
+      out.textContent = cmdDet._cmdItem?.output || "(no output)";
+      cmdDet._cmdOutEl = out;
+      cmdDet.appendChild(out);
+    },
+  });
+  return cmdDet;
 }
 
 function renderCommandsBlock(blk, { verbosity = "low", detailKey = "" } = {}) {
@@ -10715,8 +11168,9 @@ function renderCommandsBlock(blk, { verbosity = "low", detailKey = "" } = {}) {
   meta.className = "tool-group-meta tabular";
   meta.textContent = `· ${passed} passed${failed > 0 ? ", " : ""}`;
   left.appendChild(meta);
+  let failSpan = null;
   if (failed > 0) {
-    const failSpan = document.createElement("span");
+    failSpan = document.createElement("span");
     failSpan.className = "text-danger tabular";
     failSpan.textContent = `${failed} failed`;
     left.appendChild(failSpan);
@@ -10725,54 +11179,27 @@ function renderCommandsBlock(blk, { verbosity = "low", detailKey = "" } = {}) {
   sum.appendChild(left);
   det.appendChild(sum);
 
+  det._cmdBlk = blk;
+  det._cmdDetailKey = detailKey;
+  det._cmdLeft = left;
+  det._cmdDot = dot;
+  det._cmdTitle = title;
+  det._cmdMeta = meta;
+  det._cmdFailSpan = failSpan;
+  det._cmdList = null;
+
   let hydrated = false;
   const hydrate = () => {
     if (hydrated) return;
     hydrated = true;
     const list = document.createElement("div");
     list.className = "tool-group-list";
-    for (const item of blk.items) {
-      const cmdDet = document.createElement("details");
-      cmdDet.className = "cmd-item";
-      const cmdSum = document.createElement("summary");
-
-      const cLeft = document.createElement("span");
-      cLeft.className = "cmd-summary-left";
-      const cDot = document.createElement("span");
-      cDot.className = `tool-dot ${item.exitCode === 0 ? "done" : item.exitCode === null ? "pending" : "failed"}`;
-      const cText = document.createElement("span");
-      cText.className = "cmd-text truncate";
-      cText.textContent = item.command;
-      cLeft.append(cDot, cText);
-
-      const cRight = document.createElement("span");
-      cRight.className = "cmd-summary-right";
-      if (item.exitCode !== null) {
-        const exitText = document.createElement("span");
-        exitText.className = `cmd-exit ${item.exitCode === 0 ? "ok" : "fail"} tabular`;
-        exitText.textContent = `exit ${item.exitCode}`;
-        cRight.appendChild(exitText);
-      }
-      const dur = document.createElement("span");
-      dur.className = "tool-stat tabular";
-      dur.textContent = item.duration || "";
-      cRight.appendChild(dur);
-
-      cmdSum.append(cLeft, cRight);
-      cmdDet.appendChild(cmdSum);
-      let outHydrated = false;
-      wireAnimatedDetails(cmdDet, {
-        hydrate: () => {
-          if (outHydrated) return;
-          outHydrated = true;
-          const out = document.createElement("pre");
-          out.className = "cmd-output";
-          out.textContent = item.output || "(no output)";
-          cmdDet.appendChild(out);
-        },
-      });
-      list.appendChild(cmdDet);
-    }
+    const items = det._cmdBlk?.items || [];
+    items.forEach((item, idx) => {
+      const cmdKey = `${det._cmdDetailKey || "cmds"}:cmd:${item.toolCallId || idx}`;
+      list.appendChild(buildCommandItemEl(item, cmdKey));
+    });
+    det._cmdList = list;
     det.appendChild(list);
   };
   return wireAnimatedDetails(det, { hydrate });
@@ -10805,13 +11232,21 @@ function renderGenericToolCard(tool, { verbosity = "low", detailKey = "" } = {})
   sum.append(left, stat);
   det.appendChild(sum);
 
+  det._toolBlk = tool;
+  det._toolDot = dot;
+  det._toolName = name;
+  det._toolDetail = detail;
+  det._toolStat = stat;
+  det._toolBody = null;
+
   let hydrated = false;
   const hydrate = () => {
     if (hydrated) return;
     hydrated = true;
     const body = document.createElement("div");
     body.className = "tool-body";
-    body.textContent = tool.output || "";
+    body.textContent = det._toolBlk?.output || "";
+    det._toolBody = body;
     det.appendChild(body);
   };
   det._hydrate = hydrate;
@@ -10899,7 +11334,7 @@ function renderInlineEdit(edit, { verbosity = "low", detailKey = "" } = {}) {
   openBtn.addEventListener("click", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
-    state.activeChangeId = edit.file;
+    state.activeChangeId = det._editBlk?.file || edit.file;
     state.changesViewMode = "file";
     openInspectorToTab("changes");
     refreshChanges({ force: true });
@@ -10908,13 +11343,22 @@ function renderInlineEdit(edit, { verbosity = "low", detailKey = "" } = {}) {
 
   sum.append(left, right);
   det.appendChild(sum);
-  let hydrated = false;
+  det._editBlk = edit;
+  det._editDot = dot;
+  det._editFile = fileEl;
+  det._editRange = rangeEl;
+  det._editAdd = addPill;
+  det._editDel = delPill;
+  det._editTableWrap = null;
+  det._editHydrated = false;
+
   const hydrate = () => {
-    if (hydrated) return;
-    hydrated = true;
+    if (det._editHydrated) return;
+    det._editHydrated = true;
     const tableWrap = document.createElement("div");
     tableWrap.className = "diff-table-wrap";
-    tableWrap.appendChild(buildDiffTable(edit.lines));
+    tableWrap.appendChild(buildDiffTable(det._editBlk?.lines));
+    det._editTableWrap = tableWrap;
     det.appendChild(tableWrap);
   };
   return wireAnimatedDetails(det, { hydrate });

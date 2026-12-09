@@ -3225,3 +3225,175 @@ test("AcpBridge agy getCatalog uses agy models without spawning session/new, per
     fs.rmSync(geminiRoot, { recursive: true, force: true });
   }
 });
+
+test("AcpBridge coalesces rapid thinking/prose bursts while flushing transitions and clearing timers on turn_done", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-coalesce-cfg-"));
+  const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-coalesce-gem-"));
+  const { child, finishSlowTurn } = createFakeAcpChild();
+
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: true,
+    sandbox: false,
+    defaultCwd: "/home/ryankim/Projects/agyremote",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    geminiRoot,
+    streamCoalesceMs: 50,
+  });
+
+  try {
+    const created = await bridge.createSession({ cwd: cfg.defaultCwd });
+    const sid = created.sessionId;
+    const events = [];
+    bridge.on("session_event", (e) => events.push(e));
+
+    await bridge.sendPrompt(sid, { text: "Slow: burst test" });
+    await waitFor(() => Boolean(child._activePromptRpcId));
+
+    // 1. Burst 40 agent_thought_chunk updates: leading edge emits immediately, rest coalesce
+    const lines = [];
+    for (let i = 0; i < 40; i++) {
+      lines.push(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `t${i} ` } },
+          },
+        }),
+      );
+    }
+    child.stdout.write(lines.join("\n") + "\n");
+
+    await waitFor(() => {
+      const th = events.filter((e) => e.type === "session_update" && e.updateKind === "thinking");
+      const last = th[th.length - 1];
+      return Boolean(last?.tailMessage?.blocks?.some((b) => b.type === "thinking" && b.text.includes("t39 ")));
+    });
+    const thinkEvents = events.filter((e) => e.type === "session_update" && e.updateKind === "thinking");
+    assert.ok(thinkEvents.length >= 1 && thinkEvents.length <= 4, `expected 1..4 coalesced events, got ${thinkEvents.length}`);
+    assert.ok(thinkEvents[0].tailMessage.blocks[0].text.startsWith("t0 "));
+
+    // 2. Transitioning thinking -> prose emits prose immediately with accumulated thinking intact
+    const beforeBurst2 = events.length;
+    child.stdout.write(
+      [
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "pending-thought " } },
+          },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "tail-thought" } },
+          },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Prose start. " } },
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+
+    await waitFor(() => events.slice(beforeBurst2).some((e) => e.updateKind === "prose"));
+    const proseEv = events.slice(beforeBurst2).find((e) => e.updateKind === "prose");
+    assert.ok(proseEv);
+    const thBlk = proseEv.tailMessage.blocks.find((b) => b.type === "thinking");
+    assert.ok(thBlk.text.includes("tail-thought"));
+
+    // 3. Burst followed by tool_call emits tool_call immediately with buffered prose included
+    const beforeToolBurst = events.length;
+    child.stdout.write(
+      [
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "More prose. " } },
+          },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Before tool." } },
+          },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-c1",
+              name: "shell",
+              kind: "execute",
+              status: "in_progress",
+              args: { command: "ls" },
+            },
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+    await waitFor(() => events.slice(beforeToolBurst).some((e) => e.updateKind === "tool"));
+    const toolEv = events.slice(beforeToolBurst).find((e) => e.updateKind === "tool");
+    assert.ok(toolEv.tailMessage.blocks.some((b) => b.type === "prose" && b.markdown.includes("Before tool.")));
+
+    // 4. Buffered prose before turn_done clears pending timer so no trailing session_update fires after turn_done
+    child.stdout.write(
+      [
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Final buffered 1. " } },
+          },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Final buffered 2." } },
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+    finishSlowTurn(" Done.");
+    await waitFor(() => events.some((e) => e.type === "turn_done"));
+    const doneIdx = events.findIndex((e) => e.type === "turn_done");
+    assert.ok(
+      events[doneIdx].tailMessage.blocks.some((b) => b.type === "prose" && b.markdown.includes("Final buffered 2.")),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    const afterDoneUpdates = events.slice(doneIdx + 1).filter((e) => e.type === "session_update");
+    assert.equal(afterDoneUpdates.length, 0);
+    assert.equal(bridge._streamCoalesce.size, 0);
+  } finally {
+    await bridge.shutdown();
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});

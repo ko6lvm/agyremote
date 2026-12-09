@@ -1218,7 +1218,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
 
   try {
     vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, loadStoragePanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey, getModelBrand, isMissingRoute404, wireAnimatedDetails, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, activateSettingsPanel, animateCollapsiblePanel, renderPlanModeBlock, renderChecklistCard, toggleArchiveSession, animateArchiveChatRow, attachLocalFile, renderAttachmentChips, extractFilesFromDataTransfer, beginBottomScrollAnchor, openCommandPalette, closeCommandPalette, formatModelShortName, getEffectiveConfigOptions, getValidEffortsForModel, getAgyCatalogForNode, cacheAgyConfigOptions, buildDraftProjectOptions, resolveDefaultDraftProject, findPreferredLinuxNodeId, selectDraftProject, renderDraftProjectMenu, syncDraftProjectControl, readLastDraftProject, saveLastDraftProject };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, copyDetailsOpenState, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, loadStoragePanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey, getModelBrand, isMissingRoute404, wireAnimatedDetails, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, activateSettingsPanel, animateCollapsiblePanel, renderPlanModeBlock, renderChecklistCard, toggleArchiveSession, animateArchiveChatRow, attachLocalFile, renderAttachmentChips, extractFilesFromDataTransfer, beginBottomScrollAnchor, openCommandPalette, closeCommandPalette, formatModelShortName, getEffectiveConfigOptions, getValidEffortsForModel, getAgyCatalogForNode, cacheAgyConfigOptions, buildDraftProjectOptions, resolveDefaultDraftProject, findPreferredLinuxNodeId, selectDraftProject, renderDraftProjectMenu, syncDraftProjectControl, readLastDraftProject, saveLastDraftProject };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
     const draftProjMenuEl = getEl("draft-project-menu");
@@ -6128,6 +6128,207 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     ex.state.providerCatalogs = prevCatMap;
     ex.syncComposerControls();
     ex.syncSettingsModelAndEffortOptions();
+
+    // Long OpenCode activity-group streaming preserves outer/inner DOM identity and updates expanded thinking & commands in place
+    const prevVerbosityLong = ex.state.settings.verbosity;
+    ex.state.settings.verbosity = "low";
+    const longBlocks = [];
+    for (let bi = 0; bi < 15; bi++) {
+      longBlocks.push({ type: "thinking", text: `Reasoning step ${bi}` });
+      longBlocks.push({
+        type: "commands",
+        items: [{ toolCallId: `cmd-${bi}`, command: `echo step-${bi}`, exitCode: 0, duration: "10ms", output: `out-${bi}` }],
+        open: false,
+      });
+    }
+    longBlocks.push({
+      type: "commands",
+      items: [{ toolCallId: "cmd-live", command: "npm test", exitCode: null, duration: "running", output: "" }],
+      open: false,
+    });
+    longBlocks.push({ type: "thinking", text: "Streaming final thought chunk 1" });
+
+    const longMsg = { id: "m-oc-long", role: "assistant", blocks: longBlocks };
+    const longEl = ex.buildMessageEl(longMsg, { sessionId: "s-oc-long", isLastAssistant: true, isStreaming: true });
+    const outerGroup = longEl.childNodes[0];
+    assert.equal(outerGroup.classList.contains("activity-group"), true);
+    assert.equal(outerGroup.childNodes.length, 1); // lazy unhydrated until opened
+
+    // Append while collapsed: DOM identity preserved, stays unhydrated, summary updates
+    const longBlocks2 = [
+      ...longBlocks.slice(0, -1),
+      { type: "thinking", text: "Streaming final thought chunk 1 + chunk 2" },
+      { type: "tool", toolCallId: "t-tail", name: "webfetch", detail: "https://example.com", stat: "pending", status: "pending", output: "" },
+    ];
+    ex.patchAssistantMessageEl(longEl, { ...longMsg, blocks: longBlocks2 }, { sessionId: "s-oc-long", isLastAssistant: true, isStreaming: true });
+    assert.equal(longEl.childNodes[0], outerGroup);
+    assert.equal(outerGroup.childNodes.length, 1);
+    assert.ok(outerGroup.querySelectorAll(".activity-group-summary-text")[0].textContent.includes("1 tool"));
+
+    // Expand outer group -> hydrates latest 33 blocks, expand live thinking & live cmd-item
+    outerGroup.open = true;
+    outerGroup.dispatchEvent({ type: "toggle" });
+    const groupBody = outerGroup.querySelectorAll(".activity-group-body")[0];
+    assert.ok(groupBody);
+    assert.equal(groupBody.childNodes.length, 33);
+
+    const firstThinkCard = groupBody.childNodes[0];
+    const liveCmdGroup = groupBody.childNodes[30];
+    const liveThinkCard = groupBody.childNodes[31];
+    liveThinkCard.open = true;
+    liveThinkCard.dispatchEvent({ type: "toggle" });
+    assert.equal(liveThinkCard.querySelectorAll(".thinking-body")[0].textContent, "Streaming final thought chunk 1 + chunk 2");
+
+    liveCmdGroup.open = true;
+    liveCmdGroup.dispatchEvent({ type: "toggle" });
+    const liveCmdItem = liveCmdGroup.querySelectorAll(".cmd-item")[0];
+    assert.ok(liveCmdItem);
+    assert.ok(liveCmdItem.dataset.detailKey);
+    liveCmdItem.open = true;
+    liveCmdItem.dispatchEvent({ type: "toggle" });
+    assert.equal(liveCmdItem.querySelectorAll(".cmd-output")[0].textContent, "(no output)");
+
+    // Stream updates while expanded: outerGroup, firstThinkCard, liveCmdGroup, liveCmdItem, liveThinkCard keep exact DOM identity
+    const longBlocks3 = longBlocks2.map((b, idx) => {
+      if (idx === 30) {
+        return {
+          type: "commands",
+          items: [{ toolCallId: "cmd-live", command: "npm test", exitCode: 0, duration: "1.2s", output: "done output" }],
+          open: false,
+        };
+      }
+      if (idx === 31) {
+        return { type: "thinking", text: "Streaming final thought chunk 1 + chunk 2 + chunk 3" };
+      }
+      return b;
+    });
+    longBlocks3.push({ type: "thinking", text: "Extra trailing thought" });
+    ex.patchAssistantMessageEl(longEl, { ...longMsg, blocks: longBlocks3 }, { sessionId: "s-oc-long", isLastAssistant: true, isStreaming: true });
+
+    assert.equal(longEl.childNodes[0], outerGroup);
+    assert.equal(groupBody.childNodes.length, 34);
+    assert.equal(groupBody.childNodes[0], firstThinkCard);
+    assert.equal(groupBody.childNodes[30], liveCmdGroup);
+    assert.equal(liveCmdGroup.querySelectorAll(".cmd-item")[0], liveCmdItem);
+    assert.equal(liveCmdItem.querySelectorAll(".cmd-output")[0].textContent, "done output");
+    assert.equal(groupBody.childNodes[31], liveThinkCard);
+    assert.equal(liveThinkCard.querySelectorAll(".thinking-body")[0].textContent, "Streaming final thought chunk 1 + chunk 2 + chunk 3");
+
+    // copyDetailsOpenState ignores .is-closing disclosures and restores 3-level nested keyed .cmd-item
+    const copyMsg = {
+      id: "m-copy-nest",
+      role: "assistant",
+      blocks: [
+        { type: "thinking", text: "Step A" },
+        { type: "commands", items: [{ toolCallId: "c-nest-1", command: "ls -la", exitCode: 0, duration: "5ms", output: "nested-out" }] },
+        { type: "prose", markdown: "Mid prose" },
+        { type: "thinking", text: "Step B" },
+        { type: "reads", items: [{ toolCallId: "r-nest-1", file: "a.js", path: "a.js", status: "completed", range: "L1", duration: "2ms" }] },
+      ],
+    };
+    const oldCopyEl = ex.buildMessageEl(copyMsg, { sessionId: "s-copy", isLastAssistant: false });
+    const oldG1 = oldCopyEl.childNodes[0];
+    const oldG2 = oldCopyEl.childNodes[2];
+    oldG1.open = true;
+    oldG1.dispatchEvent({ type: "toggle" });
+    const oldCmdGrp = oldG1.querySelectorAll(".is-commands")[0];
+    oldCmdGrp.open = true;
+    oldCmdGrp.dispatchEvent({ type: "toggle" });
+    const oldCmdItem = oldCmdGrp.querySelectorAll(".cmd-item")[0];
+    oldCmdItem.open = true;
+    oldCmdItem.dispatchEvent({ type: "toggle" });
+    oldG2.open = true;
+    oldG2.dispatchEvent({ type: "toggle" });
+    oldG2.classList.add("is-closing");
+
+    const newCopyEl = ex.buildMessageEl(copyMsg, { sessionId: "s-copy", isLastAssistant: false });
+    ex.copyDetailsOpenState(oldCopyEl, newCopyEl);
+    const newG1 = newCopyEl.childNodes[0];
+    const newG2 = newCopyEl.childNodes[2];
+    assert.equal(newG1.open, true);
+    assert.equal(newG1.querySelectorAll(".is-commands")[0].open, true);
+    assert.equal(newG1.querySelectorAll(".cmd-item")[0].open, true);
+    assert.equal(newG1.querySelectorAll(".cmd-output")[0].textContent, "nested-out");
+    assert.equal(newG2.open, false);
+
+    // wireAnimatedDetails skips height WAAPI animation for large (>1200px) deltas & _cancelAnimation stops scroll anchor
+    const prevScrollH2 = scrollBox.scrollHeight;
+    const prevClientH2 = scrollBox.clientHeight;
+    const prevScrollTop2 = scrollBox.scrollTop;
+    scrollBox.scrollHeight = 1000;
+    scrollBox.clientHeight = 400;
+    scrollBox.scrollTop = 595;
+
+    const bigDet = win.document.createElement("details");
+    bigDet.open = false;
+    bigDet.offsetHeight = 28;
+    bigDet.scrollHeight = 1600;
+    const bigSum = win.document.createElement("summary");
+    bigSum.offsetHeight = 28;
+    bigDet.appendChild(bigSum);
+    scrollBox.appendChild(bigDet);
+    const bigAnims = [];
+    let bigHyd = 0;
+    bigDet.animate = (frames, opts) => {
+      const a = { frames, opts, cancelled: false, cancel() { this.cancelled = true; }, onfinish: null, oncancel: null };
+      bigAnims.push(a);
+      return a;
+    };
+    ex.wireAnimatedDetails(bigDet, {
+      hydrate: () => {
+        bigHyd += 1;
+        bigDet.appendChild(win.document.createElement("div"));
+      },
+    });
+    bigSum.dispatchEvent({ type: "click", target: bigSum, preventDefault() {} });
+    assert.equal(bigDet.open, true);
+    assert.equal(bigHyd, 1);
+    assert.equal(bigAnims.length, 0);
+    bigDet.offsetHeight = 1600;
+    bigSum.dispatchEvent({ type: "click", target: bigSum, preventDefault() {} });
+    assert.equal(bigDet.open, false);
+    assert.equal(bigAnims.length, 0);
+    bigDet.remove();
+
+    const midDet = win.document.createElement("details");
+    midDet.open = false;
+    midDet.offsetHeight = 28;
+    midDet.scrollHeight = 200;
+    const midSum = win.document.createElement("summary");
+    midSum.offsetHeight = 28;
+    midDet.appendChild(midSum);
+    scrollBox.appendChild(midDet);
+    const midAnims = [];
+    midDet.animate = (frames, opts) => {
+      const a = { frames, opts, cancelled: false, cancel() { this.cancelled = true; }, onfinish: null, oncancel: null };
+      midAnims.push(a);
+      return a;
+    };
+    ex.wireAnimatedDetails(midDet, { hydrate: () => {} });
+    midSum.dispatchEvent({ type: "click", target: midSum, preventDefault() {} });
+    assert.equal(midAnims.length, 1);
+    assert.equal(scrollBox.classList.contains("is-animating-disclosure"), true);
+    midDet._cancelAnimation();
+    assert.equal(midAnims[0].cancelled, true);
+    assert.equal(midDet.style.overflow, "");
+    assert.equal(midDet.classList.contains("is-closing"), false);
+    assert.equal(scrollBox.classList.contains("is-animating-disclosure"), false);
+    midDet.remove();
+
+    // beginBottomScrollAnchor stops tracking cleanly when targetEl is detached from messageScrollEl
+    const orphanTarget = win.document.createElement("div");
+    scrollBox.appendChild(orphanTarget);
+    const orphanAnchor = ex.beginBottomScrollAnchor(orphanTarget);
+    orphanAnchor.track(null, "open");
+    assert.equal(scrollBox.classList.contains("is-animating-disclosure"), true);
+    orphanTarget.remove();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(scrollBox.classList.contains("is-animating-disclosure"), false);
+
+    scrollBox.scrollHeight = prevScrollH2;
+    scrollBox.clientHeight = prevClientH2;
+    scrollBox.scrollTop = prevScrollTop2;
+    ex.state.settings.verbosity = prevVerbosityLong;
   } finally {
     for (const id of timers) clearTimeout(id);
   }

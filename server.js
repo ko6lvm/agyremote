@@ -1242,6 +1242,20 @@ export function createAppServer(opts = {}) {
     titleWatchTimers.clear();
   }
 
+  function broadcastJsonToAcpClients(payload, filterFn = null) {
+    let raw = null;
+    for (const client of acpClients) {
+      if (client.ws.closed) continue;
+      if (filterFn && !filterFn(client)) continue;
+      if (typeof client.ws.sendText === "function") {
+        if (raw === null) raw = JSON.stringify(payload);
+        client.ws.sendText(raw);
+      } else {
+        client.ws.sendJson(payload);
+      }
+    }
+  }
+
   function broadcastSessionTitleUpdate(rootId, activeSessionId, provider, title) {
     const clean = String(title || "").trim();
     if (!clean || isGenericSessionTitle(clean)) return false;
@@ -1355,10 +1369,7 @@ export function createAppServer(opts = {}) {
         lastBroadcastTitles.set(evtSid, String(evt.title).trim());
         clearTitleWatch(evtSid);
       }
-      for (const client of acpClients) {
-        if (client.ws.closed) continue;
-        client.ws.sendJson(evt);
-      }
+      broadcastJsonToAcpClients(evt);
       if (
         evtSid &&
         ((evt.type === "session_update" && evt.updateKind === "user_message") || evt.type === "turn_done")
@@ -1441,17 +1452,14 @@ export function createAppServer(opts = {}) {
       }
     }
 
-    for (const client of acpClients) {
-      if (client.ws.closed) continue;
-      client.ws.sendJson(outEvt);
-      if (updatedBanner) {
-        client.ws.sendJson({
-          type: "thread_updated",
-          sessionId: thread.threadId,
-          banner: updatedBanner,
-          thread: updatedThreadPublic,
-        });
-      }
+    broadcastJsonToAcpClients(outEvt);
+    if (updatedBanner) {
+      broadcastJsonToAcpClients({
+        type: "thread_updated",
+        sessionId: thread.threadId,
+        banner: updatedBanner,
+        thread: updatedThreadPublic,
+      });
     }
     if (segProvider === "agy" && (evt.swarmTool || evt.type === "turn_done")) {
       swarmWatcher.checkNow?.(evt.sessionId);
@@ -1716,19 +1724,16 @@ export function createAppServer(opts = {}) {
           outEvent = { ...event, title: meta.customTitle };
         }
       }
-      for (const client of acpClients) {
-        if (client.ws.closed || !client.multiNode) continue;
-        if (outEvent.type === "disk_update" || outEvent.type === "swarm_update") {
-          if (
-            client.remoteSub?.nodeId === nodeId &&
-            client.remoteSub?.sessionId === outEvent.sessionId
-          ) {
-            client.ws.sendJson(outEvent);
-          }
-        } else {
-          client.ws.sendJson(outEvent);
-        }
-      }
+      const isTargetedUpdate = outEvent.type === "disk_update" || outEvent.type === "swarm_update";
+      broadcastJsonToAcpClients(
+        outEvent,
+        isTargetedUpdate
+          ? (client) =>
+              client.multiNode &&
+              client.remoteSub?.nodeId === nodeId &&
+              client.remoteSub?.sessionId === outEvent.sessionId
+          : (client) => client.multiNode,
+      );
     });
     nodeRegistry.on("inventory_updated", ({ nodeId, label, online }) => {
       for (const client of acpClients) {

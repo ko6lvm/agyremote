@@ -6,9 +6,9 @@ Compact master index and hard invariants for AI agents maintaining **AgyRemote**
 
 ## 1. Repository At-a-Glance
 
-- **Versions**: Hub/Backend & Web SPA **`v0.4.7`** ([package.json](package.json)) · Electron Desktop **`v0.5.0`** ([desktop/package.json](desktop/package.json)) · Native Android **`v0.5.0` (`versionCode 16`)** ([native/androidApp/build.gradle.kts](native/androidApp/build.gradle.kts)).
+- **Versions**: Hub/Backend & Web SPA **`v0.4.8`** ([package.json](package.json)) · Electron Desktop **`v0.5.0`** ([desktop/package.json](desktop/package.json)) · Native Android **`v0.5.0` (`versionCode 16`)** ([native/androidApp/build.gradle.kts](native/androidApp/build.gradle.kts)).
 - **Stack**: Zero external `npm` deps in root (Node.js 22+ ESM with explicit `.js` imports, Python 3 stdlib PTY/ConPTY + Windows inbox PowerShell, vanilla browser HTML/CSS/ESM). Isolated devDeps in `desktop/` (`electron ^45.6.1`, `electron-builder ^26.18.0`); isolated KMP Gradle deps in [native/gradle/libs.versions.toml](native/gradle/libs.versions.toml).
-- **Verified Test Totals**: Root `npm test` = **31 files / 181 cases** · KMP `:shared:desktopTest` = **16 suites / 83 `@Test` cases** · Desktop `npm test` = **1 file / 7 cases**.
+- **Verified Test Totals**: Root `npm test` = **31 files / 182 cases** · KMP `:shared:desktopTest` = **16 suites / 83 `@Test` cases** · Desktop `npm test` = **1 file / 7 cases**.
 
 ---
 
@@ -64,6 +64,7 @@ systemctl --user restart agyremote.service
 - **Startup & Auth Isolation**: Initialize `rawUsageStore` and `registry` **before** `new NodeRegistry(...)`; keep `isLocalSessionId()` excluding `__safety_monitors__` while checking `TranscriptUsageStore.hasLocalTranscript()`; verify `AgyNode <id>.<secret>` on `/ws/node` before user `auth.verifyRequest()` using isolated `nodeRateLimiter`; track both `acpClients` & `terminalClients` in `closeClientsForSession()` (`4401`); validate `nodeId` via `NODE_ID_RE`; guard HTTP `catch` handlers against `res.headersSent || res.writableEnded`; truncate WS close reasons to `<= 123` UTF-8 bytes.
 - **Federation & Tunnel**: Normalize `reqPath` (`new URL(..., "http://127.0.0.1").pathname`) before `isAllowedSpokeHttpRoute()`, sanitize headers, keep `http_res_end` on `lane1`, `term_*` control on `lane0`, and `TUNNEL_BIN_TERM_OUT = 3` + `sendTermJson()` FIFO on `laneTerm` (1:1 interleaved with `lane1` under `256 KiB` backpressure). Scope both top-level `requestId` and nested `request.requestId` + `?nodeId=` fallbacks; preserve `_pinnedSessions` + `bridge.loadedSessions` + `thread_switched` `activeSessionId`; keep spoke `_termAdapters` non-destructively detaching (`terminalMux` `<0.3.33` → `4403`, `10_000 ms` `term_open` → `4504`). Enforce `--lock-machine-config` (`403` pushes, disabled `--auto-update` & customization sync); treat `machineConfig.opencodeDetected`/CLI flags as read-only telemetry; diff-guard `dangerouslySkipPermissions`/`disableTelemetry` on `settings_sync` with `deferIfBusy: true`; keep `X-AgyRemote-MultiNode: 1` / `?nodes=1` gating.
 - **Usage, Quota & Folderless SQL**: Never clear `_rawTranscripts`/`_monitorLogs` or send `deletedCids` on transient `readdirSync` errors; namespace remote `__safety_monitors__:<nodeId>` & `<nodeId>:<monitor_id>`; preserve losing-side `SAFETY_MONITOR` steps on shared-CID dedup; propagate `skippedTranscriptCount` to `calibration_partial`; bound `queryUsage()`/`queryWindowSummary()` to `fetchedAtMs`, guard `!windowExpired`, clamp remote timestamps (`+5 s`), filter `device` before `collapsed_projects`. Keep folderless SQL projects (`primaryCwd === ""`, `workspacePaths === []`, e.g. `general`) free of leaked `~`/`defaultCwd`/`projectCwd` across `projects.js`, `node_registry.js`, `server.js` (while moved chats keep real repo `cwd`s); enforce strict `resolveSqlProjectForNode()` validation (`400` on invalid `projectId`) and `homeDir`/`"~"` ACP spawns on folderless sessions/forks.
+- **Streaming Performance & Disclosure Stability**: `AcpBridge` coalesces rapid `thinking`/`prose` bursts (`DEFAULT_STREAM_COALESCE_MS = 50`, leading edge + transitions + immediate non-text flush, cleared on exit/evict/turn end) and `server.js` pre-serializes WS broadcasts via `broadcastJsonToAcpClients()`. In `public/app.js`, `patchAssistantMessageEl()` updates `.activity-group` and nested cards in place (`patchActivityGroupEl()`, `patchActivityBlockNodeInPlace()`, `fastTextFingerprint()`), `.cmd-item` carries `dataset.detailKey`, `copyDetailsOpenState()` skips `.is-closing` elements across up to 5 hydration passes, `wireAnimatedDetails()` skips WAAPI height animations when delta `> 1200 px` (`MAX_ANIMATED_DETAILS_DELTA_PX`) and exposes `_cancelAnimation()`, `beginBottomScrollAnchor()` stops on detachment (`!safeNodeContains(...)`) or `500 ms`, and `flushTailPatch()` skips sticky bottom snapping during `.is-animating-disclosure`.
 
 ### D. Web SPA, CSS & Native Kotlin Restraint Rules
 
@@ -86,7 +87,7 @@ systemctl --user restart agyremote.service
 *(Run `npm test` and `:shared:desktopTest` sequentially, never concurrently on low-RAM hosts.)*
 
 ```bash
-# 1. JS syntax + Python syntax + Root Node & Mock-DOM suite (31 files, 181 cases)
+# 1. JS syntax + Python syntax + Root Node & Mock-DOM suite (31 files, 182 cases)
 for f in server.js lib/*.js public/*.js test/*.js; do node --check "$f" || exit 1; done
 python3 -m py_compile lib/pty_helper.py lib/win_conpty_helper.py
 npm test
