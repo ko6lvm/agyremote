@@ -357,7 +357,7 @@
     if (/opencode/i.test(String(fallbackType || ""))) return null;
     const s = String(rawModel || "").trim();
     if (!s) return null;
-    if (/^orchestrator(?:\s*\(custom\))?$/i.test(s) || /\borchestrator\s*\(custom\)/i.test(s)) return "agyremote";
+    if (/^orchestrator\s*\((?:neon|carbon|argon)\)$/i.test(s)) return "gemini";
     if (/\bgemini\b|gemini-/i.test(s)) return "gemini";
     if (/\bclaude\b|claude-|\b(?:sonnet|opus|haiku)\b/i.test(s)) return "claude";
     return null;
@@ -389,7 +389,7 @@
       const brand = getModelBrand(raw);
       if (brand) found.add(brand);
     }
-    return ["gemini", "claude", "agyremote"].filter((b) => found.has(b));
+    return ["gemini", "claude"].filter((b) => found.has(b));
   }
 
   function createIcon(doc, name, size = 14) {
@@ -634,7 +634,13 @@
     }
   }
 
-  function renderBurnHistogram(buckets, spanLabel, doc = globalScope.document) {
+  function renderBurnHistogram(
+    buckets,
+    spanLabel,
+    doc = globalScope.document,
+    { initialView = "chart", onViewChange = null } = {},
+  ) {
+    const startTable = initialView === "table";
     const list = Array.isArray(buckets) ? buckets : [];
     const figure = el(doc, "figure", "usage-card usage-histogram");
 
@@ -683,11 +689,11 @@
     const chartViewBtn = el(doc, "button", "usage-seg-btn usage-hist-view-btn", "Chart");
     chartViewBtn.type = "button";
     chartViewBtn.dataset.histView = "chart";
-    chartViewBtn.setAttribute("aria-pressed", "true");
+    chartViewBtn.setAttribute("aria-pressed", String(!startTable));
     const tableViewBtn = el(doc, "button", "usage-seg-btn usage-hist-view-btn", "Table");
     tableViewBtn.type = "button";
     tableViewBtn.dataset.histView = "table";
-    tableViewBtn.setAttribute("aria-pressed", "false");
+    tableViewBtn.setAttribute("aria-pressed", String(startTable));
     tableViewBtn.title = `${activeBuckets.length} active bucket(s)`;
     viewToggle.append(chartViewBtn, tableViewBtn);
 
@@ -700,6 +706,7 @@
       "usage-histogram-readout tabular",
       "Hover or select a bar to inspect bucket tokens and cost.",
     );
+    readout.hidden = startTable;
 
     const width = 960;
     const height = 160;
@@ -711,6 +718,7 @@
     const plotH = height - padT - padB;
 
     const chartWrap = el(doc, "div", "usage-histogram-chart-wrap");
+    chartWrap.hidden = startTable;
     chartWrap.setAttribute("role", "region");
     chartWrap.setAttribute("aria-label", `Burn histogram over ${spanLabel}`);
     chartWrap.tabIndex = 0;
@@ -946,7 +954,7 @@
     });
 
     const tablePanel = el(doc, "div", "usage-bucket-panel");
-    tablePanel.hidden = true;
+    tablePanel.hidden = !startTable;
 
     if (!activeBuckets.length) {
       tablePanel.appendChild(el(doc, "div", "usage-empty-note", "No active buckets in this time window."));
@@ -1013,6 +1021,7 @@
 
     const setHistView = (mode) => {
       const showTable = mode === "table";
+      onViewChange?.(showTable ? "table" : "chart");
       chartWrap.hidden = showTable;
       readout.hidden = showTable;
       tablePanel.hidden = !showTable;
@@ -1149,6 +1158,9 @@
     let clockInterval = null;
     let initializedUrl = false;
     let activeDetailCid = null;
+    const expandedChatKeys = new Set();
+    const expandedModelKeys = new Set();
+    let histViewMode = "chart";
 
     const scanStatusEl = doc.getElementById("usage-scan-status");
     const syncQuotaBtn = doc.getElementById("btn-usage-sync-quota");
@@ -1163,6 +1175,7 @@
     const customSincePopover = doc.getElementById("usage-custom-since-popover");
     const cutoffLabelEl = doc.getElementById("usage-cutoff-label");
     const errorBannerEl = doc.getElementById("usage-error-banner");
+    const usageScrollEl = doc.getElementById("usage-scroll");
     const tabContentEl = doc.getElementById("usage-tab-content");
     const announcerEl = doc.getElementById("usage-live-announcer");
 
@@ -1505,14 +1518,27 @@
       }
     }
 
-    function renderActiveTab() {
+    function renderActiveTab({ resetScroll = false } = {}) {
       if (!usage || !tabContentEl) return;
+      const prevScrollTop = !resetScroll && usageScrollEl ? (usageScrollEl.scrollTop || 0) : 0;
+      const prevBucketWrap = !resetScroll
+        ? (tabContentEl.querySelector?.(".usage-bucket-table-wrap") || null)
+        : null;
+      const prevBucketTop = prevBucketWrap ? (prevBucketWrap.scrollTop || 0) : 0;
       if (state.tab === "overview") {
         renderOverviewTab(usage);
       } else if (state.tab === "models") {
         renderModelsTab(usage);
       } else {
         renderExportTab(usage);
+      }
+      if (usageScrollEl) {
+        if (resetScroll) usageScrollEl.scrollTop = 0;
+        else if (prevScrollTop > 0) usageScrollEl.scrollTop = prevScrollTop;
+      }
+      if (!resetScroll && prevBucketTop > 0) {
+        const nextBucketWrap = tabContentEl.querySelector?.(".usage-bucket-table-wrap") || null;
+        if (nextBucketWrap) nextBucketWrap.scrollTop = prevBucketTop;
       }
     }
 
@@ -1725,7 +1751,7 @@
           const nextEl = Array.from(tabContentEl.querySelectorAll("input")).find(
             (n) => n.dataset?.poolCacheToggle === spec.poolKey,
           );
-          nextEl?.focus?.();
+          nextEl?.focus?.({ preventScroll: true });
         });
         const cacheState = el(
           doc,
@@ -2131,7 +2157,14 @@
       }
 
       // 4. Burn Histogram
-      nodes.push(renderBurnHistogram(data.buckets, winTag, doc));
+      nodes.push(
+        renderBurnHistogram(data.buckets, winTag, doc, {
+          initialView: histViewMode,
+          onViewChange: (mode) => {
+            histViewMode = mode;
+          },
+        }),
+      );
 
       // 5. Per-Chat Usage Table
       nodes.push(renderChatTable(data));
@@ -2236,15 +2269,21 @@
         const titleContent = el(doc, "div", "usage-chat-content");
         const titleRow = el(doc, "div", "usage-chat-title-row");
 
+        const rowKey = row.cid || row.title || "";
+        let expanded = Boolean(canExpand && rowKey && expandedChatKeys.has(rowKey));
         let toggleBtn = null;
         let toggleIconWrap = null;
         if (canExpand) {
           toggleBtn = el(doc, "button", "icon-btn icon-btn-xs usage-disclosure-btn");
           toggleBtn.type = "button";
-          toggleBtn.setAttribute("aria-expanded", "false");
+          toggleBtn.setAttribute("aria-expanded", String(expanded));
           toggleBtn.setAttribute("aria-label", `Toggle model breakdown for ${row.title}`);
           toggleBtn.title = "Expand per-model / effort breakdown";
-          toggleIconWrap = el(doc, "span", "usage-disclosure-chevron is-collapsed");
+          toggleIconWrap = el(
+            doc,
+            "span",
+            expanded ? "usage-disclosure-chevron" : "usage-disclosure-chevron is-collapsed",
+          );
           toggleIconWrap.appendChild(createIcon(doc, "chevronDown", 12));
           toggleBtn.appendChild(toggleIconWrap);
           titleCellWrap.appendChild(toggleBtn);
@@ -2463,10 +2502,9 @@
         tbody.appendChild(tr);
 
         if (canExpand && toggleBtn && toggleIconWrap) {
-          let expanded = false;
           const childRows = breakdown.map((m) => {
             const childTr = el(doc, "tr", "usage-child-row");
-            childTr.hidden = true;
+            childTr.hidden = !expanded;
             const childModelTd = el(doc, "td", "usage-child-model-cell");
             const childModelWrap = el(doc, "div", "usage-child-model-wrap");
             const labelSpan = el(doc, "span", "usage-child-model-label");
@@ -2508,6 +2546,10 @@
 
           const setExpanded = (next) => {
             expanded = next;
+            if (rowKey) {
+              if (expanded) expandedChatKeys.add(rowKey);
+              else expandedChatKeys.delete(rowKey);
+            }
             toggleBtn.setAttribute("aria-expanded", String(expanded));
             toggleIconWrap.classList.toggle("is-collapsed", !expanded);
             setUsageChildRowsExpanded(doc, win, childRows, expanded);
@@ -2524,6 +2566,7 @@
       if (chatToggles.length > 0) {
         const ctrl = createExpandAllButton(doc, chatToggles);
         syncExpandAll = ctrl.sync;
+        syncExpandAll();
         barRight.prepend(ctrl.btn);
       }
 
@@ -2635,16 +2678,21 @@
             continue;
           }
 
-          let expanded = false;
+          const grpKey = `${grp.baseModel}|${grp.pool}`;
+          let expanded = expandedModelKeys.has(grpKey);
           const headerTr = el(doc, "tr", "usage-group-row");
 
           const tdModel = el(doc, "td");
           const modelCellWrap = el(doc, "div", "usage-chat-cell-wrap");
           const toggleBtn = el(doc, "button", "icon-btn icon-btn-xs usage-disclosure-btn");
           toggleBtn.type = "button";
-          toggleBtn.setAttribute("aria-expanded", "false");
+          toggleBtn.setAttribute("aria-expanded", String(expanded));
           toggleBtn.setAttribute("aria-label", `Toggle effort breakdown for ${grp.baseModel}`);
-          const iconWrap = el(doc, "span", "usage-disclosure-chevron is-collapsed");
+          const iconWrap = el(
+            doc,
+            "span",
+            expanded ? "usage-disclosure-chevron" : "usage-disclosure-chevron is-collapsed",
+          );
           iconWrap.appendChild(createIcon(doc, "chevronDown", 12));
           toggleBtn.appendChild(iconWrap);
           const modelTextCol = el(doc, "div", "usage-chat-content");
@@ -2703,7 +2751,7 @@
           const childRows = grp.children.map((child) => {
             const effort = child.effort ?? splitModelEffort(child.model).effort ?? child.model;
             const childTr = el(doc, "tr", "usage-child-row");
-            childTr.hidden = true;
+            childTr.hidden = !expanded;
             const childModelTd = el(doc, "td", "usage-child-model-cell", effort);
             childModelTd.title = child.model;
             const childIn = el(doc, "td", "is-num tabular", fmtCompactTokens(child.input_tokens));
@@ -2734,6 +2782,8 @@
 
           const setExpanded = (next) => {
             expanded = next;
+            if (expanded) expandedModelKeys.add(grpKey);
+            else expandedModelKeys.delete(grpKey);
             toggleBtn.setAttribute("aria-expanded", String(expanded));
             iconWrap.classList.toggle("is-collapsed", !expanded);
             setUsageChildRowsExpanded(doc, win, childRows, expanded);
@@ -2754,6 +2804,7 @@
         if (modelToggles.length > 0) {
           const ctrl = createExpandAllButton(doc, modelToggles);
           syncModelExpandAll = ctrl.sync;
+          syncModelExpandAll();
           modRight.prepend(ctrl.btn);
         }
 
@@ -3449,6 +3500,8 @@
 
     function renderCollapsedProjectsConfig(configured, nicknames, projectsList) {
       if (!calCollapsedListEl || !calCustomRulesListEl) return;
+      const calScroll = calDialog?.querySelector?.(".dialog-body-scroll") || null;
+      const prevCalTop = calScroll ? (calScroll.scrollTop || 0) : 0;
       const projects = projectsList ?? usage?.projects ?? [];
       const configuredLower = new Set(
         (configured || []).map((s) => String(s).trim().toLowerCase()).filter(Boolean),
@@ -3530,13 +3583,17 @@
         customRows.push(createCustomCollapseRow("", ""));
       }
       calCustomRulesListEl.replaceChildren(...customRows);
+      if (calScroll && prevCalTop > 0) calScroll.scrollTop = prevCalTop;
     }
 
     function renderDeletedProjectsLedger(allProjects = [], errText = "") {
       if (!calDeletedProjectsListEl) return;
+      const calScroll = calDialog?.querySelector?.(".dialog-body-scroll") || null;
+      const prevCalTop = calScroll ? (calScroll.scrollTop || 0) : 0;
       if (errText) {
         if (calDeletedSummaryEl) calDeletedSummaryEl.textContent = errText;
         calDeletedProjectsListEl.replaceChildren(el(doc, "p", "setting-desc", errText));
+        if (calScroll && prevCalTop > 0) calScroll.scrollTop = prevCalTop;
         return;
       }
       const list = Array.isArray(allProjects) ? allProjects : [];
@@ -3549,6 +3606,7 @@
         calDeletedProjectsListEl.replaceChildren(
           el(doc, "p", "setting-desc", "No retired or deleted projects currently in the ledger."),
         );
+        if (calScroll && prevCalTop > 0) calScroll.scrollTop = prevCalTop;
         return;
       }
 
@@ -3632,6 +3690,7 @@
         return row;
       });
       calDeletedProjectsListEl.replaceChildren(...nodes);
+      if (calScroll && prevCalTop > 0) calScroll.scrollTop = prevCalTop;
     }
 
     async function refreshDeletedProjectsLedger() {
@@ -3914,7 +3973,7 @@
       }
       if (!changed) return;
       syncUrl();
-      renderActiveTab();
+      renderActiveTab({ resetScroll: true });
     }
 
     function bindEvents() {

@@ -154,10 +154,12 @@
       background: var(--bg-input);
       border: 1px solid var(--border);
     }
-    :root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) body {
+    :root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) body,
+    :root[data-desktop-titlebar="windows-overlay"]:not([data-desktop-fullscreen="true"]) body {
       padding-top: 52px;
     }
-    :root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) body::before {
+    :root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) body::before,
+    :root[data-desktop-titlebar="windows-overlay"]:not([data-desktop-fullscreen="true"]) body::before {
       content: "";
       position: fixed;
       inset: 0 0 auto 0;

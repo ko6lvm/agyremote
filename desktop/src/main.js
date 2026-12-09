@@ -17,10 +17,12 @@ const {
   clampWindowBounds,
   formatHeadersText,
   getWindowFrameOptions,
+  getWindowsTitleBarOverlay,
   isMatchingServerOrigin,
   normalizeServerUrl,
   parseCustomHeaders,
   ProfileStore,
+  sanitizeTitleBarOverlayColors,
 } = require("./config");
 
 const PARTITION_NAME = "persist:agyremote";
@@ -43,6 +45,7 @@ let mainWindow = null;
 let profileStore = null;
 let lastLoadError = null;
 let boundsSaveTimer = null;
+let lastWindowsOverlay = null;
 
 function stripElectronUaToken() {
   const cleaned = String(app.userAgentFallback || "")
@@ -58,6 +61,24 @@ function stripElectronUaToken() {
 
 function getStartupBackgroundColor() {
   return nativeTheme.shouldUseDarkColors ? "#191918" : "#faf9f5";
+}
+
+function applyWindowsTitleBarOverlay(overlay) {
+  if (
+    process.platform !== "win32" ||
+    !mainWindow ||
+    mainWindow.isDestroyed() ||
+    typeof mainWindow.setTitleBarOverlay !== "function"
+  ) {
+    return;
+  }
+  const target = overlay || lastWindowsOverlay || getWindowsTitleBarOverlay(nativeTheme.shouldUseDarkColors);
+  lastWindowsOverlay = target;
+  try {
+    mainWindow.setTitleBarOverlay(target);
+  } catch {
+    // Ignore transient frame states
+  }
 }
 
 function isTrustedLocalUrl(rawUrl) {
@@ -316,7 +337,9 @@ function createMainWindow() {
       : screen.getPrimaryDisplay();
 
   const bounds = clampWindowBounds(saved, display?.workArea);
-  const frameOptions = getWindowFrameOptions(process.platform);
+  const frameOptions = getWindowFrameOptions(process.platform, {
+    isDark: nativeTheme.shouldUseDarkColors,
+  });
 
   const winOptions = {
     title: "AgyRemote",
@@ -347,7 +370,14 @@ function createMainWindow() {
 
   mainWindow = new BrowserWindow(winOptions);
 
-  if (process.platform === "darwin") {
+  if (process.platform === "win32") {
+    lastWindowsOverlay = frameOptions.titleBarOverlay || getWindowsTitleBarOverlay(nativeTheme.shouldUseDarkColors);
+    if (typeof mainWindow.setMenuBarVisibility === "function") {
+      mainWindow.setMenuBarVisibility(false);
+    }
+  }
+
+  if (process.platform === "darwin" || process.platform === "win32") {
     const syncFullscreenState = (flag) => {
       if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
         mainWindow.webContents.send("agy:fullscreen-changed", Boolean(flag));
@@ -355,6 +385,7 @@ function createMainWindow() {
     };
     const syncTrafficLights = () => {
       if (
+        process.platform === "darwin" &&
         mainWindow &&
         !mainWindow.isDestroyed() &&
         frameOptions.trafficLightPosition &&
@@ -366,9 +397,19 @@ function createMainWindow() {
     mainWindow.on("enter-full-screen", () => syncFullscreenState(true));
     mainWindow.on("leave-full-screen", () => {
       syncFullscreenState(false);
-      syncTrafficLights();
+      if (process.platform === "darwin") {
+        syncTrafficLights();
+      } else {
+        applyWindowsTitleBarOverlay();
+      }
     });
-    mainWindow.on("restore", () => syncTrafficLights());
+    mainWindow.on("restore", () => {
+      if (process.platform === "darwin") {
+        syncTrafficLights();
+      } else {
+        applyWindowsTitleBarOverlay();
+      }
+    });
     mainWindow.webContents.on("dom-ready", () => syncFullscreenState(mainWindow.isFullScreen()));
     mainWindow.webContents.on("did-finish-load", () => syncFullscreenState(mainWindow.isFullScreen()));
   }
@@ -394,6 +435,7 @@ function createMainWindow() {
   });
   mainWindow.on("closed", () => {
     mainWindow = null;
+    lastWindowsOverlay = null;
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -579,6 +621,25 @@ function registerIpcHandlers() {
       };
     }
   });
+
+  ipcMain.on("agy:titlebar-overlay-theme", (event, payload) => {
+    if (process.platform !== "win32" || !mainWindow || mainWindow.isDestroyed()) return;
+    if (event.sender !== mainWindow.webContents) return;
+    if (mainWindow.webContents.mainFrame && event.senderFrame !== mainWindow.webContents.mainFrame) {
+      return;
+    }
+    const overlay = sanitizeTitleBarOverlayColors(payload);
+    if (!overlay) return;
+    if (
+      lastWindowsOverlay &&
+      lastWindowsOverlay.color === overlay.color &&
+      lastWindowsOverlay.symbolColor === overlay.symbolColor &&
+      lastWindowsOverlay.height === overlay.height
+    ) {
+      return;
+    }
+    applyWindowsTitleBarOverlay(overlay);
+  });
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -604,6 +665,18 @@ if (!gotSingleInstanceLock) {
     buildApplicationMenu();
     registerIpcHandlers();
     createMainWindow();
+
+    nativeTheme.on("updated", () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      try {
+        mainWindow.setBackgroundColor(getStartupBackgroundColor());
+      } catch {
+        // Ignore unsupported state
+      }
+      if (process.platform === "win32") {
+        applyWindowsTitleBarOverlay(getWindowsTitleBarOverlay(nativeTheme.shouldUseDarkColors));
+      }
+    });
 
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) {

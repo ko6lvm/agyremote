@@ -166,13 +166,14 @@ fun SettingsScreen(
         mutableStateOf(cfg?.localNodeLabel?.takeIf { it.isNotBlank() } ?: state.localNodeLabel)
     }
     var defaultCwd by remember(cfg) { mutableStateOf(cfg?.defaultCwdDisplay?.ifBlank { cfg.defaultCwd }.orEmpty()) }
-    var defaultModel by remember(cfg) { mutableStateOf(cfg?.defaultModel?.ifBlank { "gemini-4-neon" } ?: "gemini-4-neon") }
+    var defaultModel by remember(cfg) {
+        mutableStateOf(
+            cfg?.defaultModel?.takeIf { it.isNotBlank() && it != "orchestrator" }
+                ?: if (cfg?.defaultModel == "orchestrator") "gemini-pro-orchestrator-neon" else "gemini-4-neon",
+        )
+    }
     var defaultEffort by remember(cfg) { mutableStateOf(cfg?.defaultEffort?.ifBlank { "high" } ?: "high") }
     var defaultMode by remember(cfg) { mutableStateOf(cfg?.defaultMode?.ifBlank { "default" } ?: "default") }
-    var orchPlannerModel by remember(cfg) { mutableStateOf(cfg?.defaultOrchestrator?.planner?.model?.ifBlank { "gemini-4-neon" } ?: "gemini-4-neon") }
-    var orchPlannerEffort by remember(cfg) { mutableStateOf(cfg?.defaultOrchestrator?.planner?.effort ?: "high") }
-    var orchExecModel by remember(cfg) { mutableStateOf(cfg?.defaultOrchestrator?.executor?.model?.ifBlank { "gemini-4-hydrogen" } ?: "gemini-4-hydrogen") }
-    var orchExecEffort by remember(cfg) { mutableStateOf(cfg?.defaultOrchestrator?.executor?.effort ?: "high") }
     var compactThreshold by remember(cfg) { mutableIntStateOf(cfg?.compactThreshold?.coerceIn(50, 95) ?: 80) }
     var useG1Credits by remember(cfg) { mutableStateOf(cfg?.let { it.useG1Credits || it.cliSettings?.useG1Credits == true } ?: false) }
     var disableTelemetry by remember(cfg) { mutableStateOf(cfg?.disableTelemetry ?: false) }
@@ -220,30 +221,9 @@ fun SettingsScreen(
             put("expandThinking", state.expandThinking)
             put("enterToSend", state.enterToSend)
             put("defaultModel", defaultModel)
-            if (defaultModel != "orchestrator") {
-                val eff = AgyModelCatalog.clampEffortForModel(defaultModel, defaultEffort)
-                if (!eff.isNullOrBlank()) put("defaultEffort", eff)
-            }
+            val eff = AgyModelCatalog.clampEffortForModel(defaultModel, defaultEffort)
+            if (!eff.isNullOrBlank()) put("defaultEffort", eff)
             put("defaultMode", defaultMode)
-            put(
-                "defaultOrchestrator",
-                buildJsonObject {
-                    put(
-                        "planner",
-                        buildJsonObject {
-                            put("model", orchPlannerModel)
-                            AgyModelCatalog.clampEffortForModel(orchPlannerModel, orchPlannerEffort)?.let { put("effort", it) }
-                        },
-                    )
-                    put(
-                        "executor",
-                        buildJsonObject {
-                            put("model", orchExecModel)
-                            AgyModelCatalog.clampEffortForModel(orchExecModel, orchExecEffort)?.let { put("effort", it) }
-                        },
-                    )
-                },
-            )
             put("compactThreshold", compactThreshold)
             put("useG1Credits", useG1Credits)
             put("disableTelemetry", disableTelemetry)
@@ -624,7 +604,7 @@ fun SettingsScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
-                                                (AgyModelCatalog.agyModels.map { it.id to it.label } + ("orchestrator" to "Orchestrator (Custom)")).forEach { (id, label) ->
+                                                (AgyModelCatalog.nativePresetItems + AgyModelCatalog.agyModels.map { it.id to it.label }).forEach { (id, label) ->
                                                     SettingsChoiceChip(
                                                         label = label,
                                                         leadingBrand = modelBrandFor(id, "agy"),
@@ -650,67 +630,6 @@ fun SettingsScreen(
                                                             selected = defaultEffort == eff,
                                                             onClick = { defaultEffort = eff },
                                                         )
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        SettingsSectionCard(title = "Default Orchestrator Roles") {
-                                            SettingFieldLabel("Planner model", "Model + effort used for the planning phase.")
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                AgyModelCatalog.agyModels.forEach { m ->
-                                                    SettingsChoiceChip(
-                                                        label = m.label,
-                                                        leadingBrand = modelBrandFor(m.id, "agy"),
-                                                        selected = orchPlannerModel == m.id,
-                                                        onClick = {
-                                                            orchPlannerModel = m.id
-                                                            orchPlannerEffort = AgyModelCatalog.clampEffortForModel(m.id, orchPlannerEffort).orEmpty()
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                            val pEfforts = AgyModelCatalog.getValidEffortsForModel(orchPlannerModel)
-                                            if (pEfforts.isNotEmpty()) {
-                                                FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    pEfforts.forEach { eff ->
-                                                        SettingsChoiceChip(eff, orchPlannerEffort == eff) { orchPlannerEffort = eff }
-                                                    }
-                                                }
-                                            }
-
-                                            HorizontalDivider(color = palette.borderSubtle)
-                                            SettingFieldLabel("Executor model", "Model + effort used for the execution phase.")
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                AgyModelCatalog.agyModels.forEach { m ->
-                                                    SettingsChoiceChip(
-                                                        label = m.label,
-                                                        leadingBrand = modelBrandFor(m.id, "agy"),
-                                                        selected = orchExecModel == m.id,
-                                                        onClick = {
-                                                            orchExecModel = m.id
-                                                            orchExecEffort = AgyModelCatalog.clampEffortForModel(m.id, orchExecEffort).orEmpty()
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                            val eEfforts = AgyModelCatalog.getValidEffortsForModel(orchExecModel)
-                                            if (eEfforts.isNotEmpty()) {
-                                                FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    eEfforts.forEach { eff ->
-                                                        SettingsChoiceChip(eff, orchExecEffort == eff) { orchExecEffort = eff }
                                                     }
                                                 }
                                             }

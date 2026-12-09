@@ -1871,6 +1871,44 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       assert.equal(ctxDet.open, false);
       assert.equal(ex.state.ctxConsumersExpanded, false);
 
+      const bdSample = [
+        { id: "thinking", label: "Thinking & reasoning", tokens: 9000, pct: 9 },
+        { id: "tool_outputs", label: "Tool outputs", tokens: 8000, pct: 8 },
+        { id: "system", label: "System, tools & rules", tokens: 7000, pct: 7 },
+        { id: "assistant", label: "Agent responses", tokens: 6000, pct: 6 },
+        { id: "tool_calls", label: "Tool calls & args", tokens: 5000, pct: 5 },
+        { id: "user", label: "User messages", tokens: 4000, pct: 4 },
+        { id: "checkpoint", label: "Compaction summary", tokens: 3000, pct: 3 },
+        { id: "system_msgs", label: "System messages", tokens: 2000, pct: 2 },
+        { id: "extra", label: "Extra category", tokens: 1000, pct: 1 },
+      ];
+      ex.state.envState.data = {
+        environment: [["Workspace", "/home/u/repo"]],
+        context: {
+          used: 45000,
+          size: 100000,
+          usedPct: 45,
+          freeTokens: 55000,
+          breakdown: bdSample,
+          topConsumers: [],
+        },
+        loaded: [],
+      };
+      ex.renderEnvironmentPane();
+      const ctxSegs = Array.from(inspectorContent.querySelectorAll(".ctx-seg"));
+      assert.equal(ctxSegs.length, bdSample.length);
+      for (let i = 0; i < bdSample.length; i++) {
+        assert.equal(ctxSegs[i].classList.contains(`ctx-seg-${i % 8}`), true);
+        assert.equal(ctxSegs[i].classList.contains(`seg-${bdSample[i].id}`), true);
+      }
+      const ctxDots = Array.from(inspectorContent.querySelectorAll(".ctx-seg-dot"));
+      assert.equal(ctxDots.length, bdSample.length + 1);
+      for (let i = 0; i < bdSample.length; i++) {
+        assert.equal(ctxDots[i].classList.contains(`ctx-seg-${i % 8}`), true);
+        assert.equal(ctxDots[i].classList.contains(`seg-${bdSample[i].id}`), true);
+      }
+      assert.equal(ctxDots[bdSample.length].classList.contains("seg-free"), true);
+
       ex.state.activeInspectorTab = "changes";
       ex.state.changesViewMode = "list";
       ex.state.changesAllExpanded = new Set();
@@ -2348,10 +2386,17 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       true,
     );
 
-    // 15. No stop-button halo or chat-enter drop animation in CSS; assistant blocks patch in place without re-printing earlier blocks
+    // 15. No stop-button halo or chat-enter drop animation in CSS; assistant blocks patch in place without re-printing earlier blocks; context breakdown uses positional rainbow classes
     const stylesCss = fs.readFileSync(path.join(ROOT_DIR, "public/styles.css"), "utf8");
     assert.equal(stylesCss.includes(".send-btn.is-stop::after"), false);
     assert.equal(stylesCss.includes(".chat-enter"), false);
+    for (let i = 0; i < 8; i++) {
+      assert.equal(stylesCss.includes(`.ctx-seg-${i}`), true);
+    }
+    assert.equal(stylesCss.includes(".seg-free"), true);
+    assert.equal(stylesCss.includes(".seg-tool_outputs"), false);
+    assert.equal(stylesCss.includes(".seg-system"), false);
+    assert.equal(stylesCss.includes(".seg-system_msgs"), false);
 
     const loopSess = {
       sessionId: "s-loop",
@@ -2509,7 +2554,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     // CSS restraint + flat styling audit
     assert.match(stylesCss, /\.plan-mode-banner\s*\{[^}]*var\(--green\)/);
     assert.equal(/\.plan-mode-banner\.is-enter\b/.test(stylesCss), false);
-    assert.match(stylesCss, /\.orch-pill-phase\.is-plan\s*\{[^}]*color:\s*var\(--green\)/);
+    assert.match(stylesCss, /\.composer-bar\s*\{[^}]*flex-wrap:\s*wrap/);
+    assert.match(stylesCss, /\.composer-controls-right\s*\{[^}]*flex-wrap:\s*nowrap[^}]*margin-inline-start:\s*auto/);
     assert.match(stylesCss, /\.swarm-agent-pill\s*\{[^}]*background:\s*transparent/);
     assert.match(stylesCss, /\.inspector-action-btn\[aria-pressed="true"\]\s*\{/);
     assert.equal(stylesCss.includes(".swarm-msg-body.is-clamped"), false);
@@ -2554,15 +2600,17 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.match(mobileBlock, /\.main-area\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
 
     // 17. Model menu & Settings group labels ("Orchestrator", "Gemini", "Third Party"),
-    // Gemini logo on native orchestrator presets + AgyRemote logo on Orchestrator (Custom) with no sub-labels, and no topbar Swarm button.
+    // Gemini logo on native orchestrator presets, no Custom Orchestrator UI, and no topbar Swarm button.
     assert.equal(indexHtml.includes("btn-topbar-swarm"), false);
     assert.equal(stylesCss.includes(".topbar-swarm-btn"), false);
+    assert.equal(indexHtml.includes("orch-config-wrap"), false);
+    assert.equal(indexHtml.includes("orchestrator-proceed-bar"), false);
+    assert.equal(indexHtml.includes("settings-orchestrator-block"), false);
     assert.ok(indexHtml.includes('<symbol id="brand-agyremote"'));
-    assert.ok(stylesCss.includes(".model-brand-icon.is-agyremote"));
+    assert.equal(stylesCss.includes(".model-brand-icon.is-agyremote"), false);
     assert.match(stylesCss, /--claude:\s*light-dark\(#c96442,\s*#d97757\)/);
     assert.match(stylesCss, /--usage-tint-claude:\s*light-dark\(/);
     assert.match(stylesCss, /\.model-brand-icon\.is-claude\s*\{[^}]*color:\s*var\(--claude\)/);
-    assert.match(stylesCss, /\.model-brand-icon\.is-agyremote\s*\{[^}]*color:\s*var\(--accent\)/);
     assert.match(stylesCss, /\.usage-pool-icon\.is-claude\s*\{[^}]*background:\s*var\(--usage-tint-claude\);[^}]*color:\s*var\(--claude\)/s);
     assert.match(stylesCss, /\.usage-split-seg\.is-claude\s*\{[^}]*background:\s*var\(--claude\)/);
     assert.match(stylesCss, /\.usage-legend-swatch\.is-claude\s*\{[^}]*background:\s*var\(--claude\)/);
@@ -2570,10 +2618,6 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.match(stylesCss, /\.usage-quota-row\.is-pool-claude\.is-selected\s*\{[^}]*background:\s*var\(--usage-tint-claude\);[^}]*border-color:\s*var\(--claude\)/s);
     assert.match(stylesCss, /\.usage-child-model-wrap\s*\{[^}]*display:\s*flex;/);
 
-    ex.state.settings.defaultOrchestrator = {
-      planner: { model: "gemini-4-neon", effort: "xhigh" },
-      executor: { model: "gemini-4-hydrogen", effort: "xhigh" },
-    };
     ex.syncComposerControls();
     const modelMenuEl = getEl("model-menu-container");
     assert.deepEqual(
@@ -2588,11 +2632,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       const icon = btn.querySelectorAll(".model-brand-icon")[0];
       assert.ok(icon && icon.classList.contains("is-gemini"));
     }
-    const customOrchBtn = modelBtns.find((b) => b.dataset.value === "orchestrator");
-    assert.ok(customOrchBtn);
-    assert.equal(customOrchBtn.querySelectorAll(".menu-item-desc").length, 0);
-    const customOrchIcon = customOrchBtn.querySelectorAll(".model-brand-icon")[0];
-    assert.ok(customOrchIcon && customOrchIcon.classList.contains("is-agyremote"));
+    assert.equal(modelBtns.find((b) => b.dataset.value === "orchestrator"), undefined);
 
     ex.syncSettingsModelAndEffortOptions();
     const defaultModelSel = getEl("set-default-model");
@@ -2600,36 +2640,24 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       Array.from(defaultModelSel.querySelectorAll("optgroup")).map((g) => g.label),
       ["Orchestrator", "Gemini", "Third Party"],
     );
+    assert.equal(
+      Array.from(defaultModelSel.querySelectorAll("option")).some((o) => o.value === "orchestrator"),
+      false,
+    );
 
     const prevActiveSess = ex.state.activeSession;
     const prevPendingMs = ex.state.pendingNewChatModelState;
     const prevDefModel = ex.state.settings.defaultModel;
     ex.state.activeSession = null;
     ex.state.pendingNewChatModelState = {
-      kind: "orchestrator",
-      model: "orchestrator",
+      kind: "preset",
+      model: "gemini-pro-orchestrator-neon",
       effort: null,
       userMode: "default",
-      orchestrator: {
-        planner: { model: "gemini-4-neon", effort: "xhigh" },
-        executor: { model: "gemini-4-hydrogen", effort: "xhigh" },
-        phase: "plan",
-      },
     };
     ex.syncComposerControls();
-    const triggerCustomIcon = getEl("model-trigger-label").querySelectorAll(".model-brand-icon")[0];
-    assert.ok(triggerCustomIcon && triggerCustomIcon.classList.contains("is-agyremote"));
-    const orchPhaseEl = getEl("orch-config-label").querySelectorAll(".orch-pill-phase")[0];
-    assert.ok(orchPhaseEl);
-    assert.equal(orchPhaseEl.textContent, "Plan");
-    assert.equal(orchPhaseEl.classList.contains("is-plan"), true);
-
-    ex.state.pendingNewChatModelState.orchestrator.phase = "execute";
-    ex.syncComposerControls();
-    const orchExecEl = getEl("orch-config-label").querySelectorAll(".orch-pill-phase")[0];
-    assert.ok(orchExecEl);
-    assert.equal(orchExecEl.textContent, "Exec");
-    assert.equal(orchExecEl.classList.contains("is-execute"), true);
+    const triggerPresetIcon = getEl("model-trigger-label").querySelectorAll(".model-brand-icon")[0];
+    assert.ok(triggerPresetIcon && triggerPresetIcon.classList.contains("is-gemini"));
 
     ex.state.activeSession = prevActiveSess;
     ex.state.pendingNewChatModelState = prevPendingMs;
@@ -5727,14 +5755,15 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(resumedOls.length, 1);
     assert.equal(resumedOls[0].start, 4);
 
-    // getModelBrand returns gemini for Gemini & native orchestrator presets, agyremote for Orchestrator (Custom), claude for Claude, and null for OpenCode
+    // getModelBrand returns gemini for Gemini & native orchestrator presets, claude for Claude, and null for removed/OpenCode models
     assert.equal(ex.getModelBrand("gemini-3.1-pro"), "gemini");
     assert.equal(ex.getModelBrand("Gemini 4 Neon"), "gemini");
     assert.equal(ex.getModelBrand("claude-sonnet-4-6-high"), "claude");
     assert.equal(ex.getModelBrand("gemini-pro-orchestrator"), "gemini");
     assert.equal(ex.getModelBrand("gemini-pro-orchestrator-neon"), "gemini");
-    assert.equal(ex.getModelBrand("Orchestrator (Custom)"), "agyremote");
-    assert.equal(ex.getModelBrand("orchestrator"), "agyremote");
+    assert.equal(ex.getModelBrand("Orchestrator (Neon)"), "gemini");
+    assert.equal(ex.getModelBrand("Orchestrator (Custom)"), null);
+    assert.equal(ex.getModelBrand("orchestrator"), null);
     assert.equal(ex.getModelBrand("claude-3-5-sonnet", { provider: "opencode" }), null);
 
     // isMissingRoute404 distinguishes missing routes from entity-level 404 errors
@@ -6980,13 +7009,20 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
   assert.equal(/font-weight:\s*(600|700)\b/i.test(stylesCss), false);
   assert.equal(/\bblur\(/i.test(stylesCss), false);
 
-  // Electron macOS integrated titlebar rules & login drag strip
+  // Electron macOS & Windows integrated titlebar rules & login drag strip
   assert.equal(stylesCss.includes(':root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"])'), true);
+  assert.equal(stylesCss.includes(':root[data-desktop-titlebar="windows-overlay"]:not([data-desktop-fullscreen="true"])'), true);
+  assert.equal(stylesCss.includes("--win-titlebar-end-inset"), true);
+  assert.equal(stylesCss.includes("env(titlebar-area-width"), true);
   assert.equal(stylesCss.includes("-webkit-app-region: drag"), true);
   assert.equal(stylesCss.includes("-webkit-app-region: no-drag"), true);
   assert.match(stylesCss, /body\.sidebar-collapsed\s+\.topbar[\s\S]*?padding-inline-start:\s*84px;/);
+  assert.match(stylesCss, /data-desktop-titlebar="windows-overlay"[\s\S]*?body\.inspector-collapsed\s+\.topbar[\s\S]*?padding-inline-end:\s*calc\(var\(--win-titlebar-end-inset\)/);
+  assert.match(stylesCss, /data-desktop-titlebar="windows-overlay"[\s\S]*?\.inspector-header[\s\S]*?padding-top:\s*var\(--win-titlebar-overlay-height\);/);
+  assert.match(stylesCss, /data-desktop-titlebar="windows-overlay"[\s\S]*?\.ui-dialog\.settings-dialog[\s\S]*?calc\(100dvh - 96px\)/);
   const loginHtml = fs.readFileSync(path.join(ROOT_DIR, "public/login.html"), "utf8");
   assert.equal(loginHtml.includes('data-desktop-titlebar="macos-inset"'), true);
+  assert.equal(loginHtml.includes('data-desktop-titlebar="windows-overlay"'), true);
   assert.equal(loginHtml.includes("-webkit-app-region: drag"), true);
 
   function wireParent(parent, nodes, refNode = null) {
@@ -8484,5 +8520,685 @@ test("public/app.js Option A New Chat composer project picker exposes all SQL pr
     for (const ts of cleanups) {
       for (const id of ts) clearTimeout(id);
     }
+  }
+});
+
+test("public/app.js preserves scroll positions across sidebar, chat feed, all inspector tabs, inventory refresh, and Settings panels", async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const usageJs = fs.readFileSync(path.join(ROOT_DIR, "public/usage_ui.js"), "utf8");
+  const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
+  const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
+  const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+
+  function wireParent(parent, nodes, refNode = null) {
+    let idx = refNode ? parent.childNodes.indexOf(refNode) : parent.childNodes.length;
+    if (idx < 0) idx = parent.childNodes.length;
+    const flat = [];
+    for (const n of nodes) {
+      if (!n) continue;
+      if (n.nodeType === 11) {
+        flat.push(...(n.childNodes || []));
+        n.childNodes = [];
+      } else {
+        flat.push(n);
+      }
+    }
+    for (const n of flat) {
+      if (n.parentNode) n.remove();
+      n.parentNode = parent;
+    }
+    parent.childNodes.splice(idx, 0, ...flat);
+    parent.children = parent.childNodes.filter((c) => c.nodeType === 1);
+    parent.childElementCount = parent.childNodes.length;
+    return flat[0] || null;
+  }
+
+  function makeNodeBase() {
+    return {
+      parentNode: null,
+      childNodes: [],
+      get firstChild() { return this.childNodes[0] || null; },
+      get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; },
+      get previousSibling() {
+        const siblings = this.parentNode?.childNodes || [];
+        const i = siblings.indexOf(this);
+        return i > 0 ? siblings[i - 1] : null;
+      },
+      get nextSibling() {
+        const siblings = this.parentNode?.childNodes || [];
+        const i = siblings.indexOf(this);
+        return i >= 0 && i + 1 < siblings.length ? siblings[i + 1] : null;
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const arr = this.parentNode.childNodes;
+        const i = arr.indexOf(this);
+        if (i >= 0) arr.splice(i, 1);
+        this.parentNode.children = arr.filter((c) => c.nodeType === 1);
+        this.parentNode.childElementCount = arr.length;
+        this.parentNode = null;
+      },
+      replaceWith(...nodes) {
+        if (!this.parentNode) return;
+        wireParent(this.parentNode, nodes, this);
+        this.remove();
+      },
+    };
+  }
+
+  function makeText(s, parent = null) {
+    return Object.assign(makeNodeBase(), {
+      nodeType: 3,
+      parentNode: parent,
+      data: String(s),
+      get nodeValue() { return this.data; },
+      set nodeValue(v) { this.data = String(v); },
+      get textContent() { return this.data; },
+      set textContent(v) { this.data = String(v); },
+    });
+  }
+
+  const timers = [];
+  const elCache = new Map();
+  let win = null;
+  let onReplaceHook = null;
+
+  const makeEl = (tag = "DIV", id = "") => {
+    const base = makeNodeBase();
+    const attrs = new Map();
+    const classes = new Set();
+    const listeners = new Map();
+    let _scrollTop = 0;
+    let _scrollLeft = 0;
+    let popoverOpen = false;
+    const el = Object.assign(base, {
+      nodeType: 1,
+      id,
+      tagName: String(tag || "DIV").toUpperCase(),
+      _isDocRoot: id === "prompt-input",
+      dataset: {},
+      style: { setProperty() {}, removeProperty() {} },
+      classList: {
+        add(...xs) { xs.forEach((x) => classes.add(x)); el.className = [...classes].join(" "); },
+        remove(...xs) { xs.forEach((x) => classes.delete(x)); el.className = [...classes].join(" "); },
+        toggle(x, f) {
+          const on = f === undefined ? !classes.has(x) : Boolean(f);
+          if (on) classes.add(x); else classes.delete(x);
+          el.className = [...classes].join(" ");
+        },
+        contains(x) { return classes.has(x); },
+      },
+      hidden: false,
+      innerHTML: "",
+      value: "",
+      checked: false,
+      disabled: false,
+      open: false,
+      scrollHeight: 0,
+      clientHeight: 600,
+      children: [],
+      childElementCount: 0,
+      _focusCalls: [],
+      _lastScrollTopSetConnected: null,
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      dispatchEvent(ev) {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+      contains(target) {
+        if (target === el) return true;
+        return (el.childNodes || []).some((c) => c === target || c.contains?.(target));
+      },
+      closest(sel) {
+        const wanted = String(sel || "").split(",").map((s) => s.trim().toLowerCase());
+        let cur = el;
+        while (cur) {
+          if (cur.nodeType === 1) {
+            const t = cur.tagName.toLowerCase();
+            if (
+              wanted.some(
+                (w) =>
+                  w === t ||
+                  (w.startsWith("#") && cur.id === w.slice(1)) ||
+                  (w.startsWith(".") && cur.classList.contains(w.slice(1))),
+              )
+            ) {
+              return cur;
+            }
+          }
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const parts = String(sel || "").split(",").map((s) => s.trim());
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.childNodes || []) {
+            if (c.nodeType === 1) {
+              const hit = parts.some((p) => {
+                if (p.startsWith(".")) return c.classList.contains(p.slice(1));
+                if (p.startsWith("#")) return c.id === p.slice(1);
+                return c.tagName.toLowerCase() === p.toLowerCase();
+              });
+              if (hit) out.push(c);
+              walk(c);
+            }
+          }
+        };
+        walk(el);
+        return out;
+      },
+      append(...nodes) { wireParent(el, nodes); },
+      appendChild(c) { wireParent(el, [c]); return c; },
+      insertBefore(n, ref) { return wireParent(el, [n], ref); },
+      replaceChildren(...nodes) {
+        el.childNodes = [];
+        wireParent(el, nodes);
+        onReplaceHook?.(el);
+      },
+      focus(opts) {
+        el._focusCalls.push(opts || null);
+        if (win) win.document.activeElement = el;
+      },
+      blur() { if (win && win.document.activeElement === el) win.document.activeElement = win.document.body; },
+      select() {},
+      setSelectionRange() {},
+      click() { el.dispatchEvent({ type: "click", target: el, preventDefault() {}, stopPropagation() {} }); },
+      scrollTo(opts) {
+        if (!el._scrollToCalls) el._scrollToCalls = [];
+        el._scrollToCalls.push(opts);
+        if (opts && typeof opts.top === "number") el.scrollTop = opts.top;
+      },
+      scrollIntoView() {},
+      getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
+      matches(sel) { return sel === ":popover-open" ? popoverOpen : false; },
+      getAnimations() { return []; },
+      showPopover() { popoverOpen = true; },
+      hidePopover() { popoverOpen = false; },
+      showModal() { el.open = true; },
+      close() { el.open = false; },
+    });
+    Object.defineProperties(el, {
+      scrollTop: {
+        enumerable: true,
+        configurable: true,
+        get() { return _scrollTop; },
+        set(v) {
+          el._lastScrollTopSetConnected = el.isConnected;
+          _scrollTop = el.isConnected ? Number(v) || 0 : 0;
+        },
+      },
+      scrollLeft: {
+        enumerable: true,
+        configurable: true,
+        get() { return _scrollLeft; },
+        set(v) {
+          _scrollLeft = el.isConnected ? Number(v) || 0 : 0;
+        },
+      },
+      className: {
+        enumerable: true,
+        get() { return [...classes].join(" "); },
+        set(v) {
+          classes.clear();
+          String(v || "").split(/\s+/).filter(Boolean).forEach((x) => classes.add(x));
+        },
+      },
+      textContent: {
+        enumerable: true,
+        get() {
+          return (el.childNodes || [])
+            .map((c) => (c.nodeType === 3 ? (c.data ?? c.nodeValue ?? "") : c.textContent))
+            .join("");
+        },
+        set(v) {
+          const s = String(v ?? "");
+          el.childNodes = s ? [makeText(s, el)] : [];
+          el.children = [];
+          el.childElementCount = el.childNodes.length;
+        },
+      },
+      isConnected: {
+        enumerable: true,
+        get() {
+          let cur = el;
+          while (cur?.parentNode) cur = cur.parentNode;
+          return Boolean(
+            (cur?.id && htmlIds.has(cur.id)) ||
+              cur?.id === "body" ||
+              cur?.tagName === "BODY" ||
+              cur?._isDocRoot,
+          );
+        },
+      },
+    });
+    return el;
+  };
+
+  const getEl = (id) => {
+    if (!htmlIds.has(id)) return null;
+    if (!elCache.has(id)) {
+      const tag = id.endsWith("-dialog") ? "DIALOG" : "DIV";
+      elCache.set(id, makeEl(tag, id));
+    }
+    return elCache.get(id);
+  };
+
+  const docEl = makeEl("HTML", "html");
+  const bodyEl = makeEl("BODY", "body");
+  const localStore = new Map();
+  const sessionStore = new Map();
+  const settingsPanels = ["general", "models", "permissions", "acp", "storage", "devices", "security"].map((name) => {
+    const navBtn = makeEl("BUTTON");
+    navBtn.dataset.panel = name;
+    if (name === "general") navBtn.setAttribute("aria-current", "page");
+    const panelEl = makeEl("DIV");
+    panelEl.dataset.panel = name;
+    panelEl.hidden = name !== "general";
+    return { navBtn, panelEl };
+  });
+
+  const bootPayload = {
+    version: "0.4.9",
+    acp: { connected: true, version: "1.5.25", name: "Mock ACP" },
+    sessions: [
+      {
+        sessionId: "chat-a",
+        cwd: "/home/u/proj-a",
+        projectId: "proj-a",
+        projectName: "proj-a",
+        projectKey: "proj-a",
+        projectCwd: "/home/u/proj-a",
+        projectWorkspacePaths: ["/home/u/proj-a"],
+        title: "Alpha",
+        updatedAt: "2026-12-08T12:00:00Z",
+        archived: false,
+      },
+      {
+        sessionId: "chat-b",
+        cwd: "/home/u/proj-b",
+        projectId: "proj-b",
+        projectName: "proj-b",
+        projectKey: "proj-b",
+        projectCwd: "/home/u/proj-b",
+        projectWorkspacePaths: ["/home/u/proj-b"],
+        title: "Beta",
+        updatedAt: "2026-12-08T11:00:00Z",
+        archived: false,
+      },
+    ],
+    workspaces: [],
+    projects: [
+      { id: "proj-a", name: "proj-a", cwd: "/home/u/proj-a", workspacePaths: ["/home/u/proj-a"], nodeId: "local" },
+      { id: "proj-b", name: "proj-b", cwd: "/home/u/proj-b", workspacePaths: ["/home/u/proj-b"], nodeId: "local" },
+    ],
+    skillCommands: [],
+    settings: { defaultCwd: "/home/u/proj-a", allowlist: ["command(npm test)"] },
+    usingDefaultPassword: false,
+    bindAddr: "127.0.0.1:5003",
+  };
+
+  let fileContentVersion = 1;
+  win = {
+    navigator: { platform: "Linux x86_64", userAgent: "Mozilla/5.0", clipboard: { async writeText() {} } },
+    document: {
+      hidden: false,
+      activeElement: bodyEl,
+      hasFocus: () => true,
+      documentElement: docEl,
+      body: bodyEl,
+      fonts: { ready: Promise.resolve() },
+      getElementById: (id) => getEl(id),
+      querySelector: () => makeEl(),
+      querySelectorAll: (sel) => {
+        if (sel === "#settings-nav [data-panel]") return settingsPanels.map((p) => p.navBtn);
+        if (sel === ".settings-panel") return settingsPanels.map((p) => p.panelEl);
+        return [];
+      },
+      createElement: (tag) => makeEl(tag),
+      createElementNS: (_ns, tag) => makeEl(tag),
+      createTextNode: (t) => makeText(t),
+      createDocumentFragment: () => Object.assign(makeEl("#FRAG"), { nodeType: 11 }),
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    location: { protocol: "http:", host: "127.0.0.1:5003", pathname: "/", search: "", hash: "", origin: "http://127.0.0.1:5003", replace() {} },
+    history: { replaceState() {} },
+    innerWidth: 1440,
+    innerHeight: 900,
+    sessionStorage: {
+      getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
+      setItem: (k, v) => sessionStore.set(k, String(v)),
+      removeItem: (k) => sessionStore.delete(k),
+    },
+    localStorage: {
+      getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+      setItem: (k, v) => localStore.set(k, String(v)),
+      removeItem: (k) => localStore.delete(k),
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    CSS: { supports: () => true, escape: (s) => String(s) },
+    HTMLElement: { prototype: {} },
+    HTMLButtonElement: { prototype: {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    WebSocket: class {
+      static OPEN = 1;
+      constructor() { this.readyState = 1; }
+      addEventListener() {}
+      send() {}
+      close() {}
+    },
+    requestAnimationFrame: (fn) => { const id = setTimeout(fn, 0); timers.push(id); return id; },
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    setTimeout: (fn, ms) => { const id = setTimeout(fn, ms); timers.push(id); return id; },
+    clearTimeout: (id) => clearTimeout(id),
+    setInterval: () => 1,
+    clearInterval() {},
+    __winListeners: {},
+    addEventListener(t, fn) { (win.__winListeners[t] ||= []).push(fn); },
+    removeEventListener(t, fn) {
+      if (win.__winListeners[t]) win.__winListeners[t] = win.__winListeners[t].filter((f) => f !== fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of win.__winListeners[ev.type] || []) fn(ev);
+    },
+    getComputedStyle: () => ({ display: "block", getPropertyValue: (k) => docEl.style.getPropertyValue(k) }),
+    fetch: async (url) => {
+      const u = new URL(String(url), "http://127.0.0.1");
+      if (u.pathname === "/api/bootstrap") {
+        return { ok: true, status: 200, text: async () => JSON.stringify(bootPayload) };
+      }
+      if (/^\/api\/sessions\/[^/]+\/history$/.test(u.pathname)) {
+        const sid = decodeURIComponent(u.pathname.split("/")[3]);
+        const row = bootPayload.sessions.find((s) => s.sessionId === sid);
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            hasDiskHistory: true,
+            source: "disk",
+            sessionId: sid,
+            cwd: row?.cwd || "",
+            projectId: row?.projectId || "",
+            projectName: row?.projectName || "",
+            projectKey: row?.projectKey || "",
+            projectCwd: row?.projectCwd || "",
+            projectWorkspacePaths: row?.projectWorkspacePaths || [],
+            messages: [
+              { id: "m-1", role: "user", text: "Prompt" },
+              { id: "m-2", role: "assistant", blocks: [{ type: "prose", markdown: "Answer" }] },
+            ],
+            acpAttached: true,
+          }),
+        };
+      }
+      if (u.pathname === "/api/workspace/environment") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            environment: [["Workspace", u.searchParams.get("cwd") || "/home/u/proj-a"]],
+            context: { used: 1000, size: 1048576, usedPct: 1, freeTokens: 1047576, breakdown: [], topConsumers: [] },
+            loaded: [],
+          }),
+        };
+      }
+      if (u.pathname === "/api/workspace/tree") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            nodes: [
+              { type: "file", name: "a.txt", path: "a.txt", source: "workspace" },
+              { type: "file", name: "b.txt", path: "b.txt", source: "workspace" },
+            ],
+          }),
+        };
+      }
+      if (u.pathname === "/api/workspace/file") {
+        const p = u.searchParams.get("path") || "a.txt";
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            path: p,
+            source: "workspace",
+            kind: "text",
+            binary: false,
+            content: p === "a.txt" ? `line 1 v${fileContentVersion}\nline 2\nline 3\n` : "file b content\n",
+            size: 32,
+          }),
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, isGitRepo: false, files: [] }) };
+    },
+  };
+  win.window = win;
+  win.globalThis = win;
+  win.console = console;
+  win.AbortController = AbortController;
+  win.URL = URL;
+  win.URLSearchParams = URLSearchParams;
+  win.structuredClone = structuredClone;
+  win.TextDecoder = TextDecoder;
+  win.TextEncoder = TextEncoder;
+
+  try {
+    vm.runInNewContext(usageJs, win, { filename: "public/usage_ui.js" });
+    vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
+    vm.runInNewContext(
+      js +
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), renderChatList, renderMessages, renderEnvironmentPane, renderChangesPane, renderFilesPane, refreshFileTree, renderSwarmPane, renderTerminalPane, refreshRemoteInventoryState, renderDevicesPanel, renderActiveSessions, renderAllowlistChips, renderStorageStatsGrid, activateSettingsPanel, getCurrentEnvKey, selectSession };",
+      win,
+      { filename: "public/app.js" },
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    const ex = win.__testExports;
+    const inspectorContent = getEl("inspector-content");
+    const chatList = getEl("chat-list");
+    const msgScroll = getEl("message-scroll");
+    const msgList = getEl("message-list");
+    const settingsBody = getEl("settings-body");
+
+    onReplaceHook = (target) => {
+      if (target === chatList) chatList.scrollTop = 0;
+      if (target === msgList) msgScroll.scrollTop = 0;
+      if (
+        target === getEl("devices-list") ||
+        target === getEl("allowlist-chips") ||
+        target === getEl("active-sessions-list") ||
+        target === getEl("storage-stats-grid")
+      ) {
+        settingsBody.scrollTop = 0;
+      }
+    };
+
+    // 1. Left Sidebar renderChatList() preserves #chat-list.scrollTop across browser replaceChildren clamp
+    chatList.scrollTop = 145;
+    ex.renderChatList();
+    assert.equal(chatList.scrollTop, 145);
+
+    // 2. Chat feed renderMessages({ preserveScroll: true }) preserves scrolled-up #message-scroll.scrollTop
+    msgScroll.scrollHeight = 1600;
+    msgScroll.clientHeight = 500;
+    msgScroll.scrollTop = 240; // dist = 860 >= 90
+    ex.renderMessages({ preserveScroll: true });
+    assert.equal(msgScroll.scrollTop, 240);
+    ex.renderMessages({ preserveScroll: false });
+    assert.equal(msgScroll.scrollTop, 1600);
+
+    // 3. Environment tab preserves .context-pane.scrollTop on same-envKey updates and resets on session switch
+    ex.state.activeInspectorTab = "environment";
+    ex.state.envState.data = {
+      environment: [["Workspace", "/home/u/proj-a"]],
+      context: { used: 1000, size: 1048576, usedPct: 1, freeTokens: 1047576, breakdown: [], topConsumers: [] },
+      loaded: [],
+    };
+    ex.renderEnvironmentPane();
+    const envPane1 = inspectorContent.querySelector(".context-pane");
+    envPane1.scrollTop = 180;
+    ex.renderEnvironmentPane();
+    assert.equal(inspectorContent.querySelector(".context-pane").scrollTop, 180);
+    ex.state.activeChatId = "chat-b";
+    ex.state.activeSession = { sessionId: "chat-b", cwd: "/home/u/proj-b", messages: [] };
+    ex.renderEnvironmentPane();
+    assert.equal(inspectorContent.querySelector(".context-pane").scrollTop, 0);
+    ex.state.activeChatId = "chat-a";
+    ex.state.activeSession = { sessionId: "chat-a", cwd: "/home/u/proj-a", projectId: "proj-a", projectName: "proj-a", projectKey: "proj-a", projectCwd: "/home/u/proj-a", messages: [] };
+
+    // 4. Changes tab preserves rail + diff scroll on in-place refresh, preserves rail on file switch, resets diff scroll
+    ex.state.activeInspectorTab = "changes";
+    ex.state.changesViewMode = "file";
+    ex.state.activeChangeId = "a.js";
+    ex.state.changesState = {
+      cwd: "/home/u/proj-a",
+      cacheKey: "local:/home/u/proj-a",
+      isGitRepo: true,
+      branch: "main",
+      loading: false,
+      error: null,
+      files: [
+        { id: "a.js", name: "a.js", status: "modified", updated: "Uncommitted", addCount: 2, delCount: 1, lines: [{ kind: "add", oldLn: "", newLn: 1, sig: "+", text: "x" }], raw: "+x" },
+        { id: "b.js", name: "b.js", status: "modified", updated: "Uncommitted", addCount: 1, delCount: 0, lines: [{ kind: "add", oldLn: "", newLn: 1, sig: "+", text: "y" }], raw: "+y" },
+      ],
+    };
+    ex.renderChangesPane();
+    inspectorContent.querySelector(".pane-rail").scrollTop = 95;
+    inspectorContent.querySelector(".pane-scroll").scrollTop = 210;
+    inspectorContent.querySelector(".pane-scroll").scrollLeft = 42;
+    ex.renderChangesPane();
+    assert.equal(inspectorContent.querySelector(".pane-rail").scrollTop, 95);
+    assert.equal(inspectorContent.querySelector(".pane-scroll").scrollTop, 210);
+    assert.equal(inspectorContent.querySelector(".pane-scroll").scrollLeft, 42);
+    const railBtns = inspectorContent.querySelectorAll(".pane-rail-btn");
+    railBtns[3].click(); // switch to b.js with transition: "swap"
+    assert.equal(ex.state.activeChangeId, "b.js");
+    assert.equal(inspectorContent.querySelector(".pane-rail").scrollTop, 95);
+    assert.equal(inspectorContent.querySelector(".pane-scroll").scrollTop, 0);
+    assert.equal(inspectorContent.querySelector(".pane-scroll").scrollLeft, 0);
+
+    // 5. Files tab + refreshFileTree({ force: true }) keeps rail/tree/file scroll without "Loading file..." flash
+    ex.state.activeInspectorTab = "files";
+    ex.state.activeFilePath = "a.txt";
+    await ex.refreshFileTree({ force: true });
+    await new Promise((r) => setTimeout(r, 20));
+    ex.renderFilesPane();
+    inspectorContent.querySelector(".pane-rail").scrollTop = 88;
+    inspectorContent.querySelector(".pane-tree-body").scrollTop = 44;
+    inspectorContent.querySelector(".pane-tree-collapse").open = true;
+    inspectorContent.querySelector(".pane-scroll").scrollTop = 315;
+    inspectorContent.querySelector(".pane-scroll").scrollLeft = 28;
+
+    const observedFileSnapshots = [];
+    const origInspectorReplace = inspectorContent.replaceChildren.bind(inspectorContent);
+    inspectorContent.replaceChildren = (...nodes) => {
+      origInspectorReplace(...nodes);
+      observedFileSnapshots.push(inspectorContent.textContent);
+    };
+    fileContentVersion = 2;
+    await ex.refreshFileTree({ force: true });
+    await new Promise((r) => setTimeout(r, 20));
+    inspectorContent.replaceChildren = origInspectorReplace;
+    assert.equal(observedFileSnapshots.some((t) => t.includes("Loading file...")), false);
+    assert.equal(inspectorContent.querySelector(".pane-rail").scrollTop, 88);
+    assert.equal(inspectorContent.querySelector(".pane-tree-body").scrollTop, 44);
+    assert.equal(inspectorContent.querySelector(".pane-tree-collapse").open, true);
+    assert.equal(inspectorContent.querySelector(".pane-scroll").scrollTop, 315);
+    assert.equal(inspectorContent.querySelector(".pane-scroll").scrollLeft, 28);
+    assert.ok(inspectorContent.textContent.includes("line 1 v2"));
+
+    ex.state.activeFilePath = "b.txt";
+    ex.renderFilesPane();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(inspectorContent.querySelector(".pane-rail").scrollTop, 88);
+    assert.equal(inspectorContent.querySelector(".pane-scroll").scrollTop, 0);
+    assert.equal(inspectorContent.querySelector(".pane-scroll").scrollLeft, 0);
+
+    // 6. Swarm tab restores .swarm-feed.scrollTop post-mount, preserves roster & graph scroll, and uses focus({ preventScroll: true })
+    ex.state.activeInspectorTab = "swarm";
+    ex.state.swarmState.sessionId = "chat-a";
+    ex.state.swarmState.autoScroll = false;
+    ex.state.swarmState.subView = "board";
+    ex.state.swarmState.data = {
+      available: true,
+      swarmId: "chat-a",
+      title: "Scroll Swarm",
+      latestSeq: 2,
+      workingCount: 1,
+      waitingCount: 1,
+      killedCount: 0,
+      activeCount: 2,
+      members: [
+        { name: "coordinator", conversationId: "chat-a", role: "coordinator", modelLabel: "Gemini", workspaceMode: "inherit", status: "working", lastReadSeq: 2, postCount: 1 },
+        { name: "worker-1", conversationId: "w-1", role: "worker", modelLabel: "Claude", workspaceMode: "share", status: "waiting", wakeMode: "mentions", lastReadSeq: 1, postCount: 1 },
+      ],
+      messages: [
+        { seq: 1, agent: "coordinator", role: "coordinator", text: "@worker-1 task", time: "10:00", kind: "brief", mentions: ["worker-1"] },
+        { seq: 2, agent: "worker-1", role: "worker", text: "@coordinator done", time: "10:01", kind: null, mentions: ["coordinator"] },
+      ],
+    };
+    ex.renderSwarmPane();
+    inspectorContent.querySelector(".swarm-roster").scrollTop = 55;
+    inspectorContent.querySelector(".swarm-feed").scrollTop = 190;
+    const prevSearchInput = inspectorContent.querySelector(".swarm-search-input");
+    win.document.activeElement = prevSearchInput;
+    prevSearchInput.selectionStart = 0;
+    prevSearchInput.selectionEnd = 0;
+    ex.renderSwarmPane();
+    const nextFeed = inspectorContent.querySelector(".swarm-feed");
+    const nextSearchInput = inspectorContent.querySelector(".swarm-search-input");
+    assert.equal(inspectorContent.querySelector(".swarm-roster").scrollTop, 55);
+    assert.equal(nextFeed.scrollTop, 190);
+    assert.equal(nextFeed._lastScrollTopSetConnected, true);
+    assert.equal(nextSearchInput._focusCalls[0]?.preventScroll, true);
+
+    ex.state.swarmState.subView = "graph";
+    ex.renderSwarmPane();
+    inspectorContent.querySelector(".swarm-graph-view").scrollTop = 130;
+    ex.renderSwarmPane();
+    assert.equal(inspectorContent.querySelector(".swarm-graph-view").scrollTop, 130);
+
+    // 7. Terminal tab avoids tearing down/remounting when same termCacheKey is already mounted
+    ex.state.activeInspectorTab = "terminal";
+    ex.renderTerminalPane();
+    const mountedTermPane = inspectorContent.childNodes[0];
+    assert.ok(mountedTermPane?.classList?.contains("term-pane"));
+    ex.renderTerminalPane();
+    assert.equal(inspectorContent.childNodes[0], mountedTermPane);
+
+    // 8. refreshRemoteInventoryState() does not tear down unchanged active inspector pane
+    ex.state.activeInspectorTab = "environment";
+    ex.renderEnvironmentPane();
+    const stableEnvPane = inspectorContent.querySelector(".context-pane");
+    stableEnvPane.scrollTop = 140;
+    await ex.refreshRemoteInventoryState();
+    assert.equal(inspectorContent.querySelector(".context-pane"), stableEnvPane);
+    assert.equal(stableEnvPane.scrollTop, 140);
+
+    // 9. Settings panels preserve #settings-body.scrollTop across re-renders and reset to 0 on category switch
+    ex.state.nodes = [{ id: "pc", label: "PC", online: true, platform: "win32", arch: "x64", capabilities: {}, machineConfig: {} }];
+    ex.state.authSessions = [{ sid: "s-1", device: "Browser", ip: "127.0.0.1", current: true, lastSeenAt: new Date().toISOString() }];
+    settingsBody.scrollTop = 260;
+    ex.renderAllowlistChips();
+    assert.equal(settingsBody.scrollTop, 260);
+    ex.renderActiveSessions();
+    assert.equal(settingsBody.scrollTop, 260);
+    ex.renderDevicesPanel();
+    assert.equal(settingsBody.scrollTop, 260);
+    ex.renderStorageStatsGrid({ totalBytes: 1024, conversationsBytes: 512, brainScratchBytes: 256, brainLogsBytes: 256, conversationCount: 2 });
+    assert.equal(settingsBody.scrollTop, 260);
+    ex.activateSettingsPanel("devices");
+    assert.equal(settingsBody.scrollTop, 0);
+  } finally {
+    for (const id of timers) clearTimeout(id);
   }
 });

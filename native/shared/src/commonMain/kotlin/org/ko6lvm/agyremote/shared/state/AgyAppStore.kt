@@ -55,7 +55,6 @@ import org.ko6lvm.agyremote.shared.model.MergeProjectsRequest
 import org.ko6lvm.agyremote.shared.model.ModelState
 import org.ko6lvm.agyremote.shared.model.NodeDefaultInfo
 import org.ko6lvm.agyremote.shared.model.NodeProviderStatus
-import org.ko6lvm.agyremote.shared.model.OrchestratorState
 import org.ko6lvm.agyremote.shared.model.PairCodeResponse
 import org.ko6lvm.agyremote.shared.model.PairedNode
 import org.ko6lvm.agyremote.shared.model.PendingPermission
@@ -307,7 +306,6 @@ data class AgyAppState(
     val activeModelState: ModelState? = null,
     val activeUsage: UsageSnapshot? = null,
     val activeChecklist: LiveChecklist? = null,
-    val awaitingProceed: Boolean = false,
     val queuedMessages: List<QueuedMessage> = emptyList(),
     val activeCompacting: Boolean = false,
     val activeAcpAttached: Boolean = false,
@@ -497,7 +495,6 @@ data class AgyAppState(
         activeModelState = null,
         activeUsage = null,
         activeChecklist = null,
-        awaitingProceed = false,
         queuedMessages = emptyList(),
         activeCompacting = false,
         activeAcpAttached = false,
@@ -2062,7 +2059,6 @@ class AgyAppStore(
                             activeModelState = history.modelState,
                             activeUsage = history.usage,
                             activeChecklist = history.liveChecklist,
-                            awaitingProceed = history.awaitingProceed,
                             queuedMessages = history.queuedMessages,
                             activeCompacting = history.compacting,
                             activeAcpAttached = resolvedAttached,
@@ -2466,42 +2462,21 @@ class AgyAppStore(
             val nextState = when (configId) {
                 "mode" -> cur.copy(userMode = value)
                 "model" -> when {
-                    value == "orchestrator" -> ModelState(
-                        kind = "orchestrator",
-                        model = "orchestrator",
-                        effort = null,
-                        userMode = cur.userMode,
-                        orchestrator = cur.orchestrator ?: OrchestratorState(),
-                    )
                     AgyModelCatalog.isPresetModelId(value) -> ModelState(
                         kind = "preset",
                         model = value,
                         effort = null,
                         userMode = cur.userMode,
-                        orchestrator = null,
                     )
                     else -> ModelState(
                         kind = "single",
                         model = value,
                         effort = AgyModelCatalog.clampEffortForModel(value, cur.effort, catModels),
                         userMode = cur.userMode,
-                        orchestrator = null,
                     )
                 }
                 else -> { // thought_level / effort
-                    if (cur.isOrchestrator) {
-                        val orch = cur.orchestrator ?: OrchestratorState()
-                        val updatedOrch = if (orch.phase == "execute") {
-                            val clamped = AgyModelCatalog.clampEffortForModel(orch.executor.model, value, catModels)
-                            orch.copy(executor = orch.executor.copy(effort = clamped))
-                        } else {
-                            val clamped = AgyModelCatalog.clampEffortForModel(orch.planner.model, value, catModels)
-                            orch.copy(planner = orch.planner.copy(effort = clamped))
-                        }
-                        cur.copy(orchestrator = updatedOrch)
-                    } else {
-                        cur.copy(effort = AgyModelCatalog.clampEffortForModel(cur.model, value, catModels))
-                    }
+                    cur.copy(effort = AgyModelCatalog.clampEffortForModel(cur.model, value, catModels))
                 }
             }
             setModelState(nextState)
@@ -2626,7 +2601,6 @@ class AgyAppStore(
                     activeModelState = history.modelState ?: cur.activeModelState,
                     activeUsage = history.usage ?: cur.activeUsage,
                     activeChecklist = history.liveChecklist ?: cur.activeChecklist,
-                    awaitingProceed = history.awaitingProceed,
                     queuedMessages = history.queuedMessages,
                     activeCompacting = history.compacting,
                     activeAcpAttached = resolvedAttached || cur.activeAcpAttached,
@@ -2640,22 +2614,6 @@ class AgyAppStore(
             }
         }
         updateKeepAliveService()
-    }
-
-    fun proceedWithExecutor() {
-        val currentApi = api ?: return
-        val sid = _state.value.activeSessionId ?: return
-        val session = _state.value.activeSession
-        val nodeId = session?.nodeId?.takeIf { it.isNotBlank() && it != "local" }
-        scope.launch {
-            runCatching {
-                currentApi.proceedWithExecutor(sid, session?.cwd, session?.provider, nodeId = nodeId)
-            }.onSuccess {
-                _state.update { it.copy(awaitingProceed = false) }
-            }.onFailure { err ->
-                _state.update { it.copy(errorMessage = err.message ?: "Proceed failed") }
-            }
-        }
     }
 
     // --- Bidirectional Handoff Staging & Preview ---
@@ -3979,7 +3937,6 @@ class AgyAppStore(
                         activeModelState = if (isCurrent && event.modelState != null) event.modelState else st.activeModelState,
                         activeUsage = if (isCurrent && event.usage != null) event.usage else st.activeUsage,
                         activeChecklist = if (isCurrent && event.liveChecklist != null) event.liveChecklist else st.activeChecklist,
-                        awaitingProceed = if (isCurrent && event.awaitingProceed != null) event.awaitingProceed else st.awaitingProceed,
                         queuedMessages = if (isCurrent && event.queuedMessages != null) event.queuedMessages else st.queuedMessages,
                         activeCompacting = if (isCurrent && event.compacting != null) event.compacting else st.activeCompacting,
                     )
@@ -4178,7 +4135,6 @@ class AgyAppStore(
                         st.copy(
                             activeConfigOptions = event.configOptions ?: st.activeConfigOptions,
                             activeModelState = event.modelState ?: st.activeModelState,
-                            awaitingProceed = event.awaitingProceed ?: st.awaitingProceed,
                         )
                     }
                 }
@@ -4255,7 +4211,6 @@ class AgyAppStore(
                         activeChecklist = if (isCurrent && event.liveChecklist != null) event.liveChecklist else st.activeChecklist,
                         activeModelState = if (isCurrent && event.modelState != null) event.modelState else st.activeModelState,
                         queuedMessages = if (isCurrent && event.queuedMessages != null) event.queuedMessages else st.queuedMessages,
-                        awaitingProceed = if (isCurrent && event.awaitingProceed != null) event.awaitingProceed else st.awaitingProceed,
                         activeCompacting = if (isCurrent) (event.compacting ?: false) else st.activeCompacting,
                         errorMessage = if (event.type == "turn_error") event.error else st.errorMessage,
                     )

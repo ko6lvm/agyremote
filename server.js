@@ -1193,7 +1193,6 @@ export function createAppServer(opts = {}) {
         availableCommands: activeLoaded?.transcript?.availableCommands || [],
         usage: activeLoaded?.transcript?.usage || null,
         modelState: activeModelState,
-        awaitingProceed: Boolean(activeLoaded?.awaitingProceed),
         busy: Boolean(activeLoaded?.busy),
         busyStartedAt: activeLoaded?.busy ? activeLoaded.busyStartedAt : null,
         pendingPermissions,
@@ -2396,7 +2395,6 @@ export function createAppServer(opts = {}) {
                   nextBefore: 0,
                   hasMore: false,
                   modelState: null,
-                  awaitingProceed: false,
                 },
                 { hasBefore },
               ),
@@ -2445,7 +2443,6 @@ export function createAppServer(opts = {}) {
                   provider: "agy",
                   acpAttached: Boolean(loaded),
                   modelState,
-                  awaitingProceed: Boolean(loaded?.awaitingProceed),
                 },
                 { hasBefore },
               ),
@@ -2481,7 +2478,6 @@ export function createAppServer(opts = {}) {
                 nextBefore: 0,
                 hasMore: false,
                 modelState: missingModelState,
-                awaitingProceed: Boolean(loadedMissing?.awaitingProceed),
               },
               { hasBefore },
             ),
@@ -2692,7 +2688,7 @@ export function createAppServer(opts = {}) {
         return;
       }
 
-      const sessMatch = /^\/api\/sessions\/([^/]+)\/(resume|load|config|model-state|proceed|prompt|cancel|close|fork)$/.exec(pathname);
+      const sessMatch = /^\/api\/sessions\/([^/]+)\/(resume|load|config|model-state|prompt|cancel|close|fork)$/.exec(pathname);
       if (sessMatch && method === "POST") {
         const reqSessionId = decodeURIComponent(sessMatch[1]);
         const action = sessMatch[2];
@@ -2831,17 +2827,6 @@ export function createAppServer(opts = {}) {
             target.activeProvider || body.provider || null,
           );
           sendJson(res, 200, result);
-          return;
-        }
-        if (action === "proceed") {
-          const body = await readJsonBody(req);
-          const proceedProv = target.activeProvider || body.provider || null;
-          const result = await registry.proceedWithExecutor(
-            sessionId,
-            { cwd: resolveActionCwd(body.cwd, target, proceedProv || "agy") },
-            proceedProv,
-          );
-          sendJson(res, 202, result);
           return;
         }
         if (action === "prompt") {
@@ -3072,7 +3057,6 @@ export function createAppServer(opts = {}) {
               {
                 text: body.text || "",
                 attachments: Array.isArray(body.attachments) ? body.attachments : [],
-                forcePhase: body.forcePhase || null,
                 queueIfBusy: false,
                 handoffEnvelope: envelope,
               },
@@ -3123,7 +3107,6 @@ export function createAppServer(opts = {}) {
             {
               text: body.text || "",
               attachments: Array.isArray(body.attachments) ? body.attachments : [],
-              forcePhase: body.forcePhase || null,
               queueIfBusy: Boolean(body.queueIfBusy),
               ...(forkEnvelope ? { handoffEnvelope: forkEnvelope } : {}),
             },

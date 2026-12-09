@@ -185,9 +185,8 @@ private fun inferUsageBrand(modelName: String?): String? {
     val m = modelName.orEmpty().lowercase()
     return when {
         m.isBlank() -> null
-        "orchestrator" in m || "agy" in m -> "agyremote"
         "claude" in m || "opus" in m || "sonnet" in m || "haiku" in m -> "claude"
-        "gemini" in m || "flash" in m -> "gemini"
+        "orchestrator" in m || "gemini" in m || "flash" in m -> "gemini"
         else -> null
     }
 }

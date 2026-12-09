@@ -411,11 +411,13 @@ kbd {
   word-break: break-word;
 }
 
-:root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) .page-shell {
+:root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) .page-shell,
+:root[data-desktop-titlebar="windows-overlay"]:not([data-desktop-fullscreen="true"]) .page-shell {
   padding-top: 52px;
 }
 
-:root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) body::before {
+:root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) body::before,
+:root[data-desktop-titlebar="windows-overlay"]:not([data-desktop-fullscreen="true"]) body::before {
   content: "";
   position: fixed;
   inset: 0 0 auto 0;

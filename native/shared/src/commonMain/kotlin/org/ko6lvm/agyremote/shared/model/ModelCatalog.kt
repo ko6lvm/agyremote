@@ -18,6 +18,12 @@ object AgyModelCatalog {
         "gemini-pro-orchestrator-argon",
     )
 
+    val nativePresetItems: List<Pair<String, String>> = listOf(
+        "gemini-pro-orchestrator-neon" to "Orchestrator (Neon)",
+        "gemini-pro-orchestrator" to "Orchestrator (Carbon)",
+        "gemini-pro-orchestrator-argon" to "Orchestrator (Argon)",
+    )
+
     val agyModels: List<KnownAgyModel> = listOf(
         KnownAgyModel("gemini-4-neon", "Gemini 4 Neon", listOf("low", "medium", "high", "xhigh")),
         KnownAgyModel("gemini-4-carbon", "Gemini 4 Carbon", listOf("low", "medium", "high")),
@@ -42,7 +48,7 @@ object AgyModelCatalog {
     ): List<String> {
         val id = modelId.trim()
         if (id.isBlank()) return listOf("low", "medium", "high")
-        if (id == "orchestrator" || isPresetModelId(id)) return emptyList()
+        if (isPresetModelId(id)) return emptyList()
 
         val catHit = catalogModels.firstOrNull { it.effectiveId == id }
         if (catHit != null && catHit.efforts.isNotEmpty()) {
@@ -78,7 +84,6 @@ object AgyModelCatalog {
             "gemini-pro-orchestrator-neon" -> "Orchestrator (Neon)"
             "gemini-pro-orchestrator" -> "Orchestrator (Carbon)"
             "gemini-pro-orchestrator-argon" -> "Orchestrator (Argon)"
-            "orchestrator" -> "Orchestrator"
             else -> clean.substringAfterLast('/')
         }
         return if (compact) pretty.removePrefix("Gemini ").removePrefix("Claude ") else pretty

@@ -24,11 +24,46 @@ const DEFAULT_WINDOW_BOUNDS = Object.freeze({
 });
 
 const MAC_TRAFFIC_LIGHT_POSITION = Object.freeze({ x: 16, y: 19 });
+const WIN_TITLEBAR_OVERLAY_HEIGHT = 40;
+const TITLEBAR_THEME_PALETTE = Object.freeze({
+  light: Object.freeze({ color: "#faf9f5", symbolColor: "#1a1917" }),
+  dark: Object.freeze({ color: "#191918", symbolColor: "#eceae4" }),
+});
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+/**
+ * Returns default Windows titleBarOverlay configuration for light or dark theme.
+ */
+function getWindowsTitleBarOverlay(isDark = false) {
+  const palette = isDark ? TITLEBAR_THEME_PALETTE.dark : TITLEBAR_THEME_PALETTE.light;
+  return {
+    color: palette.color,
+    symbolColor: palette.symbolColor,
+    height: WIN_TITLEBAR_OVERLAY_HEIGHT,
+  };
+}
+
+/**
+ * Validates and normalizes opaque 6-digit hex colors for setTitleBarOverlay().
+ */
+function sanitizeTitleBarOverlayColors(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  if (typeof payload.color !== "string" || typeof payload.symbolColor !== "string") return null;
+  if (/[\r\n\0]/.test(payload.color) || /[\r\n\0]/.test(payload.symbolColor)) return null;
+  const color = payload.color.trim();
+  const symbolColor = payload.symbolColor.trim();
+  if (!HEX_COLOR_RE.test(color) || !HEX_COLOR_RE.test(symbolColor)) return null;
+  return {
+    color: color.toLowerCase(),
+    symbolColor: symbolColor.toLowerCase(),
+    height: WIN_TITLEBAR_OVERLAY_HEIGHT,
+  };
+}
 
 /**
  * Returns BrowserWindow title-bar configuration for the given platform.
  */
-function getWindowFrameOptions(platform = process.platform) {
+function getWindowFrameOptions(platform = process.platform, options = {}) {
   if (platform === "darwin") {
     return {
       titleBarStyle: "hidden",
@@ -36,6 +71,13 @@ function getWindowFrameOptions(platform = process.platform) {
         x: MAC_TRAFFIC_LIGHT_POSITION.x,
         y: MAC_TRAFFIC_LIGHT_POSITION.y,
       },
+    };
+  }
+  if (platform === "win32") {
+    return {
+      titleBarStyle: "hidden",
+      titleBarOverlay: getWindowsTitleBarOverlay(Boolean(options?.isDark)),
+      autoHideMenuBar: true,
     };
   }
   return { titleBarStyle: "default" };
@@ -544,13 +586,17 @@ class ProfileStore {
 module.exports = {
   DEFAULT_WINDOW_BOUNDS,
   MAC_TRAFFIC_LIGHT_POSITION,
+  TITLEBAR_THEME_PALETTE,
   UNSAFE_HEADER_NAMES,
+  WIN_TITLEBAR_OVERLAY_HEIGHT,
   clampWindowBounds,
   formatHeadersText,
   getSafeStorageStatus,
   getWindowFrameOptions,
+  getWindowsTitleBarOverlay,
   isMatchingServerOrigin,
   normalizeServerUrl,
   parseCustomHeaders,
   ProfileStore,
+  sanitizeTitleBarOverlayColors,
 };

@@ -500,7 +500,7 @@ test("AcpBridge evicts oldest idle session beyond maxLoadedSessions and expires 
   }
 });
 
-test("AcpBridge recalls per-chat model across resume and orchestrates two-phase plan/proceed lifecycle", async () => {
+test("AcpBridge recalls per-chat model across resume, switches preset/single models, and enforces Plan mode guard", async () => {
   const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-3-"));
   const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-gemini-3-"));
   const store = new ChatModelStore({ configDir: cfgDir });
@@ -538,25 +538,21 @@ test("AcpBridge recalls per-chat model across resume and orchestrates two-phase 
     assert.equal(resumed.configOptions.find((o) => o.id === "thought_level").currentValue, "low");
     assert.equal(resumed.configOptions.find((o) => o.id === "mode").currentValue, "accept-edits");
 
-    // 2. Switch to Two-Phase Orchestrator (keeps userMode = "accept-edits", forces ACP mode="plan" in plan phase)
-    const orchRes = await bridge.setSessionModelState("recall-sess", {
-      kind: "orchestrator",
-      orchestrator: {
-        planner: { model: "gemini-4-carbon", effort: "medium" },
-        executor: { model: "claude-opus-5-5", effort: "high" },
-        phase: "plan",
-      },
+    // 2. Switch to single model in Plan mode (blocks allowlisted run_command("echo hi") from auto-approving)
+    const planRes = await bridge.setSessionModelState("recall-sess", {
+      kind: "single",
+      model: "gemini-4-carbon",
+      effort: "medium",
+      userMode: "plan",
     });
-    assert.equal(orchRes.modelState.kind, "orchestrator");
-    assert.equal(orchRes.modelState.userMode, "accept-edits");
-    assert.equal(orchRes.configOptions.find((o) => o.id === "model").currentValue, "gemini-4-carbon");
-    assert.equal(orchRes.configOptions.find((o) => o.id === "thought_level").currentValue, "medium");
-    assert.equal(orchRes.configOptions.find((o) => o.id === "mode").currentValue, "plan");
-    // Sidecar must preserve kind=orchestrator & userMode=accept-edits despite internal mode="plan"
-    assert.equal(store.get("recall-sess").kind, "orchestrator");
-    assert.equal(store.get("recall-sess").userMode, "accept-edits");
+    assert.equal(planRes.modelState.kind, "single");
+    assert.equal(planRes.modelState.userMode, "plan");
+    assert.equal(planRes.configOptions.find((o) => o.id === "model").currentValue, "gemini-4-carbon");
+    assert.equal(planRes.configOptions.find((o) => o.id === "thought_level").currentValue, "medium");
+    assert.equal(planRes.configOptions.find((o) => o.id === "mode").currentValue, "plan");
+    assert.equal(store.get("recall-sess").kind, "single");
+    assert.equal(store.get("recall-sess").userMode, "plan");
 
-    // 3. In plan phase, matching allowlist run_command("echo hi") is NOT auto-approved (prompts user instead)
     const events = [];
     const done1 = new Promise((resolve) => {
       const h = (ev) => {
@@ -581,15 +577,19 @@ test("AcpBridge recalls per-chat model across resume and orchestrates two-phase 
     const req1 = await permReqP;
     bridge.resolvePermission(req1.requestId, { optionId: "allow_once" });
     const evDone1 = await done1;
-    assert.equal(evDone1.awaitingProceed, true);
+    assert.equal("awaitingProceed" in evDone1, false);
     assert.equal(events.some((e) => e.type === "permission_auto_approved"), false);
 
-    // Wait briefly to verify zero blind auto-send prompts fired after turn_done
-    await new Promise((r) => setTimeout(r, 40));
-    const promptsSoFar = sentToChild.filter((m) => m.method === "session/prompt").length;
-    assert.equal(promptsSoFar, 1);
+    // 3. Switch to native Orchestrator preset + accept-edits mode; allowlisted command auto-approves again
+    const presetRes = await bridge.setSessionModelState("recall-sess", {
+      kind: "preset",
+      model: "gemini-pro-orchestrator-neon",
+      userMode: "accept-edits",
+    });
+    assert.equal(presetRes.modelState.kind, "preset");
+    assert.equal(presetRes.modelState.model, "gemini-pro-orchestrator-neon");
+    assert.equal(presetRes.modelState.userMode, "accept-edits");
 
-    // 4. proceedWithExecutor switches to executor + userMode ("accept-edits") + sends Proceed prompt
     const done2 = new Promise((resolve) => {
       const h = (ev) => {
         if (ev.type === "turn_done") {
@@ -608,46 +608,13 @@ test("AcpBridge recalls per-chat model across resume and orchestrates two-phase 
       };
       bridge.on("session_event", h);
     });
-    await bridge.proceedWithExecutor("recall-sess", { cwd: cfg.defaultCwd });
-    const autoEv = await autoApprovedP; // execute phase allows allowlisted command again!
+    await bridge.sendPrompt("recall-sess", { text: "Run command under preset" });
+    const autoEv = await autoApprovedP;
     assert.equal(autoEv.rule, "command(echo hi)");
-    const evDone2 = await done2;
-    assert.equal(evDone2.awaitingProceed, false);
-    assert.equal(evDone2.modelState.orchestrator.phase, "execute");
-    assert.equal(bridge.getLoadedSession("recall-sess").configOptions.find((o) => o.id === "model").currentValue, "claude-opus-5-5");
+    await done2;
+    assert.equal(bridge.getLoadedSession("recall-sess").configOptions.find((o) => o.id === "model").currentValue, "gemini-pro-orchestrator-neon");
     assert.equal(bridge.getLoadedSession("recall-sess").configOptions.find((o) => o.id === "mode").currentValue, "accept-edits");
-
-    // 5. Sticky execute phase persists on follow-up, and /plan switches back to planner
-    const done3 = new Promise((resolve) => {
-      const h = (ev) => {
-        if (ev.type === "turn_done") {
-          bridge.off("session_event", h);
-          resolve(ev);
-        }
-      };
-      bridge.on("session_event", h);
-    });
-    await bridge.sendPrompt("recall-sess", { text: "NoPerm: Follow up fix" });
-    const evDone3 = await done3;
-    assert.equal(evDone3.modelState.orchestrator.phase, "execute");
-    assert.equal(evDone3.awaitingProceed, false);
-
-    const done4 = new Promise((resolve) => {
-      const h = (ev) => {
-        if (ev.type === "turn_done") {
-          bridge.off("session_event", h);
-          resolve(ev);
-        }
-      };
-      bridge.on("session_event", h);
-    });
-    await bridge.sendPrompt("recall-sess", { text: "/plan NoPerm: next feature" });
-    const evDone4 = await done4;
-    assert.equal(evDone4.modelState.orchestrator.phase, "plan");
-    assert.equal(store.get("recall-sess").orchestrator.phase, "plan");
-    assert.equal(bridge.getLoadedSession("recall-sess").configOptions.find((o) => o.id === "model").currentValue, "gemini-4-carbon");
-    assert.equal(bridge.getLoadedSession("recall-sess").configOptions.find((o) => o.id === "mode").currentValue, "plan");
-    assert.equal(evDone4.awaitingProceed, true);
+    assert.equal(sentToChild.filter((m) => m.method === "session/prompt").length, 2);
 
     await bridge.shutdown();
   } finally {
@@ -892,7 +859,7 @@ test("parseElicitationForm parses single-select, multi-select, and paired _other
   assert.equal(parsed.questions[2].fieldType, "text");
 });
 
-test("AcpBridge negotiates elicitation capability, handles elicitation/create accept/cancel, and preserves awaitingProceed", async () => {
+test("AcpBridge negotiates elicitation capability and handles elicitation/create accept/cancel", async () => {
   const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-elicit-"));
   const { child, sentToChild } = createFakeAcpChild();
   const cfg = {
@@ -919,15 +886,6 @@ test("AcpBridge negotiates elicitation capability, handles elicitation/create ac
     const initRpc = sentToChild.find((m) => m.method === "initialize");
     assert.deepEqual(initRpc?.params?.clientCapabilities, { elicitation: { form: {} } });
 
-    await bridge.setSessionModelState(sess.sessionId, {
-      kind: "orchestrator",
-      orchestrator: {
-        planner: { model: "gemini-4-carbon", effort: "medium" },
-        executor: { model: "claude-opus-5-5", effort: "high" },
-        phase: "plan",
-      },
-    });
-
     const qReqPromise = new Promise((resolve) => {
       bridge.on("session_event", (ev) => {
         if (ev.type === "question_request") resolve(ev.request);
@@ -939,7 +897,7 @@ test("AcpBridge negotiates elicitation capability, handles elicitation/create ac
       });
     });
 
-    await bridge.sendPrompt(sess.sessionId, { text: "GrillMe: design", forcePhase: "plan" });
+    await bridge.sendPrompt(sess.sessionId, { text: "GrillMe: design" });
     const qReq = await qReqPromise;
     assert.equal(qReq.isElicitation, true);
     assert.equal(qReq.toolCallId, "tc-q1");
@@ -965,7 +923,6 @@ test("AcpBridge negotiates elicitation capability, handles elicitation/create ac
 
     const turnDone = await turnDonePromise;
     assert.equal(turnDone.stopReason, "end_turn");
-    assert.equal(turnDone.awaitingProceed, true);
 
     const resolvedEv = events.find((e) => e.type === "question_resolved" && e.requestId === qReq.requestId);
     assert.ok(resolvedEv);
@@ -991,11 +948,11 @@ test("AcpBridge negotiates elicitation capability, handles elicitation/create ac
       });
     });
 
-    await bridge.sendPrompt(sess.sessionId, { text: "GrillMe: again", forcePhase: "plan" });
+    await bridge.sendPrompt(sess.sessionId, { text: "GrillMe: again" });
     const qReq2 = await qReq2Promise;
     await bridge.cancelTurn(sess.sessionId);
     const cancelledDone = await turnCancelPromise;
-    assert.equal(cancelledDone.awaitingProceed, false);
+    assert.equal(cancelledDone.stopReason, "cancelled");
 
     const rpcReplies = sentToChild.filter((m) => m.id === 9100);
     assert.equal(rpcReplies.length, 2);
@@ -2320,7 +2277,7 @@ test("AcpBridge terminates child on initialize failure, cleans up failed createS
   }
 });
 
-test("AcpBridge Turbo mode auto-approves session/request_permission while two-phase Plan still blocks out-of-brain writes", () => {
+test("AcpBridge Turbo mode auto-approves session/request_permission while Plan mode still blocks out-of-brain writes", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-turbo-test-"));
   try {
     const written = [];
@@ -2355,19 +2312,16 @@ test("AcpBridge Turbo mode auto-approves session/request_permission while two-ph
     assert.equal(emitted.some((e) => e.type === "permission_auto_approved" && e.rule === "mode(turbo)"), true);
     assert.equal(bridge.pendingPermissions.size, 0);
 
-    // Two-phase orchestrator in plan phase must still ask permission for edits outside brain dir
+    // Plan mode must still ask permission for edits outside brain dir
     bridge.loadedSessions.set("s-plan-turbo", {
       sessionId: "s-plan-turbo",
       cwd: tmpDir,
       busy: false,
       modelState: {
-        kind: "orchestrator",
-        userMode: "turbo",
-        orchestrator: {
-          planner: { model: "gemini-4-neon", effort: "high" },
-          executor: { model: "gemini-4-hydrogen", effort: "high" },
-          phase: "plan",
-        },
+        kind: "single",
+        model: "gemini-4-neon",
+        effort: "high",
+        userMode: "plan",
       },
       transcript: { messages: [] },
       pendingPermissions: new Map(),

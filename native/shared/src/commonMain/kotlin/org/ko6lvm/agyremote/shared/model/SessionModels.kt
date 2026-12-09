@@ -277,22 +277,9 @@ data class ConfigOption(
     val options: List<ConfigOptionChoice> = emptyList(),
 )
 
-@Serializable
-data class OrchestratorSpec(
-    val model: String = "",
-    val effort: String? = null,
-)
-
-@Serializable
-data class OrchestratorState(
-    val planner: OrchestratorSpec = OrchestratorSpec("gemini-4-neon", "high"),
-    val executor: OrchestratorSpec = OrchestratorSpec("gemini-4-hydrogen", "high"),
-    val phase: String = "plan",
-)
-
 /**
  * Mirrors server ModelState schema in lib/acp_bridge.js (`setSessionModelState`):
- * `{ kind: "single"|"orchestrator"|"preset", model, effort, userMode, orchestrator: { planner, executor, phase } }`.
+ * `{ kind: "single"|"preset", model, effort, userMode }`.
  */
 @Serializable
 data class ModelState(
@@ -300,20 +287,7 @@ data class ModelState(
     val model: String = "",
     val effort: String? = null,
     val userMode: String? = null,
-    val orchestrator: OrchestratorState? = null,
-) {
-    val isOrchestrator: Boolean
-        get() = kind == "orchestrator" || model == "orchestrator"
-
-    val effectivePhase: String
-        get() = orchestrator?.phase?.takeIf { it.isNotBlank() } ?: "plan"
-
-    val effectivePlanner: OrchestratorSpec
-        get() = orchestrator?.planner ?: OrchestratorSpec("gemini-4-neon", "high")
-
-    val effectiveExecutor: OrchestratorSpec
-        get() = orchestrator?.executor ?: OrchestratorSpec("gemini-4-hydrogen", "high")
-}
+)
 
 @Serializable
 data class ModelStateUpdateResponse(
@@ -632,7 +606,6 @@ data class SessionHistoryResponse(
     val startIndex: Int = 0,
     val endIndex: Int = 0,
     val nextBefore: Int? = null,
-    val awaitingProceed: Boolean = false,
     val modelState: ModelState? = null,
     val configOptions: List<ConfigOption> = emptyList(),
     val availableCommands: List<SlashCommandItem> = emptyList(),
@@ -880,7 +853,6 @@ data class WsEnvelope(
     val busy: Boolean? = null,
     val busyStartedAt: Long? = null,
     val compacting: Boolean? = null,
-    val awaitingProceed: Boolean? = null,
     val durationMs: Long? = null,
     val ttftMs: Long? = null,
     val turnMetrics: TurnMetrics? = null,

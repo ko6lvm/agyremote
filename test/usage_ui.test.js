@@ -1848,7 +1848,8 @@ test("AgyUsage renders Gemini and Claude brand icons in step labels and Models t
     assert.equal(tableIcons.filter((n) => n.classList.contains("is-gemini")).length, 1);
     assert.equal(tableIcons.filter((n) => n.classList.contains("is-claude")).length, 1);
     assert.equal(env.AgyUsage.getModelBrand("gemini-pro-orchestrator-neon"), "gemini");
-    assert.equal(env.AgyUsage.getModelBrand("Orchestrator (Custom)"), "agyremote");
+    assert.equal(env.AgyUsage.getModelBrand("Orchestrator (Neon)"), "gemini");
+    assert.equal(env.AgyUsage.getModelBrand("Orchestrator (Custom)"), null);
 
     // Open chat detail and verify step-level model labels render exact Gemini + Claude brand icons (and omit gpt-oss-120b)
     await controller.openChatDetail("cid-brands");
@@ -1947,6 +1948,218 @@ test("AgyUsage.setUsageChildRowsExpanded animates expand/collapse via WAAPI and 
     env.AgyUsage.setUsageChildRowsExpanded(doc, env.win, [tr], false);
     assert.equal(tr.hidden, true);
     assert.equal(animRecords.length, 0);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("AgyUsage preserves scroll position, expanded rows, histogram Table mode, and focus preventScroll across updates", async () => {
+  const env = createMockUsageEnv("?view=usage&since=24h");
+  try {
+    const usageScrollEl = env.elementsById.get("usage-scroll");
+    const tabContentEl = env.elementsById.get("usage-tab-content");
+    const calDialog = env.elementsById.get("usage-calibrate-dialog");
+    const calCollapsedListEl = env.elementsById.get("usage-cfg-collapsed-projects-list");
+    const calCustomRulesListEl = env.elementsById.get("usage-cfg-custom-rules-list");
+    const calDeletedProjectsListEl = env.elementsById.get("usage-cfg-deleted-projects-list");
+
+    // Mount calibration scroll wrapper inside calDialog so querySelector(".dialog-body-scroll") finds it
+    const calBodyScroll = env.win.document.createElement("div");
+    calBodyScroll.className = "dialog-body-scroll";
+    calBodyScroll.append(calCollapsedListEl, calCustomRulesListEl, calDeletedProjectsListEl);
+    calDialog.appendChild(calBodyScroll);
+
+    const origCreateEl = env.win.document.createElement;
+    const focusCallsByKey = [];
+    env.win.document.createElement = (tag) => {
+      const node = origCreateEl(tag);
+      node.scrollTop = 0;
+      node.focus = (opts) => {
+        focusCallsByKey.push({
+          tag: node.tagName,
+          pool: node.dataset?.poolCacheToggle || "",
+          opts: opts || null,
+        });
+      };
+      return node;
+    };
+
+    // Simulate browser clamping scrollTop=0 whenever container children are replaced
+    const origTabReplace = tabContentEl.replaceChildren;
+    tabContentEl.replaceChildren = (...nodes) => {
+      origTabReplace(...nodes);
+      usageScrollEl.scrollTop = 0;
+    };
+    for (const calList of [calCollapsedListEl, calCustomRulesListEl, calDeletedProjectsListEl]) {
+      const origListReplace = calList.replaceChildren;
+      calList.replaceChildren = (...nodes) => {
+        origListReplace(...nodes);
+        calBodyScroll.scrollTop = 0;
+      };
+    }
+
+    const mockOverview = {
+      windows: {
+        "24h": { chats_total: 1, calls: 4, total_tokens: 11800, total_cost_usd: 4.2, total_cost_excl_cache_usd: 3.1, gemini_cost_usd: 3.0, claude_cost_usd: 1.2 },
+      },
+      quota: { pricing_mode: "auto", gemini_5h_cap_usd: 100, gemini_weekly_cap_usd: 160, claude_weekly_cap_usd: null, collapsed_projects: [], collapsed_nicknames: {} },
+      scan: { transcript_count: 10, scan_ms: 5, scanned_at: "2026-11-29T12:00:00Z" },
+    };
+
+    const mockUsage = {
+      window: { since: "24h", until: null, cutoff: "2026-11-28T12:00:00Z", upper: "2026-11-29T12:00:00Z" },
+      summary: {
+        chats_total: 1,
+        chats_partial: 0,
+        chats_new: 1,
+        calls: 4,
+        input_tokens: 8000,
+        cache_read_tokens: 3000,
+        output_tokens: 800,
+        total_tokens: 11800,
+        cache_hit_ratio: 0.25,
+        gemini_cost_usd: 3.0,
+        claude_cost_usd: 1.2,
+        total_cost_usd: 4.2,
+        gemini_cost_excl_cache_usd: 2.1,
+        claude_cost_excl_cache_usd: 1.0,
+        total_cost_excl_cache_usd: 3.1,
+        gemini_tokens: 8500,
+        claude_tokens: 3300,
+        untagged_tokens: 0,
+        unpriced_tokens: 0,
+      },
+      quota: { pricing_mode: "auto", gemini_5h_cap_usd: 100, gemini_weekly_cap_usd: 160, claude_weekly_cap_usd: null, collapsed_projects: [], collapsed_nicknames: {} },
+      projects: [{ id: "proj-agy", name: "agyremote", collapsed: false, transcript_count: 5 }],
+      chats: [
+        {
+          cid: "chat-scroll-1",
+          title: "Scroll Persistence Chat",
+          project_id: "proj-agy",
+          project_name: "agyremote",
+          is_collapsed_project: false,
+          status: "DONE",
+          calls_in_window: 4,
+          calls_total: 4,
+          input_tokens: 8000,
+          cache_read_tokens: 3000,
+          output_tokens: 800,
+          total_tokens: 11800,
+          gemini_cost: 3.0,
+          claude_cost: 1.2,
+          total_cost: 4.2,
+          models: ["gemini-4-neon-high", "claude-opus-5-5-high"],
+          model_breakdown: [
+            { model: "gemini-4-neon-high", family: "Gemini 4 Neon", pool: "gemini", priced: true, calls: 3, input_tokens: 6000, cache_read_tokens: 2000, output_tokens: 500, total_tokens: 8500, cost_usd: 3.0 },
+            { model: "claude-opus-5-5-high", family: "Claude Opus 5.5", pool: "claude", priced: true, calls: 1, input_tokens: 2000, cache_read_tokens: 1000, output_tokens: 300, total_tokens: 3300, cost_usd: 1.2 },
+          ],
+          last_active: "2026-11-29T11:55:00Z",
+          first_ts: "2026-11-28T10:00:00Z",
+          subagent_count: 0,
+        },
+      ],
+      models: [
+        { model: "gemini-4-neon-high", family: "Gemini 4 Neon", pool: "gemini", priced: true, calls: 3, input_tokens: 6000, cache_read_tokens: 2000, output_tokens: 500, total_tokens: 8500, cost_usd: 3.0 },
+        { model: "gemini-4-neon-low", family: "Gemini 4 Neon", pool: "gemini", priced: true, calls: 1, input_tokens: 2000, cache_read_tokens: 1000, output_tokens: 300, total_tokens: 3300, cost_usd: 1.2 },
+      ],
+      buckets: [
+        { label: "11:00", start: "2026-11-29T11:00:00Z", end: "2026-11-29T12:00:00Z", calls: 4, input_tokens: 8000, cache_read_tokens: 3000, output_tokens: 800, total_tokens: 11800, gemini_cost: 3.0, claude_cost: 1.2 },
+      ],
+      rate_cards: [],
+      scan: { transcript_count: 10, scan_ms: 5, scanned_at: "2026-11-29T12:00:00Z" },
+    };
+
+    const controller = env.AgyUsage.createUsageController({
+      window: env.win,
+      document: env.win.document,
+      storage: env.win.localStorage,
+      isActiveView: () => true,
+      apiFetch: async (url) => {
+        if (url.startsWith("/api/usage/overview")) return mockOverview;
+        if (url.startsWith("/api/usage")) return mockUsage;
+        if (url.startsWith("/api/quota")) {
+          return { available: true, refreshing: false, fetched_at: "2026-11-29T12:00:00Z", source: "agy", buckets: [] };
+        }
+        if (url.startsWith("/api/projects")) {
+          return { projects: [{ id: "proj-del", name: "OldProj", hidden: true, primaryCwd: "/tmp/old" }] };
+        }
+        return {};
+      },
+    });
+
+    await controller.activate({ force: true });
+
+    // 1. Expand chat breakdown row & switch Burn Histogram to Table mode + scroll table wrap
+    const chatDiscBtn = tabContentEl.querySelector(".usage-disclosure-btn");
+    assert.ok(chatDiscBtn);
+    chatDiscBtn.click();
+    assert.equal(chatDiscBtn.getAttribute("aria-expanded"), "true");
+    assert.equal(tabContentEl.querySelectorAll(".usage-child-row").every((r) => !r.hidden), true);
+
+    const tableModeBtn = tabContentEl.querySelectorAll(".usage-hist-view-btn").find((b) => b.dataset.histView === "table");
+    assert.ok(tableModeBtn);
+    tableModeBtn.click();
+    const bucketWrap = tabContentEl.querySelector(".usage-bucket-table-wrap");
+    assert.ok(bucketWrap);
+    bucketWrap.scrollTop = 75;
+
+    // 2. Scroll #usage-scroll and trigger background loadAll(), setExternalLiveQuota(), and "Include cache" toggle
+    usageScrollEl.scrollTop = 320;
+    await controller.refresh();
+    assert.equal(usageScrollEl.scrollTop, 320);
+    assert.equal(tabContentEl.querySelector(".usage-bucket-table-wrap").scrollTop, 75);
+    assert.equal(
+      tabContentEl.querySelectorAll(".usage-hist-view-btn").find((b) => b.dataset.histView === "table").getAttribute("aria-pressed"),
+      "true",
+    );
+    assert.equal(tabContentEl.querySelector(".usage-disclosure-btn").getAttribute("aria-expanded"), "true");
+    assert.equal(tabContentEl.querySelectorAll(".usage-child-row").every((r) => !r.hidden), true);
+    assert.equal(tabContentEl.querySelector(".usage-expand-all-btn").textContent, "Collapse all");
+
+    controller.setExternalLiveQuota({ available: true, refreshing: false, fetched_at: "2026-11-29T12:01:00Z", source: "agy", buckets: [] });
+    assert.equal(usageScrollEl.scrollTop, 320);
+
+    // Toggle "Include cache" -> preserves #usage-scroll and focuses with { preventScroll: true }
+    focusCallsByKey.length = 0;
+    const gemCacheToggle = tabContentEl.querySelectorAll("input").find((i) => i.dataset?.poolCacheToggle === "gemini");
+    assert.ok(gemCacheToggle);
+    gemCacheToggle.checked = !gemCacheToggle.checked;
+    gemCacheToggle.dispatchEvent({ type: "change" });
+    assert.equal(usageScrollEl.scrollTop, 320);
+    assert.equal(
+      focusCallsByKey.find((c) => c.pool === "gemini")?.opts?.preventScroll,
+      true,
+    );
+
+    // 3. Switch to Models tab -> resets scroll to 0, expand model row, then refresh preserves scroll & row expansion
+    env.elementsById.get("usage-tab-models").click();
+    assert.equal(usageScrollEl.scrollTop, 0);
+    const modelDiscBtn = tabContentEl.querySelector(".usage-disclosure-btn");
+    assert.ok(modelDiscBtn);
+    modelDiscBtn.click();
+    assert.equal(modelDiscBtn.getAttribute("aria-expanded"), "true");
+    usageScrollEl.scrollTop = 215;
+    await controller.refresh();
+    assert.equal(usageScrollEl.scrollTop, 215);
+    assert.equal(tabContentEl.querySelector(".usage-disclosure-btn").getAttribute("aria-expanded"), "true");
+    assert.equal(tabContentEl.querySelectorAll(".usage-child-row").every((r) => !r.hidden), true);
+    assert.equal(tabContentEl.querySelector(".usage-expand-all-btn").textContent, "Collapse all");
+
+    // 4. Switching back to Overview resets scroll to 0 while keeping Overview's expanded state & Table mode
+    env.elementsById.get("usage-tab-overview").click();
+    assert.equal(usageScrollEl.scrollTop, 0);
+    assert.equal(tabContentEl.querySelector(".usage-disclosure-btn").getAttribute("aria-expanded"), "true");
+    assert.equal(
+      tabContentEl.querySelectorAll(".usage-hist-view-btn").find((b) => b.dataset.histView === "table").getAttribute("aria-pressed"),
+      "true",
+    );
+
+    // 5. Calibration dialog preserves .dialog-body-scroll.scrollTop when collapsed/deleted lists refresh
+    calBodyScroll.scrollTop = 140;
+    await controller.openCalibrationDialog();
+    assert.equal(calBodyScroll.scrollTop, 140);
+
+    controller.destroy();
   } finally {
     env.cleanup();
   }

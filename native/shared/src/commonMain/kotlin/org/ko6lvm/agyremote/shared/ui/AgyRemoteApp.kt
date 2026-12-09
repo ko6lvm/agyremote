@@ -1290,7 +1290,6 @@ private fun WorkspaceShell(
                 pinnedOpenCodeModels = state.pinnedOpenCodeModels,
                 onDismiss = { showModelPicker = false },
                 onSelectConfigOption = store::setConfigOption,
-                onSaveModelState = store::setModelState,
                 onTogglePinOpenCode = store::togglePinnedOpenCodeModel,
                 onRequestCatalog = { pid -> store.loadProviderCatalog(pid, active.cwd, active.nodeId) },
             )
@@ -1474,7 +1473,6 @@ private fun MainCenterArea(
             onRemoveAttachment = store::removeAttachment,
             onSendPrompt = { queue -> store.sendPrompt(queueIfBusy = queue) },
             onCancelTurn = store::cancelActiveTurn,
-            onProceed = store::proceedWithExecutor,
             onOpenModelPicker = onOpenModelPicker,
             onStageSwitchProvider = {
                 val active = state.activeSession ?: return@ChatPane

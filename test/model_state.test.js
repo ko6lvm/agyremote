@@ -13,6 +13,7 @@ import {
   readCliOrchestratorDefaults,
   readPlanExecuteAnnotation,
 } from "../lib/model_state.js";
+import { loadConfig } from "../lib/config.js";
 
 test("parseModelSpec parses CLI display names and raw ACP model IDs", () => {
   assert.deepEqual(parseModelSpec("Gemini 4 Neon (XHigh)"), {
@@ -45,57 +46,34 @@ test("parseModelSpec parses CLI display names and raw ACP model IDs", () => {
   });
 });
 
-test("computeEffectiveAcpTarget covers preset, same-role, two-phase plan/execute, and single", () => {
+test("computeEffectiveAcpTarget covers preset, single, turbo mapping, and legacy migration", () => {
   assert.deepEqual(
     computeEffectiveAcpTarget({ kind: "preset", model: "gemini-pro-orchestrator-neon", userMode: "accept-edits" }),
-    { model: "gemini-pro-orchestrator-neon", effort: null, mode: "accept-edits", engine: "native_preset", isTwoPhasePlan: false },
-  );
-
-  assert.deepEqual(
-    computeEffectiveAcpTarget({
-      kind: "orchestrator",
-      model: "orchestrator",
-      userMode: "accept-edits",
-      orchestrator: {
-        planner: { model: "gemini-4-neon", effort: "high" },
-        executor: { model: "gemini-4-neon", effort: "high" },
-        phase: "plan",
-      },
-    }),
-    { model: "gemini-4-neon", effort: "high", mode: "accept-edits", engine: "single_same_role", isTwoPhasePlan: false },
-  );
-
-  assert.deepEqual(
-    computeEffectiveAcpTarget({
-      kind: "orchestrator",
-      model: "orchestrator",
-      userMode: "accept-edits",
-      orchestrator: {
-        planner: { model: "gemini-4-neon", effort: "xhigh" },
-        executor: { model: "gemini-4-hydrogen", effort: "xhigh" },
-        phase: "plan",
-      },
-    }),
-    { model: "gemini-4-neon", effort: "xhigh", mode: "plan", engine: "two_phase", isTwoPhasePlan: true },
-  );
-
-  assert.deepEqual(
-    computeEffectiveAcpTarget({
-      kind: "orchestrator",
-      model: "orchestrator",
-      userMode: "accept-edits",
-      orchestrator: {
-        planner: { model: "gemini-4-neon", effort: "xhigh" },
-        executor: { model: "gemini-4-hydrogen", effort: "xhigh" },
-        phase: "execute",
-      },
-    }),
-    { model: "gemini-4-hydrogen", effort: "xhigh", mode: "accept-edits", engine: "two_phase", isTwoPhasePlan: false },
+    { model: "gemini-pro-orchestrator-neon", effort: null, mode: "accept-edits", engine: "native_preset" },
   );
 
   assert.deepEqual(
     computeEffectiveAcpTarget({ kind: "single", model: "claude-sonnet-5-5", effort: "low", userMode: "default" }),
-    { model: "claude-sonnet-5-5", effort: "low", mode: "default", engine: "single", isTwoPhasePlan: false },
+    { model: "claude-sonnet-5-5", effort: "low", mode: "default", engine: "single" },
+  );
+
+  assert.deepEqual(
+    computeEffectiveAcpTarget({ kind: "single", model: "gemini-4-neon", effort: "xhigh", userMode: "turbo" }),
+    { model: "gemini-4-neon", effort: "xhigh", mode: "accept-edits", engine: "single" },
+  );
+
+  assert.deepEqual(
+    computeEffectiveAcpTarget({
+      kind: "orchestrator",
+      model: "orchestrator",
+      userMode: "accept-edits",
+      orchestrator: {
+        planner: { model: "gemini-4-neon", effort: "xhigh" },
+        executor: { model: "gemini-4-hydrogen", effort: "xhigh" },
+        phase: "plan",
+      },
+    }),
+    { model: "gemini-pro-orchestrator-neon", effort: null, mode: "accept-edits", engine: "native_preset" },
   );
 });
 
@@ -226,7 +204,7 @@ test("inferModelStateFromDisk handles annotations, multi-model turns, conflict r
     assert.equal(sOrphanWorker.kind, "single");
     assert.equal(sOrphanWorker.model, "gemini-4-neon");
 
-    // 1e. Truly custom orchestrator pairings keep kind="orchestrator" (Orchestrator Custom)
+    // 1e. Custom non-preset pairings fall back cleanly to single model
     fs.writeFileSync(
       path.join(root, "annotations", "sess-custom-opus.pbtxt"),
       'title:"Custom Opus Orch" plan_execute:true\n',
@@ -241,9 +219,9 @@ test("inferModelStateFromDisk handles annotations, multi-model turns, conflict r
       },
       { geminiRoot: root },
     );
-    assert.equal(sCustomOpus.kind, "orchestrator");
-    assert.deepEqual(sCustomOpus.orchestrator.planner, { model: "claude-opus-5-5", effort: "high" });
-    assert.deepEqual(sCustomOpus.orchestrator.executor, { model: "gemini-4-hydrogen", effort: "xhigh" });
+    assert.equal(sCustomOpus.kind, "single");
+    assert.equal(sCustomOpus.model, "claude-opus-5-5");
+    assert.equal(sCustomOpus.effort, "high");
 
     fs.writeFileSync(
       path.join(root, "annotations", "sess-custom-sonnet.pbtxt"),
@@ -259,9 +237,9 @@ test("inferModelStateFromDisk handles annotations, multi-model turns, conflict r
       },
       { geminiRoot: root },
     );
-    assert.equal(sCustomSonnet.kind, "orchestrator");
-    assert.deepEqual(sCustomSonnet.orchestrator.planner, { model: "gemini-4-neon", effort: "xhigh" });
-    assert.deepEqual(sCustomSonnet.orchestrator.executor, { model: "claude-sonnet-5-5", effort: "high" });
+    assert.equal(sCustomSonnet.kind, "single");
+    assert.equal(sCustomSonnet.model, "gemini-4-neon");
+    assert.equal(sCustomSonnet.effort, "xhigh");
 
     // 1f. Mid-turn non-plan-execute switch without plan_execute:true stays single model
     const sMidTurnSwitch = inferModelStateFromDisk(
@@ -311,7 +289,7 @@ test("inferModelStateFromDisk handles annotations, multi-model turns, conflict r
     assert.equal(sSingle.model, "claude-sonnet-5-5");
     assert.equal(sSingle.effort, "low");
 
-    // 5. ChatModelStore persists 0600 and overrides fallback cleanly
+    // 5. ChatModelStore persists 0600 and migrates legacy orchestrator entries cleanly
     const store = new ChatModelStore({ configDir: cfgDir });
     store.set("sess-single", {
       kind: "orchestrator",
@@ -326,12 +304,54 @@ test("inferModelStateFromDisk handles annotations, multi-model turns, conflict r
     assert.equal(modeBits, 0o600);
 
     const reloaded = new ChatModelStore({ configDir: cfgDir }).resolve("sess-single", null, { geminiRoot: root });
-    assert.equal(reloaded.kind, "orchestrator");
+    assert.equal(reloaded.kind, "single");
+    assert.equal(reloaded.model, "gemini-4-hydrogen");
+    assert.equal(reloaded.effort, "xhigh");
     assert.equal(reloaded.userMode, "accept-edits");
-    assert.equal(reloaded.orchestrator.planner.model, "claude-opus-5-5");
-    assert.equal(reloaded.orchestrator.phase, "execute");
 
-    // 6. Turbo mode persists in ChatModelStore and maps computeEffectiveAcpTarget to accept-edits (or plan during 2-phase plan)
+    // 5b. Legacy orchestrator saved with native-compatible roles migrates to preset; config.json migrates too
+    const migPreset = normalizeModelState({
+      kind: "orchestrator",
+      model: "orchestrator",
+      userMode: "default",
+      orchestrator: {
+        planner: { model: "gemini-4-neon", effort: "xhigh" },
+        executor: { model: "gemini-4-hydrogen", effort: "high" },
+        phase: "plan",
+      },
+    });
+    assert.deepEqual(
+      { kind: migPreset.kind, model: migPreset.model, effort: migPreset.effort, userMode: migPreset.userMode },
+      { kind: "preset", model: "gemini-pro-orchestrator-neon", effort: null, userMode: "default" },
+    );
+
+    const cfgMigDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-cfgmig-"));
+    try {
+      fs.writeFileSync(
+        path.join(cfgMigDir, "config.json"),
+        JSON.stringify({
+          defaultModel: "orchestrator",
+          defaultOrchestrator: {
+            planner: { model: "gemini-4-carbon", effort: "high" },
+            executor: { model: "gemini-4-hydrogen", effort: "high" },
+          },
+        }),
+      );
+      const migratedCfg = loadConfig({ configDir: cfgMigDir, geminiRoot: root });
+      assert.equal(migratedCfg.defaultModel, "gemini-pro-orchestrator");
+      assert.equal("defaultOrchestrator" in migratedCfg, false);
+
+      fs.writeFileSync(
+        path.join(cfgMigDir, "config.json"),
+        JSON.stringify({ defaultModel: "orchestrator" }),
+      );
+      const migratedFallbackCfg = loadConfig({ configDir: cfgMigDir, geminiRoot: root });
+      assert.equal(migratedFallbackCfg.defaultModel, "gemini-pro-orchestrator-neon");
+    } finally {
+      fs.rmSync(cfgMigDir, { recursive: true, force: true });
+    }
+
+    // 6. Turbo mode persists in ChatModelStore and maps computeEffectiveAcpTarget to accept-edits
     const turboSingle = store.set("sess-turbo", { kind: "single", model: "gemini-4-neon", effort: "high", userMode: "turbo" }, { geminiRoot: root });
     assert.equal(turboSingle.userMode, "turbo");
     assert.deepEqual(computeEffectiveAcpTarget(turboSingle), {
@@ -339,16 +359,7 @@ test("inferModelStateFromDisk handles annotations, multi-model turns, conflict r
       effort: "high",
       mode: "accept-edits",
       engine: "single",
-      isTwoPhasePlan: false,
     });
-    const turboPlan = normalizeModelState({
-      kind: "orchestrator",
-      userMode: "turbo",
-      orchestrator: { planner: { model: "gemini-4-neon", effort: "high" }, executor: { model: "gemini-4-hydrogen", effort: "high" }, phase: "plan" },
-    });
-    assert.equal(turboPlan.userMode, "turbo");
-    assert.equal(computeEffectiveAcpTarget(turboPlan).mode, "plan");
-    assert.equal(computeEffectiveAcpTarget(turboPlan).isTwoPhasePlan, true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(cfgDir, { recursive: true, force: true });

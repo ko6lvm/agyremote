@@ -2094,11 +2094,17 @@ test("PUT /api/settings syncs cliToolPermission & dangerouslySkipPermissions to 
     await unlockedSpoke.start();
     await lockedSpoke.start();
 
-    await waitFor(
-      () =>
-        hubApp.nodeRegistry.listNodes().find((n) => n.id === pairUnlocked.nodeId)?.online &&
-        hubApp.nodeRegistry.listNodes().find((n) => n.id === pairLocked.nodeId)?.online,
-    );
+    await waitFor(() => {
+      const nodes = hubApp.nodeRegistry.listNodes();
+      const u = nodes.find((n) => n.id === pairUnlocked.nodeId);
+      const l = nodes.find((n) => n.id === pairLocked.nodeId);
+      return (
+        Boolean(u?.online) &&
+        Boolean(l?.online) &&
+        Boolean(u?.machineConfig?.cliToolPermission) &&
+        Boolean(l?.machineConfig?.cliToolPermission)
+      );
+    });
 
     const nodesBefore = await (await fetch(`${hubUrl}/api/nodes`, { headers: { Cookie: cookie } })).json();
     const uBefore = nodesBefore.nodes.find((n) => n.id === pairUnlocked.nodeId);

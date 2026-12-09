@@ -283,7 +283,6 @@ data class ServerSettings(
     val defaultModel: String = "gemini-4-neon",
     val defaultEffort: String = "high",
     val defaultMode: String = "default",
-    val defaultOrchestrator: OrchestratorState? = null,
     val compactThreshold: Int = 80,
     val cliToolPermission: String = "",
     val dangerouslySkipPermissions: Boolean = false,

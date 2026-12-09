@@ -22,8 +22,6 @@ import org.ko6lvm.agyremote.shared.model.DeleteProjectRequest
 import org.ko6lvm.agyremote.shared.model.HandoffPreviewRequest
 import org.ko6lvm.agyremote.shared.model.MergeProjectsRequest
 import org.ko6lvm.agyremote.shared.model.ModelState
-import org.ko6lvm.agyremote.shared.model.OrchestratorSpec
-import org.ko6lvm.agyremote.shared.model.OrchestratorState
 import org.ko6lvm.agyremote.shared.model.PendingSwitchPayload
 import org.ko6lvm.agyremote.shared.model.PromptAttachment
 import org.ko6lvm.agyremote.shared.model.StorageCleanupRequest
@@ -247,7 +245,7 @@ class AgyApiClientTest {
                 "/api/sessions/s1/prompt" -> Pair(HttpStatusCode.Accepted, """{"ok":true}""")
                 "/api/sessions/s1/model-state" -> Pair(
                     HttpStatusCode.OK,
-                    """{"modelState":{"kind":"orchestrator","model":"orchestrator","effort":null,"userMode":"normal","orchestrator":{"planner":{"model":"gemini-4-neon","effort":"xhigh"},"executor":{"model":"gemini-4-hydrogen","effort":"high"},"phase":"plan"}},"configOptions":[]}""",
+                    """{"modelState":{"kind":"preset","model":"gemini-pro-orchestrator-neon","effort":null,"userMode":"default"},"configOptions":[]}""",
                 )
                 "/api/sessions/s1/resume", "/api/sessions/s1/load" -> Pair(
                     HttpStatusCode.OK,
@@ -295,24 +293,18 @@ class AgyApiClientTest {
         val msResp = client.setModelState(
             sessionId = "s1",
             modelState = ModelState(
-                kind = "orchestrator",
-                model = "orchestrator",
-                userMode = "normal",
-                orchestrator = OrchestratorState(
-                    planner = OrchestratorSpec("gemini-4-neon", "xhigh"),
-                    executor = OrchestratorSpec("gemini-4-hydrogen", "high"),
-                    phase = "plan",
-                ),
+                kind = "preset",
+                model = "gemini-pro-orchestrator-neon",
+                userMode = "default",
             ),
             provider = "agy",
         )
         val msBody = capturedBodies["/api/sessions/s1/model-state"]!!
-        assertEquals("orchestrator", msBody["kind"]!!.jsonPrimitive.content)
-        assertEquals("orchestrator", msBody["model"]!!.jsonPrimitive.content)
-        assertEquals("normal", msBody["userMode"]!!.jsonPrimitive.content)
-        assertEquals("gemini-4-neon", msBody["orchestrator"]!!.jsonObject["planner"]!!.jsonObject["model"]!!.jsonPrimitive.content)
-        assertTrue(msResp.modelState?.isOrchestrator == true)
-        assertEquals("plan", msResp.modelState.effectivePhase)
+        assertEquals("preset", msBody["kind"]!!.jsonPrimitive.content)
+        assertEquals("gemini-pro-orchestrator-neon", msBody["model"]!!.jsonPrimitive.content)
+        assertEquals("default", msBody["userMode"]!!.jsonPrimitive.content)
+        assertEquals("gemini-pro-orchestrator-neon", msResp.modelState?.model)
+        assertEquals("preset", msResp.modelState?.kind)
 
         assertEquals("s1", client.resumeSession("s1", cwd = "/tmp").sessionId)
         assertEquals("s1", client.loadSession("s1", cwd = "/tmp", provider = "opencode").sessionId)

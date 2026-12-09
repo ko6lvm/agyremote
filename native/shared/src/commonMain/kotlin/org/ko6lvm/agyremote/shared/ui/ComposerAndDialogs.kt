@@ -84,8 +84,6 @@ import org.ko6lvm.agyremote.shared.model.FileTreeNode
 import org.ko6lvm.agyremote.shared.model.FsBrowseResponse
 import org.ko6lvm.agyremote.shared.model.ModelState
 import org.ko6lvm.agyremote.shared.model.NodeDefaultInfo
-import org.ko6lvm.agyremote.shared.model.OrchestratorSpec
-import org.ko6lvm.agyremote.shared.model.OrchestratorState
 import org.ko6lvm.agyremote.shared.model.PairedNode
 import org.ko6lvm.agyremote.shared.model.ProjectInfo
 import org.ko6lvm.agyremote.shared.model.PromptAttachment
@@ -124,7 +122,6 @@ fun ComposerArea(
     onRemoveAttachment: (Int) -> Unit,
     onSendPrompt: (Boolean) -> Unit,
     onCancelTurn: () -> Unit,
-    onProceed: () -> Unit,
     onOpenModelPicker: () -> Unit,
     onStageSwitchProvider: () -> Unit,
     onOpenHandoffPreview: () -> Unit,
@@ -182,47 +179,6 @@ fun ComposerArea(
             modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Orchestrator Proceed bar (turn checklist attaches to bottom of its assistant turn, matching web app.js)
-            AnimatedVisibility(
-                visible = state.awaitingProceed,
-                enter = expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(150)),
-                exit = shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
-            ) {
-                Surface(
-                    color = palette.bgSurface,
-                    border = BorderStroke(1.dp, palette.green),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Plan ready — proceed with executor?",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.green,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Surface(
-                            color = palette.green,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = state.awaitingProceed, onClick = onProceed),
-                        ) {
-                            Text(
-                                text = "Proceed",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = androidx.compose.ui.graphics.Color.White,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
             // Staged Handoff bar
             var cachedStaged by remember(active.sessionId) { mutableStateOf(state.stagedHandoff) }
             if (state.stagedHandoff != null) cachedStaged = state.stagedHandoff
@@ -681,8 +637,8 @@ internal fun modelBrandFor(rawModel: String?, provider: String = "agy"): String?
     if (s.isEmpty()) return null
     if (AgyModelCatalog.isPresetModelId(s)) return "gemini"
     val lower = s.lowercase()
-    if (lower == "orchestrator" || lower.contains("orchestrator (custom)") || lower.startsWith("custom orchestrator")) {
-        return "agyremote"
+    if (lower == "orchestrator (neon)" || lower == "orchestrator (carbon)" || lower == "orchestrator (argon)") {
+        return "gemini"
     }
     if (lower.contains("gemini")) return "gemini"
     if (lower.contains("claude") || lower.contains("sonnet") || lower.contains("opus") || lower.contains("haiku")) {
@@ -694,7 +650,6 @@ internal fun modelBrandFor(rawModel: String?, provider: String = "agy"): String?
 private fun brandIconVector(brand: String?) = when (brand) {
     "gemini" -> AgyIcons.GeminiSparkle
     "claude" -> AgyIcons.ClaudeStarburst
-    "agyremote" -> AgyIcons.AgyRemoteSparkle
     else -> null
 }
 
@@ -703,7 +658,7 @@ private fun brandIconColor(brand: String?): Color? {
     val palette = LocalAgyPalette.current
     return when (brand) {
         "gemini" -> palette.blue
-        "claude", "agyremote" -> palette.accent
+        "claude" -> palette.accent
         else -> null
     }
 }
@@ -796,12 +751,7 @@ private fun resolveActiveModelPill(state: AgyAppState, compact: Boolean): Pair<S
     val active = state.activeSession ?: return "Model" to null
     val ms = state.activeModelState
     if (ms != null && active.provider == "agy") {
-        if (ms.isOrchestrator) {
-            val phase = if (ms.effectivePhase == "execute") "Exec" else "Plan"
-            val label = if (compact) "Orch · $phase" else "Orchestrator · $phase"
-            return label to "agyremote"
-        }
-        if (ms.model.isNotBlank()) {
+        if (ms.model.isNotBlank() && ms.kind != "orchestrator" && ms.model != "orchestrator") {
             val shortName = AgyModelCatalog.displayName(ms.model, compact)
             val eff = ms.effort?.takeIf { it.isNotBlank() }?.let { " · ${effortDisplayLabel(it)}" } ?: ""
             return "$shortName$eff" to modelBrandFor(ms.model, "agy")
@@ -832,25 +782,12 @@ fun ModelPickerDialog(
     pinnedOpenCodeModels: List<String>,
     onDismiss: () -> Unit,
     onSelectConfigOption: (String, String) -> Unit,
-    onSaveModelState: (ModelState) -> Unit,
     onTogglePinOpenCode: (String) -> Unit,
     onRequestCatalog: (String) -> Unit,
 ) {
     val palette = LocalAgyPalette.current
     val fonts = LocalAgyFonts.current
     var search by remember { mutableStateOf("") }
-    val isInitiallyOrchOrPreset = modelState?.isOrchestrator == true ||
-        modelState?.kind == "preset" ||
-        AgyModelCatalog.isPresetModelId(modelState?.model.orEmpty())
-    var orchestratorMode by remember(modelState) { mutableStateOf(isInitiallyOrchOrPreset) }
-    var plannerModel by remember(modelState) { mutableStateOf(modelState?.effectivePlanner?.model?.ifBlank { "gemini-4-neon" } ?: "gemini-4-neon") }
-    var plannerEffort by remember(modelState) { mutableStateOf(modelState?.effectivePlanner?.effort ?: "high") }
-    var executorModel by remember(modelState) { mutableStateOf(modelState?.effectiveExecutor?.model?.ifBlank { "gemini-4-hydrogen" } ?: "gemini-4-hydrogen") }
-    var executorEffort by remember(modelState) { mutableStateOf(modelState?.effectiveExecutor?.effort ?: "high") }
-    var orchPhase by remember(modelState) { mutableStateOf(modelState?.effectivePhase ?: "plan") }
-    var editRole by remember(modelState) {
-        mutableStateOf(if (modelState?.effectivePhase == "execute") "executor" else "planner")
-    }
 
     LaunchedEffect(provider) {
         onRequestCatalog(provider)
@@ -946,269 +883,84 @@ fun ModelPickerDialog(
                         }
                     } else {
                         val catModels = catalog?.models.orEmpty()
-                        AgySegmentedControl(
-                            options = listOf(false to "Single model", true to "Orchestrator"),
-                            selected = orchestratorMode,
-                            onSelect = { orchestratorMode = it },
-                        )
+                        val effectiveOptions = configOptions.ifEmpty { catalog?.configOptions.orEmpty() }
+                        val currentModel = modelState?.takeIf {
+                            it.kind != "orchestrator" && it.model != "orchestrator" && it.model.isNotBlank()
+                        }?.model
+                            ?: effectiveOptions.firstOrNull { it.category == "model" || it.id == "model" }?.currentValue.orEmpty()
+                        val currentEffort = modelState?.takeIf { it.kind != "orchestrator" }?.effort
+                            ?: effectiveOptions.firstOrNull { it.category == "thought_level" || it.id == "thought_level" }?.currentValue.orEmpty()
+                        val validEfforts = AgyModelCatalog.getValidEffortsForModel(currentModel, catModels)
+                        val modeOpt = effectiveOptions.firstOrNull { it.category == "mode" || it.id == "mode" }
+                        val activeMode = modelState?.userMode?.takeIf { it.isNotBlank() }
+                            ?: modeOpt?.currentValue?.takeIf { it.isNotBlank() }
+                            ?: "default"
 
-                        if (orchestratorMode) {
-                            val activeRoleModel = if (editRole == "executor") executorModel else plannerModel
-                            val activeRoleEffort = if (editRole == "executor") executorEffort else plannerEffort
-                            val activeRoleEfforts = AgyModelCatalog.getValidEffortsForModel(activeRoleModel, catModels)
-                            val sameRole = plannerModel == executorModel &&
-                                AgyModelCatalog.clampEffortForModel(plannerModel, plannerEffort, catModels) ==
-                                AgyModelCatalog.clampEffortForModel(executorModel, executorEffort, catModels)
-                            val activePresetId = modelState?.takeIf {
-                                it.kind == "preset" || AgyModelCatalog.isPresetModelId(it.model)
-                            }?.model.orEmpty()
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(bottom = 68.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text("Presets", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    listOf(
-                                        "gemini-pro-orchestrator-neon" to "Orchestrator (Neon)",
-                                        "gemini-pro-orchestrator" to "Orchestrator (Carbon)",
-                                        "gemini-pro-orchestrator-argon" to "Orchestrator (Argon)",
-                                    ).forEach { (presetId, presetLabel) ->
-                                        ModelChoiceChip(
-                                            label = presetLabel,
-                                            leadingBrand = "gemini",
-                                            selected = activePresetId == presetId,
-                                            onClick = {
-                                                onSaveModelState(
-                                                    ModelState(
-                                                        kind = "preset",
-                                                        model = presetId,
-                                                        effort = null,
-                                                        userMode = modelState?.userMode,
-                                                        orchestrator = null,
-                                                    ),
-                                                )
-                                                onDismiss()
-                                            },
-                                        )
-                                    }
-                                }
-
-                                HorizontalDivider(color = palette.borderSubtle)
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    ModelBrandIcon("agyremote", modifier = Modifier.size(13.dp))
-                                    Text("Orchestrator (Custom)", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    OrchestratorRoleTab(
-                                        title = "Planner",
-                                        subtitle = formatCompactRoleSummary(plannerModel, plannerEffort, catModels),
-                                        selected = editRole == "planner",
-                                        runsNext = !sameRole && orchPhase != "execute",
-                                        onClick = { editRole = "planner" },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    OrchestratorRoleTab(
-                                        title = "Executor",
-                                        subtitle = formatCompactRoleSummary(executorModel, executorEffort, catModels),
-                                        selected = editRole == "executor",
-                                        runsNext = !sameRole && orchPhase == "execute",
-                                        onClick = { editRole = "executor" },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-
-                                Text(
-                                    text = if (editRole == "executor") "Executor model" else "Planner model",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.textSecondary,
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    AgyModelCatalog.agyModels.forEach { m ->
-                                        ModelChoiceChip(
-                                            label = m.label,
-                                            leadingBrand = modelBrandFor(m.id, "agy"),
-                                            selected = activeRoleModel == m.id,
-                                            onClick = {
-                                                val clamped = AgyModelCatalog.clampEffortForModel(m.id, activeRoleEffort, catModels).orEmpty()
-                                                if (editRole == "executor") {
-                                                    executorModel = m.id
-                                                    executorEffort = clamped
-                                                } else {
-                                                    plannerModel = m.id
-                                                    plannerEffort = clamped
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-
-                                if (activeRoleEfforts.isNotEmpty()) {
-                                    Text("Thinking effort", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                            contentPadding = PaddingValues(bottom = 64.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            item(key = "agy-presets") {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Orchestrator", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        activeRoleEfforts.forEach { eff ->
-                                            EffortChip(effortDisplayLabel(eff), activeRoleEffort == eff) {
-                                                if (editRole == "executor") executorEffort = eff else plannerEffort = eff
+                                        AgyModelCatalog.nativePresetItems.forEach { (presetId, presetLabel) ->
+                                            ModelChoiceChip(
+                                                label = presetLabel,
+                                                leadingBrand = "gemini",
+                                                selected = currentModel == presetId,
+                                                onClick = { onSelectConfigOption("model", presetId) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            item(key = "agy-models") {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Model", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        AgyModelCatalog.agyModels.forEach { m ->
+                                            ModelChoiceChip(
+                                                label = m.label,
+                                                leadingBrand = modelBrandFor(m.id, "agy"),
+                                                selected = currentModel == m.id,
+                                                onClick = { onSelectConfigOption("model", m.id) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (validEfforts.isNotEmpty()) {
+                                item(key = "agy-efforts") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Effort", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            validEfforts.forEach { eff ->
+                                                EffortChip(effortDisplayLabel(eff), currentEffort == eff) {
+                                                    onSelectConfigOption("thought_level", eff)
+                                                }
                                             }
                                         }
                                     }
-                                } else {
-                                    Text("Thinking effort: Fixed by model", fontSize = 11.5.sp, color = palette.textMuted)
                                 }
-
-                                HorizontalDivider(color = palette.borderSubtle)
-                                val effectiveOptions = configOptions.ifEmpty { catalog?.configOptions.orEmpty() }
-                                val modeOpt = effectiveOptions.firstOrNull { it.category == "mode" || it.id == "mode" }
-                                val activeMode = modelState?.userMode?.takeIf { it.isNotBlank() }
-                                    ?: modeOpt?.currentValue?.takeIf { it.isNotBlank() }
-                                    ?: "default"
+                            }
+                            item(key = "agy-mode") {
                                 AgyModeSelectorBlock(
                                     appState = appState,
                                     modeChoices = ensureTurboModeChoices(modeOpt),
                                     activeMode = activeMode,
                                     onSelectMode = { valStr -> onSelectConfigOption("mode", valStr) },
                                 )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    if (!sameRole) {
-                                        Surface(
-                                            color = palette.bgCanvas,
-                                            shape = RoundedCornerShape(8.dp),
-                                            border = BorderStroke(1.dp, if (orchPhase == "execute") palette.border else palette.green),
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .clickable {
-                                                    orchPhase = if (orchPhase == "execute") "plan" else "execute"
-                                                },
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(6.dp)
-                                                        .clip(CircleShape)
-                                                        .background(if (orchPhase == "execute") palette.accent else palette.green),
-                                                )
-                                                Text(
-                                                    text = if (orchPhase == "execute") "Next: Execute" else "Next: Plan",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = palette.textPrimary,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    AgySurfaceButton(
-                                        text = "Apply Orchestrator",
-                                        accentFill = true,
-                                        onClick = {
-                                            val cleanPlannerEffort = AgyModelCatalog.clampEffortForModel(plannerModel, plannerEffort, catModels)
-                                            val cleanExecEffort = AgyModelCatalog.clampEffortForModel(executorModel, executorEffort, catModels)
-                                            onSaveModelState(
-                                                ModelState(
-                                                    kind = "orchestrator",
-                                                    model = "orchestrator",
-                                                    effort = null,
-                                                    userMode = modelState?.userMode,
-                                                    orchestrator = OrchestratorState(
-                                                        planner = OrchestratorSpec(plannerModel.trim(), cleanPlannerEffort),
-                                                        executor = OrchestratorSpec(executorModel.trim(), cleanExecEffort),
-                                                        phase = orchPhase,
-                                                    ),
-                                                ),
-                                            )
-                                            onDismiss()
-                                        },
-                                    )
-                                }
-                            }
-                        } else {
-                            val effectiveOptions = configOptions.ifEmpty { catalog?.configOptions.orEmpty() }
-                            val currentModel = modelState?.takeIf { !it.isOrchestrator && it.model.isNotBlank() }?.model
-                                ?: effectiveOptions.firstOrNull { it.category == "model" || it.id == "model" }?.currentValue.orEmpty()
-                            val currentEffort = modelState?.takeIf { !it.isOrchestrator }?.effort
-                                ?: effectiveOptions.firstOrNull { it.category == "thought_level" || it.id == "thought_level" }?.currentValue.orEmpty()
-                            val validEfforts = AgyModelCatalog.getValidEffortsForModel(currentModel, catModels)
-                            val modeOpt = effectiveOptions.firstOrNull { it.category == "mode" || it.id == "mode" }
-                            val activeMode = modelState?.userMode?.takeIf { it.isNotBlank() }
-                                ?: modeOpt?.currentValue?.takeIf { it.isNotBlank() }
-                                ?: "default"
-
-                            LazyColumn(
-                                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                                contentPadding = PaddingValues(bottom = 64.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                item(key = "agy-models") {
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("Model", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            AgyModelCatalog.agyModels.forEach { m ->
-                                                ModelChoiceChip(
-                                                    label = m.label,
-                                                    leadingBrand = modelBrandFor(m.id, "agy"),
-                                                    selected = currentModel == m.id,
-                                                    onClick = { onSelectConfigOption("model", m.id) },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                if (validEfforts.isNotEmpty()) {
-                                    item(key = "agy-efforts") {
-                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text("Effort", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textSecondary)
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                validEfforts.forEach { eff ->
-                                                    EffortChip(effortDisplayLabel(eff), currentEffort == eff) {
-                                                        onSelectConfigOption("thought_level", eff)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                item(key = "agy-mode") {
-                                    AgyModeSelectorBlock(
-                                        appState = appState,
-                                        modeChoices = ensureTurboModeChoices(modeOpt),
-                                        activeMode = activeMode,
-                                        onSelectMode = { valStr -> onSelectConfigOption("mode", valStr) },
-                                    )
-                                }
                             }
                         }
                     }
@@ -1304,70 +1056,6 @@ private fun effortDisplayLabel(effort: String): String = when (effort.trim().low
     "high" -> "High"
     "xhigh" -> "Extra"
     else -> effort.replaceFirstChar { it.uppercase() }
-}
-
-private fun formatCompactRoleSummary(
-    modelId: String,
-    effort: String?,
-    catalogModels: List<ProviderCatalogModel>,
-): String {
-    val name = AgyModelCatalog.displayName(modelId, compact = true)
-    val clamped = AgyModelCatalog.clampEffortForModel(modelId, effort, catalogModels)
-    return if (!clamped.isNullOrBlank()) "$name · ${effortDisplayLabel(clamped)}" else name
-}
-
-@Composable
-private fun OrchestratorRoleTab(
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    runsNext: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalAgyPalette.current
-    Surface(
-        color = if (selected) palette.bgSurface else palette.bgCanvas,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                if (runsNext) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(palette.green),
-                    )
-                }
-                Text(
-                    text = title,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (selected) palette.textPrimary else palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                text = subtitle,
-                fontSize = 11.5.sp,
-                color = palette.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

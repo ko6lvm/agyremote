@@ -401,7 +401,6 @@
         <!-- Floating Bottom Composer -->
         <div class="composer-region">
           <div id="docked-checklist" class="docked-checklist" hidden></div>
-          <div id="orchestrator-proceed-bar" class="orch-proceed-bar" hidden></div>
           <div id="handoff-stage-bar" class="handoff-stage-bar" hidden></div>
           <div id="offline-spoke-banner" class="offline-spoke-banner" role="status" hidden></div>
           <div id="queued-messages-bar" class="queued-messages-bar" hidden></div>
@@ -612,24 +611,6 @@
                   <div id="effort-menu" class="menu-popover menu-up menu-end" popover="auto">
                     <div id="effort-menu-group" focusgroup="menu nomemory" aria-labelledby="effort-trigger" data-menu-kind="effort"></div>
                   </div>
-                </div>
-
-                <!-- Orchestrator (Custom) Roles Popover -->
-                <div id="orch-config-wrap" class="dropdown-wrap" hidden>
-                  <button
-                    id="orch-config-trigger"
-                    class="composer-pill-btn"
-                    type="button"
-                    aria-expanded="false"
-                    commandfor="orch-config-menu"
-                    command="toggle-popover"
-                  >
-                    <span id="orch-config-label"></span>
-                    <svg class="chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="m6 9 6 6 6-6"/>
-                    </svg>
-                  </button>
-                  <div id="orch-config-menu" class="menu-popover menu-up menu-end orch-popover" popover="auto"></div>
                 </div>
 
                 <button id="btn-stop" class="stop-btn" type="button" aria-label="Cancel current turn" title="Cancel current turn" hidden>
@@ -1353,30 +1334,6 @@
                 <span class="setting-desc">Default reasoning budget for new turns.</span>
               </div>
               <select id="set-default-effort" class="ui-select"></select>
-            </div>
-
-            <div id="settings-orchestrator-block" class="setting-block" hidden>
-              <div class="setting-info">
-                <span class="setting-label">Orchestrator (Custom) roles</span>
-                <span class="setting-desc">Planner &amp; Executor models for two-phase ACP runs.</span>
-              </div>
-              <div class="settings-orch-grid">
-                <div class="settings-orch-role">
-                  <label class="setting-label" for="set-orch-planner-model">Planner</label>
-                  <div class="settings-orch-pair">
-                    <select id="set-orch-planner-model" class="ui-select"></select>
-                    <div id="set-orch-planner-effort" class="settings-effort-seg" role="group" aria-label="Planner thinking level"></div>
-                  </div>
-                </div>
-                <div class="settings-orch-role">
-                  <label class="setting-label" for="set-orch-executor-model">Executor</label>
-                  <div class="settings-orch-pair">
-                    <select id="set-orch-executor-model" class="ui-select"></select>
-                    <div id="set-orch-executor-effort" class="settings-effort-seg" role="group" aria-label="Executor thinking level"></div>
-                  </div>
-                </div>
-              </div>
-              <span id="settings-orch-cli-hint" class="setting-desc"></span>
             </div>
 
             <div class="setting-row">

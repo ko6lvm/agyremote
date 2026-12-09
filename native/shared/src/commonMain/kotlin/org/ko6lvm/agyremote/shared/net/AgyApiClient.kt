@@ -418,48 +418,8 @@ class AgyApiClient(
                 if (!modelState.effort.isNullOrBlank()) put("effort", modelState.effort)
                 if (!modelState.userMode.isNullOrBlank()) put("userMode", modelState.userMode)
                 if (!provider.isNullOrBlank()) put("provider", provider)
-                modelState.orchestrator?.let { orch ->
-                    put(
-                        "orchestrator",
-                        buildJsonObject {
-                            put(
-                                "planner",
-                                buildJsonObject {
-                                    put("model", orch.planner.model)
-                                    if (!orch.planner.effort.isNullOrBlank()) put("effort", orch.planner.effort)
-                                },
-                            )
-                            put(
-                                "executor",
-                                buildJsonObject {
-                                    put("model", orch.executor.model)
-                                    if (!orch.executor.effort.isNullOrBlank()) put("effort", orch.executor.effort)
-                                },
-                            )
-                            if (orch.phase.isNotBlank()) put("phase", orch.phase)
-                        },
-                    )
-                }
             }
             setBody(payload)
-        }
-        return decodeOrThrow(resp)
-    }
-
-    suspend fun proceedWithExecutor(
-        sessionId: String,
-        cwd: String? = null,
-        provider: String? = null,
-        nodeId: String? = null,
-    ): JsonObject {
-        val resp = httpClient.post("$baseUrl/api/sessions/${sessionId.encodeURLPathPart()}/proceed") {
-            applyCommonHeaders(authenticated = true)
-            applyNodeQuery(nodeId)
-            contentType(ContentType.Application.Json)
-            setBody(buildJsonObject {
-                if (!cwd.isNullOrBlank()) put("cwd", cwd)
-                if (!provider.isNullOrBlank()) put("provider", provider)
-            })
         }
         return decodeOrThrow(resp)
     }

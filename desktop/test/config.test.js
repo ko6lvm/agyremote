@@ -9,13 +9,17 @@ const path = require("node:path");
 const {
   MAC_TRAFFIC_LIGHT_POSITION,
   ProfileStore,
+  TITLEBAR_THEME_PALETTE,
+  WIN_TITLEBAR_OVERLAY_HEIGHT,
   clampWindowBounds,
   formatHeadersText,
   getSafeStorageStatus,
   getWindowFrameOptions,
+  getWindowsTitleBarOverlay,
   isMatchingServerOrigin,
   normalizeServerUrl,
   parseCustomHeaders,
+  sanitizeTitleBarOverlayColors,
 } = require("../src/config");
 
 test("normalizeServerUrl normalizes valid URLs and prepends appropriate schemes", () => {
@@ -203,15 +207,67 @@ test("ProfileStore persists encrypted and plaintext fallback profiles atomically
   }
 });
 
-test("getWindowFrameOptions configures hidden inset traffic lights on macOS and default elsewhere", () => {
+test("getWindowFrameOptions configures hidden inset on macOS, hidden overlay on Windows, and default on Linux", () => {
   const macFrame = getWindowFrameOptions("darwin");
   assert.equal(macFrame.titleBarStyle, "hidden");
   assert.deepEqual(macFrame.trafficLightPosition, { x: 16, y: 19 });
   assert.notEqual(macFrame.trafficLightPosition, MAC_TRAFFIC_LIGHT_POSITION);
+  assert.equal(macFrame.titleBarOverlay, undefined);
+  assert.equal(macFrame.autoHideMenuBar, undefined);
 
-  for (const platform of ["win32", "linux"]) {
-    const otherFrame = getWindowFrameOptions(platform);
-    assert.deepEqual(otherFrame, { titleBarStyle: "default" });
-    assert.equal(otherFrame.trafficLightPosition, undefined);
+  const winLight = getWindowFrameOptions("win32");
+  assert.equal(winLight.titleBarStyle, "hidden");
+  assert.equal(winLight.autoHideMenuBar, true);
+  assert.equal(winLight.trafficLightPosition, undefined);
+  assert.deepEqual(winLight.titleBarOverlay, {
+    color: "#faf9f5",
+    symbolColor: "#1a1917",
+    height: 40,
+  });
+
+  const winDark = getWindowFrameOptions("win32", { isDark: true });
+  assert.equal(winDark.titleBarStyle, "hidden");
+  assert.equal(winDark.autoHideMenuBar, true);
+  assert.equal(winDark.trafficLightPosition, undefined);
+  assert.deepEqual(winDark.titleBarOverlay, {
+    color: "#191918",
+    symbolColor: "#eceae4",
+    height: 40,
+  });
+
+  const linuxFrame = getWindowFrameOptions("linux");
+  assert.deepEqual(linuxFrame, { titleBarStyle: "default" });
+  assert.equal(linuxFrame.trafficLightPosition, undefined);
+  assert.equal(linuxFrame.titleBarOverlay, undefined);
+});
+
+test("getWindowsTitleBarOverlay and sanitizeTitleBarOverlayColors validate opaque 6-digit hex colors", () => {
+  assert.deepEqual(getWindowsTitleBarOverlay(false), {
+    ...TITLEBAR_THEME_PALETTE.light,
+    height: WIN_TITLEBAR_OVERLAY_HEIGHT,
+  });
+  assert.deepEqual(getWindowsTitleBarOverlay(true), {
+    ...TITLEBAR_THEME_PALETTE.dark,
+    height: WIN_TITLEBAR_OVERLAY_HEIGHT,
+  });
+
+  assert.deepEqual(
+    sanitizeTitleBarOverlayColors({ color: " #FAF9F5 ", symbolColor: " #1A1917 ", height: 999 }),
+    { color: "#faf9f5", symbolColor: "#1a1917", height: 40 },
+  );
+
+  for (const invalid of [
+    null,
+    undefined,
+    "not-an-object",
+    {},
+    { color: "#fff", symbolColor: "#1a1917" },
+    { color: "#00000000", symbolColor: "#ffffff" },
+    { color: "rgb(0,0,0)", symbolColor: "#ffffff" },
+    { color: "red", symbolColor: "#ffffff" },
+    { color: "#faf9f5\n", symbolColor: "#1a1917" },
+    { color: "#faf9f5", symbolColor: "#1a1917\r" },
+  ]) {
+    assert.equal(sanitizeTitleBarOverlayColors(invalid), null);
   }
 });

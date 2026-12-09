@@ -338,7 +338,6 @@ const state = {
   usingDefaultPassword: false,
   bindAddr: "127.0.0.1:5003",
   pendingNewChatModelState: null,
-  orchEditorRole: "planner",
   checklistExpanded: new Map(),
   expandedUserMessages: new Map(),
   expandedMetricsMessages: new Map(),
@@ -358,11 +357,6 @@ const state = {
     defaultModel: "gemini-4-neon",
     defaultEffort: "high",
     defaultMode: "default",
-    defaultOrchestrator: {
-      planner: { model: "gemini-4-neon", effort: "high" },
-      executor: { model: "gemini-4-hydrogen", effort: "high" },
-    },
-    cliOrchestratorDefaults: null,
     compactThreshold: 80,
     cliToolPermission: "",
     dangerouslySkipPermissions: false,
@@ -501,6 +495,16 @@ function setAnimatedVisible(el, visible) {
   }
 }
 
+function withPreservedScroll(el, fn, { restoreLeft = false } = {}) {
+  if (!el) return fn();
+  const prevTop = el.scrollTop || 0;
+  const prevLeft = restoreLeft ? (el.scrollLeft || 0) : 0;
+  const res = fn();
+  if (prevTop > 0) el.scrollTop = prevTop;
+  if (restoreLeft && prevLeft > 0) el.scrollLeft = prevLeft;
+  return res;
+}
+
 // DOM Elements
 const drawerBackdrop = document.getElementById("drawer-backdrop");
 const btnCommandPaletteEl = document.getElementById("btn-command-palette");
@@ -588,11 +592,6 @@ const modelTriggerLabel = document.getElementById("model-trigger-label");
 const modelMenuContainer = document.getElementById("model-menu-container");
 const effortTriggerLabel = document.getElementById("effort-trigger-label");
 const effortMenuGroup = document.getElementById("effort-menu-group");
-const orchConfigWrapEl = document.getElementById("orch-config-wrap");
-const orchConfigTriggerEl = document.getElementById("orch-config-trigger");
-const orchConfigLabelEl = document.getElementById("orch-config-label");
-const orchConfigMenuEl = document.getElementById("orch-config-menu");
-const orchProceedBarEl = document.getElementById("orchestrator-proceed-bar");
 const handoffStageBarEl = document.getElementById("handoff-stage-bar");
 const offlineSpokeBannerEl = document.getElementById("offline-spoke-banner");
 const queuedMessagesBarEl = document.getElementById("queued-messages-bar");
@@ -611,6 +610,7 @@ const handoffDepthBtns = Array.from(document.querySelectorAll("[data-handoff-dep
 const viewChatEl = document.getElementById("view-chat");
 const viewUsageEl = document.getElementById("view-usage");
 const settingsDialogEl = document.getElementById("settings-dialog");
+const settingsBodyEl = document.getElementById("settings-body");
 const btnOpenSettingsEl = document.getElementById("btn-open-settings");
 const btnCloseSettingsEl = document.getElementById("btn-close-settings");
 const btnOpenUsageEl = document.getElementById("btn-open-usage");
@@ -707,7 +707,6 @@ function mergeSessionMeta(target, meta) {
     }
   }
   if (meta.modelState && typeof meta.modelState === "object") target.modelState = meta.modelState;
-  if (typeof meta.awaitingProceed === "boolean") target.awaitingProceed = meta.awaitingProceed;
   if (meta.models !== undefined) {
     target.models = meta.models;
     if (Array.isArray(meta.models?.availableModels) && meta.models.availableModels.length) {
@@ -3469,8 +3468,7 @@ function getModelBrand(rawModel, { provider = "agy" } = {}) {
   if (provider === "opencode") return null;
   const s = String(rawModel || "").trim();
   if (!s) return null;
-  if (isNativePresetModel(s)) return "gemini";
-  if (/^orchestrator(?:\s*\(custom\))?$/i.test(s) || /\borchestrator\s*\(custom\)/i.test(s)) return "agyremote";
+  if (isNativePresetModel(s) || /^orchestrator\s*\((?:neon|carbon|argon)\)$/i.test(s)) return "gemini";
   if (/\bgemini\b|gemini-/i.test(s)) return "gemini";
   if (/\bclaude\b|claude-|\b(?:sonnet|opus|haiku)\b/i.test(s)) return "claude";
   return null;
@@ -3926,18 +3924,37 @@ function clampEffortClient(modelId, effort) {
   return valid.includes("high") ? "high" : valid[0];
 }
 
+function normalizeClientModelState(ms) {
+  if (!ms || typeof ms !== "object") return ms;
+  if (ms.kind === "orchestrator" || ms.model === "orchestrator") {
+    const phase = ms.orchestrator?.phase === "execute" ? "executor" : "planner";
+    const role = ms.orchestrator?.[phase] || ms.orchestrator?.planner || ms.orchestrator?.executor;
+    if (role?.model && role.model !== "orchestrator" && !isNativePresetModel(role.model)) {
+      return {
+        kind: "single",
+        model: role.model,
+        effort: clampEffortClient(role.model, role.effort || state.settings.defaultEffort),
+        userMode: ms.userMode || state.settings.defaultMode || "default",
+      };
+    }
+    return {
+      kind: "preset",
+      model: "gemini-pro-orchestrator-neon",
+      effort: null,
+      userMode: ms.userMode || state.settings.defaultMode || "default",
+    };
+  }
+  return ms;
+}
+
 function getEffectiveModelState() {
   if (isSwitchingToProvider("agy")) {
-    if (state.pendingNewChatModelState) return state.pendingNewChatModelState;
+    if (state.pendingNewChatModelState) return normalizeClientModelState(state.pendingNewChatModelState);
   } else if (state.activeSession?.modelState) {
-    return state.activeSession.modelState;
+    return normalizeClientModelState(state.activeSession.modelState);
   } else if (!state.activeSession && state.pendingNewChatModelState) {
-    return state.pendingNewChatModelState;
+    return normalizeClientModelState(state.pendingNewChatModelState);
   }
-  const defOrch = state.settings.defaultOrchestrator || {
-    planner: { model: "gemini-4-neon", effort: "high" },
-    executor: { model: "gemini-4-hydrogen", effort: "high" },
-  };
   if (!isSwitchingToProvider("agy") && state.activeSession?.lastModelId && state.activeSession.lastModelId !== "gemini-flash-worker-agy") {
     const parsedFromDisk = splitModelId(state.activeSession.lastModelId);
     const m = parsedFromDisk.model || state.settings.defaultModel;
@@ -3947,7 +3964,6 @@ function getEffectiveModelState() {
         model: m,
         effort: null,
         userMode: state.settings.defaultMode || "default",
-        orchestrator: null,
       };
     }
     return {
@@ -3955,30 +3971,16 @@ function getEffectiveModelState() {
       model: m,
       effort: clampEffortClient(m, parsedFromDisk.effort || state.settings.defaultEffort),
       userMode: state.settings.defaultMode || "default",
-      orchestrator: null,
     };
   }
-  const dm = state.settings.defaultModel || "gemini-4-neon";
-  if (dm === "orchestrator") {
-    return {
-      kind: "orchestrator",
-      model: "orchestrator",
-      effort: null,
-      userMode: state.settings.defaultMode || "default",
-      orchestrator: {
-        planner: { ...defOrch.planner },
-        executor: { ...defOrch.executor },
-        phase: "plan",
-      },
-    };
-  }
+  const rawDm = state.settings.defaultModel || "gemini-4-neon";
+  const dm = rawDm === "orchestrator" ? "gemini-pro-orchestrator-neon" : rawDm;
   if (isNativePresetModel(dm)) {
     return {
       kind: "preset",
       model: dm,
       effort: null,
       userMode: state.settings.defaultMode || "default",
-      orchestrator: null,
     };
   }
   return {
@@ -3986,14 +3988,11 @@ function getEffectiveModelState() {
     model: dm,
     effort: clampEffortClient(dm, state.settings.defaultEffort),
     userMode: state.settings.defaultMode || "default",
-    orchestrator: null,
   };
 }
 
 function getAvailableSingleModels(modelOpt) {
-  return (modelOpt?.options || []).filter(
-    (o) => o.value !== "orchestrator" && !isNativePresetModel(o.value),
-  );
+  return (modelOpt?.options || []).filter((o) => !isNativePresetModel(o.value));
 }
 
 function formatModelShortName(modelId, modelOpt = null) {
@@ -4015,31 +4014,12 @@ function formatRoleLabel(role, modelOpt = null) {
 }
 
 function mergePendingModelPatch(current, patch) {
-  const defOrch = state.settings.defaultOrchestrator || {
-    planner: { model: "gemini-4-neon", effort: "high" },
-    executor: { model: "gemini-4-hydrogen", effort: "high" },
-  };
-  if (patch.kind === "orchestrator" || patch.model === "orchestrator") {
-    const prevOrch = current.orchestrator || defOrch;
-    return {
-      kind: "orchestrator",
-      model: "orchestrator",
-      effort: null,
-      userMode: patch.userMode ?? current.userMode ?? state.settings.defaultMode,
-      orchestrator: {
-        planner: patch.orchestrator?.planner || prevOrch.planner,
-        executor: patch.orchestrator?.executor || prevOrch.executor,
-        phase: patch.orchestrator?.phase || prevOrch.phase || "plan",
-      },
-    };
-  }
   if (patch.kind === "preset" || (typeof patch.model === "string" && isNativePresetModel(patch.model))) {
     return {
       kind: "preset",
       model: patch.model || current.model,
       effort: null,
       userMode: patch.userMode ?? current.userMode ?? state.settings.defaultMode,
-      orchestrator: null,
     };
   }
   if (patch.kind === "single" || (typeof patch.model === "string" && patch.model)) {
@@ -4049,7 +4029,6 @@ function mergePendingModelPatch(current, patch) {
       model: nextModel,
       effort: clampEffortClient(nextModel, patch.effort ?? current.effort ?? state.settings.defaultEffort),
       userMode: patch.userMode ?? current.userMode ?? state.settings.defaultMode,
-      orchestrator: null,
     };
   }
   return {
@@ -4058,12 +4037,6 @@ function mergePendingModelPatch(current, patch) {
     effort: current.kind === "single"
       ? clampEffortClient(current.model, patch.effort ?? current.effort)
       : current.effort,
-    orchestrator: current.kind === "orchestrator"
-      ? {
-          ...(current.orchestrator || defOrch),
-          ...(patch.orchestrator || {}),
-        }
-      : current.orchestrator,
   };
 }
 
@@ -4103,9 +4076,6 @@ async function updateActiveModelState(patch, toastMsg = "") {
           cacheAgyConfigOptions(res.configOptions, getSessionNodeId(sess));
         }
       }
-      if (sess.modelState?.kind !== "orchestrator" || sess.modelState?.orchestrator?.phase !== "plan") {
-        sess.awaitingProceed = false;
-      }
     }
     syncComposerControls();
     if (state.activeInspectorTab === "environment") refreshEnvironment({ force: true });
@@ -4113,28 +4083,6 @@ async function updateActiveModelState(patch, toastMsg = "") {
   } catch (err) {
     showToast(err.message);
   }
-}
-
-const EFFORT_PILL_SHORT = {
-  low: "Low",
-  medium: "Med",
-  high: "High",
-  xhigh: "XH",
-};
-
-function formatCompactModelName(modelId, modelOpt = null) {
-  const full = formatModelShortName(modelId, modelOpt);
-  return full
-    .replace(/^Gemini\s+[\d.]+\s+/i, "")
-    .replace(/^Claude\s+/i, "")
-    .replace(/\s*\(Medium\)$/i, "");
-}
-
-function formatCompactRole(role, modelOpt = null) {
-  if (!role?.model) return "Unknown";
-  const shortModel = formatCompactModelName(role.model, modelOpt);
-  if (!role.effort) return shortModel;
-  return `${shortModel} ${EFFORT_PILL_SHORT[role.effort] || role.effort}`;
 }
 
 async function handleMenuSelection(popover, btn) {
@@ -4315,31 +4263,18 @@ async function handleMenuSelection(popover, btn) {
     return;
   }
 
-  const prevKind = getEffectiveModelState().kind;
   const patch =
     kind === "mode"
       ? { userMode: val }
       : kind === "model"
         ? { model: val }
         : { effort: val };
-  if (kind === "model" && val === "orchestrator" && prevKind === "orchestrator" && orchConfigMenuEl && orchConfigTriggerEl) {
-    queueMicrotask(() => {
-      try {
-        if (!orchConfigMenuEl.matches(":popover-open")) {
-          orchConfigMenuEl.showPopover({ source: orchConfigTriggerEl });
-        }
-      } catch {
-        // Ignore unsupported environments
-      }
-    });
-    return;
-  }
   await updateActiveModelState(patch, `Updated ${kind} to ${labelText}`);
 }
 
 function getValidEffortsForModel(modelId) {
   if (!modelId) return ["low", "medium", "high"];
-  if (modelId === "orchestrator" || isNativePresetModel(modelId)) return [];
+  if (isNativePresetModel(modelId)) return [];
   if (state.knownAvailableModels.length) {
     const prefix = `${modelId}-`;
     const matched = [];
@@ -4468,18 +4403,8 @@ function getEffectiveConfigOptions() {
     return ensureTurboModeOption(state.activeSession.configOptions);
   }
   const ms = getEffectiveModelState();
-  const effModel =
-    ms.kind === "orchestrator"
-      ? ms.orchestrator?.phase === "execute"
-        ? ms.orchestrator.executor.model
-        : ms.orchestrator.planner.model
-      : ms.model;
-  const effLevel =
-    ms.kind === "orchestrator"
-      ? ms.orchestrator?.phase === "execute"
-        ? ms.orchestrator.executor.effort
-        : ms.orchestrator.planner.effort
-      : ms.effort;
+  const effModel = ms.model;
+  const effLevel = ms.effort;
   const validEffs = getValidEffortsForModel(effModel);
   const catOpts = getAgyCatalogForNode()?.configOptions || [];
   const baseModelOpt = catOpts.find((o) => o.id === "model") || FALLBACK_CONFIG_OPTIONS[0];
@@ -4506,243 +4431,6 @@ function getEffectiveConfigOptions() {
   opts[0].currentValue = effModel;
   opts[opts.length - 1].currentValue = ms.userMode || state.settings.defaultMode;
   return opts;
-}
-
-function renderOrchestratorComposerBars(sess, ms, modelOpt) {
-  if (!orchConfigWrapEl || !orchConfigMenuEl || !orchConfigLabelEl || !orchProceedBarEl) return;
-
-  if (ms.kind !== "orchestrator" || !ms.orchestrator) {
-    orchConfigWrapEl.hidden = true;
-    try {
-      if (orchConfigMenuEl.matches(":popover-open")) orchConfigMenuEl.hidePopover();
-    } catch {
-      // Ignore
-    }
-    orchConfigMenuEl.replaceChildren();
-    orchProceedBarEl.hidden = true;
-    orchProceedBarEl.replaceChildren();
-    return;
-  }
-
-  orchConfigWrapEl.hidden = false;
-  const { planner, executor, phase } = ms.orchestrator;
-  const singleModels = getAvailableSingleModels(modelOpt);
-  const sameRole =
-    planner.model === executor.model && (planner.effort || null) === (executor.effort || null);
-
-  // Compact trigger pill label
-  orchConfigLabelEl.replaceChildren();
-  if (sameRole) {
-    const singleSpan = document.createElement("span");
-    singleSpan.className = "orch-pill-pair";
-    singleSpan.textContent = `${formatCompactRole(planner, modelOpt)} (same)`;
-    orchConfigLabelEl.appendChild(singleSpan);
-  } else {
-    const phaseSpan = document.createElement("span");
-    phaseSpan.className = phase === "execute" ? "orch-pill-phase is-execute" : "orch-pill-phase is-plan";
-    phaseSpan.textContent = phase === "execute" ? "Exec" : "Plan";
-    const pairSpan = document.createElement("span");
-    pairSpan.className = "orch-pill-pair";
-    pairSpan.textContent = `${formatCompactRole(planner, modelOpt)} > ${formatCompactRole(executor, modelOpt)}`;
-    orchConfigLabelEl.append(phaseSpan, pairSpan);
-  }
-
-  const popFrag = document.createDocumentFragment();
-
-  if (!sameRole) {
-    const head = document.createElement("div");
-    head.className = "orch-pop-head";
-    const headLbl = document.createElement("span");
-    headLbl.className = "orch-pop-head-label";
-    headLbl.textContent = "Active phase";
-
-    const phaseWrap = document.createElement("div");
-    phaseWrap.className = "orch-phase-toggle";
-    phaseWrap.setAttribute("role", "group");
-    phaseWrap.setAttribute("aria-label", "Active Orchestrator phase");
-
-    const planBtn = document.createElement("button");
-    planBtn.type = "button";
-    planBtn.className = "orch-phase-btn";
-    planBtn.textContent = "Planner";
-    planBtn.setAttribute("aria-pressed", String(phase !== "execute"));
-    planBtn.addEventListener("click", () => {
-      if (phase !== "plan") {
-        updateActiveModelState({ kind: "orchestrator", orchestrator: { phase: "plan" } });
-      }
-    });
-
-    const execBtn = document.createElement("button");
-    execBtn.type = "button";
-    execBtn.className = "orch-phase-btn";
-    execBtn.textContent = "Executor";
-    execBtn.setAttribute("aria-pressed", String(phase === "execute"));
-    execBtn.addEventListener("click", () => {
-      if (phase !== "execute") {
-        updateActiveModelState({ kind: "orchestrator", orchestrator: { phase: "execute" } });
-      }
-    });
-
-    phaseWrap.append(planBtn, execBtn);
-    head.append(headLbl, phaseWrap);
-    popFrag.appendChild(head);
-  }
-
-  // Planner / Executor role editor tabs
-  const editRole = state.orchEditorRole === "executor" ? "executor" : "planner";
-  const tabsWrap = document.createElement("div");
-  tabsWrap.className = "orch-pop-tabs";
-  tabsWrap.setAttribute("role", "group");
-  tabsWrap.setAttribute("aria-label", "Select role to configure");
-
-  for (const [roleKey, titleText, roleData] of [
-    ["planner", "Planner", planner],
-    ["executor", "Executor", executor],
-  ]) {
-    const tabBtn = document.createElement("button");
-    tabBtn.type = "button";
-    tabBtn.className = "orch-pop-tab";
-    tabBtn.setAttribute("aria-pressed", String(editRole === roleKey));
-    const tName = document.createElement("span");
-    tName.className = "orch-pop-tab-title";
-    tName.textContent = titleText;
-    const tVal = document.createElement("span");
-    tVal.className = "orch-pop-tab-sub truncate";
-    tVal.textContent = formatCompactRole(roleData, modelOpt);
-    tabBtn.append(tName, tVal);
-    tabBtn.addEventListener("click", () => {
-      if (state.orchEditorRole !== roleKey) {
-        state.orchEditorRole = roleKey;
-        renderOrchestratorComposerBars(sess, ms, modelOpt);
-      }
-    });
-    tabsWrap.appendChild(tabBtn);
-  }
-  popFrag.appendChild(tabsWrap);
-
-  // Flat model selector for active role tab
-  const activeRoleVal = editRole === "executor" ? executor : planner;
-  const modelsList = document.createElement("div");
-  modelsList.className = "orch-pop-models";
-  modelsList.setAttribute("role", "group");
-  modelsList.setAttribute("aria-label", `${editRole === "executor" ? "Executor" : "Planner"} model`);
-
-  for (const o of singleModels) {
-    const mBtn = document.createElement("button");
-    mBtn.type = "button";
-    mBtn.className = "orch-pop-model-btn";
-    mBtn.setAttribute("aria-pressed", String(o.value === activeRoleVal.model));
-    renderModelNameWithBrand(mBtn, o.name, o.value || o.name, { provider: "agy" });
-    mBtn.addEventListener("click", () => {
-      if (o.value === activeRoleVal.model) return;
-      const nextEffort = clampEffortClient(o.value, activeRoleVal.effort || "high");
-      updateActiveModelState({
-        kind: "orchestrator",
-        orchestrator: { [editRole]: { model: o.value, effort: nextEffort } },
-      });
-    });
-    modelsList.appendChild(mBtn);
-  }
-  popFrag.appendChild(modelsList);
-
-  // Segmented thinking effort selector for active role tab
-  const effRow = document.createElement("div");
-  effRow.className = "orch-pop-effort-row";
-  const effLbl = document.createElement("span");
-  effLbl.className = "orch-pop-head-label";
-  effLbl.textContent = "Thinking";
-
-  const effs = getValidEffortsForModel(activeRoleVal.model);
-  if (effs.length) {
-    const seg = document.createElement("div");
-    seg.className = "orch-pop-seg";
-    seg.setAttribute("role", "group");
-    seg.setAttribute("aria-label", "Thinking level");
-    const activeEff = clampEffortClient(activeRoleVal.model, activeRoleVal.effort);
-    for (const v of effs) {
-      const eb = document.createElement("button");
-      eb.type = "button";
-      eb.className = "orch-pop-seg-btn";
-      eb.setAttribute("aria-pressed", String(v === activeEff));
-      eb.textContent = EFFORT_PILL_SHORT[v] || EFFORT_DISPLAY[v] || v;
-      eb.addEventListener("click", () => {
-        if (v !== activeEff) {
-          updateActiveModelState({
-            kind: "orchestrator",
-            orchestrator: { [editRole]: { model: activeRoleVal.model, effort: v } },
-          });
-        }
-      });
-      seg.appendChild(eb);
-    }
-    effRow.append(effLbl, seg);
-  } else {
-    const fixedNote = document.createElement("span");
-    fixedNote.className = "orch-pop-fixed";
-    fixedNote.textContent = "Fixed by model";
-    effRow.append(effLbl, fixedNote);
-  }
-  popFrag.appendChild(effRow);
-
-  const note = document.createElement("div");
-  note.className = "orch-pop-note";
-  note.textContent = sameRole
-    ? "Single-agent execution (identical Planner & Executor)"
-    : "Two-phase ACP — CLI custom roles aren't exposed by agy acp 1.5.19";
-  popFrag.appendChild(note);
-
-  orchConfigMenuEl.replaceChildren(popFrag);
-
-  if (sess && sess.awaitingProceed && !sess.busy && !sameRole) {
-    const info = document.createElement("div");
-    info.className = "orch-proceed-info";
-    info.textContent = `Plan ready · Next uses ${formatRoleLabel(executor, modelOpt)}`;
-
-    const actions = document.createElement("div");
-    actions.className = "orch-proceed-actions";
-
-    const goBtn = document.createElement("button");
-    goBtn.type = "button";
-    goBtn.className = "orch-proceed-btn";
-    goBtn.textContent = `Proceed with ${formatCompactRole(executor, modelOpt)}`;
-    goBtn.addEventListener("click", async () => {
-      goBtn.disabled = true;
-      try {
-        await apiFetch(
-          appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sess.sessionId)}/proceed`, getSessionNodeId(sess)),
-          {
-            method: "POST",
-            body: { cwd: sess.cwd },
-          },
-        );
-        sess.awaitingProceed = false;
-        if (sess.modelState?.orchestrator) {
-          sess.modelState.orchestrator.phase = "execute";
-        }
-        renderOrchestratorComposerBars(sess, getEffectiveModelState(), modelOpt);
-      } catch (err) {
-        goBtn.disabled = false;
-        showToast(err.message);
-      }
-    });
-
-    const dismissBtn = document.createElement("button");
-    dismissBtn.type = "button";
-    dismissBtn.className = "orch-dismiss-btn";
-    dismissBtn.setAttribute("aria-label", "Dismiss proceed bar");
-    dismissBtn.textContent = "×";
-    dismissBtn.addEventListener("click", () => {
-      sess.awaitingProceed = false;
-      renderOrchestratorComposerBars(sess, getEffectiveModelState(), modelOpt);
-    });
-
-    actions.append(goBtn, dismissBtn);
-    orchProceedBarEl.replaceChildren(info, actions);
-    orchProceedBarEl.hidden = false;
-  } else {
-    orchProceedBarEl.hidden = true;
-    orchProceedBarEl.replaceChildren();
-  }
 }
 
 function formatHandoffTokenShort(tokens) {
@@ -4802,14 +4490,9 @@ function getPendingSwitchTargetMeta(sw = state.pendingBackendSwitch) {
   const ms = getEffectiveModelState();
   const opts = getEffectiveConfigOptions();
   const modelOpt = opts.find((o) => o.id === "model") || FALLBACK_CONFIG_OPTIONS[0];
-  let toModelLabel = "Antigravity";
-  if (ms.kind === "orchestrator" && ms.orchestrator) {
-    toModelLabel = `Orchestrator (${formatCompactRole(ms.orchestrator.planner, modelOpt)} > ${formatCompactRole(ms.orchestrator.executor, modelOpt)})`;
-  } else {
-    const base = formatModelShortName(ms.model, modelOpt);
-    const eff = ms.effort ? EFFORT_DISPLAY[ms.effort] || ms.effort : "";
-    toModelLabel = eff ? `${base} · ${eff}` : base;
-  }
+  const base = formatModelShortName(ms.model, modelOpt);
+  const eff = ms.effort ? EFFORT_DISPLAY[ms.effort] || ms.effort : "";
+  const toModelLabel = eff ? `${base} · ${eff}` : base;
   return {
     model: ms.model || "",
     effort: ms.effort || "",
@@ -4870,7 +4553,7 @@ function renderHandoffStageBar() {
 
   const cancelBtn = document.createElement("button");
   cancelBtn.type = "button";
-  cancelBtn.className = "orch-dismiss-btn";
+  cancelBtn.className = "handoff-dismiss-btn";
   cancelBtn.setAttribute("aria-label", "Cancel backend switch");
   cancelBtn.title = "Cancel backend switch";
   cancelBtn.textContent = "×";
@@ -5241,6 +4924,7 @@ const OPENCODE_CHIP_LABELS = {
 
 function renderOpenCodeModelMenu(modelOpt, activeModelVal) {
   if (!modelMenuContainer) return;
+  const prevListTop = modelMenuContainer?.querySelector?.(".model-picker-list")?.scrollTop || 0;
   modelMenuContainer.removeAttribute("focusgroup");
   const allOpts = Array.isArray(modelOpt?.options) ? modelOpt.options : [];
   if (!allOpts.length) {
@@ -5458,6 +5142,7 @@ function renderOpenCodeModelMenu(modelOpt, activeModelVal) {
   header.append(searchInp, chipsWrap);
   renderList();
   modelMenuContainer.replaceChildren(header, listEl);
+  if (prevListTop > 0) listEl.scrollTop = prevListTop;
 }
 
 function syncOpenCodeComposerControls() {
@@ -5538,16 +5223,6 @@ function syncOpenCodeComposerControls() {
     effortMenuGroup.replaceChildren(effGrp);
   }
 
-  if (orchConfigWrapEl) orchConfigWrapEl.hidden = true;
-  if (orchProceedBarEl) {
-    orchProceedBarEl.hidden = true;
-    orchProceedBarEl.replaceChildren();
-  }
-  try {
-    if (orchConfigMenuEl?.matches(":popover-open")) orchConfigMenuEl.hidePopover();
-  } catch {
-    // Ignore
-  }
   renderQueuedMessagesBar();
   syncSendButtonState();
 }
@@ -5584,17 +5259,11 @@ function syncComposerControls() {
     modeTriggerEl.title = getAgyModeDescription(activeUserMode, curMode?.description || "");
   }
 
-  if (ms.kind === "orchestrator") {
-    renderModelNameWithBrand(modelTriggerLabel, "Orchestrator (Custom)", "orchestrator", {
-      provider: "agy",
-    });
-  } else {
-    renderModelNameWithBrand(modelTriggerLabel, formatModelShortName(ms.model, modelOpt), ms.model, {
-      provider: "agy",
-    });
-  }
+  renderModelNameWithBrand(modelTriggerLabel, formatModelShortName(ms.model, modelOpt), ms.model, {
+    provider: "agy",
+  });
 
-  // Build Mode menu (showing userMode, independent of temporary plan-phase forcing)
+  // Build Mode menu (showing userMode)
   const modeGrp = document.createElement("div");
   modeGrp.setAttribute("role", "group");
   modeGrp.setAttribute("aria-label", "Execution mode");
@@ -5623,7 +5292,7 @@ function syncComposerControls() {
   }
   modeMenuContainer.replaceChildren(modeGrp);
 
-  // Build Model menu: Orchestrator (Neon, Carbon, Argon, Custom) | Gemini | Third Party
+  // Build Model menu: Orchestrator (Neon, Carbon, Argon) | Gemini | Third Party
   const orchGrp = document.createElement("div");
   orchGrp.setAttribute("role", "group");
   orchGrp.setAttribute("aria-label", "Orchestrator");
@@ -5655,14 +5324,6 @@ function syncComposerControls() {
     }
   }
 
-  const customBtn = document.createElement("button");
-  customBtn.type = "button";
-  customBtn.setAttribute("role", "menuitemradio");
-  customBtn.setAttribute("aria-checked", String(ms.kind === "orchestrator"));
-  customBtn.dataset.value = "orchestrator";
-  renderModelNameWithBrand(customBtn, "Orchestrator (Custom)", "orchestrator", { provider: "agy" });
-  orchGrp.appendChild(customBtn);
-
   const makeGroupHdr = (label) => {
     const hdr = document.createElement("div");
     hdr.className = "menu-group-label";
@@ -5670,13 +5331,15 @@ function syncComposerControls() {
     return hdr;
   };
 
-  const menuParts = [makeGroupHdr("Orchestrator"), orchGrp];
-  if (gemGrp.childNodes.length) {
-    menuParts.push(document.createElement("hr"), makeGroupHdr("Gemini"), gemGrp);
-  }
-  if (thirdGrp.childNodes.length) {
-    menuParts.push(document.createElement("hr"), makeGroupHdr("Third Party"), thirdGrp);
-  }
+  const menuParts = [];
+  const pushMenuGroup = (label, grp) => {
+    if (!grp.childNodes.length) return;
+    if (menuParts.length) menuParts.push(document.createElement("hr"));
+    menuParts.push(makeGroupHdr(label), grp);
+  };
+  pushMenuGroup("Orchestrator", orchGrp);
+  pushMenuGroup("Gemini", gemGrp);
+  pushMenuGroup("Third Party", thirdGrp);
   modelMenuContainer.replaceChildren(...menuParts);
 
   // Show Thinking level pill only when in single-model mode with multiple effort options
@@ -5710,7 +5373,6 @@ function syncComposerControls() {
     effortMenuGroup.replaceChildren(effGrp);
   }
 
-  renderOrchestratorComposerBars(state.activeSession, ms, modelOpt);
   renderQueuedMessagesBar();
   syncSendButtonState();
 }
@@ -7293,6 +6955,7 @@ function stepSidebarSession(delta) {
 }
 
 function renderChatList() {
+  const prevScrollTop = chatListEl?.scrollTop || 0;
   syncNewChatButtonState();
   syncProviderFilterUI();
   renderSidebarDeviceFilter();
@@ -7511,6 +7174,7 @@ function renderChatList() {
   }
 
   chatListEl.replaceChildren(frag);
+  if (prevScrollTop > 0) chatListEl.scrollTop = prevScrollTop;
 }
 
 const ACTIVITY_BLOCK_TYPES = new Set(["thinking", "reads", "commands", "edit", "tool", "subagents"]);
@@ -9769,8 +9433,9 @@ function renderMessages({ preserveScroll = true, smoothScroll = false, restoreSe
     return;
   }
 
+  const prevScrollTop = messageScrollEl.scrollTop || 0;
   const distFromBottom =
-    messageScrollEl.scrollHeight - messageScrollEl.scrollTop - messageScrollEl.clientHeight;
+    messageScrollEl.scrollHeight - prevScrollTop - messageScrollEl.clientHeight;
   const wasNearBottom = !preserveScroll || distFromBottom < 90;
 
   activeChatTitleEl.textContent = sess.title || "Conversation";
@@ -9860,6 +9525,9 @@ function renderMessages({ preserveScroll = true, smoothScroll = false, restoreSe
   } else if (wasNearBottom) {
     scrollChatToBottom({ smooth: Boolean(smoothScroll), pinMs: smoothScroll ? 650 : 200 });
   } else {
+    if (prevScrollTop > 0) {
+      messageScrollEl.scrollTop = prevScrollTop;
+    }
     requestAnimationFrame(updateScrollBottomButton);
   }
 }
@@ -13506,8 +13174,12 @@ async function refreshEnvironment({ force = false } = {}) {
 }
 
 function renderEnvironmentPane() {
+  const envKey = getCurrentEnvKey();
+  const prevPane = inspectorContentEl?.querySelector?.(".context-pane") || null;
+  const prevScrollTop = prevPane?.dataset?.envKey === envKey ? (prevPane.scrollTop || 0) : 0;
   const pane = document.createElement("div");
   pane.className = "context-pane";
+  pane.dataset.envKey = envKey;
 
   const envData = getMatchingEnvData();
   const isEnvLoading =
@@ -13532,11 +13204,7 @@ function renderEnvironmentPane() {
     const opts = getEffectiveConfigOptions();
     const modelOpt = opts.find((o) => o.id === "model");
     const ms = getEffectiveModelState();
-    if (ms.kind === "orchestrator" && ms.orchestrator) {
-      activeModelDisplay = `Orchestrator (Custom) · ${formatCompactRole(ms.orchestrator.planner, modelOpt)} > ${formatCompactRole(ms.orchestrator.executor, modelOpt)}`;
-    } else {
-      activeModelDisplay = formatRoleLabel({ model: ms.model, effort: ms.effort }, modelOpt);
-    }
+    activeModelDisplay = formatRoleLabel({ model: ms.model, effort: ms.effort }, modelOpt);
   }
 
   // Environment summary
@@ -13561,7 +13229,7 @@ function renderEnvironmentPane() {
   let rawActiveModelId = "";
   if (activeProv !== "opencode") {
     const ms = getEffectiveModelState();
-    rawActiveModelId = ms.kind === "orchestrator" ? "orchestrator" : (ms.model || "");
+    rawActiveModelId = ms.model || "";
   }
   for (const [k, v] of rows) {
     const row = document.createElement("div");
@@ -13627,10 +13295,11 @@ function renderEnvironmentPane() {
   if (breakdown.length && ctx.size > 0) {
     const segWrap = document.createElement("div");
     segWrap.className = "ctx-stacked-bar";
-    for (const seg of breakdown) {
+    for (let i = 0; i < breakdown.length; i++) {
+      const seg = breakdown[i];
       const pctWidth = Math.max(0.6, Math.min(100, (seg.tokens / ctx.size) * 100));
       const el = document.createElement("span");
-      el.className = `ctx-seg seg-${seg.id}`;
+      el.className = `ctx-seg ctx-seg-${i % 8} seg-${seg.id}`;
       el.style.width = `${pctWidth.toFixed(2)}%`;
       el.title = `${seg.label}: ~${formatNum(seg.tokens)} (${seg.pct}%)`;
       segWrap.appendChild(el);
@@ -13650,13 +13319,14 @@ function renderEnvironmentPane() {
   if (breakdown.length) {
     const bdList = document.createElement("div");
     bdList.className = "ctx-breakdown-list";
-    for (const seg of breakdown) {
+    for (let i = 0; i < breakdown.length; i++) {
+      const seg = breakdown[i];
       const row = document.createElement("div");
       row.className = "ctx-breakdown-row";
       const left = document.createElement("span");
       left.className = "ctx-breakdown-left truncate";
       const dot = document.createElement("span");
-      dot.className = `ctx-seg-dot seg-${seg.id}`;
+      dot.className = `ctx-seg-dot ctx-seg-${i % 8} seg-${seg.id}`;
       const lbl = document.createElement("span");
       lbl.className = "truncate";
       lbl.textContent = seg.label;
@@ -13958,6 +13628,7 @@ function renderEnvironmentPane() {
 
   pane.append(envSec, ctxSec, quotaSec, loadSec);
   inspectorContentEl.replaceChildren(pane);
+  if (prevScrollTop > 0) pane.scrollTop = prevScrollTop;
 }
 
 async function syncQuotaNow() {
@@ -14298,17 +13969,18 @@ function renderChangesPane({ transition = null } = {}) {
     return;
   }
 
-  const prevMain =
-    transition && typeof inspectorContentEl.querySelector === "function"
-      ? inspectorContentEl.querySelector(".changes-main-stage > .pane-main") ||
-        inspectorContentEl.querySelector(".changes-split > .pane-main") ||
-        inspectorContentEl.querySelector(".pane-main")
-      : null;
-  const prevScrollEl =
-    prevMain && typeof prevMain.querySelector === "function"
-      ? prevMain.querySelector(".pane-scroll")
-      : null;
-  const prevScrollTop = prevScrollEl ? prevScrollEl.scrollTop || 0 : 0;
+  const prevSplit = inspectorContentEl?.querySelector?.(".changes-split") || null;
+  const prevCurrentMain = prevSplit
+    ? (Array.from(prevSplit.querySelectorAll?.(".pane-main") || []).find(
+        (n) => !n.classList?.contains?.("changes-exit-ghost"),
+      ) || null)
+    : null;
+  const prevMain = transition ? prevCurrentMain : null;
+  const prevRailEl = prevSplit?.querySelector?.(".pane-rail") || null;
+  const prevRailScrollTop = prevRailEl ? (prevRailEl.scrollTop || 0) : 0;
+  const prevScrollEl = prevCurrentMain?.querySelector?.(".pane-scroll") || null;
+  const prevScrollTop = prevScrollEl ? (prevScrollEl.scrollTop || 0) : 0;
+  const prevScrollLeft = prevScrollEl ? (prevScrollEl.scrollLeft || 0) : 0;
 
   const activeChange = st.files.find((c) => c.id === state.activeChangeId) || st.files[0];
   state.activeChangeId = activeChange.id;
@@ -14316,6 +13988,14 @@ function renderChangesPane({ transition = null } = {}) {
     state.changesViewMode = "list";
   }
   const viewMode = state.changesViewMode;
+  const changesKey = st.cacheKey || `${getActiveNodeId()}:${st.cwd || ""}`;
+  const activeChangeKey = viewMode === "file" ? (activeChange?.id || "") : "";
+  const sameChangesWorkspace = prevSplit?.dataset?.changesKey === changesKey;
+  const sameChangesView =
+    !transition &&
+    sameChangesWorkspace &&
+    prevSplit?.dataset?.viewMode === viewMode &&
+    (viewMode !== "file" || prevSplit?.dataset?.activeChangeId === activeChangeKey);
 
   let totalAdd = 0;
   let totalDel = 0;
@@ -14326,7 +14006,9 @@ function renderChangesPane({ transition = null } = {}) {
 
   const split = document.createElement("div");
   split.className = "pane-split changes-split";
+  split.dataset.changesKey = changesKey;
   split.dataset.viewMode = viewMode;
+  split.dataset.activeChangeId = activeChangeKey;
 
   // Persistent side rail for wide panels (@container inspector >= 640px)
   const rail = document.createElement("div");
@@ -14731,6 +14413,16 @@ function renderChangesPane({ transition = null } = {}) {
   stage.appendChild(main);
   split.append(rail, stage);
   inspectorContentEl.replaceChildren(split);
+  if (sameChangesWorkspace && prevRailScrollTop > 0) {
+    rail.scrollTop = prevRailScrollTop;
+  }
+  if (sameChangesView) {
+    const nextScrollEl = main.querySelector?.(".pane-scroll") || null;
+    if (nextScrollEl) {
+      if (prevScrollTop > 0) nextScrollEl.scrollTop = prevScrollTop;
+      if (prevScrollLeft > 0) nextScrollEl.scrollLeft = prevScrollLeft;
+    }
+  }
   animateChangesTransition(stage, main, prevMain, prevScrollTop, transition);
 }
 
@@ -14760,10 +14452,13 @@ async function refreshFileTree({ force = false } = {}) {
     return;
   }
   if (!force && existing && existing.sessionId === sid && !existing.offline) return;
+  const activeFileKey = state.activeFilePath
+    ? fileCacheKey(nodeId, sid, cwd, state.activeFilePath)
+    : null;
   if (force) {
     const prefix = !nodeId || nodeId === "local" ? `${sid}:${cwd}:` : `${nodeId}:${sid}:${cwd}:`;
-    for (const k of state.fileContentCache.keys()) {
-      if (k.startsWith(prefix)) state.fileContentCache.delete(k);
+    for (const k of Array.from(state.fileContentCache.keys())) {
+      if (k.startsWith(prefix) && k !== activeFileKey) state.fileContentCache.delete(k);
     }
   }
 
@@ -14795,9 +14490,24 @@ async function refreshFileTree({ force = false } = {}) {
         }
       }
     }
-    if (state.activeFilePath && !state.fileContentCache.has(fileCacheKey(nodeId, sid, cwd, state.activeFilePath))) {
-      const initialSource = String(state.activeFilePath).startsWith("artifacts/") ? "artifacts" : "workspace";
-      loadWorkspaceFile(state.activeFilePath, initialSource, nodeId).catch(() => {});
+    if (state.activeFilePath) {
+      const targetPath = state.activeFilePath;
+      const curKey = fileCacheKey(nodeId, sid, cwd, targetPath);
+      if (force || !state.fileContentCache.has(curKey)) {
+        const initialSource = String(targetPath).startsWith("artifacts/") ? "artifacts" : "workspace";
+        loadWorkspaceFile(targetPath, initialSource, nodeId)
+          .then(() => {
+            if (
+              state.activeInspectorTab === "files" &&
+              state.activeFilePath === targetPath &&
+              getActiveCwd() === cwd &&
+              getActiveNodeId() === nodeId
+            ) {
+              renderFilesPane();
+            }
+          })
+          .catch(() => {});
+      }
     }
   } catch (err) {
     if (err?.data?.offline || err?.status === 503) {
@@ -14961,8 +14671,22 @@ function renderFilesPane() {
     return;
   }
 
+  const curTreeKey = `${treeCacheKey(nodeId, cwd)}:${sid}`;
+  const curFilePath = state.activeFilePath || "";
+  const prevSplit = inspectorContentEl?.querySelector?.(".pane-split") || null;
+  const sameTree = prevSplit?.dataset?.treeKey === curTreeKey;
+  const sameFile = sameTree && prevSplit?.dataset?.filePath === curFilePath;
+  const prevRailTop = sameTree ? (prevSplit.querySelector?.(".pane-rail")?.scrollTop || 0) : 0;
+  const prevTreeBodyTop = sameTree ? (prevSplit.querySelector?.(".pane-tree-body")?.scrollTop || 0) : 0;
+  const prevNarrowOpen = sameTree ? Boolean(prevSplit.querySelector?.(".pane-tree-collapse")?.open) : false;
+  const prevFileScrollEl = sameFile ? (prevSplit.querySelector?.(".pane-scroll") || null) : null;
+  const prevFileTop = prevFileScrollEl ? (prevFileScrollEl.scrollTop || 0) : 0;
+  const prevFileLeft = prevFileScrollEl ? (prevFileScrollEl.scrollLeft || 0) : 0;
+
   const split = document.createElement("div");
   split.className = "pane-split";
+  split.dataset.treeKey = curTreeKey;
+  split.dataset.filePath = curFilePath;
 
   const onSelectFile = async (relPath, source) => {
     state.activeFilePath = relPath;
@@ -15010,6 +14734,7 @@ function renderFilesPane() {
 
   const narrowCollapse = document.createElement("details");
   narrowCollapse.className = "pane-tree-collapse";
+  narrowCollapse.open = prevNarrowOpen;
   const narrowSum = document.createElement("summary");
   const nPathWrap = document.createElement("span");
   nPathWrap.className = "pane-tree-summary-path";
@@ -15156,6 +14881,14 @@ function renderFilesPane() {
   main.append(narrowCollapse, subbar, scroll);
   split.append(rail, main);
   inspectorContentEl.replaceChildren(split);
+  if (sameTree) {
+    if (prevRailTop > 0) rail.scrollTop = prevRailTop;
+    if (prevTreeBodyTop > 0) narrowBody.scrollTop = prevTreeBodyTop;
+  }
+  if (sameFile && fileData) {
+    if (prevFileTop > 0) scroll.scrollTop = prevFileTop;
+    if (prevFileLeft > 0) scroll.scrollLeft = prevFileLeft;
+  }
 }
 
 // 4. Live PTY Terminal Pane (Real VT100/xterm Emulator -> Linux PTY)
@@ -15511,9 +15244,19 @@ function renderTerminalPane() {
 
   unmountOtherTerminals(cacheKey);
   const term = ensureTerminalSession(cwd, activeNodeId);
+  const existingPane = inspectorContentEl?.firstElementChild || inspectorContentEl?.childNodes?.[0] || null;
+  if (
+    existingPane?.classList?.contains?.("term-pane") &&
+    existingPane?.dataset?.termCacheKey === cacheKey
+  ) {
+    if (term.subbarLabelEl) term.subbarLabelEl.textContent = formatTermSubbarLabel(term);
+    if (term.dimEl) term.dimEl.textContent = `${term.cols}×${term.rows}`;
+    return;
+  }
 
   const pane = document.createElement("div");
   pane.className = "term-pane";
+  pane.dataset.termCacheKey = cacheKey;
 
   const subbar = document.createElement("div");
   subbar.className = "pane-subbar";
@@ -16587,8 +16330,14 @@ function renderSwarmPane() {
   const sid = state.activeChatId;
   syncSwarmBadges();
 
-  const prevFeed = inspectorContentEl?.querySelector?.(".swarm-feed") || null;
+  const prevPane = inspectorContentEl?.querySelector?.(".swarm-pane") || null;
+  const sameSwarm = prevPane?.dataset?.swarmSid === (sid || "");
+  const prevFeed = sameSwarm ? (prevPane?.querySelector?.(".swarm-feed") || null) : null;
   const prevFeedScrollTop = prevFeed ? prevFeed.scrollTop : null;
+  const prevRoster = sameSwarm ? (prevPane?.querySelector?.(".swarm-roster") || null) : null;
+  const prevRosterScrollTop = prevRoster ? (prevRoster.scrollTop || 0) : 0;
+  const prevGraph = sameSwarm ? (prevPane?.querySelector?.(".swarm-graph-view") || null) : null;
+  const prevGraphScrollTop = prevGraph ? (prevGraph.scrollTop || 0) : 0;
   const activeEl = typeof document !== "undefined" ? document.activeElement : null;
   const wasSearchFocused = Boolean(activeEl?.classList?.contains?.("swarm-search-input"));
   const prevSelStart = wasSearchFocused ? activeEl.selectionStart : null;
@@ -16596,6 +16345,7 @@ function renderSwarmPane() {
 
   const pane = document.createElement("div");
   pane.className = "swarm-pane";
+  pane.dataset.swarmSid = sid || "";
 
   if (st.loading && !st.data) {
     pane.innerHTML = `<div class="pane-empty">Loading Swarm Board...</div>`;
@@ -16869,6 +16619,7 @@ function renderSwarmPane() {
 
     pane.append(header, graphWrap);
     inspectorContentEl.replaceChildren(pane);
+    if (prevGraphScrollTop > 0) graphWrap.scrollTop = prevGraphScrollTop;
     return;
   }
 
@@ -17030,6 +16781,7 @@ function renderSwarmPane() {
   feedElRef = feedEl;
 
   const populateFeed = ({ preserveScroll = false } = {}) => {
+    const targetScrollTop = preserveScroll ? (feedEl.scrollTop || 0) : prevFeedScrollTop;
     const needle = st.query.trim().toLowerCase();
     const filtered = playbackMsgs.filter((msg) => {
       if (st.onlyBriefs && msg.kind !== "brief") return false;
@@ -17067,8 +16819,8 @@ function renderSwarmPane() {
       highlightCard.scrollIntoView?.({ block: "center" });
     } else if (st.autoScroll && !preserveScroll) {
       feedEl.scrollTop = feedEl.scrollHeight;
-    } else if (prevFeedScrollTop !== null) {
-      feedEl.scrollTop = prevFeedScrollTop;
+    } else if (targetScrollTop !== null) {
+      feedEl.scrollTop = targetScrollTop;
     }
   };
 
@@ -17078,7 +16830,6 @@ function renderSwarmPane() {
   });
 
   filterBar.append(chipRow, searchInput);
-  populateFeed();
 
   pane.appendChild(header);
   if (st.playbackSeq !== null) {
@@ -17086,9 +16837,13 @@ function renderSwarmPane() {
   }
   pane.append(rosterSection, filterBar, feedEl);
   inspectorContentEl.replaceChildren(pane);
+  if (prevRosterScrollTop > 0) {
+    rosterGrid.scrollTop = prevRosterScrollTop;
+  }
+  populateFeed();
 
   if (wasSearchFocused && typeof searchInput.focus === "function") {
-    searchInput.focus();
+    searchInput.focus({ preventScroll: true });
     if (typeof searchInput.setSelectionRange === "function" && prevSelStart !== null && prevSelEnd !== null) {
       searchInput.setSelectionRange(prevSelStart, prevSelEnd);
     }
@@ -21575,8 +21330,6 @@ async function refreshRemoteInventoryState() {
           } else if (state.activeInspectorTab === "changes" || state.activeInspectorTab === "files") {
             renderWorkspacePanel();
           }
-        } else {
-          renderWorkspacePanel();
         }
       }
     }
@@ -22385,7 +22138,6 @@ function connectAcpWebSocket() {
 
     const prevBusy = Boolean(cachedSess ? cachedSess.busy : listItem?.busy);
     const prevCompacting = Boolean(cachedSess?.compacting);
-    const prevProceed = Boolean(cachedSess?.awaitingProceed);
     const prevTitle = cachedSess?.title || listItem?.title || "";
 
     if (cachedSess) {
@@ -22413,7 +22165,6 @@ function connectAcpWebSocket() {
         }
       }
       if (evt.modelState && typeof evt.modelState === "object") cachedSess.modelState = evt.modelState;
-      if (typeof evt.awaitingProceed === "boolean") cachedSess.awaitingProceed = evt.awaitingProceed;
       if (Array.isArray(evt.queuedMessages)) cachedSess.queuedMessages = evt.queuedMessages;
       if (evt.type === "turn_done" || evt.type === "turn_error") {
         cachedSess.pendingQuestions = [];
@@ -22593,8 +22344,7 @@ function connectAcpWebSocket() {
         }
         const stateFlagsChanged =
           busyChanged ||
-          prevCompacting !== Boolean(cachedSess?.compacting) ||
-          prevProceed !== Boolean(cachedSess?.awaitingProceed);
+          prevCompacting !== Boolean(cachedSess?.compacting);
         const isHighFreqChunk =
           evt.type === "session_update" &&
           (evt.updateKind === "prose" || evt.updateKind === "assistant_text" || evt.updateKind === "thinking");
@@ -22914,7 +22664,6 @@ async function reconcileCachedSession(sessionId, cwd, { signal } = {}) {
         cached.busy = Boolean(hist.busy);
         cached.compacting = Boolean(hist.compacting);
         cached.acpAttached = Boolean(hist.acpAttached);
-        cached.awaitingProceed = Boolean(hist.awaitingProceed);
         cached._loadedAt = Date.now();
         if (Array.isArray(hist.pendingPermissions)) {
           cached.pendingPermissions = hist.pendingPermissions;
@@ -22957,7 +22706,6 @@ async function reconcileCachedSession(sessionId, cwd, { signal } = {}) {
         cached.busy = false;
         cached.compacting = false;
         cached.acpAttached = Boolean(hist.acpAttached);
-        cached.awaitingProceed = Boolean(hist.awaitingProceed);
         cached.pendingPermissions = [];
         cached.pendingQuestions = [];
         cached.queuedMessages = Array.isArray(hist.queuedMessages) ? hist.queuedMessages : [];
@@ -23080,7 +22828,6 @@ function createPendingSessionStub(sessionId, listItem, provider, nextCwd = "") {
     liveChecklist: null,
     lastModelId: null,
     modelState: null,
-    awaitingProceed: false,
     busy: false,
     acpAttached: false,
     hasMore: false,
@@ -23117,7 +22864,6 @@ function buildLoadedSessionFromHistory(listItem, hist, provider, activeNodeId, f
     nodeOnline: !sessOffline,
     acpAttached: sessOffline ? false : Boolean(hist.acpAttached),
     busy: sessOffline ? false : Boolean(hist.busy),
-    awaitingProceed: Boolean(hist.awaitingProceed),
     _loadedAt: Date.now(),
   };
   if (listItem && !listItem.hasCustomTitle && !isGenericSessionTitle(resolvedTitle)) {
@@ -23853,6 +23599,9 @@ function activateSettingsPanel(nextPanel) {
     panel.hidden = !isMatch;
     if (isMatch) activePanelEl = panel;
   });
+  if (prevIdx !== nextIdx && settingsBodyEl) {
+    settingsBodyEl.scrollTop = 0;
+  }
   if (activePanelEl && prevIdx !== nextIdx) {
     replayAnimClass(
       activePanelEl,
@@ -24046,8 +23795,6 @@ document.querySelectorAll(".seg-btn[data-verbosity]").forEach((btn) => {
 function syncSettingsModelAndEffortOptions() {
   const modelSel = document.getElementById("set-default-model");
   const effSel = document.getElementById("set-default-effort");
-  const orchBlock = document.getElementById("settings-orchestrator-block");
-  const cliHintEl = document.getElementById("settings-orch-cli-hint");
   const opts = getEffectiveConfigOptions();
   const modelOpt = opts.find((o) => o.id === "model") || FALLBACK_CONFIG_OPTIONS[0];
   const singleModels = getAvailableSingleModels(modelOpt);
@@ -24061,10 +23808,6 @@ function syncSettingsModelAndEffortOptions() {
     el.textContent = o.name;
     orchGrp.appendChild(el);
   }
-  const customOrchOpt = document.createElement("option");
-  customOrchOpt.value = "orchestrator";
-  customOrchOpt.textContent = "Orchestrator (Custom)";
-  orchGrp.appendChild(customOrchOpt);
 
   const gemGrp = document.createElement("optgroup");
   gemGrp.label = "Gemini";
@@ -24081,76 +23824,15 @@ function syncSettingsModelAndEffortOptions() {
     }
   }
 
-  const selGroups = [orchGrp];
+  const selGroups = [];
+  if (orchGrp.childNodes.length) selGroups.push(orchGrp);
   if (gemGrp.childNodes.length) selGroups.push(gemGrp);
   if (thirdGrp.childNodes.length) selGroups.push(thirdGrp);
   modelSel.replaceChildren(...selGroups);
-  modelSel.value = state.settings.defaultModel;
-
-  const isOrch = state.settings.defaultModel === "orchestrator";
-  if (orchBlock) orchBlock.hidden = !isOrch;
-
-  if (isOrch) {
-    effSel.disabled = true;
-    effSel.innerHTML = `<option value="">Configured per role below</option>`;
-    effSel.value = "";
-
-    const defOrch = state.settings.defaultOrchestrator || {
-      planner: { model: "gemini-4-neon", effort: "high" },
-      executor: { model: "gemini-4-hydrogen", effort: "high" },
-    };
-    state.settings.defaultOrchestrator = defOrch;
-
-    for (const roleKey of ["planner", "executor"]) {
-      const mEl = document.getElementById(`set-orch-${roleKey}-model`);
-      const eContainer = document.getElementById(`set-orch-${roleKey}-effort`);
-      if (!mEl || !eContainer) continue;
-      mEl.replaceChildren(
-        ...singleModels.map((o) => {
-          const el = document.createElement("option");
-          el.value = o.value;
-          el.textContent = o.name;
-          return el;
-        }),
-      );
-      const roleObj = defOrch[roleKey] || { model: "gemini-4-neon", effort: "high" };
-      mEl.value = roleObj.model;
-
-      const rEffs = getValidEffortsForModel(roleObj.model);
-      if (!rEffs.length) {
-        roleObj.effort = null;
-        const fixed = document.createElement("span");
-        fixed.className = "orch-pop-fixed";
-        fixed.textContent = "Fixed by model";
-        eContainer.replaceChildren(fixed);
-      } else {
-        roleObj.effort = clampEffortClient(roleObj.model, roleObj.effort);
-        eContainer.replaceChildren(
-          ...rEffs.map((v) => {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "orch-pop-seg-btn";
-            btn.setAttribute("aria-pressed", String(v === roleObj.effort));
-            btn.textContent = EFFORT_PILL_SHORT[v] || EFFORT_DISPLAY[v] || v;
-            btn.addEventListener("click", () => {
-              defOrch[roleKey] = { model: roleObj.model, effort: v };
-              state.settings.defaultOrchestrator = defOrch;
-              syncSettingsModelAndEffortOptions();
-            });
-            return btn;
-          }),
-        );
-      }
-    }
-
-    if (cliHintEl) {
-      const cliDef = state.settings.cliOrchestratorDefaults;
-      cliHintEl.textContent = cliDef
-        ? `CLI ~/.gemini/antigravity-cli/settings.json (read-only seed): ${formatRoleLabel(cliDef.planner, modelOpt)} → ${formatRoleLabel(cliDef.executor, modelOpt)}`
-        : "Saved in AgyRemote config; ~/.gemini/antigravity-cli/settings.json is never modified.";
-    }
-    return;
+  if (state.settings.defaultModel === "orchestrator") {
+    state.settings.defaultModel = "gemini-pro-orchestrator-neon";
   }
+  modelSel.value = state.settings.defaultModel;
 
   const validEffs = getValidEffortsForModel(state.settings.defaultModel);
   if (!validEffs.length) {
@@ -24177,25 +23859,28 @@ function syncSettingsModelAndEffortOptions() {
 
 function renderAllowlistChips() {
   const container = document.getElementById("allowlist-chips");
-  const frag = document.createDocumentFragment();
-  for (const rule of state.settings.allowlist) {
-    const chip = document.createElement("span");
-    chip.className = "chip";
-    const text = document.createElement("span");
-    text.textContent = rule;
-    const rm = document.createElement("button");
-    rm.type = "button";
-    rm.className = "chip-remove";
-    rm.setAttribute("aria-label", `Remove ${rule}`);
-    rm.textContent = "×";
-    rm.addEventListener("click", () => {
-      state.settings.allowlist = state.settings.allowlist.filter((r) => r !== rule);
-      renderAllowlistChips();
-    });
-    chip.append(text, rm);
-    frag.appendChild(chip);
-  }
-  container.replaceChildren(frag);
+  if (!container) return;
+  withPreservedScroll(settingsBodyEl, () => {
+    const frag = document.createDocumentFragment();
+    for (const rule of state.settings.allowlist) {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      const text = document.createElement("span");
+      text.textContent = rule;
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "chip-remove";
+      rm.setAttribute("aria-label", `Remove ${rule}`);
+      rm.textContent = "×";
+      rm.addEventListener("click", () => {
+        state.settings.allowlist = state.settings.allowlist.filter((r) => r !== rule);
+        renderAllowlistChips();
+      });
+      chip.append(text, rm);
+      frag.appendChild(chip);
+    }
+    container.replaceChildren(frag);
+  });
 }
 
 async function loadSecurityPanelData() {
@@ -24211,48 +23896,50 @@ async function loadSecurityPanelData() {
 function renderActiveSessions() {
   const el = document.getElementById("active-sessions-list");
   if (!el) return;
-  const frag = document.createDocumentFragment();
-  for (const s of state.authSessions) {
-    const row = document.createElement("div");
-    row.className = "session-row";
-    const info = document.createElement("div");
-    const dev = document.createElement("div");
-    dev.textContent = `${s.device}${s.current ? " (this browser)" : ""}`;
-    const meta = document.createElement("div");
-    meta.className = "muted tabular";
-    meta.textContent = `${s.ip} · Active ${formatRelativeTime(s.lastSeenAt)}`;
-    info.append(dev, meta);
+  withPreservedScroll(settingsBodyEl, () => {
+    const frag = document.createDocumentFragment();
+    for (const s of state.authSessions) {
+      const row = document.createElement("div");
+      row.className = "session-row";
+      const info = document.createElement("div");
+      const dev = document.createElement("div");
+      dev.textContent = `${s.device}${s.current ? " (this browser)" : ""}`;
+      const meta = document.createElement("div");
+      meta.className = "muted tabular";
+      meta.textContent = `${s.ip} · Active ${formatRelativeTime(s.lastSeenAt)}`;
+      info.append(dev, meta);
 
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "secondary-btn";
-    btn.textContent = "Revoke";
-    btn.addEventListener("click", async () => {
-      try {
-        const res = await apiFetch(`/api/auth/sessions/${encodeURIComponent(s.sid)}`, {
-          method: "DELETE",
-        });
-        if (res.revokedCurrent) {
-          window.location.replace("/login");
-          return;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "secondary-btn";
+      btn.textContent = "Revoke";
+      btn.addEventListener("click", async () => {
+        try {
+          const res = await apiFetch(`/api/auth/sessions/${encodeURIComponent(s.sid)}`, {
+            method: "DELETE",
+          });
+          if (res.revokedCurrent) {
+            window.location.replace("/login");
+            return;
+          }
+          state.authSessions = state.authSessions.filter((x) => x.sid !== s.sid);
+          renderActiveSessions();
+          showToast(`Revoked session (${s.device})`);
+        } catch (err) {
+          showToast(err.message);
         }
-        state.authSessions = state.authSessions.filter((x) => x.sid !== s.sid);
-        renderActiveSessions();
-        showToast(`Revoked session (${s.device})`);
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
-    row.append(info, btn);
-    frag.appendChild(row);
-  }
-  if (!state.authSessions.length) {
-    const empty = document.createElement("div");
-    empty.className = "muted";
-    empty.textContent = "No active sessions found.";
-    frag.appendChild(empty);
-  }
-  el.replaceChildren(frag);
+      });
+      row.append(info, btn);
+      frag.appendChild(row);
+    }
+    if (!state.authSessions.length) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "No active sessions found.";
+      frag.appendChild(empty);
+    }
+    el.replaceChildren(frag);
+  });
 }
 
 let activePairPayload = null;
@@ -24522,6 +24209,10 @@ deviceMenuRevokeEl?.addEventListener("click", () => {
 });
 
 function renderDevicesPanel() {
+  withPreservedScroll(settingsBodyEl, renderDevicesPanelContent);
+}
+
+function renderDevicesPanelContent() {
   const localInput = document.getElementById("set-local-node-label");
   if (localInput && document.activeElement !== localInput) {
     localInput.value = state.localNodeLabel || "Linux";
@@ -25326,22 +25017,6 @@ document.getElementById("set-default-effort").addEventListener("change", (e) => 
 document.getElementById("set-default-mode").addEventListener("change", (e) => {
   state.settings.defaultMode = e.target.value;
 });
-for (const roleKey of ["planner", "executor"]) {
-  document.getElementById(`set-orch-${roleKey}-model`)?.addEventListener("change", (e) => {
-    const defOrch = state.settings.defaultOrchestrator || {
-      planner: { model: "gemini-4-neon", effort: "high" },
-      executor: { model: "gemini-4-hydrogen", effort: "high" },
-    };
-    const nextModel = e.target.value;
-    const prevEff = defOrch[roleKey]?.effort || "high";
-    defOrch[roleKey] = {
-      model: nextModel,
-      effort: clampEffortClient(nextModel, prevEff),
-    };
-    state.settings.defaultOrchestrator = defOrch;
-    syncSettingsModelAndEffortOptions();
-  });
-}
 document.getElementById("set-compact-threshold").addEventListener("input", (e) => {
   state.settings.compactThreshold = Number(e.target.value);
   document.getElementById("compact-threshold-readout").textContent = `${e.target.value}%`;
@@ -25425,53 +25100,55 @@ function getStorageTargetNodeId() {
 function renderStorageStatsGrid(stats) {
   const grid = document.getElementById("storage-stats-grid");
   if (!grid) return;
-  if (!stats || typeof stats !== "object" || stats.totalBytes === undefined) {
-    grid.replaceChildren();
-    return;
-  }
-  const cards = [
-    {
-      label: "Total footprint",
-      value: formatDiskBytes(stats.totalBytes),
-      sub: `${stats.conversationCount || 0} DBs + brain`,
-    },
-    {
-      label: "Conversations",
-      value: formatDiskBytes(stats.conversationsBytes),
-      sub: `${stats.conversationCount || 0} SQLite files`,
-    },
-    {
-      label: "Brain scratch",
-      value: formatDiskBytes(stats.brainScratchBytes),
-      sub: "Safe to prune when idle",
-    },
-    {
-      label: "SQLite ledger",
-      value: stats.ledger
-        ? `${stats.ledger.liveTranscripts || 0} live`
-        : formatDiskBytes(stats.brainLogsBytes),
-      sub: stats.ledger
-        ? `${stats.ledger.deletedTranscripts || 0} deleted kept · ${formatDiskBytes(stats.stateDbBytes)}`
-        : "Brain transcript logs",
-    },
-  ];
-  const frag = document.createDocumentFragment();
-  for (const c of cards) {
-    const card = document.createElement("div");
-    card.className = "storage-stat-card";
-    const lbl = document.createElement("div");
-    lbl.className = "storage-stat-label";
-    lbl.textContent = c.label;
-    const val = document.createElement("div");
-    val.className = "storage-stat-value tabular";
-    val.textContent = c.value;
-    const sub = document.createElement("div");
-    sub.className = "storage-stat-sub";
-    sub.textContent = c.sub;
-    card.append(lbl, val, sub);
-    frag.appendChild(card);
-  }
-  grid.replaceChildren(frag);
+  withPreservedScroll(settingsBodyEl, () => {
+    if (!stats || typeof stats !== "object" || stats.totalBytes === undefined) {
+      grid.replaceChildren();
+      return;
+    }
+    const cards = [
+      {
+        label: "Total footprint",
+        value: formatDiskBytes(stats.totalBytes),
+        sub: `${stats.conversationCount || 0} DBs + brain`,
+      },
+      {
+        label: "Conversations",
+        value: formatDiskBytes(stats.conversationsBytes),
+        sub: `${stats.conversationCount || 0} SQLite files`,
+      },
+      {
+        label: "Brain scratch",
+        value: formatDiskBytes(stats.brainScratchBytes),
+        sub: "Safe to prune when idle",
+      },
+      {
+        label: "SQLite ledger",
+        value: stats.ledger
+          ? `${stats.ledger.liveTranscripts || 0} live`
+          : formatDiskBytes(stats.brainLogsBytes),
+        sub: stats.ledger
+          ? `${stats.ledger.deletedTranscripts || 0} deleted kept · ${formatDiskBytes(stats.stateDbBytes)}`
+          : "Brain transcript logs",
+      },
+    ];
+    const frag = document.createDocumentFragment();
+    for (const c of cards) {
+      const card = document.createElement("div");
+      card.className = "storage-stat-card";
+      const lbl = document.createElement("div");
+      lbl.className = "storage-stat-label";
+      lbl.textContent = c.label;
+      const val = document.createElement("div");
+      val.className = "storage-stat-value tabular";
+      val.textContent = c.value;
+      const sub = document.createElement("div");
+      sub.className = "storage-stat-sub";
+      sub.textContent = c.sub;
+      card.append(lbl, val, sub);
+      frag.appendChild(card);
+    }
+    grid.replaceChildren(frag);
+  });
 }
 
 async function loadStoragePanelData() {
@@ -25812,7 +25489,6 @@ document.getElementById("btn-settings-save").addEventListener("click", async () 
     defaultModel: s.defaultModel,
     defaultEffort: s.defaultEffort,
     defaultMode: s.defaultMode,
-    defaultOrchestrator: s.defaultOrchestrator,
     compactThreshold: s.compactThreshold,
     cliToolPermission: s.cliToolPermission || "",
     ...(typeof s.useG1Credits === "boolean" ? { useG1Credits: s.useG1Credits } : {}),

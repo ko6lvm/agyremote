@@ -84,7 +84,6 @@ function makeMockBridge(id, opts = {}) {
         configOptions: sess.configOptions,
       },
       modelState: id === "agy" ? bridge.chatModelStore.resolve() : null,
-      awaitingProceed: false,
       busy: false,
       messageQueue: [],
     });
@@ -684,7 +683,6 @@ test("createAppServer supports unified single-chat bidirectional handoff (agy ->
         },
         acpAttached: true,
         busy: false,
-        awaitingProceed: false,
         messageQueue: [],
       };
       mockOpenCode.loadedSessions.set(sessionId, reloaded);
