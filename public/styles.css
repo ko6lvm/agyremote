@@ -468,9 +468,39 @@ textarea,
   .code-block pre,
   .code-block-pre
 ) {
-  overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+:is(
+  .chat-list,
+  .message-scroll,
+  .inspector-content,
+  .pane-rail,
+  .pane-scroll,
+  .pane-tree-body,
+  .term-scroll,
+  .context-pane,
+  .settings-scroll,
+  .settings-body,
+  .usage-scroll,
+  .dialog-body-scroll,
+  .dialog-list,
+  .cmd-palette-list,
+  .file-tree,
+  .changes-list,
+  .slash-menu,
+  .model-picker-list,
+  .draft-project-picker-list,
+  .swarm-feed,
+  .swarm-graph-view
+) {
+  overscroll-behavior: contain;
+}
+
+:is(.prose pre, .code-block pre, .code-block-pre) {
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
 }
 
 @supports not (scrollbar-color: auto) {
@@ -2207,6 +2237,9 @@ button.msg-metrics-inline[aria-expanded="true"] .msg-metrics-chevron {
   font-size: 12px;
   line-height: 1.5;
   overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
   white-space: pre;
 }
 
@@ -2257,6 +2290,9 @@ button.msg-metrics-inline[aria-expanded="true"] .msg-metrics-chevron {
   margin: 0;
   padding: 12px;
   overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.55;
@@ -3052,6 +3088,9 @@ details.fork-banner > summary.fork-banner-head::-webkit-details-marker {
   font-size: 11.5px;
   line-height: 1.5;
   overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
   white-space: pre;
 }
 
@@ -3448,6 +3487,9 @@ details.fork-banner > summary.fork-banner-head::-webkit-details-marker {
   font-family: var(--font-mono);
   font-size: 12.5px;
   overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
 }
 
 .permission-actions {
@@ -5383,6 +5425,9 @@ body.is-resizing-inspector .inspector-resizer::after {
   font-size: 12.5px;
   line-height: 1.55;
   overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
   white-space: pre;
 }
 
@@ -11850,6 +11895,17 @@ body.window-unfocused .inspector {
 }
 
 :root[data-desktop-titlebar="windows-overlay"]:not([data-desktop-fullscreen="true"]) .inspector-header :is(button, a, input, select, [role="tab"], [role="button"]) {
+  -webkit-app-region: no-drag;
+}
+
+:root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) body.is-resizing .sidebar-top,
+:root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) body.is-resizing .topbar,
+:root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) body.is-resizing .usage-header,
+:root[data-desktop-titlebar="macos-inset"]:not([data-desktop-fullscreen="true"]) body.is-resizing .inspector-header,
+:root[data-desktop-titlebar="windows-overlay"]:not([data-desktop-fullscreen="true"]) body.is-resizing .sidebar-top,
+:root[data-desktop-titlebar="windows-overlay"]:not([data-desktop-fullscreen="true"]) body.is-resizing .topbar,
+:root[data-desktop-titlebar="windows-overlay"]:not([data-desktop-fullscreen="true"]) body.is-resizing .usage-header,
+:root[data-desktop-titlebar="windows-overlay"]:not([data-desktop-fullscreen="true"]) body.is-resizing .inspector-header {
   -webkit-app-region: no-drag;
 }
 

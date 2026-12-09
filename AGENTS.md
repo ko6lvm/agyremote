@@ -8,7 +8,7 @@ Compact master index and hard invariants for AI agents maintaining **AgyRemote**
 
 - **Versions**: Hub/Backend & Web SPA **`v0.4.9`** ([package.json](package.json)) · Electron Desktop **`v0.5.0`** ([desktop/package.json](desktop/package.json)) · Native Android **`v0.5.0` (`versionCode 16`)** ([native/androidApp/build.gradle.kts](native/androidApp/build.gradle.kts)).
 - **Stack**: Zero external `npm` deps in root (Node.js 22+ ESM with explicit `.js` imports, Python 3 stdlib PTY/ConPTY + Windows inbox PowerShell, vanilla browser HTML/CSS/ESM). Isolated devDeps in `desktop/` (`electron ^45.6.1`, `electron-builder ^26.18.0`); isolated KMP Gradle deps in [native/gradle/libs.versions.toml](native/gradle/libs.versions.toml).
-- **Verified Test Totals**: Root `npm test` = **31 files / 184 cases** · KMP `:shared:desktopTest` = **16 suites / 83 `@Test` cases** · Desktop `npm test` = **1 file / 8 cases**.
+- **Verified Test Totals**: Root `npm test` = **31 files / 185 cases** · KMP `:shared:desktopTest` = **16 suites / 84 `@Test` cases** · Desktop `npm test` = **1 file / 8 cases**.
 
 ---
 
@@ -99,7 +99,7 @@ npm test
 cd desktop && npm run check && npm test && cd ..
 ! grep -nE "color-mix\(|--[a-z0-9-]+-soft|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter" desktop/src/styles.css
 
-# 4. Native KMP shared tests (16 suites, 83 cases) & Kotlin restraint check (when modifying native/)
+# 4. Native KMP shared tests (16 suites, 84 cases) & Kotlin restraint check (when modifying native/)
 cd native && ./gradlew -PenableAndroid=false :shared:desktopTest --rerun-tasks --no-daemon --max-workers=2 --console=plain && cd ..
 ! grep -rnE "FontWeight\.(Bold|SemiBold|ExtraBold)|\"[^\"]*\bSync /quota\b|\.uppercase\(\)\)" native/shared/src/commonMain/kotlin/org/ko6lvm/agyremote/shared/ui/
 ```

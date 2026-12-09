@@ -28,7 +28,7 @@
       if (cs === "light" || cs === "dark") docEl.style.colorScheme = cs;
     } catch {}
   </script>
-  <title>AgyRemote — Antigravity Web UI</title>
+  <title>AgyRemote</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@400..500&family=Google+Sans:wght@400..500&display=swap" rel="stylesheet">
@@ -752,14 +752,6 @@
 
     <!-- Right Collapsible & Resizable Workspace Panel -->
     <aside id="inspector" class="inspector" aria-label="Workspace panel">
-      <div
-        id="inspector-resizer"
-        class="inspector-resizer"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize workspace panel (drag or use arrow keys; double-click to reset)"
-        tabindex="0"
-      ></div>
       <div class="inspector-inner">
         <div class="inspector-header">
           <div class="inspector-tabbar" role="tablist" aria-label="Workspace panels">
@@ -785,6 +777,14 @@
 
         <div id="inspector-content" class="inspector-content"></div>
       </div>
+      <div
+        id="inspector-resizer"
+        class="inspector-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize workspace panel (drag or use arrow keys; double-click to reset)"
+        tabindex="0"
+      ></div>
     </aside>
   </div>
 

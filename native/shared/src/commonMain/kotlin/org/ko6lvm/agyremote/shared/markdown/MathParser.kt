@@ -418,7 +418,7 @@ object MathParser {
             if (firstRest.isNotEmpty()) collected.add(firstRest)
             for (k in (startIdx + 1) until lines.size) {
                 val curTrim = lines[k].trim()
-                if (curTrim.startsWith("```")) return null
+                if (curTrim.startsWith("```") || curTrim.startsWith("~~~")) return null
                 val closeIdx = findUnescapedDelimiter(curTrim, "$$", 0)
                 if (closeIdx != -1 && closeIdx == curTrim.length - 2) {
                     val beforeClose = curTrim.substring(0, closeIdx).trim()
@@ -446,7 +446,7 @@ object MathParser {
             if (firstRest.isNotEmpty()) collected.add(firstRest)
             for (k in (startIdx + 1) until lines.size) {
                 val curTrim = lines[k].trim()
-                if (curTrim.startsWith("```")) return null
+                if (curTrim.startsWith("```") || curTrim.startsWith("~~~")) return null
                 val closeIdx = findUnescapedDelimiter(curTrim, "\\]", 0)
                 if (closeIdx != -1 && closeIdx == curTrim.length - 2) {
                     val beforeClose = curTrim.substring(0, closeIdx).trim()
@@ -477,7 +477,7 @@ object MathParser {
             }
             for (k in (startIdx + 1) until lines.size) {
                 val curTrim = lines[k].trim()
-                if (curTrim.startsWith("```")) return null
+                if (curTrim.startsWith("```") || curTrim.startsWith("~~~")) return null
                 depth += openRe.findAll(curTrim).count()
                 val closes = closeCountRe.findAll(curTrim).count()
                 if (closes > 0) {

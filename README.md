@@ -1,35 +1,120 @@
-# AgyRemote
-yet another multi-ACP client centered around Antigravity ACP.
+  <p align="center">
+  <a href="https://github.com/ko6lvm/agyremote">
+    <img src="./desktop/assets/icon.png" width="80" height="80" alt="AgyRemote logo" />
+  </a>
+</p>
 
-## Features
+<h1 align="center">AgyRemote</h1>
 
-### Chat, Multi-ACP & Agent Control
-- **Multi-ACP backends & mid-chat handoff**: Runs `agy acp --stdio` as primary and optionally co-manages `opencode acp`, with per-host backend switching inside a single unified thread (`Compact` / `Balanced` / `Deep` handoff briefs) and provider filters (`All` / `Agy` / `OpenCode`).
-- **Orchestrator presets, models & modes**: Surfaces live `agy acp` config options and cached `agy models` catalogs across Orchestrator presets (`Neon`, `Carbon`, `Argon`), Gemini, and Third-Party models, with effort tiers (`Low` / `Medium` / `High` / `Extra`) and `Default`, `Accept edits`, `Plan`, and `Turbo` modes (auto-approving routine tools while blocking plan reviews and Plan-mode workspace writes).
-- **Streaming chat, queueing & forking**: Real-time streaming with live elapsed time, TTFT, per-turn token counts, and single-step tok/s; FIFO prompt queue while busy (`send-now`, remove, clear); per-chat draft persistence across reloads; and `/fork` conversation branching.
-- **Interactive approvals & elicitations**: Inline tool permission prompts (with shell-metacharacter-safe command allowlists) and `ask_question` single/multi-select + freeform inputs.
-- **Attachments, skills & rich rendering**: Multi-file uploads up to `6 MiB` (picker, drag-and-drop, clipboard paste), dynamic `/` `SKILL.md` discovery (`workspace > global > plugin`), pure-DOM GFM Markdown, sandboxed image/SVG embeds, native LaTeX-to-MathML Core rendering, Plan/Execution mode banners, and Turn Plan checklists.
+<p align="center">The self-hosted control plane for Antigravity ACP and OpenCode.</p>
 
-### 5-Tab Workspace Inspector
-- **Environment**: ACP/server status, active model/sandbox/policy, read-only Global & Workspace rules, MCPs/skills/artifacts, context-window breakdown, turn spend summary, and live `agy usage` quota bars.
-- **Changes**: Git diff summary (`+N -M`), unified all-diffs view, and single-file diff viewer.
-- **Swarm**: Live read-only `Board | Graph` viewer (`Alt+S`) over `swarm.json` / `members.json` / `board.jsonl` with collapsible roster, Markdown post cards, mention graph, and chronological playback scrubber.
-- **Terminal**: Pooled interactive VT100/xterm terminals (up to 8 per host, 30-minute idle reap) via POSIX PTY, Windows ConPTY (Python/PowerShell), or pipe fallback — multiplexed to remote spokes.
-- **Files**: Workspace-first file tree + session `artifacts/`, inline raster/SVG previews (Preview/Raw toggle), and authenticated external file reading.
+<p align="center">
+  <a href="#quick-start"><strong>Quick start</strong></a> ·
+  <a href="#desktop-app">Desktop</a> ·
+  <a href="#android">Android</a> ·
+  <a href="#pair-another-machine">Multi-device</a> ·
+  <a href="#documentation">Docs</a>
+</p>
 
-### Multi-Device Hub/Spoke Federation
-- **Outbound spoke mesh**: Pair macOS, Windows, and Linux machines (`--spoke`) outbound over `/ws/node` to one always-on Hub (works behind SSH tunnels, Tailscale Serve, or Cloudflare Tunnel + Cloudflare Access) using single-use 10-minute pairing codes and per-node HMAC-SHA256 `AgyNode` auth.
-- **3-lane multiplexed tunnel & offline cache**: Prioritizes terminal I/O and control frames alongside tunneled HTTP, and caches recent spoke transcripts (`40` sessions × `20` messages) in SQLite so chats remain readable, renameable, and organizable when a spoke is offline.
-- **Autostart, opt-in updates & customization sync**: Cross-platform background service setup (`--install-autostart` for macOS LaunchAgent, Windows Task Scheduler, Linux `systemd --user`), opt-in Hub-triggered fast-forward spoke updates (`--auto-update` with `node --check` rollback), and opt-in one-way sync of `~/.gemini/config/{GEMINI.md,rules/*.md,skills/**}` — all lockable per machine via `--lock-machine-config`.
+<!-- Optional hero screenshot, matching t3code's layout:
+<p align="center">
+  <img src="./.github/readme/hero.webp" width="100%" alt="AgyRemote desktop workspace with a live Antigravity thread, Workspace Inspector, and Android client" />
+</p>
+-->
 
-### Usage Analytics, Safety Monitors & Storage Retention
-- **Built-in Usage & Quota analytics**: Step-level token and cost tracking directly from Antigravity transcripts with cross-device/fork deduplication, rolling and custom date windows, Burn Timeline (`Chart | Table`), Per-Chat & Models breakdowns, Step Timeline inspection, and `CSV` / `JSON` / `curl` export.
-- **Live quota calibration & Safety Monitors**: Polls `agy usage --json` (fallback `agy -p /quota`) for Gemini and Claude/3P quota hero cards with implied caps and rollover detection, plus a dedicated **Safety Monitors Burn** breakdown (Stage 2 `sir_flash_lite` and Stage 3 `severe_internal_risks_agy` / `gemini-4-hydrogen-sonar`).
-- **SQLite projects & safe retention**: WAL SQLite (`state.sqlite`) registry supporting workspace folders and folderless projects (`general`), rename/merge/move/non-destructive remove, durable tombstones so spend history survives chat deletion or spoke revocation, symlink-safe scratch pruning, ledger-guarded cleanup (`agy conversations clean --yes` / OpenCode `session/delete`), auto-archive, and `agy conversations compact`.
+AgyRemote runs `agy acp` (and optionally `opencode acp`) on your machines and puts them behind one fast interface. Start a conversation at your computer, switch models or providers mid-conversation, and approve the next step from your laptop or phone.
 
-### Clients, Architecture & Security
-- **Zero-dependency core**: Node.js 22+ ESM HTTP/RFC 6455 WebSocket server, Python 3 stdlib PTY / Windows ConPTY helpers, and vanilla HTML/CSS/ESM Web SPA — zero external `npm` dependencies in the root package.
-- **Web SPA**: Responsive desktop/mobile UI, fuzzy `Cmd/Ctrl+K` Command Palette, `Cmd/Ctrl+,` Settings modal, resizable panes, light/dark/system themes, and per-device Accent & Background presets or custom `#RRGGBB` colors.
-- **Electron Desktop (`desktop/`)**: Sandboxed wrapper for macOS (arm64 DMG, integrated inset titlebar), Windows (NSIS/portable, theme-synced Window Controls Overlay), and Linux (AppImage/deb) with OS `safeStorage` host profiles.
-- **Native Android (`native/`)**: Kotlin / Compose Multiplatform client with `AndroidKeyStore` AES-256-GCM storage, biometric unlock, foreground service keep-alive, notification `Allow`/`Deny` actions, Android Share intake, predictive Back, Canvas LaTeX math, 5-tab Inspector, and Usage & Quota views.
-- **Read-only & loopback-safe by default**: Binds `127.0.0.1:5003`, uses `scrypt` passwords, HMAC-SHA256 cookies/Bearer tokens, rate limiting, and CSRF `Origin` checks; keeps `~/.gemini/*` strictly read-only unless opt-in CLI permission or customization sync is enabled, storing all AgyRemote state atomically (`0600`) under `~/.config/agyremote/`.
+It is built around Google Antigravity CLI, with  support for OpenCode and handoffs between them. Pair your macOS, Windows, and Linux machines to one always-on Hub and control all of them from one place.
+
+## What you get
+
+- **Your choice of ACP servers.** AgyRemote by default drives the `agy` and `opencode` [ACP](https://agentcommunicationprotocol.dev/introduction/welcome$0) servers, and can be easily customized to use any harness that supports ACP.
+- **Cross-harness functionality** Switch between `agy` and `opencode` (and with customization, any harness of your choice).
+- **Web, desktop, and Android.** One host server, and every client stays in sync. Use the web app in any browser, the sandboxed Electron app (macOS, Windows, Linux), or the native KMP Android app.
+- **Remote and multi-device ready.** Run the main server over SSH, Tailscale, or Cloudflare Tunnel, then pair laptops and workstations outbound as spokes. Cached threads stay readable and organizable even when a machine is asleep.
+- **Built-in workspace inspector.** Review git diffs, browse workspace files and artifacts, open pooled PTY/ConPTY terminals on any host, and watch live Swarm boards and mention graphs right beside your chat.
+- **Honest usage and quota tracking for Antigravity.** Inspect per-step token spend, safety monitor burn, and live `agy usage` quotas across every paired machine in SQLite—history survives deleted chats and revoked spokes.
+- **Zero dependencies on the server.** The Hub, Spoke daemon, and Web UI run on plain Node.js 22+, Python 3 stdlib PTY helpers, and vanilla HTML/CSS/ESM. No `node_modules` and no build step in the root package.
+
+## Quick start
+
+### Requirements
+
+- **Node.js 22+** (uses built-in `node:http`, `node:crypto`, `node:sqlite`, `node:test`)
+- **Python 3.10+** (for POSIX PTYs; Windows also supports ConPTY via Python/PowerShell or pipe fallback)
+- **Antigravity CLI (`agy`)** signed in and available on `PATH` (optional: **`opencode`** for OpenCode ACP)
+
+### Run the Hub
+
+Clone the repository, set an access password, and start the server:
+
+~~~bash
+git clone https://github.com/ko6lvm/agyremote.git
+cd agyremote
+node server.js --set-password
+npm start
+~~~
+
+Open `http://127.0.0.1:5003`.
+
+By default, AgyRemote binds to `127.0.0.1:5003` only. To reach it from another device, put it behind an SSH tunnel, Tailscale Serve, or Cloudflare Tunnel:
+
+~~~bash
+ssh -L 5003:127.0.0.1:5003 <host>
+# or
+tailscale serve --bg http://127.0.0.1:5003
+~~~
+
+### Pair another machine
+
+Open **Settings - Devices** in the Hub, click **Add device**, and generate a single-use 10-minute pairing code. On your macOS, Windows, or Linux machine, run:
+
+~~~bash
+AGYREMOTE_PAIR_CODE="agy_pair_..." node server.js --spoke --hub "https://your-hub.example" --label "Mac"
+~~~
+
+After pairing, `node server.js --spoke` reconnects automatically using `~/.config/agyremote/spoke.json`. To run it in the background (LaunchAgent, Windows Task Scheduler, or `systemd --user`):
+
+~~~bash
+node server.js --install-autostart
+~~~
+
+### Desktop app
+
+Standalone sandboxed Electron clients live in [`desktop/`](./desktop) and are built in CI for macOS, Windows, and Linux:
+
+| Platform       | Output                    | Build from source                            |
+| -------------- | ------------------------- | -------------------------------------------- |
+| macOS (arm64)  | `.dmg`                    | `cd desktop && npm ci && npm run dist:mac`   |
+| Windows (x64)  | NSIS installer / portable | `cd desktop && npm ci && npm run dist:win`   |
+| Linux (x64)    | `.AppImage` / `.deb`      | `cd desktop && npm ci && npm run dist:linux` |
+
+### Android
+
+The native Kotlin / Compose Multiplatform client lives in [`native/`](./native) (Android 8.0+ / API 26+). Build it with JDK 21 and Android SDK API 36, or install builds from CI / Firebase App Distribution, then point it at your Hub URL.
+
+## Documentation
+
+- [Overview, CLI flags & operations](./docs/OVERVIEW_AND_OPS.md)
+- [Architecture & security invariants](./docs/ARCHITECTURE.md)
+- [HTTP & WebSocket protocols](./docs/API_AND_PROTOCOLS.md)
+- [Multi-device Hub/Spoke federation](./docs/FEDERATION.md)
+- [Usage, quota & storage retention](./docs/USAGE_QUOTA_AND_STORAGE.md)
+- [Web UI guide](./docs/WEB_UI.md)
+- [Electron desktop & native Android clients](./docs/NATIVE_AND_DESKTOP.md)
+- [Testing & verification](./docs/TESTING.md)
+
+## Development
+
+~~~bash
+# Backend + Web SPA tests (zero external dependencies)
+npm test
+
+# Electron desktop checks & tests
+cd desktop && npm run check && npm test
+
+# Native KMP shared unit tests (no Android SDK required)
+cd native && ./gradlew -PenableAndroid=false :shared:desktopTest
+~~~
+
+See [AGENTS.md](./AGENTS.md) for repository invariants and [docs/TESTING.md](./docs/TESTING.md) for more.

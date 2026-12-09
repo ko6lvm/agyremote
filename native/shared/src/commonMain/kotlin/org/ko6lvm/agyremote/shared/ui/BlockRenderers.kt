@@ -341,13 +341,17 @@ fun buildUserPreviewMarkdown(rawText: String): String {
         truncated = true
     }
     var openFence: String? = null
-    val fenceRe = Regex("^\\s*(```+|~~~+)")
+    val fenceRe = Regex("^\\s*(```+|~~~+)(.*)$")
     for (ln in preview.split("\n")) {
-        val m = fenceRe.find(ln)
-        if (m != null) {
+        val tln = ln.trim()
+        if (openFence == null) {
+            val m = fenceRe.find(tln) ?: continue
             val token = m.groupValues[1]
-            if (openFence == null) openFence = token
-            else if (openFence[0] == token[0] && token.length >= openFence.length) openFence = null
+            val rest = m.groupValues[2]
+            if (token[0] == '`' && '`' in rest) continue
+            openFence = token
+        } else if (tln.length >= openFence.length && tln.all { it == openFence[0] }) {
+            openFence = null
         }
     }
     if (openFence != null) {

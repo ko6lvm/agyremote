@@ -239,6 +239,16 @@ test("getWindowFrameOptions configures hidden inset on macOS, hidden overlay on 
   assert.deepEqual(linuxFrame, { titleBarStyle: "default" });
   assert.equal(linuxFrame.trafficLightPosition, undefined);
   assert.equal(linuxFrame.titleBarOverlay, undefined);
+
+  const connectHtml = fs.readFileSync(path.join(__dirname, "../src/connect.html"), "utf8");
+  const offlineHtml = fs.readFileSync(path.join(__dirname, "../src/offline.html"), "utf8");
+  const mainJs = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  assert.match(connectHtml, /<title>AgyRemote<\/title>/);
+  assert.match(connectHtml, /<h1>AgyRemote<\/h1>/);
+  assert.match(offlineHtml, /<title>AgyRemote<\/title>/);
+  assert.match(mainJs, /title:\s*"AgyRemote"/);
+  assert.match(mainJs, /app\.setName\("AgyRemote"\)/);
+  assert.match(mainJs, /mainWindow\.on\("page-title-updated"[\s\S]*?mainWindow\.setTitle\("AgyRemote"\)/);
 });
 
 test("getWindowsTitleBarOverlay and sanitizeTitleBarOverlayColors validate opaque 6-digit hex colors", () => {

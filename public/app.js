@@ -2098,13 +2098,35 @@ window.addEventListener("resize", () => {
   updateBackdrop();
 });
 
-function isEditableElement(el) {
+const NON_TEXT_INPUT_TYPES = new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "hidden",
+  "image",
+  "radio",
+  "range",
+  "reset",
+  "submit",
+]);
+
+function isTextEditableElement(el) {
   if (!el) return false;
   const tag = String(el.tagName || "").toUpperCase();
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "TEXTAREA") return true;
+  if (tag === "INPUT") {
+    const inputType = String(el.type || el.getAttribute?.("type") || "text").toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(inputType);
+  }
   if (el.isContentEditable || el.getAttribute?.("contenteditable") === "true") return true;
   if (el.closest?.("#prompt-input, [contenteditable='true']")) return true;
   return false;
+}
+
+function isEditableElement(el) {
+  if (!el) return false;
+  return isTextEditableElement(el) || String(el.tagName || "").toUpperCase() === "SELECT";
 }
 
 function hasOpenPopover() {
@@ -3259,10 +3281,19 @@ function handleGlobalKeydown(e) {
       return;
     }
     if (state.inUsage) {
-      if (!isEditableElement(active) || !String(active?.value || "").trim()) {
-        e.preventDefault();
-        setView("chat");
+      if (isTextEditableElement(active) && String(active?.value || "").trim()) {
+        const usageSearchEl = document.getElementById("usage-search");
+        if (active === usageSearchEl) {
+          e.preventDefault();
+          usageSearchEl.value = "";
+          usageSearchEl.dispatchEvent?.(
+            typeof Event === "function" ? new Event("input", { bubbles: true }) : { type: "input" },
+          );
+        }
+        return;
       }
+      e.preventDefault();
+      setView("chat");
       return;
     }
     if (window.innerWidth <= 780 && !document.body.classList.contains("sidebar-collapsed")) {
@@ -8659,15 +8690,16 @@ function buildUserPreviewMarkdown(rawText) {
   }
   let openFence = null;
   for (const ln of preview.split("\n")) {
-    const fm = /^\s*(```+|~~~+)/.exec(ln);
-    if (fm) {
-      const marker = fm[1][0];
-      if (!openFence) openFence = fm[1];
-      else if (openFence[0] === marker && fm[1].length >= openFence.length) openFence = null;
+    const tln = ln.trim();
+    if (!openFence) {
+      const fo = parseCodeFenceOpen(tln);
+      if (fo && !fo.singleLine) openFence = { char: fo.char, len: fo.len };
+    } else if (isCodeFenceClose(tln, openFence.char, openFence.len)) {
+      openFence = null;
     }
   }
   if (openFence) {
-    return `${preview}\n${openFence}`;
+    return `${preview}\n${openFence.char.repeat(openFence.len)}`;
   }
   return truncated ? `${preview}…` : preview;
 }
@@ -12567,6 +12599,35 @@ function isPipeTableStart(lines, idx) {
   return head.startsWith("|") && sep.startsWith("|") && isTableSeparatorRow(sep);
 }
 
+function parseCodeFenceOpen(trimmedLine) {
+  const m = /^(`{3,}|~{3,})(.*)$/.exec(trimmedLine);
+  if (!m) return null;
+  const marker = m[1];
+  const char = marker[0];
+  const len = marker.length;
+  const rest = m[2];
+  if (char === "`") {
+    const trimmedRest = rest.trimEnd();
+    if (trimmedRest.endsWith(marker) && trimmedRest.length > len) {
+      const inner = trimmedRest.slice(0, -len);
+      if (!inner.includes(marker)) {
+        return { singleLine: true, code: inner.trim(), lang: "code", char, len };
+      }
+    }
+    // CommonMark §4.5: backtick fence info strings cannot contain backticks
+    if (rest.includes("`")) return null;
+  }
+  return { singleLine: false, lang: rest.trim(), char, len };
+}
+
+function isCodeFenceClose(trimmedLine, fenceChar, fenceLen) {
+  if (trimmedLine.length < fenceLen) return false;
+  for (let idx = 0; idx < trimmedLine.length; idx += 1) {
+    if (trimmedLine[idx] !== fenceChar) return false;
+  }
+  return true;
+}
+
 function buildMarkdownCodeBlock(codeStr, langLabel = "text") {
   const cb = document.createElement("div");
   cb.className = "code-block";
@@ -12640,18 +12701,18 @@ function renderMarkdownToFragment(
       continue;
     }
 
-    // Fenced code block (single-line ```...``` or multi-line ```lang ... ```)
-    if (trimmed.startsWith("```")) {
-      const singleLineMatch = /^```(.+)```\s*$/.exec(trimmed);
-      if (singleLineMatch && !singleLineMatch[1].includes("```")) {
-        frag.appendChild(buildMarkdownCodeBlock(singleLineMatch[1].trim(), "code"));
+    // Fenced code block (single-line ```...``` or multi-line ```/~~~ of length >= 3)
+    const fenceOpen = parseCodeFenceOpen(trimmed);
+    if (fenceOpen) {
+      if (fenceOpen.singleLine) {
+        frag.appendChild(buildMarkdownCodeBlock(fenceOpen.code, fenceOpen.lang || "code"));
         i += 1;
         continue;
       }
-      const langLabel = trimmed.slice(3).trim() || "text";
+      const langLabel = fenceOpen.lang || "text";
       const codeLines = [];
       i += 1;
-      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+      while (i < lines.length && !isCodeFenceClose(lines[i].trim(), fenceOpen.char, fenceOpen.len)) {
         codeLines.push(lines[i]);
         i += 1;
       }
@@ -12852,7 +12913,7 @@ function renderMarkdownToFragment(
       if (!t) break;
       if (
         paraLines.length > 0 &&
-        (t.startsWith("```") ||
+        (Boolean(parseCodeFenceOpen(t)) ||
           t.startsWith(">") ||
           /^(#{1,4})\s+/.test(t) ||
           /^[-*+]\s+/.test(t) ||
@@ -15388,15 +15449,16 @@ function buildSwarmPreviewMarkdown(rawText) {
   }
   let openFence = null;
   for (const ln of preview.split("\n")) {
-    const fm = /^\s*(```+|~~~+)/.exec(ln);
-    if (fm) {
-      const marker = fm[1][0];
-      if (!openFence) openFence = fm[1];
-      else if (openFence[0] === marker && fm[1].length >= openFence.length) openFence = null;
+    const tln = ln.trim();
+    if (!openFence) {
+      const fo = parseCodeFenceOpen(tln);
+      if (fo && !fo.singleLine) openFence = { char: fo.char, len: fo.len };
+    } else if (isCodeFenceClose(tln, openFence.char, openFence.len)) {
+      openFence = null;
     }
   }
   if (openFence) {
-    return `${preview}\n${openFence}`;
+    return `${preview}\n${openFence.char.repeat(openFence.len)}`;
   }
   return truncated ? `${preview}…` : preview;
 }
@@ -17063,34 +17125,121 @@ function attachPaneResizer({
   applyWidth(savedWidth, false);
 
   let activePointerId = null;
+  let activePointerType = "mouse";
+  let startWidth = savedWidth;
   let lastWidth = savedWidth;
+  let lastHandledMoveEvent = null;
 
-  resizer.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    activePointerId = e.pointerId;
-    resizer.setPointerCapture?.(e.pointerId);
-    document.body.classList.add("is-resizing", bodyResizeClass);
-    lastWidth = applyWidth(getWidthFromPointer(e), false);
-  });
-
-  resizer.addEventListener("pointermove", (e) => {
-    if (activePointerId !== e.pointerId) return;
-    lastWidth = applyWidth(getWidthFromPointer(e), false);
-  });
-
-  const finishResize = (e) => {
-    if (activePointerId !== e.pointerId) return;
-    activePointerId = null;
-    if (resizer.hasPointerCapture?.(e.pointerId)) {
-      resizer.releasePointerCapture?.(e.pointerId);
-    }
-    document.body.classList.remove("is-resizing", bodyResizeClass);
-    applyWidth(lastWidth, true);
+  const detachGlobalListeners = () => {
+    window.removeEventListener?.("pointermove", onPointerMove, true);
+    window.removeEventListener?.("pointerup", onPointerEnd, true);
+    window.removeEventListener?.("pointercancel", onPointerEnd, true);
+    window.removeEventListener?.("mouseup", onMouseUpFallback, true);
+    window.removeEventListener?.("contextmenu", onForcedEnd, true);
+    window.removeEventListener?.("keydown", onKeyDownWhileResizing, true);
+    window.removeEventListener?.("blur", onForcedEnd);
+    document.removeEventListener?.("visibilitychange", onVisibilityChange);
   };
 
-  resizer.addEventListener("pointerup", finishResize);
-  resizer.addEventListener("pointercancel", finishResize);
+  const attachGlobalListeners = () => {
+    detachGlobalListeners();
+    window.addEventListener?.("pointermove", onPointerMove, true);
+    window.addEventListener?.("pointerup", onPointerEnd, true);
+    window.addEventListener?.("pointercancel", onPointerEnd, true);
+    window.addEventListener?.("mouseup", onMouseUpFallback, true);
+    window.addEventListener?.("contextmenu", onForcedEnd, true);
+    window.addEventListener?.("keydown", onKeyDownWhileResizing, true);
+    window.addEventListener?.("blur", onForcedEnd);
+    document.addEventListener?.("visibilitychange", onVisibilityChange);
+  };
+
+  const finishResize = (e = null, { force = false, revert = false } = {}) => {
+    if (activePointerId === null) return;
+    if (!force && e && typeof e.pointerId === "number" && e.pointerId !== activePointerId) {
+      return;
+    }
+    const pointerId = activePointerId;
+    activePointerId = null;
+    lastHandledMoveEvent = null;
+    detachGlobalListeners();
+    try {
+      if (resizer.hasPointerCapture?.(pointerId)) {
+        resizer.releasePointerCapture?.(pointerId);
+      }
+    } catch {}
+    document.body.classList.remove("is-resizing", bodyResizeClass);
+    const targetWidth = revert ? startWidth : lastWidth;
+    lastWidth = applyWidth(targetWidth, true);
+  };
+
+  const onPointerMove = (e) => {
+    if (activePointerId === null) return;
+    if (e && e === lastHandledMoveEvent) return;
+    lastHandledMoveEvent = e || null;
+    if (typeof e?.pointerId === "number" && e.pointerId !== activePointerId) return;
+    const pType = e?.pointerType || activePointerType;
+    if (pType !== "touch" && typeof e?.buttons === "number" && (e.buttons & 1) === 0) {
+      finishResize(e, { force: true });
+      return;
+    }
+    lastWidth = applyWidth(getWidthFromPointer(e), false);
+  };
+
+  const onPointerEnd = (e) => {
+    finishResize(e);
+  };
+
+  const onForcedEnd = (e) => {
+    finishResize(e, { force: true });
+  };
+
+  const onMouseUpFallback = (e) => {
+    if (activePointerId === null || activePointerType === "touch") return;
+    if (typeof e?.button === "number" && e.button !== 0 && typeof e?.buttons === "number" && (e.buttons & 1) !== 0) {
+      return;
+    }
+    finishResize(e, { force: true });
+  };
+
+  const onVisibilityChange = () => {
+    if (document.visibilityState === "hidden") {
+      finishResize(null, { force: true });
+    }
+  };
+
+  const onKeyDownWhileResizing = (e) => {
+    if (e?.key !== "Escape") return;
+    e.preventDefault?.();
+    e.stopPropagation?.();
+    finishResize(null, { force: true, revert: true });
+  };
+
+  resizer.addEventListener("dragstart", (e) => {
+    e?.preventDefault?.();
+  });
+
+  resizer.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.ctrlKey) return;
+    e.preventDefault?.();
+    if (activePointerId !== null) {
+      finishResize(null, { force: true });
+    }
+    startWidth = getCurrentWidth();
+    activePointerId = typeof e.pointerId === "number" ? e.pointerId : 0;
+    activePointerType = e.pointerType || "mouse";
+    lastHandledMoveEvent = null;
+    document.body.classList.add("is-resizing", bodyResizeClass);
+    attachGlobalListeners();
+    try {
+      resizer.setPointerCapture?.(activePointerId);
+    } catch {}
+    lastWidth = applyWidth(getWidthFromPointer(e), false);
+  });
+
+  resizer.addEventListener("pointermove", onPointerMove);
+  resizer.addEventListener("pointerup", onPointerEnd);
+  resizer.addEventListener("pointercancel", onPointerEnd);
+  resizer.addEventListener("lostpointercapture", onPointerEnd);
 
   resizer.addEventListener("dblclick", () => {
     lastWidth = applyWidth(defaultPx, true);
@@ -18536,22 +18685,21 @@ function parseMarkdownToComposerFragment(md) {
     const line = lines[i];
     const trimmed = line.trim();
 
-    if (trimmed.startsWith("```")) {
-      const singleLineMatch = /^```(.+)```\s*$/.exec(trimmed);
-      if (singleLineMatch && !singleLineMatch[1].includes("```")) {
-        frag.appendChild(buildComposerCodeBlockEl(singleLineMatch[1].trim(), ""));
+    const fenceOpen = parseCodeFenceOpen(trimmed);
+    if (fenceOpen) {
+      if (fenceOpen.singleLine) {
+        frag.appendChild(buildComposerCodeBlockEl(fenceOpen.code, ""));
         i += 1;
         continue;
       }
-      const lang = trimmed.slice(3).trim();
       const codeLines = [];
       i += 1;
-      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+      while (i < lines.length && !isCodeFenceClose(lines[i].trim(), fenceOpen.char, fenceOpen.len)) {
         codeLines.push(lines[i]);
         i += 1;
       }
       if (i < lines.length) i += 1;
-      frag.appendChild(buildComposerCodeBlockEl(codeLines.join("\n"), lang));
+      frag.appendChild(buildComposerCodeBlockEl(codeLines.join("\n"), fenceOpen.lang));
       continue;
     }
 

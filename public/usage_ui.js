@@ -7,6 +7,18 @@
   const PRESETS = ["30m", "1h", "5h", "24h", "7d"];
   const SVG_NS = "http://www.w3.org/2000/svg";
   const POOL_CACHE_PREF_KEY = "agyremote_pool_cache_pref";
+  const NON_TEXT_INPUT_TYPES = new Set([
+    "button",
+    "checkbox",
+    "color",
+    "file",
+    "hidden",
+    "image",
+    "radio",
+    "range",
+    "reset",
+    "submit",
+  ]);
 
   const EFFORT_SUFFIX_RE = /^(.+)-(minimal|low|medium|high|xhigh|max)$/i;
   const EFFORT_ORDER = {
@@ -4097,9 +4109,13 @@
         if (!isActiveView()) return;
         if (chatDialog?.open || calDialog?.open) return;
         const target = e.target;
-        const tag = target?.tagName || "";
+        const tag = String(target?.tagName || "").toUpperCase();
+        const inputType =
+          tag === "INPUT"
+            ? String(target?.type || target?.getAttribute?.("type") || "text").toLowerCase()
+            : "";
         const inEditable =
-          tag === "INPUT" ||
+          (tag === "INPUT" && !NON_TEXT_INPUT_TYPES.has(inputType)) ||
           tag === "TEXTAREA" ||
           tag === "SELECT" ||
           Boolean(target?.isContentEditable);

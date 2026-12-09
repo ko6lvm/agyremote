@@ -765,7 +765,7 @@
       if (firstRest) collected.push(firstRest);
       for (let k = startIdx + 1; k < lines.length; k += 1) {
         const curTrim = String(lines[k] || "").trim();
-        if (curTrim.startsWith("```")) return null;
+        if (curTrim.startsWith("```") || curTrim.startsWith("~~~")) return null;
         const closeIdx = findUnescapedDelimiter(curTrim, "$$", 0);
         if (closeIdx !== -1 && closeIdx === curTrim.length - 2) {
           const beforeClose = curTrim.slice(0, closeIdx).trim();
@@ -793,7 +793,7 @@
       if (firstRest) collected.push(firstRest);
       for (let k = startIdx + 1; k < lines.length; k += 1) {
         const curTrim = String(lines[k] || "").trim();
-        if (curTrim.startsWith("```")) return null;
+        if (curTrim.startsWith("```") || curTrim.startsWith("~~~")) return null;
         const closeIdx = findUnescapedDelimiter(curTrim, "\\]", 0);
         if (closeIdx !== -1 && closeIdx === curTrim.length - 2) {
           const beforeClose = curTrim.slice(0, closeIdx).trim();
@@ -821,7 +821,7 @@
       for (let k = startIdx + 1; k < lines.length; k += 1) {
         const curLine = String(lines[k] || "");
         const curTrim = curLine.trim();
-        if (curTrim.startsWith("```")) return null;
+        if (curTrim.startsWith("```") || curTrim.startsWith("~~~")) return null;
         const opens = curTrim.match(openRe);
         if (opens) depth += opens.length;
         const closes = curTrim.match(new RegExp(`\\\\end\\{${escapedName}\\}`, "g"));

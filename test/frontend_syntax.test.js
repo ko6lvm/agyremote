@@ -26,6 +26,9 @@ test("all backend and frontend JS files pass individual node --check syntax vali
 
 test("public/app.js and public/usage_ui.js boot cleanly against index.html DOM IDs and update ACP status", async () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const loginHtml = fs.readFileSync(path.join(ROOT_DIR, "public/login.html"), "utf8");
+  assert.match(html, /<title>AgyRemote<\/title>/);
+  assert.match(loginHtml, /<title>AgyRemote<\/title>/);
   const usageJs = fs.readFileSync(path.join(ROOT_DIR, "public/usage_ui.js"), "utf8");
   const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
   const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
@@ -1218,7 +1221,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
 
   try {
     vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, copyDetailsOpenState, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, loadStoragePanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey, getModelBrand, isMissingRoute404, wireAnimatedDetails, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, activateSettingsPanel, animateCollapsiblePanel, renderPlanModeBlock, renderChecklistCard, toggleArchiveSession, animateArchiveChatRow, attachLocalFile, renderAttachmentChips, extractFilesFromDataTransfer, beginBottomScrollAnchor, openCommandPalette, closeCommandPalette, formatModelShortName, getEffectiveConfigOptions, getValidEffortsForModel, getAgyCatalogForNode, cacheAgyConfigOptions, buildDraftProjectOptions, resolveDefaultDraftProject, findPreferredLinuxNodeId, selectDraftProject, renderDraftProjectMenu, syncDraftProjectControl, readLastDraftProject, saveLastDraftProject };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, copyDetailsOpenState, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseMarkdownToComposerFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, loadStoragePanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey, getModelBrand, isMissingRoute404, wireAnimatedDetails, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, activateSettingsPanel, animateCollapsiblePanel, renderPlanModeBlock, renderChecklistCard, toggleArchiveSession, animateArchiveChatRow, attachLocalFile, renderAttachmentChips, extractFilesFromDataTransfer, beginBottomScrollAnchor, openCommandPalette, closeCommandPalette, formatModelShortName, getEffectiveConfigOptions, getValidEffortsForModel, getAgyCatalogForNode, cacheAgyConfigOptions, buildDraftProjectOptions, resolveDefaultDraftProject, findPreferredLinuxNodeId, selectDraftProject, renderDraftProjectMenu, syncDraftProjectControl, readLastDraftProject, saveLastDraftProject };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
     const draftProjMenuEl = getEl("draft-project-menu");
@@ -2047,6 +2050,72 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.ok(adversarialFrag.childNodes.length >= 1);
     assert.ok(Date.now() - t0 < 200, "adversarial inline delimiters should stay linear");
 
+    // CommonMark nested/variable-length backtick & tilde fenced code blocks
+    const nestedBacktickMd = [
+      "````markdown",
+      "# Title",
+      "",
+      "```bash",
+      "npm start",
+      "```",
+      "",
+      "Done",
+      "````",
+    ].join("\n");
+    const nestedBacktickFrag = ex.renderMarkdownToFragment(nestedBacktickMd);
+    const nestedBacktickBlocks = nestedBacktickFrag.querySelectorAll(".code-block");
+    assert.equal(nestedBacktickBlocks.length, 1);
+    assert.equal(nestedBacktickBlocks[0].querySelectorAll("span")[0]?.textContent, "markdown");
+    assert.ok(nestedBacktickBlocks[0].querySelectorAll("code")[0]?.textContent.includes("```bash\nnpm start\n```"));
+
+    const tildeWithBackticksMd = [
+      "~~~markdown",
+      "```bash",
+      "echo hi",
+      "```",
+      "~~~",
+    ].join("\n");
+    const tildeFrag = ex.renderMarkdownToFragment(tildeWithBackticksMd);
+    assert.equal(tildeFrag.querySelectorAll(".code-block").length, 1);
+    assert.ok(tildeFrag.querySelectorAll("code")[0]?.textContent.includes("```bash"));
+
+    const nestedTildeMd = [
+      "~~~~md",
+      "~~~bash",
+      "echo nested",
+      "~~~",
+      "~~~~",
+    ].join("\n");
+    const nestedTildeFrag = ex.renderMarkdownToFragment(nestedTildeMd);
+    assert.equal(nestedTildeFrag.querySelectorAll(".code-block").length, 1);
+    assert.equal(nestedTildeFrag.querySelectorAll(".code-block")[0].querySelectorAll("span")[0]?.textContent, "md");
+    assert.ok(nestedTildeFrag.querySelectorAll("code")[0]?.textContent.includes("~~~bash"));
+
+    const paraThenTildeFrag = ex.renderMarkdownToFragment("Intro\n~~~js\nconst x = 1;\n~~~");
+    assert.equal(paraThenTildeFrag.querySelectorAll("p").length, 1);
+    assert.equal(paraThenTildeFrag.querySelectorAll(".code-block").length, 1);
+
+    const twoInlineSpansFrag = ex.renderMarkdownToFragment("```a``` and ```b```");
+    assert.equal(twoInlineSpansFrag.querySelectorAll(".code-block").length, 0);
+    assert.equal(twoInlineSpansFrag.querySelectorAll("p").length, 1);
+
+    const singleLineCodeFrag = ex.renderMarkdownToFragment("```npm test```");
+    assert.equal(singleLineCodeFrag.querySelectorAll(".code-block").length, 1);
+    assert.equal(singleLineCodeFrag.querySelectorAll("code")[0]?.textContent, "npm test");
+
+    const tildeMathFrag = ex.renderMarkdownToFragment("~~~math\nx^2 + 1\n~~~");
+    assert.equal(tildeMathFrag.querySelectorAll(".md-math-block").length, 1);
+
+    const composerNestedFrag = ex.parseMarkdownToComposerFragment(nestedBacktickMd);
+    assert.equal(composerNestedFrag.querySelectorAll(".composer-codeblock").length, 1);
+    assert.ok(composerNestedFrag.querySelectorAll(".composer-codeblock")[0]?.textContent.includes("```bash"));
+
+    const unclosed4Bt = Array.from({ length: 14 }, (_, idx) =>
+      idx === 0 ? "````markdown" : idx === 3 ? "````bash" : `line ${idx}`,
+    ).join("\n");
+    assert.ok(ex.buildUserPreviewMarkdown(unclosed4Bt).endsWith("\n````"));
+    assert.ok(ex.buildSwarmPreviewMarkdown(unclosed4Bt).endsWith("\n````"));
+
     // Rapid streaming session_update chunks coalesce cleanly instead of rebuilding DOM on every token
     fakeWs.emitMessage({
       type: "session_update",
@@ -2681,6 +2750,30 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.match(stylesCss, /\.prose\s*\{[^}]*min-width:\s*0/);
     assert.match(stylesCss, /\.code-block\s*\{[^}]*min-width:\s*0/);
     assert.match(stylesCss, /\.code-block\s*\{[^}]*max-width:\s*100%/);
+
+    // Code and command blocks must allow vertical wheel/touch chaining to parent scroll containers
+    const overscrollContainIsMatch = /:is\(([^)]+)\)\s*\{\s*overscroll-behavior:\s*contain;\s*\}/.exec(stylesCss);
+    assert.ok(overscrollContainIsMatch, "expected shared vertical scroll overscroll-behavior: contain rule");
+    assert.doesNotMatch(overscrollContainIsMatch[1], /\.prose pre|\.code-block pre|\.code-block-pre/);
+    assert.match(
+      stylesCss,
+      /:is\(\s*\.prose pre,\s*\.code-block pre,\s*\.code-block-pre\s*\)\s*\{[^}]*overscroll-behavior-x:\s*contain;[^}]*overscroll-behavior-y:\s*auto;/,
+    );
+    for (const sel of [
+      "\\.code-block pre",
+      "\\.doc-code",
+      "\\.tool-body",
+      "\\.cmd-output",
+      "\\.permission-cmd",
+    ]) {
+      const ruleMatch = new RegExp(`(?:^|\\n)${sel}\\s*\\{([^}]+)\\}`).exec(stylesCss);
+      assert.ok(ruleMatch, `expected CSS rule for ${sel}`);
+      assert.match(ruleMatch[1], /overflow-x:\s*auto;/);
+      assert.match(ruleMatch[1], /overflow-y:\s*hidden;/);
+      assert.match(ruleMatch[1], /overscroll-behavior-x:\s*contain;/);
+      assert.match(ruleMatch[1], /overscroll-behavior-y:\s*auto;/);
+      assert.doesNotMatch(ruleMatch[1], /\boverscroll-behavior:\s*contain;/);
+    }
 
     const timerSess = { sessionId: "s-timer", cwd: "/home/u/Projects/agyremote", busy: false, busyStartedAt: null, messages: [] };
     ex.mergeSessionMeta(timerSess, { busy: true, busyStartedAt: 1700000123456 });
@@ -7244,7 +7337,14 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
   const getEl = (id) => {
     if (!htmlIds.has(id)) return null;
     if (!elCache.has(id)) {
-      const tag = id === "cmd-palette-input" || id === "chat-search" ? "INPUT" : id.endsWith("-dialog") ? "DIALOG" : "DIV";
+      const tag =
+        id === "cmd-palette-input" || id === "chat-search" || id === "usage-search"
+          ? "INPUT"
+          : id === "usage-project-select" || id === "usage-pool-select"
+            ? "SELECT"
+            : id.endsWith("-dialog")
+              ? "DIALOG"
+              : "DIV";
       elCache.set(id, makeEl(tag, id));
     }
     return elCache.get(id);
@@ -7477,7 +7577,7 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
     vm.runInNewContext(
       js +
-        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, sendPromptText, setView, openSettingsView, closeSettingsModal, showToast, applySidebarWidth, clampInspectorWidth, scoreFuzzyMatch, scheduleSessionPrefetch, cancelScheduledSessionPrefetch, saveScrollPositionForSession, restoreScrollPositionForSession, getOrderedVisibleSidebarSessions, refreshEnvironment, renderEnvironmentPane, reconcileCachedSession, switchInspectorTab, normalizeHexColor, getContrastingFg, computeCustomAccentVars, computeCustomBgVars, applyAppearanceColors, RECONCILE_FRESH_MS };",
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, sendPromptText, setView, openSettingsView, closeSettingsModal, showToast, applySidebarWidth, clampInspectorWidth, scoreFuzzyMatch, scheduleSessionPrefetch, cancelScheduledSessionPrefetch, saveScrollPositionForSession, restoreScrollPositionForSession, getOrderedVisibleSidebarSessions, refreshEnvironment, renderEnvironmentPane, reconcileCachedSession, switchInspectorTab, normalizeHexColor, getContrastingFg, computeCustomAccentVars, computeCustomBgVars, applyAppearanceColors, isEditableElement, isTextEditableElement, RECONCILE_FRESH_MS };",
       win,
       { filename: "public/app.js" },
     );
@@ -7726,6 +7826,42 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
 
     getEl("chat-search").focus();
     assert.equal(fireKey({ key: "/", code: "Slash" }), false);
+
+    // Checkbox/switch toggles (default .value === "on") must NOT block '/' or Escape in Usage
+    const fakeCheckbox = win.document.createElement("input");
+    fakeCheckbox.type = "checkbox";
+    fakeCheckbox.value = "on";
+    assert.equal(ex.isTextEditableElement(fakeCheckbox), false);
+    assert.equal(ex.isEditableElement(fakeCheckbox), false);
+    fakeCheckbox.focus();
+    assert.equal(fireKey({ key: "/", code: "Slash" }), true);
+    assert.equal(win.document.activeElement, getEl("prompt-input"));
+
+    ex.setView("usage");
+    assert.equal(ex.state.inUsage, true);
+    fakeCheckbox.focus();
+    assert.equal(fireKey({ key: "Escape", code: "Escape" }), true);
+    assert.equal(ex.state.inUsage, false);
+    assert.equal(ex.state.activeView, "chat");
+
+    ex.setView("usage");
+    const projSel = getEl("usage-project-select");
+    projSel.value = "all";
+    projSel.focus();
+    assert.equal(fireKey({ key: "Escape", code: "Escape" }), true);
+    assert.equal(ex.state.inUsage, false);
+
+    ex.setView("usage");
+    const usageSearch = getEl("usage-search");
+    usageSearch.type = "search";
+    usageSearch.value = "claude";
+    usageSearch.focus();
+    assert.equal(fireKey({ key: "Escape", code: "Escape" }), true);
+    assert.equal(usageSearch.value, "");
+    assert.equal(ex.state.inUsage, true);
+    assert.equal(fireKey({ key: "Escape", code: "Escape" }), true);
+    assert.equal(ex.state.inUsage, false);
+    assert.equal(ex.state.activeView, "chat");
 
     const termHost = makeEl("DIV");
     termHost.classList.add("term-input");
@@ -9198,6 +9334,484 @@ test("public/app.js preserves scroll positions across sidebar, chat feed, all in
     assert.equal(settingsBody.scrollTop, 260);
     ex.activateSettingsPanel("devices");
     assert.equal(settingsBody.scrollTop, 0);
+  } finally {
+    for (const id of timers) clearTimeout(id);
+  }
+});
+
+test("pane resizers (#inspector-resizer / #sidebar-resizer) never get stuck in resizing state on macOS capture loss, missed pointerup, or titlebar drag", async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, "public/index.html"), "utf8");
+  const stylesCss = fs.readFileSync(path.join(ROOT_DIR, "public/styles.css"), "utf8");
+  const usageJs = fs.readFileSync(path.join(ROOT_DIR, "public/usage_ui.js"), "utf8");
+  const mathJs = fs.readFileSync(path.join(ROOT_DIR, "public/math_renderer.js"), "utf8");
+  const js = fs.readFileSync(path.join(ROOT_DIR, "public/app.js"), "utf8");
+  const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+
+  const timers = [];
+  const elCache = new Map();
+  let win = null;
+
+  const makeListenerStore = () => {
+    const entries = new Map();
+    const toCapture = (opts) => (typeof opts === "boolean" ? opts : Boolean(opts?.capture));
+    return {
+      add(type, fn, opts) {
+        const cap = toCapture(opts);
+        const arr = entries.get(type) || [];
+        if (!arr.some((e) => e.fn === fn && e.capture === cap)) {
+          arr.push({ fn, capture: cap });
+          entries.set(type, arr);
+        }
+      },
+      remove(type, fn, opts) {
+        const cap = toCapture(opts);
+        const arr = entries.get(type);
+        if (!arr) return;
+        const next = arr.filter((e) => !(e.fn === fn && e.capture === cap));
+        if (next.length) entries.set(type, next);
+        else entries.delete(type);
+      },
+      dispatch(ev) {
+        const arr = [...(entries.get(ev.type) || [])];
+        for (const item of arr) item.fn(ev);
+      },
+      count(type) {
+        return (entries.get(type) || []).length;
+      },
+    };
+  };
+
+  const makeEl = (tag = "DIV", id = "") => {
+    const attrs = new Map();
+    const classes = new Set();
+    const listeners = makeListenerStore();
+    const styleProps = new Map();
+    const capturedPointers = new Set();
+    const el = {
+      nodeType: 1,
+      id,
+      tagName: String(tag || "DIV").toUpperCase(),
+      dataset: {},
+      childNodes: [],
+      children: [],
+      childElementCount: 0,
+      parentNode: null,
+      style: {
+        setProperty(k, v) { styleProps.set(k, String(v)); },
+        getPropertyValue(k) { return styleProps.get(k) || ""; },
+        removeProperty(k) { styleProps.delete(k); },
+      },
+      classList: {
+        add(...xs) { xs.forEach((x) => classes.add(x)); el.className = [...classes].join(" "); },
+        remove(...xs) { xs.forEach((x) => classes.delete(x)); el.className = [...classes].join(" "); },
+        toggle(x, f) {
+          const on = f === undefined ? !classes.has(x) : Boolean(f);
+          if (on) classes.add(x); else classes.delete(x);
+          el.className = [...classes].join(" ");
+        },
+        contains(x) { return classes.has(x); },
+      },
+      hidden: false,
+      textContent: "",
+      innerHTML: "",
+      value: "",
+      checked: false,
+      disabled: false,
+      open: false,
+      scrollTop: 0,
+      scrollLeft: 0,
+      scrollHeight: 0,
+      clientHeight: 600,
+      _throwOnCapture: false,
+      setPointerCapture(pointerId) {
+        if (el._throwOnCapture) throw new Error("NotFoundError: Invalid pointerId");
+        capturedPointers.add(pointerId);
+      },
+      hasPointerCapture(pointerId) {
+        return capturedPointers.has(pointerId);
+      },
+      releasePointerCapture(pointerId) {
+        if (el._throwOnCapture) throw new Error("NotFoundError: Failed to release");
+        capturedPointers.delete(pointerId);
+      },
+      addEventListener(type, fn, opts) { listeners.add(type, fn, opts); },
+      removeEventListener(type, fn, opts) { listeners.remove(type, fn, opts); },
+      dispatchEvent(ev) { listeners.dispatch(ev); },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+      contains(target) { return target === el; },
+      closest() { return null; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      append(...nodes) { el.childNodes.push(...nodes); },
+      appendChild(c) { el.childNodes.push(c); return c; },
+      replaceChildren(...nodes) { el.childNodes = [...nodes]; },
+      focus() {},
+      blur() {},
+      select() {},
+      setSelectionRange() {},
+      click() {},
+      scrollTo() {},
+      scrollIntoView() {},
+      getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 100, height: 100 }; },
+      matches() { return false; },
+      getAnimations() { return []; },
+      showPopover() {},
+      hidePopover() {},
+      showModal() { el.open = true; },
+      close() { el.open = false; },
+    };
+    return el;
+  };
+
+  const getEl = (id) => {
+    if (!htmlIds.has(id)) return null;
+    if (!elCache.has(id)) {
+      const tag = id.endsWith("-dialog") ? "DIALOG" : "DIV";
+      elCache.set(id, makeEl(tag, id));
+    }
+    return elCache.get(id);
+  };
+
+  const docEl = makeEl("HTML", "html");
+  const bodyEl = makeEl("BODY", "body");
+  const localStore = new Map();
+  const sessionStore = new Map();
+  const winListeners = makeListenerStore();
+  const docListeners = makeListenerStore();
+
+  const doc = {
+    hidden: false,
+    visibilityState: "visible",
+    activeElement: bodyEl,
+    hasFocus: () => true,
+    documentElement: docEl,
+    body: bodyEl,
+    fonts: { ready: Promise.resolve() },
+    getElementById: (id) => getEl(id),
+    querySelector: () => makeEl(),
+    querySelectorAll: () => [],
+    createElement: (tag) => makeEl(String(tag || "div").toUpperCase()),
+    createElementNS: (_ns, tag) => makeEl(String(tag || "svg").toUpperCase()),
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t ?? "") }),
+    createDocumentFragment: () => makeEl("#FRAG"),
+    addEventListener(type, fn, opts) { docListeners.add(type, fn, opts); },
+    removeEventListener(type, fn, opts) { docListeners.remove(type, fn, opts); },
+    dispatchEvent(ev) { docListeners.dispatch(ev); },
+  };
+
+  win = {
+    navigator: { platform: "MacIntel", userAgent: "Mozilla/5.0 Electron", clipboard: { async writeText() {} } },
+    document: doc,
+    location: { protocol: "http:", host: "127.0.0.1:5003", pathname: "/", search: "", hash: "", origin: "http://127.0.0.1:5003", replace() {} },
+    history: { replaceState() {} },
+    innerWidth: 1440,
+    innerHeight: 900,
+    sessionStorage: {
+      getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
+      setItem: (k, v) => sessionStore.set(k, String(v)),
+      removeItem: (k) => sessionStore.delete(k),
+    },
+    localStorage: {
+      getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+      setItem: (k, v) => localStore.set(k, String(v)),
+      removeItem: (k) => localStore.delete(k),
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    CSS: { supports: () => true, escape: (s) => String(s) },
+    HTMLElement: { prototype: {} },
+    HTMLButtonElement: { prototype: {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    WebSocket: class { static OPEN = 1; constructor() { this.readyState = 1; } addEventListener() {} send() {} close() {} },
+    requestAnimationFrame: (fn) => { const id = setTimeout(fn, 0); timers.push(id); return id; },
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    setTimeout: (fn, ms) => { const id = setTimeout(fn, ms); timers.push(id); return id; },
+    clearTimeout: (id) => clearTimeout(id),
+    setInterval: () => 1,
+    clearInterval() {},
+    addEventListener(t, fn, opts) { winListeners.add(t, fn, opts); },
+    removeEventListener(t, fn, opts) { winListeners.remove(t, fn, opts); },
+    dispatchEvent(ev) { winListeners.dispatch(ev); },
+    getComputedStyle: () => ({ display: "block", getPropertyValue: (k) => docEl.style.getPropertyValue(k) }),
+    fetch: async (url) => {
+      const u = new URL(String(url), "http://127.0.0.1");
+      if (u.pathname === "/api/bootstrap") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            version: "0.4.9",
+            acp: { connected: true, version: "1.5.25", name: "Mock ACP" },
+            sessions: [],
+            workspaces: [],
+            projects: [],
+            skillCommands: [],
+            settings: { defaultCwd: "/home/u/proj-a", allowlist: [] },
+            usingDefaultPassword: false,
+            bindAddr: "127.0.0.1:5003",
+          }),
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, available: false }) };
+    },
+  };
+  win.window = win;
+  win.globalThis = win;
+  win.console = console;
+  win.AbortController = AbortController;
+  win.URL = URL;
+  win.URLSearchParams = URLSearchParams;
+  win.structuredClone = structuredClone;
+  win.TextEncoder = TextEncoder;
+
+  try {
+    vm.runInNewContext(usageJs, win, { filename: "public/usage_ui.js" });
+    vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
+    vm.runInNewContext(js, win, { filename: "public/app.js" });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const inspectorResizer = getEl("inspector-resizer");
+    const sidebarResizer = getEl("sidebar-resizer");
+    assert.ok(inspectorResizer && sidebarResizer);
+
+    const dragWinTypes = ["pointermove", "pointerup", "pointercancel", "mouseup", "contextmenu", "keydown", "blur"];
+    const baselineWin = Object.fromEntries(dragWinTypes.map((t) => [t, winListeners.count(t)]));
+    const baselineDocVis = docListeners.count("visibilitychange");
+
+    const assertListenersAtBaseline = (label) => {
+      for (const t of dragWinTypes) {
+        assert.equal(winListeners.count(t), baselineWin[t], `${label}: window listener count for ${t}`);
+      }
+      assert.equal(docListeners.count("visibilitychange"), baselineDocVis, `${label}: document visibilitychange`);
+    };
+
+    const assertNotResizing = (label) => {
+      assert.equal(bodyEl.classList.contains("is-resizing"), false, `${label}: body.is-resizing`);
+      assert.equal(bodyEl.classList.contains("is-resizing-inspector"), false, `${label}: body.is-resizing-inspector`);
+      assert.equal(bodyEl.classList.contains("is-resizing-sidebar"), false, `${label}: body.is-resizing-sidebar`);
+      assertListenersAtBaseline(label);
+    };
+
+    assertNotResizing("initial");
+
+    // 1. Normal drag on #inspector-resizer across window capture + target deduplication
+    inspectorResizer.dispatchEvent({
+      type: "pointerdown",
+      button: 0,
+      pointerId: 1,
+      clientX: 980,
+      buttons: 1,
+      preventDefault() {},
+    });
+    assert.equal(bodyEl.classList.contains("is-resizing"), true);
+    assert.equal(bodyEl.classList.contains("is-resizing-inspector"), true);
+    assert.equal(inspectorResizer.hasPointerCapture(1), true);
+    assert.equal(docEl.style.getPropertyValue("--inspector-width"), "460px");
+    assert.equal(winListeners.count("pointermove"), baselineWin.pointermove + 1);
+    assert.equal(winListeners.count("blur"), baselineWin.blur + 1);
+    assert.equal(docListeners.count("visibilitychange"), baselineDocVis + 1);
+
+    const moveEv = { type: "pointermove", pointerId: 1, clientX: 900, buttons: 1 };
+    win.dispatchEvent(moveEv);
+    inspectorResizer.dispatchEvent(moveEv);
+    assert.equal(docEl.style.getPropertyValue("--inspector-width"), "540px");
+
+    win.dispatchEvent({ type: "pointerup", pointerId: 1, buttons: 0 });
+    assert.equal(inspectorResizer.hasPointerCapture(1), false);
+    assert.equal(localStore.get("agyremote_inspector_width"), "540");
+    assertNotResizing("normal drag end");
+
+    // 2. lostpointercapture without pointerup clears state and stops subsequent moves
+    inspectorResizer.dispatchEvent({
+      type: "pointerdown",
+      button: 0,
+      pointerId: 2,
+      clientX: 960,
+      buttons: 1,
+      preventDefault() {},
+    });
+    win.dispatchEvent({ type: "pointermove", pointerId: 2, clientX: 920, buttons: 1 });
+    assert.equal(docEl.style.getPropertyValue("--inspector-width"), "520px");
+    inspectorResizer.dispatchEvent({ type: "lostpointercapture", pointerId: 2 });
+    assert.equal(localStore.get("agyremote_inspector_width"), "520");
+    assertNotResizing("lostpointercapture");
+
+    win.dispatchEvent({ type: "pointermove", pointerId: 2, clientX: 700, buttons: 0 });
+    inspectorResizer.dispatchEvent({ type: "pointermove", pointerId: 2, clientX: 700, buttons: 1 });
+    assert.equal(docEl.style.getPropertyValue("--inspector-width"), "520px");
+    assertNotResizing("post-lostpointercapture move");
+
+    // 3. pointermove with buttons === 0 (missed pointerup) immediately finishes without jumping width
+    inspectorResizer.dispatchEvent({
+      type: "pointerdown",
+      button: 0,
+      pointerId: 3,
+      clientX: 940,
+      buttons: 1,
+      preventDefault() {},
+    });
+    win.dispatchEvent({ type: "pointermove", pointerId: 3, clientX: 880, buttons: 1 });
+    assert.equal(docEl.style.getPropertyValue("--inspector-width"), "560px");
+    win.dispatchEvent({ type: "pointermove", pointerId: 3, clientX: 600, buttons: 0 });
+    assert.equal(docEl.style.getPropertyValue("--inspector-width"), "560px");
+    assert.equal(localStore.get("agyremote_inspector_width"), "560");
+    assertNotResizing("buttons===0 failsafe");
+
+    // 4a. mouseup fallback (no pointerId) ignores secondary release while primary held, finishes on primary release
+    inspectorResizer.dispatchEvent({
+      type: "pointerdown",
+      button: 0,
+      pointerId: 4,
+      clientX: 950,
+      buttons: 1,
+      preventDefault() {},
+    });
+    win.dispatchEvent({ type: "mouseup", button: 2, buttons: 1 });
+    assert.equal(bodyEl.classList.contains("is-resizing"), true);
+    win.dispatchEvent({ type: "mouseup", button: 0, buttons: 0 });
+    assertNotResizing("mouseup fallback");
+
+    // 4b. window blur exits resizing
+    inspectorResizer.dispatchEvent({
+      type: "pointerdown",
+      button: 0,
+      pointerId: 5,
+      clientX: 950,
+      buttons: 1,
+      preventDefault() {},
+    });
+    win.dispatchEvent({ type: "blur" });
+    assertNotResizing("window blur");
+
+    // 4c. window contextmenu exits resizing
+    inspectorResizer.dispatchEvent({
+      type: "pointerdown",
+      button: 0,
+      pointerId: 6,
+      clientX: 950,
+      buttons: 1,
+      preventDefault() {},
+    });
+    win.dispatchEvent({ type: "contextmenu" });
+    assertNotResizing("window contextmenu");
+
+    // 4d. document visibilitychange (hidden) exits resizing
+    inspectorResizer.dispatchEvent({
+      type: "pointerdown",
+      button: 0,
+      pointerId: 7,
+      clientX: 950,
+      buttons: 1,
+      preventDefault() {},
+    });
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent({ type: "visibilitychange" });
+    doc.visibilityState = "visible";
+    assertNotResizing("visibilitychange hidden");
+
+    // 5a. Escape reverts width back to startWidth and cancels propagation
+    inspectorResizer.dispatchEvent({
+      type: "pointerdown",
+      button: 0,
+      pointerId: 8,
+      clientX: 940,
+      buttons: 1,
+      preventDefault() {},
+    });
+    win.dispatchEvent({ type: "pointermove", pointerId: 8, clientX: 800, buttons: 1 });
+    assert.equal(docEl.style.getPropertyValue("--inspector-width"), "640px");
+    let escPrevented = false;
+    let escStopped = false;
+    win.dispatchEvent({
+      type: "keydown",
+      key: "Escape",
+      preventDefault() { escPrevented = true; },
+      stopPropagation() { escStopped = true; },
+    });
+    assert.equal(escPrevented, true);
+    assert.equal(escStopped, true);
+    assert.equal(docEl.style.getPropertyValue("--inspector-width"), "490px");
+    assert.equal(localStore.get("agyremote_inspector_width"), "490");
+    assertNotResizing("Escape revert");
+
+    // 5b. Touch pointer survives pointermove without buttons and finishes on pointerup; shared #sidebar-resizer also cleans up
+    inspectorResizer.dispatchEvent({
+      type: "pointerdown",
+      button: 0,
+      pointerId: 12,
+      pointerType: "touch",
+      clientX: 960,
+      preventDefault() {},
+    });
+    win.dispatchEvent({ type: "pointermove", pointerId: 12, pointerType: "touch", clientX: 910, buttons: 0 });
+    assert.equal(bodyEl.classList.contains("is-resizing-inspector"), true);
+    assert.equal(docEl.style.getPropertyValue("--inspector-width"), "530px");
+    win.dispatchEvent({ type: "pointerup", pointerId: 12, pointerType: "touch" });
+    assertNotResizing("touch drag");
+
+    sidebarResizer.dispatchEvent({
+      type: "pointerdown",
+      button: 0,
+      pointerId: 13,
+      clientX: 280,
+      buttons: 1,
+      preventDefault() {},
+    });
+    assert.equal(bodyEl.classList.contains("is-resizing-sidebar"), true);
+    win.dispatchEvent({ type: "pointermove", pointerId: 13, clientX: 320, buttons: 1 });
+    assert.equal(docEl.style.getPropertyValue("--sidebar-width"), "320px");
+    win.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {}, stopPropagation() {} });
+    assert.equal(docEl.style.getPropertyValue("--sidebar-width"), "264px");
+    assertNotResizing("sidebar Escape revert");
+
+    // 6. macOS Ctrl+click does not enter resizing state
+    inspectorResizer.dispatchEvent({
+      type: "pointerdown",
+      button: 0,
+      ctrlKey: true,
+      pointerId: 9,
+      clientX: 900,
+      buttons: 1,
+      preventDefault() {},
+    });
+    assertNotResizing("macOS ctrl+click ignored");
+
+    // 7. Throwing setPointerCapture / releasePointerCapture does not break drag or leave is-resizing stuck
+    inspectorResizer._throwOnCapture = true;
+    inspectorResizer.dispatchEvent({
+      type: "pointerdown",
+      button: 0,
+      pointerId: 10,
+      clientX: 910,
+      buttons: 1,
+      preventDefault() {},
+    });
+    assert.equal(bodyEl.classList.contains("is-resizing"), true);
+    assert.equal(bodyEl.classList.contains("is-resizing-inspector"), true);
+    win.dispatchEvent({ type: "pointermove", pointerId: 10, clientX: 860, buttons: 1 });
+    assert.equal(docEl.style.getPropertyValue("--inspector-width"), "580px");
+    inspectorResizer.setPointerCapture = () => { throw new Error("throw on set"); };
+    // Simulate capture existing while releasePointerCapture throws
+    inspectorResizer.hasPointerCapture = () => true;
+    win.dispatchEvent({ type: "pointerup", pointerId: 10, buttons: 0 });
+    assert.equal(localStore.get("agyremote_inspector_width"), "580");
+    assertNotResizing("throwing pointer capture");
+
+    // 8. Static CSS & HTML checks for Electron macOS/Windows titlebar drag override & resizer DOM order
+    assert.match(
+      stylesCss,
+      /:root\[data-desktop-titlebar="macos-inset"\]:not\(\[data-desktop-fullscreen="true"\]\)\s+body\.is-resizing\s+\.inspector-header[\s\S]*?-webkit-app-region:\s*no-drag;/,
+    );
+    assert.match(
+      stylesCss,
+      /:root\[data-desktop-titlebar="windows-overlay"\]:not\(\[data-desktop-fullscreen="true"\]\)\s+body\.is-resizing\s+\.inspector-header[\s\S]*?-webkit-app-region:\s*no-drag;/,
+    );
+    const inspectorSlice = html.slice(html.indexOf('<aside id="inspector"'), html.indexOf("</aside>", html.indexOf('<aside id="inspector"')));
+    const innerIdx = inspectorSlice.indexOf('<div class="inspector-inner">');
+    const resizerIdx = inspectorSlice.indexOf('id="inspector-resizer"');
+    assert.ok(innerIdx >= 0 && resizerIdx > innerIdx, "#inspector-resizer must follow .inspector-inner inside #inspector");
   } finally {
     for (const id of timers) clearTimeout(id);
   }

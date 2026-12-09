@@ -370,6 +370,13 @@ function createMainWindow() {
 
   mainWindow = new BrowserWindow(winOptions);
 
+  mainWindow.on("page-title-updated", (event) => {
+    event.preventDefault();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setTitle("AgyRemote");
+    }
+  });
+
   if (process.platform === "win32") {
     lastWindowsOverlay = frameOptions.titleBarOverlay || getWindowsTitleBarOverlay(nativeTheme.shouldUseDarkColors);
     if (typeof mainWindow.setMenuBarVisibility === "function") {

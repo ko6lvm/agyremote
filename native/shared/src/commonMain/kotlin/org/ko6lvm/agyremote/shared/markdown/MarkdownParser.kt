@@ -38,12 +38,27 @@ sealed class MdInline {
  * Guarantees strict forward progress on every loop iteration (no regex backtracking stalls).
  */
 object MarkdownParser {
+    private data class FenceOpen(val char: Char, val length: Int, val lang: String)
+
     private val headingRe = Regex("^(#{1,6})\\s+(.*)$")
+    private val fenceOpenRe = Regex("^(`{3,}|~{3,})(.*)$")
     private val bulletRe = Regex("^\\s*[-*+]\\s+(.*)$")
     private val numberedRe = Regex("^\\s*(\\d+)\\.\\s+(.*)$")
     private val hrRe = Regex("^\\s*(?:[-*_]\\s*){3,}$")
     private val tableSepRe = Regex("^\\s*\\|?(?:\\s*:?-{1,}:?\\s*\\|)+\\s*:?-{1,}:?\\s*\\|?\\s*$")
     private val lineRangeRe = Regex("#L(\\d+)(?:-L?(\\d+))?$", RegexOption.IGNORE_CASE)
+
+    private fun parseFenceOpen(trimmed: String): FenceOpen? {
+        val m = fenceOpenRe.matchEntire(trimmed) ?: return null
+        val marker = m.groupValues[1]
+        val ch = marker[0]
+        val rest = m.groupValues[2]
+        if (ch == '`' && '`' in rest) return null
+        return FenceOpen(ch, marker.length, rest.trim())
+    }
+
+    private fun isFenceClose(trimmed: String, fenceChar: Char, fenceLen: Int): Boolean =
+        trimmed.length >= fenceLen && trimmed.all { it == fenceChar }
 
     fun parseFileLinkLines(url: String): IntRange? {
         val m = lineRangeRe.find(url.trim()) ?: return null
@@ -69,15 +84,14 @@ object MarkdownParser {
                 continue
             }
 
-            // Fenced code block (``` or ~~~) including ```math / ```latex / ```tex
-            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-                val fence = trimmed.substring(0, 3)
-                val lang = trimmed.substring(3).trim()
+            // Fenced code block (``` or ~~~ of length >= 3) including ```math / ```latex / ```tex
+            val fenceOpen = parseFenceOpen(trimmed)
+            if (fenceOpen != null) {
                 val codeLines = mutableListOf<String>()
                 i += 1
                 var closed = false
                 while (i < lines.size) {
-                    if (lines[i].trim().startsWith(fence)) {
+                    if (isFenceClose(lines[i].trim(), fenceOpen.char, fenceOpen.length)) {
                         closed = true
                         i += 1
                         break
@@ -86,10 +100,10 @@ object MarkdownParser {
                     i += 1
                 }
                 val code = codeLines.joinToString("\n")
-                if (closed && lang.lowercase() in setOf("math", "latex", "tex") && code.isNotBlank()) {
+                if (closed && fenceOpen.lang.lowercase() in setOf("math", "latex", "tex") && code.isNotBlank()) {
                     out.add(MdBlock.DisplayMath(code.trim()))
                 } else {
-                    out.add(MdBlock.CodeFence(language = lang, code = code))
+                    out.add(MdBlock.CodeFence(language = fenceOpen.lang, code = code))
                 }
                 continue
             }
@@ -205,7 +219,7 @@ object MarkdownParser {
                 val cur = lines[i]
                 val curTrim = cur.trim()
                 if (curTrim.isEmpty()) break
-                if (curTrim.startsWith("```") || curTrim.startsWith("~~~")) break
+                if (parseFenceOpen(curTrim) != null) break
                 if (headingRe.matches(curTrim) || hrRe.matches(curTrim)) break
                 if (curTrim.startsWith(">") || bulletRe.matches(cur) || numberedRe.matches(cur)) break
                 if (cur.contains('|') && i + 1 < lines.size && tableSepRe.matches(lines[i + 1])) break

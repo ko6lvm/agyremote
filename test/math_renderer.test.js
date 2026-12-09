@@ -159,6 +159,7 @@ test("matchDisplayMathBlock handles single/multi-line blocks, environments, and 
 
   // Mid-stream unclosed $$ or env must not swallow or prematurely split
   assert.equal(AgyMath.matchDisplayMathBlock(["$$", "x = 1", "```js"], 0), null);
+  assert.equal(AgyMath.matchDisplayMathBlock(["$$", "x = 1", "~~~js"], 0), null);
   assert.equal(AgyMath.isDisplayMathStartLine(["text", "$$", "partial"], 1), false);
   assert.equal(AgyMath.matchDisplayMathBlock(["\\begin{align*}", "x &= 1"], 0), null);
 });

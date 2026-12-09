@@ -156,4 +156,53 @@ class MarkdownParserTest {
         assertEquals("Diagram", imgBlock.alt)
         assertEquals("artifacts/arch.png", imgBlock.url)
     }
+
+    @Test
+    fun parsesNestedAndTildeCodeFencesPerCommonMark() {
+        val nestedBacktick = listOf(
+            "````markdown",
+            "# Heading",
+            "",
+            "```bash",
+            "npm start",
+            "```",
+            "",
+            "Done",
+            "````",
+        ).joinToString("\n")
+        val nestedBlocks = MarkdownParser.parse(nestedBacktick)
+        val backtickCode = assertIs<MdBlock.CodeFence>(nestedBlocks.single())
+        assertEquals("markdown", backtickCode.language)
+        assertTrue(backtickCode.code.contains("```bash\nnpm start\n```"))
+
+        val tildeOuter = listOf(
+            "~~~markdown",
+            "```bash",
+            "echo hi",
+            "```",
+            "~~~",
+        ).joinToString("\n")
+        val tildeCode = assertIs<MdBlock.CodeFence>(MarkdownParser.parse(tildeOuter).single())
+        assertEquals("markdown", tildeCode.language)
+        assertTrue(tildeCode.code.contains("```bash"))
+
+        val nestedTilde = listOf(
+            "~~~~md",
+            "~~~",
+            "inner",
+            "~~~",
+            "~~~~",
+        ).joinToString("\n")
+        val nestedTildeCode = assertIs<MdBlock.CodeFence>(MarkdownParser.parse(nestedTilde).single())
+        assertEquals("md", nestedTildeCode.language)
+        assertTrue(nestedTildeCode.code.contains("~~~\ninner\n~~~"))
+
+        val tildeMath = MarkdownParser.parse("~~~math\nx^2 + 1\n~~~")
+        val mathBlock = assertIs<MdBlock.DisplayMath>(tildeMath.single())
+        assertEquals("x^2 + 1", mathBlock.tex)
+
+        val inlineBackticks = MarkdownParser.parse("```a``` and ```b```")
+        assertTrue(inlineBackticks.none { it is MdBlock.CodeFence })
+        assertIs<MdBlock.Paragraph>(inlineBackticks.single())
+    }
 }

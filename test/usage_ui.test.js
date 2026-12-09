@@ -2131,6 +2131,38 @@ test("AgyUsage preserves scroll position, expanded rows, histogram Table mode, a
       true,
     );
 
+    // Shortcuts ('1'..'5') keep working while a checkbox toggle has focus, unlike text search input
+    env.win.dispatchDocEvent("keydown", {
+      key: "1",
+      target: gemCacheToggle,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      preventDefault() {},
+    });
+    assert.equal(controller.getState().since, "30m");
+    const usageSearchEl = env.elementsById.get("usage-search");
+    usageSearchEl.tagName = "INPUT";
+    usageSearchEl.type = "search";
+    env.win.dispatchDocEvent("keydown", {
+      key: "2",
+      target: usageSearchEl,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      preventDefault() {},
+    });
+    assert.equal(controller.getState().since, "30m");
+    env.win.dispatchDocEvent("keydown", {
+      key: "4",
+      target: gemCacheToggle,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      preventDefault() {},
+    });
+    assert.equal(controller.getState().since, "24h");
+
     // 3. Switch to Models tab -> resets scroll to 0, expand model row, then refresh preserves scroll & row expansion
     env.elementsById.get("usage-tab-models").click();
     assert.equal(usageScrollEl.scrollTop, 0);

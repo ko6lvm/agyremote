@@ -127,14 +127,17 @@ fun buildSwarmPreviewMarkdown(rawText: String): String {
         preview = cut.trimEnd()
         truncated = true
     }
-    val fenceRe = Regex("^\\s*(```+|~~~+)")
+    val fenceRe = Regex("^\\s*(```+|~~~+)(.*)$")
     var openFence: String? = null
     for (ln in preview.split("\n")) {
-        val m = fenceRe.find(ln) ?: continue
-        val marker = m.groupValues[1]
+        val tln = ln.trim()
         if (openFence == null) {
+            val m = fenceRe.find(tln) ?: continue
+            val marker = m.groupValues[1]
+            val rest = m.groupValues[2]
+            if (marker[0] == '`' && '`' in rest) continue
             openFence = marker
-        } else if (openFence[0] == marker[0] && marker.length >= openFence.length) {
+        } else if (tln.length >= openFence.length && tln.all { it == openFence[0] }) {
             openFence = null
         }
     }
