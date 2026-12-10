@@ -229,7 +229,7 @@ class MainActivity : ComponentActivity() {
             biometricUnlocked = false
         }
         val active = state.activeProfile()
-        if (state.backgroundKeepAliveEnabled && active != null) {
+        if (active != null) {
             runCatching {
                 val svcIntent = Intent(this, AcpForegroundService::class.java).apply {
                     action = AcpForegroundService.ACTION_ENTER_BACKGROUND

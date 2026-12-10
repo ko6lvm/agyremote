@@ -617,6 +617,10 @@ const btnOpenSettingsEl = document.getElementById("btn-open-settings");
 const btnCloseSettingsEl = document.getElementById("btn-close-settings");
 const btnOpenUsageEl = document.getElementById("btn-open-usage");
 const btnSwitchHostEl = document.getElementById("btn-switch-host");
+const androidBiometricRowEl = document.getElementById("android-biometric-setting-row");
+const setAndroidBiometricLockEl = document.getElementById("set-android-biometric-lock");
+const androidServerRowEl = document.getElementById("android-server-setting-row");
+const androidServerUrlDescEl = document.getElementById("android-server-url-desc");
 let usageController = null;
 const inspectorContentEl = document.getElementById("inspector-content");
 const toastRegionEl = document.getElementById("toast-region");
@@ -2051,7 +2055,7 @@ const SWIPE_YIELD_SCROLLER_CLASSES = [
   "code-block",
   "diff-table-wrap",
   "usage-table-wrap",
-  "inspector-tabs",
+  "inspector-tabbar",
   "settings-nav",
   "usage-tabbar",
   "composer-bar",
@@ -2511,6 +2515,36 @@ function receiveAndroidSharePayload(payload) {
   return { addedText, addedAttachments };
 }
 
+function syncAndroidSettingsUI() {
+  const androidBridge = typeof window !== "undefined" ? window.AgyAndroid : null;
+  if (!androidBridge) {
+    if (androidBiometricRowEl) androidBiometricRowEl.hidden = true;
+    if (androidServerRowEl) androidServerRowEl.hidden = true;
+    if (btnSwitchHostEl) btnSwitchHostEl.hidden = true;
+    return;
+  }
+  let info = {};
+  try {
+    const raw = androidBridge.getShellInfo?.();
+    if (typeof raw === "string" && raw) info = JSON.parse(raw);
+    else if (raw && typeof raw === "object") info = raw;
+  } catch {
+    info = {};
+  }
+  if (androidServerRowEl) androidServerRowEl.hidden = false;
+  if (btnSwitchHostEl) btnSwitchHostEl.hidden = false;
+  if (androidServerUrlDescEl) {
+    androidServerUrlDescEl.textContent =
+      String(info.activeHostUrl || "").trim() || window.location?.origin || "";
+  }
+  if (androidBiometricRowEl) {
+    androidBiometricRowEl.hidden = info.biometricAvailable === false;
+  }
+  if (setAndroidBiometricLockEl) {
+    setAndroidBiometricLockEl.checked = Boolean(info.biometricLockEnabled);
+  }
+}
+
 function initAndroidBridge() {
   window.__agyHandleBack = handleMobileBackNavigation;
   window.__agyReceiveShare = receiveAndroidSharePayload;
@@ -2525,15 +2559,32 @@ function initAndroidBridge() {
   };
 
   if (btnSwitchHostEl) {
-    btnSwitchHostEl.hidden = !window.AgyAndroid;
     btnSwitchHostEl.addEventListener("click", () => {
       try {
+        closeSettingsModal();
         window.AgyAndroid?.openHostSwitcher?.();
       } catch {
         // Ignore bridge errors
       }
     });
   }
+
+  if (setAndroidBiometricLockEl) {
+    setAndroidBiometricLockEl.addEventListener("change", () => {
+      const requested = Boolean(setAndroidBiometricLockEl.checked);
+      try {
+        const applied = window.AgyAndroid?.setBiometricEnabled?.(requested);
+        if (typeof applied === "boolean") {
+          setAndroidBiometricLockEl.checked = applied;
+        }
+        showToast(setAndroidBiometricLockEl.checked ? "Biometric app lock enabled" : "Biometric app lock disabled");
+      } catch {
+        // Keep current toggle state
+      }
+    });
+  }
+
+  syncAndroidSettingsUI();
 
   if (typeof document.addEventListener === "function") {
     document.addEventListener("toggle", () => syncAndroidBackState(), true);
@@ -25678,6 +25729,7 @@ function syncSettingsUIFromState() {
   renderAllowlistChips();
   renderActiveSessions();
   renderDevicesPanel();
+  syncAndroidSettingsUI();
 }
 
 document.getElementById("set-default-cwd").addEventListener("input", (e) => {

@@ -301,12 +301,6 @@
             </svg>
             <span>Usage &amp; Quota</span>
           </button>
-          <button id="btn-switch-host" class="footer-btn" type="button" hidden>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <use href="#ms-hub"/>
-            </svg>
-            <span>Switch server</span>
-          </button>
           <div class="footer-btns">
             <button id="btn-open-settings" class="footer-btn" type="button" aria-haspopup="dialog" aria-expanded="false">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1747,6 +1741,22 @@
             <div id="default-pw-banner" class="callout warning" hidden>
               <div class="callout-title">Default password active</div>
               <div>Currently using bootstrap password <code>admin</code>. Change it below before remote access.</div>
+            </div>
+
+            <div id="android-biometric-setting-row" class="setting-row" hidden>
+              <div class="setting-info">
+                <label class="setting-label" for="set-android-biometric-lock">Biometric app lock</label>
+                <span class="setting-desc">Require fingerprint, face, or device PIN when opening AgyRemote on this device.</span>
+              </div>
+              <input id="set-android-biometric-lock" class="ui-switch" type="checkbox">
+            </div>
+
+            <div id="android-server-setting-row" class="setting-row" hidden>
+              <div class="setting-info">
+                <span class="setting-label">Connected server</span>
+                <span id="android-server-url-desc" class="setting-desc mono"></span>
+              </div>
+              <button id="btn-switch-host" type="button" class="secondary-btn">Change server</button>
             </div>
 
             <div class="setting-row">

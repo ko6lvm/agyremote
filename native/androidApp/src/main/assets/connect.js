@@ -10,16 +10,14 @@
   const nameInput = document.getElementById("profile-name");
   const urlInput = document.getElementById("profile-url");
   const headersInput = document.getElementById("profile-headers");
+  const headersDisclosureEl = document.getElementById("headers-disclosure");
   const statusEl = document.getElementById("status-msg");
   const testBtn = document.getElementById("test-btn");
   const cancelEditBtn = document.getElementById("cancel-edit-btn");
+  const backActiveBtn = document.getElementById("back-active-btn");
   const saveConnectBtn = document.getElementById("save-connect-btn");
-  const toggleKeepAliveEl = document.getElementById("toggle-keepalive");
-  const toggleBiometricEl = document.getElementById("toggle-biometric");
-  const biometricRowEl = document.getElementById("biometric-row");
 
   let editingId = null;
-  let currentState = null;
   let testSeq = 0;
   const pendingTests = new Map();
 
@@ -43,22 +41,26 @@
 
   function resetForm() {
     editingId = null;
-    formHeadingEl.textContent = "Add Server Profile";
+    formHeadingEl.textContent = "Server Connection";
     nameInput.value = "";
     urlInput.value = "";
     headersInput.value = "";
+    if (headersDisclosureEl) headersDisclosureEl.open = false;
     cancelEditBtn.hidden = true;
-    saveConnectBtn.textContent = "Save & Connect";
+    saveConnectBtn.textContent = "Connect";
   }
 
   function startEdit(profile) {
     editingId = profile.id;
-    formHeadingEl.textContent = `Edit Profile: ${profile.name}`;
+    formHeadingEl.textContent = `Edit Server: ${profile.name}`;
     nameInput.value = profile.name || "";
     urlInput.value = profile.url || "";
     headersInput.value = profile.headersText || "";
+    if (headersDisclosureEl) {
+      headersDisclosureEl.open = Boolean(profile.headersText && profile.headersText.trim());
+    }
     cancelEditBtn.hidden = false;
-    saveConnectBtn.textContent = "Update & Connect";
+    saveConnectBtn.textContent = "Save & Connect";
     showStatus("", "");
     urlInput.focus();
   }
@@ -72,21 +74,18 @@
   }
 
   function renderState(state) {
-    currentState = state;
     if (state?.appVersion) {
       appVersionEl.textContent = `v${state.appVersion}`;
     }
-    toggleKeepAliveEl.checked = state?.backgroundKeepAliveEnabled !== false;
-    toggleBiometricEl.checked = Boolean(state?.biometricLockEnabled);
-    if (state?.biometricAvailable === false) {
-      toggleBiometricEl.disabled = true;
-      biometricRowEl.classList.add("is-disabled");
-    } else {
-      toggleBiometricEl.disabled = false;
-      biometricRowEl.classList.remove("is-disabled");
-    }
 
     const profiles = Array.isArray(state?.profiles) ? state.profiles : [];
+    const hasActive = Boolean(
+      state?.activeProfileId && profiles.some((p) => p.id === state.activeProfileId),
+    );
+    if (backActiveBtn) {
+      backActiveBtn.hidden = !hasActive;
+    }
+
     profilesListEl.textContent = "";
     profilesSectionEl.hidden = profiles.length === 0;
 
@@ -183,7 +182,7 @@
     try {
       renderState(callStateApi(() => api.getState()));
     } catch (err) {
-      showStatus(err?.message || "Failed to load saved profiles.", "err");
+      showStatus(err?.message || "Failed to load saved servers.", "err");
     }
   }
 
@@ -216,6 +215,12 @@
     showStatus("", "");
   });
 
+  backActiveBtn?.addEventListener("click", () => {
+    if (!api) return;
+    backActiveBtn.disabled = true;
+    api.retryActive();
+  });
+
   formEl.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!api) return;
@@ -238,28 +243,8 @@
         saveConnectBtn.disabled = false;
       }
     } catch (err) {
-      showStatus(err?.message || "Could not save profile.", "err");
+      showStatus(err?.message || "Could not connect to server.", "err");
       saveConnectBtn.disabled = false;
-    }
-  });
-
-  toggleKeepAliveEl.addEventListener("change", () => {
-    if (!api) return;
-    try {
-      const next = callStateApi(() => api.setKeepAliveEnabled(Boolean(toggleKeepAliveEl.checked)));
-      renderState(next);
-    } catch {
-      // Keep UI unchanged on error
-    }
-  });
-
-  toggleBiometricEl.addEventListener("change", () => {
-    if (!api) return;
-    try {
-      const next = callStateApi(() => api.setBiometricEnabled(Boolean(toggleBiometricEl.checked)));
-      renderState(next);
-    } catch {
-      // Keep UI unchanged on error
     }
   });
 

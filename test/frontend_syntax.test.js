@@ -9874,6 +9874,7 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
       textContent: "",
       innerHTML: "",
       value: "",
+      checked: false,
       open: false,
       scrollTop: 0,
       scrollLeft: 0,
@@ -9928,6 +9929,7 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
   let hostSwitchedCount = 0;
   const timers = [];
   const store = new Map();
+  let biometricEnabledState = true;
 
   const win = {
     innerWidth: 390,
@@ -9974,6 +9976,19 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
       syncSystemBars(bgHex, isDark) { barLog.push({ bgHex, isDark }); },
       onWebAppReady() { webReadyCount += 1; },
       openHostSwitcher() { hostSwitchedCount += 1; },
+      getShellInfo() {
+        return JSON.stringify({
+          platform: "android",
+          version: "0.6.1",
+          biometricAvailable: true,
+          biometricLockEnabled: biometricEnabledState,
+          activeHostUrl: "https://agy.ko6lvm.org",
+        });
+      },
+      setBiometricEnabled(flag) {
+        biometricEnabledState = Boolean(flag);
+        return biometricEnabledState;
+      },
       cancelNotification() {},
     },
     fetch: async (url) => {
@@ -10015,13 +10030,28 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
     }
     const ex = win.__testExports;
 
-    // Bridge initialization & Switch server button visibility
+    // Bridge initialization, Settings -> Security Android rows & Change server button
+    assert.equal(getEl("android-server-setting-row").hidden, false);
+    assert.equal(getEl("android-server-url-desc").textContent, "https://agy.ko6lvm.org");
+    assert.equal(getEl("android-biometric-setting-row").hidden, false);
+    assert.equal(getEl("set-android-biometric-lock").checked, true);
+    getEl("set-android-biometric-lock").checked = false;
+    getEl("set-android-biometric-lock").dispatchEvent({ type: "change" });
+    assert.equal(biometricEnabledState, false);
     assert.equal(getEl("btn-switch-host").hidden, false);
     assert.ok(webReadyCount >= 1);
     assert.ok(barLog.length >= 1);
     assert.equal(themeMeta.getAttribute("content"), barLog[barLog.length - 1].bgHex);
     getEl("btn-switch-host").dispatchEvent({ type: "click" });
     assert.equal(hostSwitchedCount, 1);
+
+    // Static CSS checks for mobile Inspector tabbar non-shrink, Topbar action grouping & full-page Settings
+    const stylesCss = fs.readFileSync(path.join(ROOT_DIR, "public/styles.css"), "utf8");
+    assert.match(stylesCss, /\.inspector-tab\s*\{[\s\S]*?flex:\s*none;/);
+    assert.match(stylesCss, /\.topbar-title\s*\{\s*margin-inline-end:\s*auto;\s*\}/);
+    assert.match(stylesCss, /\.ui-dialog\.settings-dialog\s*\{[\s\S]*?border-radius:\s*0;/);
+    assert.match(html, /id="android-biometric-setting-row"/);
+    assert.match(html, /id="android-server-setting-row"/);
 
     // Coarse-pointer mobile device detection (for newline Enter)
     assert.equal(ex.isCoarseTouchDevice(), true);
@@ -10065,6 +10095,12 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
     const termEl = makeEl("DIV");
     termEl.classList.add("term-stage");
     assert.equal(ex.shouldYieldSwipeToTarget(termEl, 30), true);
+    const tabbarEl = makeEl("DIV");
+    tabbarEl.classList.add("inspector-tabbar");
+    tabbarEl.scrollWidth = 480;
+    tabbarEl.clientWidth = 300;
+    tabbarEl.scrollLeft = 0;
+    assert.equal(ex.shouldYieldSwipeToTarget(tabbarEl, -20), true);
     const plainP = makeEl("P");
     assert.equal(ex.shouldYieldSwipeToTarget(plainP, 30), false);
 

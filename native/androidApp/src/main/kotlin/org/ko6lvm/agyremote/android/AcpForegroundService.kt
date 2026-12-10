@@ -32,7 +32,7 @@ class AcpForegroundService : Service() {
         val storage = AndroidHostStorage(applicationContext)
         val state = storage.load()
         val profile = state.activeProfile()
-        if (!state.backgroundKeepAliveEnabled || profile == null) {
+        if (profile == null) {
             watcher?.stop()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()

@@ -74,17 +74,31 @@ class AgyWebAppBridge(
     @JavascriptInterface
     fun getShellInfo(): String {
         if (!isTrustedServerOrigin()) return "{}"
+        val state = storage.load()
+        val active = state.activeProfile()
         return JSONObject().apply {
             put("platform", "android")
             put("version", SHELL_VERSION_NAME)
             put("versionCode", SHELL_VERSION_CODE)
             put("sdkInt", Build.VERSION.SDK_INT)
+            put("biometricAvailable", BiometricGate.isAvailable(activity))
+            put("biometricLockEnabled", state.biometricLockEnabled)
+            put("activeHostUrl", active?.baseUrl.orEmpty())
+            put("activeHostName", active?.name.orEmpty())
         }.toString()
     }
 
+    @JavascriptInterface
+    fun setBiometricEnabled(enabled: Boolean): Boolean {
+        if (!isTrustedServerOrigin()) return false
+        val usable = enabled && BiometricGate.isAvailable(activity)
+        storage.setBiometricEnabled(usable)
+        return usable
+    }
+
     companion object {
-        const val SHELL_VERSION_NAME = "0.6.0"
-        const val SHELL_VERSION_CODE = 17
+        const val SHELL_VERSION_NAME = "0.6.1"
+        const val SHELL_VERSION_CODE = 18
     }
 }
 

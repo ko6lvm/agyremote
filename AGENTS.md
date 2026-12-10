@@ -6,7 +6,7 @@ Compact master index and hard invariants for AI agents maintaining **AgyRemote**
 
 ## 1. Repository At-a-Glance
 
-- **Versions**: Hub/Backend & Web SPA **`v0.4.9`** ([package.json](package.json)) · Electron Desktop **`v0.5.0`** ([desktop/package.json](desktop/package.json)) · Android WebView Shell **`v0.6.0` (`versionCode 17`)** ([native/androidApp/build.gradle.kts](native/androidApp/build.gradle.kts)).
+- **Versions**: Hub/Backend & Web SPA **`v0.4.9`** ([package.json](package.json)) · Electron Desktop **`v0.5.0`** ([desktop/package.json](desktop/package.json)) · Android WebView Shell **`v0.6.1` (`versionCode 18`)** ([native/androidApp/build.gradle.kts](native/androidApp/build.gradle.kts)).
 - **Stack**: Zero external `npm` deps in root (Node.js 22+ ESM with explicit `.js` imports, Python 3 stdlib PTY/ConPTY + Windows inbox PowerShell, vanilla browser HTML/CSS/ESM). Isolated devDeps in `desktop/` (`electron ^45.6.1`, `electron-builder ^26.18.0`); isolated Android/JVM Gradle deps in [native/gradle/libs.versions.toml](native/gradle/libs.versions.toml).
 - **Verified Test Totals**: Root `npm test` = **31 files / 186 cases** · Android `:core:test` = **3 suites / 9 `@Test` cases** · Desktop `npm test` = **1 file / 8 cases**.
 
@@ -22,7 +22,7 @@ Compact master index and hard invariants for AI agents maintaining **AgyRemote**
 | [docs/FEDERATION.md](docs/FEDERATION.md) | `node_registry.js`, `node_tunnel.js`, `spoke_agent.js`, `spoke_updater.js`, `customizations_sync.js`, `autostart.js` | 3-lane `PriorityWsSender`, `AgyNode` auth/rate-limiter isolation, ID scoping, offline cache, `--lock-machine-config`, Hub auto-update, global rules/skills sync, autostart builders |
 | [docs/USAGE_QUOTA_AND_STORAGE.md](docs/USAGE_QUOTA_AND_STORAGE.md) | `usage.js`, `composite_usage.js`, `pricing.js`, `quota.js`, `storage_retention.js`, `usage_ui.js` | Dedup, Safety Monitors (`S2`/`S3`), `8` `RATE_SPECS`, `agy usage` calibration & expiry, `state.sqlite` WAL ledger & tombstones, symlink/ledger cleanup safety |
 | [docs/WEB_UI.md](docs/WEB_UI.md) | `public/*` (`index.html`, `app.js`, `styles.css`, `usage_ui.js`, `math_renderer.js`, `terminal_emulator.js`, `login.html`) | Hot reload, CSS restraint bans, file/13-section maps, palette/appearance/Claude tokens, primitives, Option A draft picker, `MockEl` VM recipes, sync hooks |
-| [docs/NATIVE_AND_DESKTOP.md](docs/NATIVE_AND_DESKTOP.md) | `native/*`, `desktop/*`, `.github/workflows/native.yml` | Gradle `-PenableAndroid`, `:core` + Android WebView shell (`v0.6.0`) & Electron (`v0.5.0`) maps, origin-gated JS bridges, `v0.5.0` migration, CI pitfalls |
+| [docs/NATIVE_AND_DESKTOP.md](docs/NATIVE_AND_DESKTOP.md) | `native/*`, `desktop/*`, `.github/workflows/native.yml` | Gradle `-PenableAndroid`, `:core` + Android WebView shell (`v0.6.1`) & Electron (`v0.5.0`) maps, origin-gated JS bridges, `v0.5.0` migration, CI pitfalls |
 | [docs/TESTING.md](docs/TESTING.md) | Writing/running any tests or CI checks | Complete catalog of all 31 JS, 3 Android Core, and 1 Electron test files + exact check/restraint commands |
 
 ---
