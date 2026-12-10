@@ -154,7 +154,7 @@ class MainActivity : ComponentActivity() {
 
         rootContainer = FrameLayout(this)
         webView = WebView(this).apply {
-            setBackgroundColor(if (sysDark) Color.parseColor("#191918") else Color.parseColor("#FAF9F5"))
+            setBackgroundColor(if (sysDark) Color.parseColor("#0B0B0C") else Color.parseColor("#FFFFFF"))
         }
         lockOverlay = buildLockOverlay(sysDark)
 
@@ -256,7 +256,7 @@ class MainActivity : ComponentActivity() {
 
     private fun buildLockOverlay(isDark: Boolean): FrameLayout {
         val overlay = FrameLayout(this).apply {
-            setBackgroundColor(if (isDark) Color.parseColor("#191918") else Color.parseColor("#FAF9F5"))
+            setBackgroundColor(if (isDark) Color.parseColor("#0B0B0C") else Color.parseColor("#FFFFFF"))
             isClickable = true
             isFocusable = true
             visibility = View.GONE
@@ -270,7 +270,7 @@ class MainActivity : ComponentActivity() {
         val title = TextView(this).apply {
             text = "AgyRemote Locked"
             textSize = 20f
-            setTextColor(if (isDark) Color.parseColor("#ECEAE4") else Color.parseColor("#1A1917"))
+            setTextColor(if (isDark) Color.parseColor("#F0F0F2") else Color.parseColor("#161616"))
             gravity = Gravity.CENTER
         }
         val btn = Button(this).apply {

@@ -91,7 +91,7 @@ Standalone sandboxed Electron clients live in [`desktop/`](./desktop) and are bu
 
 ### Android
 
-The thin Android WebView client (`v0.6.2`, Android 8.0+ / API 26+) lives in [`native/`](./native). It renders the live Web UI inside an edge-to-edge `WebView` with zoom/overscroll locked, `AndroidKeyStore` host encryption, Biometric App Lock (configured under **Settings → Security**), always-on `AcpForegroundService` background approval notifications with inline **Allow / Deny** buttons, Android Share Sheet intake, and Predictive Back integration. Build it with JDK 21 and Android SDK API 36, or install builds from CI / Firebase App Distribution, then point it at your Hub URL.
+The thin Android WebView client (`v0.6.3`, Android 8.0+ / API 26+) lives in [`native/`](./native). It renders the live Web UI inside an edge-to-edge `WebView` with zoom/overscroll locked, `AndroidKeyStore` host encryption, Biometric App Lock (configured under **Settings → Security**), always-on `AcpForegroundService` background approval notifications with inline **Allow / Deny** buttons, Android Share Sheet intake, and Predictive Back integration. Build it with JDK 21 and Android SDK API 36, or install builds from CI / Firebase App Distribution, then point it at your Hub URL.
 
 ## Documentation
 

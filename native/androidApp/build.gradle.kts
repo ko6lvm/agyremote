@@ -13,8 +13,8 @@ android {
         applicationId = "org.ko6lvm.agyremote"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 19)
-        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.6.2"
+        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 20)
+        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.6.3"
     }
 
     signingConfigs {

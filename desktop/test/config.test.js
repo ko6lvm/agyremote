@@ -220,8 +220,8 @@ test("getWindowFrameOptions configures hidden inset on macOS, hidden overlay on 
   assert.equal(winLight.autoHideMenuBar, true);
   assert.equal(winLight.trafficLightPosition, undefined);
   assert.deepEqual(winLight.titleBarOverlay, {
-    color: "#faf9f5",
-    symbolColor: "#1a1917",
+    color: "#ffffff",
+    symbolColor: "#161616",
     height: 40,
   });
 
@@ -230,8 +230,8 @@ test("getWindowFrameOptions configures hidden inset on macOS, hidden overlay on 
   assert.equal(winDark.autoHideMenuBar, true);
   assert.equal(winDark.trafficLightPosition, undefined);
   assert.deepEqual(winDark.titleBarOverlay, {
-    color: "#191918",
-    symbolColor: "#eceae4",
+    color: "#0b0b0c",
+    symbolColor: "#f0f0f2",
     height: 40,
   });
 

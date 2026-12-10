@@ -26,8 +26,8 @@ const DEFAULT_WINDOW_BOUNDS = Object.freeze({
 const MAC_TRAFFIC_LIGHT_POSITION = Object.freeze({ x: 16, y: 19 });
 const WIN_TITLEBAR_OVERLAY_HEIGHT = 40;
 const TITLEBAR_THEME_PALETTE = Object.freeze({
-  light: Object.freeze({ color: "#faf9f5", symbolColor: "#1a1917" }),
-  dark: Object.freeze({ color: "#191918", symbolColor: "#eceae4" }),
+  light: Object.freeze({ color: "#ffffff", symbolColor: "#161616" }),
+  dark: Object.freeze({ color: "#0b0b0c", symbolColor: "#f0f0f2" }),
 });
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 

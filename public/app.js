@@ -345,9 +345,9 @@ const state = {
   authSessions: [],
   settings: {
     theme: "system",
-    accentPreset: "default",
+    accentPreset: "violet",
     accentCustom: "",
-    bgPreset: "default",
+    bgPreset: "neutral",
     bgCustom: "",
     verbosity: "low",
     defaultCwd: "",
@@ -1591,19 +1591,22 @@ function getStoredTheme() {
   }
 }
 
+const DEFAULT_ACCENT_PRESET = "violet";
+const DEFAULT_BG_PRESET = "neutral";
+
 const ACCENT_PRESET_COLORS = Object.freeze({
-  default: { light: "#c96442", dark: "#d97757" },
+  violet: { light: "#6d4eb3", dark: "#a78bfa" },
+  terracotta: { light: "#c96442", dark: "#d97757" },
   blue: { light: "#2b6cb0", dark: "#63a4f5" },
   emerald: { light: "#2c7a4b", dark: "#5bb981" },
-  violet: { light: "#6d4eb3", dark: "#a78bfa" },
   rose: { light: "#be3e5b", dark: "#e8758e" },
   amber: { light: "#a66418", dark: "#e2a84b" },
   mono: { light: "#2f2e2b", dark: "#e6e4de" },
 });
 
 const BG_PRESET_COLORS = Object.freeze({
-  default: { light: "#faf9f5", dark: "#191918" },
   neutral: { light: "#ffffff", dark: "#0b0b0c" },
+  warm: { light: "#faf9f5", dark: "#191918" },
   slate: { light: "#f6f8fb", dark: "#12161e" },
   sepia: { light: "#f5efe4", dark: "#1b1714" },
 });
@@ -1670,7 +1673,7 @@ function mixHexColors(hexA, hexB, ratio) {
 function computeCustomAccentVars(hex, isDark, canvasHex = "") {
   const norm = normalizeHexColor(hex);
   if (!norm) return {};
-  const baseCanvas = normalizeHexColor(canvasHex) || (isDark ? "#191918" : "#FAF9F5");
+  const baseCanvas = normalizeHexColor(canvasHex) || (isDark ? "#0B0B0C" : "#FFFFFF");
   return {
     "--accent": norm,
     "--accent-hover": isDark ? mixHexColors(norm, "#FFFFFF", 0.14) : mixHexColors(norm, "#000000", 0.14),
@@ -1737,17 +1740,19 @@ function isEffectiveDarkAppearance() {
 
 function readStoredAppearanceColors() {
   try {
-    const rawAccent = localStorage.getItem("agyremote-accent-preset") || "default";
+    const rawAccent = localStorage.getItem("agyremote-accent-preset") || DEFAULT_ACCENT_PRESET;
     const accentPreset = Object.prototype.hasOwnProperty.call(ACCENT_PRESET_COLORS, rawAccent)
       ? rawAccent
-      : "default";
+      : DEFAULT_ACCENT_PRESET;
     const accentCustom = normalizeHexColor(localStorage.getItem("agyremote-accent-custom")) || "";
-    const rawBg = localStorage.getItem("agyremote-bg-preset") || "default";
-    const bgPreset = Object.prototype.hasOwnProperty.call(BG_PRESET_COLORS, rawBg) ? rawBg : "default";
+    const rawBg = localStorage.getItem("agyremote-bg-preset") || DEFAULT_BG_PRESET;
+    const bgPreset = Object.prototype.hasOwnProperty.call(BG_PRESET_COLORS, rawBg)
+      ? rawBg
+      : DEFAULT_BG_PRESET;
     const bgCustom = normalizeHexColor(localStorage.getItem("agyremote-bg-custom")) || "";
     return { accentPreset, accentCustom, bgPreset, bgCustom };
   } catch {
-    return { accentPreset: "default", accentCustom: "", bgPreset: "default", bgCustom: "" };
+    return { accentPreset: DEFAULT_ACCENT_PRESET, accentCustom: "", bgPreset: DEFAULT_BG_PRESET, bgCustom: "" };
   }
 }
 
@@ -1769,36 +1774,42 @@ function syncAppearanceColorUI() {
 
   const activeAccentHex =
     normalizeHexColor(s.accentCustom) ||
-    normalizeHexColor(ACCENT_PRESET_COLORS[s.accentPreset]?.[modeKey] || ACCENT_PRESET_COLORS.default[modeKey]);
+    normalizeHexColor(
+      ACCENT_PRESET_COLORS[s.accentPreset]?.[modeKey] || ACCENT_PRESET_COLORS[DEFAULT_ACCENT_PRESET][modeKey],
+    );
   const accentPicker = document.getElementById("set-accent-custom-picker");
   const accentHexInput = document.getElementById("set-accent-custom-hex");
   const accentResetBtn = document.getElementById("btn-accent-reset");
   if (accentPicker && activeAccentHex) accentPicker.value = activeAccentHex.toLowerCase();
   if (accentHexInput) {
-    accentHexInput.placeholder = (ACCENT_PRESET_COLORS[s.accentPreset]?.[modeKey] || "#d97757").toLowerCase();
+    accentHexInput.placeholder = (
+      ACCENT_PRESET_COLORS[s.accentPreset]?.[modeKey] || ACCENT_PRESET_COLORS[DEFAULT_ACCENT_PRESET][modeKey]
+    ).toLowerCase();
     if (document.activeElement !== accentHexInput) {
       accentHexInput.value = s.accentCustom ? s.accentCustom.toLowerCase() : "";
     }
   }
   if (accentResetBtn) {
-    accentResetBtn.hidden = !s.accentCustom && s.accentPreset === "default";
+    accentResetBtn.hidden = !s.accentCustom && s.accentPreset === DEFAULT_ACCENT_PRESET;
   }
 
   const activeBgHex =
     normalizeHexColor(s.bgCustom) ||
-    normalizeHexColor(BG_PRESET_COLORS[s.bgPreset]?.[modeKey] || BG_PRESET_COLORS.default[modeKey]);
+    normalizeHexColor(BG_PRESET_COLORS[s.bgPreset]?.[modeKey] || BG_PRESET_COLORS[DEFAULT_BG_PRESET][modeKey]);
   const bgPicker = document.getElementById("set-bg-custom-picker");
   const bgHexInput = document.getElementById("set-bg-custom-hex");
   const bgResetBtn = document.getElementById("btn-bg-reset");
   if (bgPicker && activeBgHex) bgPicker.value = activeBgHex.toLowerCase();
   if (bgHexInput) {
-    bgHexInput.placeholder = (BG_PRESET_COLORS[s.bgPreset]?.[modeKey] || "#191918").toLowerCase();
+    bgHexInput.placeholder = (
+      BG_PRESET_COLORS[s.bgPreset]?.[modeKey] || BG_PRESET_COLORS[DEFAULT_BG_PRESET][modeKey]
+    ).toLowerCase();
     if (document.activeElement !== bgHexInput) {
       bgHexInput.value = s.bgCustom ? s.bgCustom.toLowerCase() : "";
     }
   }
   if (bgResetBtn) {
-    bgResetBtn.hidden = !s.bgCustom && s.bgPreset === "default";
+    bgResetBtn.hidden = !s.bgCustom && s.bgPreset === DEFAULT_BG_PRESET;
   }
 }
 
@@ -1807,7 +1818,7 @@ function applyAppearanceColors(partial = {}, { persist = true } = {}) {
   if (Object.prototype.hasOwnProperty.call(partial, "accentPreset")) {
     s.accentPreset = Object.prototype.hasOwnProperty.call(ACCENT_PRESET_COLORS, partial.accentPreset)
       ? partial.accentPreset
-      : "default";
+      : DEFAULT_ACCENT_PRESET;
     if (!Object.prototype.hasOwnProperty.call(partial, "accentCustom")) {
       s.accentCustom = "";
     }
@@ -1819,7 +1830,7 @@ function applyAppearanceColors(partial = {}, { persist = true } = {}) {
   if (Object.prototype.hasOwnProperty.call(partial, "bgPreset")) {
     s.bgPreset = Object.prototype.hasOwnProperty.call(BG_PRESET_COLORS, partial.bgPreset)
       ? partial.bgPreset
-      : "default";
+      : DEFAULT_BG_PRESET;
     if (!Object.prototype.hasOwnProperty.call(partial, "bgCustom")) {
       s.bgCustom = "";
     }
@@ -1831,12 +1842,12 @@ function applyAppearanceColors(partial = {}, { persist = true } = {}) {
 
   const docEl = document.documentElement;
   if (docEl?.dataset) {
-    if (!s.accentCustom && s.accentPreset !== "default") {
+    if (!s.accentCustom && s.accentPreset !== DEFAULT_ACCENT_PRESET) {
       docEl.dataset.accent = s.accentPreset;
     } else {
       delete docEl.dataset.accent;
     }
-    if (!s.bgCustom && s.bgPreset !== "default") {
+    if (!s.bgCustom && s.bgPreset !== DEFAULT_BG_PRESET) {
       docEl.dataset.bgTheme = s.bgPreset;
     } else {
       delete docEl.dataset.bgTheme;
@@ -1853,7 +1864,7 @@ function applyAppearanceColors(partial = {}, { persist = true } = {}) {
   let effectiveDark = s.theme === "dark" || (s.theme === "system" && sysDark);
   let canvasHex =
     BG_PRESET_COLORS[s.bgPreset]?.[effectiveDark ? "dark" : "light"] ||
-    (effectiveDark ? "#191918" : "#FAF9F5");
+    (effectiveDark ? "#0B0B0C" : "#FFFFFF");
 
   if (s.bgCustom) {
     const bgDerived = computeCustomBgVars(s.bgCustom);
@@ -1871,7 +1882,7 @@ function applyAppearanceColors(partial = {}, { persist = true } = {}) {
     // Keep selection background harmonious over custom canvas when using an accent preset
     const baseAccent =
       ACCENT_PRESET_COLORS[s.accentPreset]?.[effectiveDark ? "dark" : "light"] ||
-      (effectiveDark ? "#d97757" : "#c96442");
+      (effectiveDark ? "#a78bfa" : "#6d4eb3");
     customVars["--selection-bg"] = mixHexColors(canvasHex, baseAccent, effectiveDark ? 0.34 : 0.22);
   }
 
@@ -1905,7 +1916,7 @@ function applyAppearanceColors(partial = {}, { persist = true } = {}) {
 }
 
 function syncThemeColorMeta(canvasHex, isDark) {
-  const cleanHex = normalizeHexColor(canvasHex) || (isDark ? "#191918" : "#FAF9F5");
+  const cleanHex = normalizeHexColor(canvasHex) || (isDark ? "#0B0B0C" : "#FFFFFF");
   document.querySelector?.('meta[name="theme-color"]')?.setAttribute?.("content", cleanHex);
   try {
     window.AgyAndroid?.syncSystemBars?.(cleanHex, Boolean(isDark));
@@ -24576,7 +24587,7 @@ document.getElementById("set-accent-custom-hex")?.addEventListener("change", (e)
 });
 
 document.getElementById("btn-accent-reset")?.addEventListener("click", () => {
-  applyAppearanceColors({ accentPreset: "default", accentCustom: "" });
+  applyAppearanceColors({ accentPreset: DEFAULT_ACCENT_PRESET, accentCustom: "" });
 });
 
 document.getElementById("set-bg-custom-picker")?.addEventListener("input", (e) => {
@@ -24603,7 +24614,7 @@ document.getElementById("set-bg-custom-hex")?.addEventListener("change", (e) => 
 });
 
 document.getElementById("btn-bg-reset")?.addEventListener("click", () => {
-  applyAppearanceColors({ bgPreset: "default", bgCustom: "" });
+  applyAppearanceColors({ bgPreset: DEFAULT_BG_PRESET, bgCustom: "" });
 });
 
 document.querySelectorAll(".seg-btn[data-verbosity]").forEach((btn) => {
@@ -26276,7 +26287,7 @@ document.getElementById("btn-settings-reset").addEventListener("click", async ()
   try {
     const reset = await apiFetch("/api/settings/reset", { method: "POST" });
     applyAppearanceColors(
-      { accentPreset: "default", accentCustom: "", bgPreset: "default", bgCustom: "" },
+      { accentPreset: DEFAULT_ACCENT_PRESET, accentCustom: "", bgPreset: DEFAULT_BG_PRESET, bgCustom: "" },
       { persist: true },
     );
     applyTheme("system");

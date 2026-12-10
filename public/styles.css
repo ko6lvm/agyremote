@@ -1,27 +1,27 @@
 :root {
   color-scheme: light dark;
 
-  /* Warm Claude-inspired palette: light (parchment) / dark (warm charcoal) */
-  --bg-canvas: light-dark(#faf9f5, #191918);
-  --bg-sidebar: light-dark(#f2efe7, #141413);
-  --bg-surface: light-dark(#ffffff, #242321);
-  --bg-surface-hover: light-dark(#f0ede4, #2d2c29);
-  --bg-user-bubble: light-dark(#edeae0, #2b2a27);
-  --bg-code: light-dark(#f4f2eb, #141413);
-  --bg-popover: light-dark(#ffffff, #282724);
-  --bg-input: light-dark(#f7f5ee, #1d1c1a);
+  /* Pure canvas + Iris accent default palette (light / dark) */
+  --bg-canvas: light-dark(#ffffff, #0b0b0c);
+  --bg-sidebar: light-dark(#f5f5f5, #050506);
+  --bg-surface: light-dark(#ffffff, #151517);
+  --bg-surface-hover: light-dark(#efefef, #1f1f22);
+  --bg-user-bubble: light-dark(#ebebeb, #1c1c1f);
+  --bg-code: light-dark(#f4f4f4, #050506);
+  --bg-popover: light-dark(#ffffff, #18181b);
+  --bg-input: light-dark(#f7f7f7, #101012);
 
-  --border: light-dark(#e3dfd5, #353430);
-  --border-subtle: light-dark(#ece9e0, #2a2926);
-  --border-strong: light-dark(#cfc9bc, #484640);
+  --border: light-dark(#e2e2e2, #28282b);
+  --border-subtle: light-dark(#ececec, #1d1d20);
+  --border-strong: light-dark(#cccccc, #3b3b40);
 
-  --text-primary: light-dark(#1a1917, #eceae4);
-  --text-secondary: light-dark(#646056, #a39f96);
-  --text-muted: light-dark(#8a8579, #77736b);
+  --text-primary: light-dark(#161616, #f0f0f2);
+  --text-secondary: light-dark(#5c5c5c, #a0a0a8);
+  --text-muted: light-dark(#858585, #73737c);
 
-  --accent: light-dark(#c96442, #d97757);
-  --accent-hover: light-dark(#b45333, #e48667);
-  --accent-fg: light-dark(#ffffff, #ffffff);
+  --accent: light-dark(#6d4eb3, #a78bfa);
+  --accent-hover: light-dark(#5b3e9c, #b9a2fc);
+  --accent-fg: light-dark(#ffffff, #1a1917);
 
   --green: light-dark(#2c7a4b, #6bc48c);
   --amber: light-dark(#a66418, #e6b35a);
@@ -38,7 +38,7 @@
   --usage-tint-red: light-dark(#fbeeee, #301c1c);
   --usage-tint-purple: light-dark(#f2effa, #241e33);
   --usage-tint-claude: light-dark(#f9eee9, #2e201b);
-  --selection-bg: light-dark(#e9d4c8, #57362b);
+  --selection-bg: light-dark(#e2d9f5, #352b52);
   --scrollbar-thumb: light-dark(#918b7e, #66635b);
   --scrollbar-thumb-hover: light-dark(#646056, #858178);
   --scrollbar-track: transparent;
@@ -83,11 +83,11 @@
   --selection-bg: light-dark(#d3ebdc, #1f3b2a);
 }
 
-:root[data-accent="violet"] {
-  --accent: light-dark(#6d4eb3, #a78bfa);
-  --accent-hover: light-dark(#5b3e9c, #b9a2fc);
-  --accent-fg: light-dark(#ffffff, #1a1917);
-  --selection-bg: light-dark(#e2d9f5, #352b52);
+:root[data-accent="terracotta"] {
+  --accent: light-dark(#c96442, #d97757);
+  --accent-hover: light-dark(#b45333, #e48667);
+  --accent-fg: light-dark(#ffffff, #ffffff);
+  --selection-bg: light-dark(#e9d4c8, #57362b);
 }
 
 :root[data-accent="rose"] {
@@ -112,21 +112,21 @@
 }
 
 /* Background tone presets */
-:root[data-bg-theme="neutral"] {
-  --bg-canvas: light-dark(#ffffff, #0b0b0c);
-  --bg-sidebar: light-dark(#f5f5f5, #050506);
-  --bg-surface: light-dark(#ffffff, #151517);
-  --bg-surface-hover: light-dark(#efefef, #1f1f22);
-  --bg-user-bubble: light-dark(#ebebeb, #1c1c1f);
-  --bg-code: light-dark(#f4f4f4, #050506);
-  --bg-popover: light-dark(#ffffff, #18181b);
-  --bg-input: light-dark(#f7f7f7, #101012);
-  --border: light-dark(#e2e2e2, #28282b);
-  --border-subtle: light-dark(#ececec, #1d1d20);
-  --border-strong: light-dark(#cccccc, #3b3b40);
-  --text-primary: light-dark(#161616, #f0f0f2);
-  --text-secondary: light-dark(#5c5c5c, #a0a0a8);
-  --text-muted: light-dark(#858585, #73737c);
+:root[data-bg-theme="warm"] {
+  --bg-canvas: light-dark(#faf9f5, #191918);
+  --bg-sidebar: light-dark(#f2efe7, #141413);
+  --bg-surface: light-dark(#ffffff, #242321);
+  --bg-surface-hover: light-dark(#f0ede4, #2d2c29);
+  --bg-user-bubble: light-dark(#edeae0, #2b2a27);
+  --bg-code: light-dark(#f4f2eb, #141413);
+  --bg-popover: light-dark(#ffffff, #282724);
+  --bg-input: light-dark(#f7f5ee, #1d1c1a);
+  --border: light-dark(#e3dfd5, #353430);
+  --border-subtle: light-dark(#ece9e0, #2a2926);
+  --border-strong: light-dark(#cfc9bc, #484640);
+  --text-primary: light-dark(#1a1917, #eceae4);
+  --text-secondary: light-dark(#646056, #a39f96);
+  --text-muted: light-dark(#8a8579, #77736b);
 }
 
 :root[data-bg-theme="slate"] {

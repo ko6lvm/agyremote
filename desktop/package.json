@@ -1,6 +1,6 @@
 {
   "name": "agyremote-desktop",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "Standalone desktop client for AgyRemote",
   "author": "AgyRemote <ai@ko6lvm.org>",

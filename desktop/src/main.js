@@ -60,7 +60,7 @@ function stripElectronUaToken() {
 }
 
 function getStartupBackgroundColor() {
-  return nativeTheme.shouldUseDarkColors ? "#191918" : "#faf9f5";
+  return nativeTheme.shouldUseDarkColors ? "#0b0b0c" : "#ffffff";
 }
 
 function applyWindowsTitleBarOverlay(overlay) {

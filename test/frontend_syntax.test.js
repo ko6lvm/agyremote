@@ -8113,12 +8113,27 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.equal(settingsPanels[1].panelEl.hidden, false);
     assert.equal(settingsPanels[0].panelEl.hidden, true);
 
-    // 12. Accent color & Background color appearance presets + custom hex derivation
+    // 12. Accent color & Background color appearance presets + custom hex derivation (Iris + Pure defaults)
+    assert.match(stylesCss, /--bg-canvas:\s*light-dark\(#ffffff,\s*#0b0b0c\)/);
+    assert.match(stylesCss, /--accent:\s*light-dark\(#6d4eb3,\s*#a78bfa\)/);
+    assert.match(stylesCss, /--accent-fg:\s*light-dark\(#ffffff,\s*#1a1917\)/);
+    assert.match(stylesCss, /--claude:\s*light-dark\(#c96442,\s*#d97757\)/);
+    assert.match(stylesCss, /:root\[data-accent="terracotta"\]/);
+    assert.match(stylesCss, /:root\[data-bg-theme="warm"\]/);
+    assert.equal(ex.state.settings.accentPreset, "violet");
+    assert.equal(ex.state.settings.bgPreset, "neutral");
+
     assert.equal(ex.normalizeHexColor("#3a7bd5"), "#3A7BD5");
     assert.equal(ex.normalizeHexColor("  c96442 "), "#C96442");
     assert.equal(ex.normalizeHexColor("bad"), null);
     assert.equal(ex.getContrastingFg("#2B6CB0"), "#ffffff");
     assert.equal(ex.getContrastingFg("#E6E4DE"), "#1a1917");
+
+    ex.applyAppearanceColors({ accentPreset: "terracotta", accentCustom: "", bgPreset: "warm", bgCustom: "" });
+    assert.equal(docEl.dataset.accent, "terracotta");
+    assert.equal(docEl.dataset.bgTheme, "warm");
+    assert.equal(localStore.get("agyremote-accent-preset"), "terracotta");
+    assert.equal(localStore.get("agyremote-bg-preset"), "warm");
 
     ex.applyAppearanceColors({ accentPreset: "blue", accentCustom: "", bgPreset: "slate", bgCustom: "" });
     assert.equal(docEl.dataset.accent, "blue");
@@ -8137,6 +8152,8 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.ok(localStore.has("agyremote-custom-theme-vars"));
 
     ex.applyAppearanceColors({ accentPreset: "default", accentCustom: "", bgPreset: "default", bgCustom: "" });
+    assert.equal(ex.state.settings.accentPreset, "violet");
+    assert.equal(ex.state.settings.bgPreset, "neutral");
     assert.equal(docEl.dataset.accent, undefined);
     assert.equal(docEl.dataset.bgTheme, undefined);
     assert.equal(docEl.style.getPropertyValue("--accent"), "");
@@ -9991,7 +10008,7 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
       getShellInfo() {
         return JSON.stringify({
           platform: "android",
-          version: "0.6.2",
+          version: "0.6.3",
           biometricAvailable: true,
           biometricLockEnabled: biometricEnabledState,
           activeHostUrl: "https://agy.ko6lvm.org",
@@ -10053,7 +10070,8 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
     assert.equal(getEl("btn-switch-host").hidden, false);
     assert.ok(webReadyCount >= 1);
     assert.ok(barLog.length >= 1);
-    assert.equal(themeMeta.getAttribute("content"), barLog[barLog.length - 1].bgHex);
+    assert.equal(barLog[barLog.length - 1].bgHex, "#FFFFFF");
+    assert.equal(themeMeta.getAttribute("content"), "#FFFFFF");
     getEl("btn-switch-host").dispatchEvent({ type: "click" });
     assert.equal(hostSwitchedCount, 1);
 

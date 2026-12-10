@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#faf9f5">
+  <meta name="theme-color" content="#ffffff">
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <script>
@@ -20,15 +20,16 @@
   <style>
     :root {
       color-scheme: light dark;
-      --bg-canvas: light-dark(#faf9f5, #191918);
-      --bg-surface: light-dark(#ffffff, #242321);
-      --bg-input: light-dark(#f5f3ec, #1b1a18);
-      --border: light-dark(#e2dfd6, #353430);
-      --border-focus: light-dark(#c96442, #d97757);
-      --text-primary: light-dark(#1a1917, #eceae4);
-      --text-secondary: light-dark(#6b675e, #9e9b93);
-      --accent: light-dark(#c96442, #d97757);
-      --accent-hover: light-dark(#b55434, #e28668);
+      --bg-canvas: light-dark(#ffffff, #0b0b0c);
+      --bg-surface: light-dark(#ffffff, #151517);
+      --bg-input: light-dark(#f7f7f7, #101012);
+      --border: light-dark(#e2e2e2, #28282b);
+      --border-focus: light-dark(#6d4eb3, #a78bfa);
+      --text-primary: light-dark(#161616, #f0f0f2);
+      --text-secondary: light-dark(#5c5c5c, #a0a0a8);
+      --accent: light-dark(#6d4eb3, #a78bfa);
+      --accent-hover: light-dark(#5b3e9c, #b9a2fc);
+      --accent-fg: light-dark(#ffffff, #1a1917);
       --danger-text: light-dark(#b32d2d, #f28b82);
       --shadow: light-dark(0 12px 36px rgba(26, 25, 23, 0.08), 0 16px 40px rgba(0, 0, 0, 0.35));
     }
@@ -129,7 +130,7 @@
       border: 0;
       border-radius: 11px;
       background: var(--accent);
-      color: #ffffff;
+      color: var(--accent-fg);
       font-family: inherit;
       font-size: 14.5px;
       font-weight: 500;

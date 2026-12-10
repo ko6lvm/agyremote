@@ -127,8 +127,8 @@ if (titlebarMode) {
 
       const sysDark = Boolean(window.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
       return {
-        color: color || (sysDark ? "#191918" : "#faf9f5"),
-        symbolColor: symbolColor || (sysDark ? "#eceae4" : "#1a1917"),
+        color: color || (sysDark ? "#0b0b0c" : "#ffffff"),
+        symbolColor: symbolColor || (sysDark ? "#f0f0f2" : "#161616"),
       };
     };
 
