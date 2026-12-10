@@ -2060,6 +2060,7 @@ const SWIPE_YIELD_SCROLLER_CLASSES = [
   "usage-tabbar",
   "composer-bar",
   "pane-scroll",
+  "sidebar-device-filter",
 ];
 
 function isCoarseTouchDevice() {
@@ -2215,24 +2216,57 @@ function computeSwipeSnapDecision({ progress, velocityPxMs = 0, opening }) {
   return !(closedProgress >= SWIPE_SNAP_PROGRESS || -vel >= SWIPE_SNAP_VELOCITY);
 }
 
+let activeDrawerSwipeReset = null;
+
+function resetViewportScrollOffset() {
+  try {
+    const docEl = document?.documentElement;
+    if (docEl) {
+      if (docEl.scrollLeft) docEl.scrollLeft = 0;
+      if (docEl.scrollTop) docEl.scrollTop = 0;
+    }
+    const body = document?.body;
+    if (body) {
+      if (body.scrollLeft) body.scrollLeft = 0;
+      if (body.scrollTop) body.scrollTop = 0;
+    }
+    if ((window.scrollX || window.scrollY) && typeof window.scrollTo === "function") {
+      window.scrollTo(0, 0);
+    }
+  } catch {
+    // Ignore mock or restricted scroll environments
+  }
+}
+
+function clearDrawerInlineStyles() {
+  document.body?.classList?.remove("is-swiping-drawer");
+  for (const el of [sidebarEl, inspectorEl]) {
+    if (!el?.style) continue;
+    el.style.removeProperty?.("transform");
+    el.style.removeProperty?.("opacity");
+    el.style.removeProperty?.("visibility");
+    el.style.removeProperty?.("pointer-events");
+  }
+  if (drawerBackdrop?.style) {
+    drawerBackdrop.style.removeProperty?.("opacity");
+  }
+  resetViewportScrollOffset();
+}
+
 function initMobileDrawerSwipeGestures() {
   if (typeof document.addEventListener !== "function") return;
   let drag = null;
 
-  const clearDragStyles = (targetDrag) => {
-    if (!targetDrag) return;
-    const { drawerEl } = targetDrag;
-    document.body.classList.remove("is-swiping-drawer");
-    if (drawerEl?.style) {
-      drawerEl.style.removeProperty?.("transform");
-      drawerEl.style.removeProperty?.("opacity");
-      drawerEl.style.removeProperty?.("visibility");
-      drawerEl.style.removeProperty?.("pointer-events");
-    }
-    if (drawerBackdrop?.style) {
-      drawerBackdrop.style.removeProperty?.("opacity");
+  const cancelActiveDrag = ({ restoreBackdrop = true } = {}) => {
+    const hadMode = Boolean(drag?.mode);
+    drag = null;
+    clearDrawerInlineStyles();
+    if (restoreBackdrop && hadMode) {
+      updateBackdrop();
     }
   };
+
+  activeDrawerSwipeReset = () => cancelActiveDrag({ restoreBackdrop: false });
 
   const getDrawerWidth = (drawerEl, fallback) => {
     const w = Number(drawerEl?.getBoundingClientRect?.()?.width || 0);
@@ -2243,12 +2277,11 @@ function initMobileDrawerSwipeGestures() {
     "touchstart",
     (e) => {
       if (!e.touches || e.touches.length !== 1) {
-        if (drag) {
-          clearDragStyles(drag);
-          updateBackdrop();
-          drag = null;
-        }
+        cancelActiveDrag({ restoreBackdrop: true });
         return;
+      }
+      if (drag) {
+        cancelActiveDrag({ restoreBackdrop: true });
       }
       if (document.body.classList.contains("is-resizing")) return;
       if (getOpenModalDialogs().length > 0 || hasOpenPopover()) return;
@@ -2261,13 +2294,15 @@ function initMobileDrawerSwipeGestures() {
           return;
         }
       }
+      const now = Date.now();
       drag = {
+        touchId: t.identifier,
         startX: t.clientX,
         startY: t.clientY,
         lastX: t.clientX,
-        lastTime: Date.now(),
+        lastTime: now,
         prevX: t.clientX,
-        prevTime: Date.now(),
+        prevTime: now,
         target: e.target,
         vw,
         sidebarOpen,
@@ -2285,8 +2320,16 @@ function initMobileDrawerSwipeGestures() {
   document.addEventListener(
     "touchmove",
     (e) => {
-      if (!drag || drag.aborted || !e.touches || e.touches.length !== 1) return;
+      if (!drag || drag.aborted) return;
+      if (!e.touches || e.touches.length !== 1) {
+        cancelActiveDrag({ restoreBackdrop: true });
+        return;
+      }
       const t = e.touches[0];
+      if (drag.touchId !== undefined && t.identifier !== drag.touchId) {
+        cancelActiveDrag({ restoreBackdrop: true });
+        return;
+      }
       const dx = t.clientX - drag.startX;
       const dy = t.clientY - drag.startY;
       const now = Date.now();
@@ -2307,14 +2350,16 @@ function initMobileDrawerSwipeGestures() {
         const onSidebar = Boolean(startEl && (startEl === sidebarEl || startEl.closest?.("#sidebar")));
         const onInspector = Boolean(startEl && (startEl === inspectorEl || startEl.closest?.("#inspector")));
 
-        if (drag.sidebarOpen && dx < 0 && (onSidebar || onBackdrop)) {
+        if (drag.sidebarOpen && (onSidebar || onBackdrop)) {
           drag.mode = "sidebar-close";
           drag.drawerEl = sidebarEl;
           drag.width = getDrawerWidth(sidebarEl, Math.min(290, drag.vw * 0.86));
-        } else if (drag.inspectorOpen && dx > 0 && (onInspector || onBackdrop)) {
+          if (dx > 0) drag.startX = t.clientX;
+        } else if (drag.inspectorOpen && (onInspector || onBackdrop)) {
           drag.mode = "inspector-close";
           drag.drawerEl = inspectorEl;
           drag.width = getDrawerWidth(inspectorEl, Math.min(460, drag.vw * 0.92));
+          if (dx < 0) drag.startX = t.clientX;
         } else if (!drag.sidebarOpen && !drag.inspectorOpen && dx > 0 && drag.vw <= 780 && sidebarEl) {
           drag.mode = "sidebar-open";
           drag.drawerEl = sidebarEl;
@@ -2344,8 +2389,16 @@ function initMobileDrawerSwipeGestures() {
       }
 
       if (e.cancelable) e.preventDefault();
-      drag.prevX = drag.lastX;
-      drag.prevTime = drag.lastTime;
+      if (drag.mode === "sidebar-close" && t.clientX > drag.startX) {
+        drag.startX = t.clientX;
+      } else if (drag.mode === "inspector-close" && t.clientX < drag.startX) {
+        drag.startX = t.clientX;
+      }
+      const curDx = t.clientX - drag.startX;
+      if (now - drag.lastTime >= 10) {
+        drag.prevX = drag.lastX;
+        drag.prevTime = drag.lastTime;
+      }
       drag.lastX = t.clientX;
       drag.lastTime = now;
 
@@ -2353,17 +2406,17 @@ function initMobileDrawerSwipeGestures() {
       let progress = 0;
       let tx = 0;
       if (drag.mode === "sidebar-open") {
-        progress = Math.max(0, Math.min(1, dx / w));
-        tx = -(1 - progress) * w;
+        progress = Math.max(0, Math.min(1, curDx / w));
+        tx = Math.min(0, Math.max(-w, -(1 - progress) * w));
       } else if (drag.mode === "sidebar-close") {
-        progress = Math.max(0, Math.min(1, 1 + dx / w));
-        tx = -(1 - progress) * w;
+        progress = Math.max(0, Math.min(1, 1 + curDx / w));
+        tx = Math.min(0, Math.max(-w, -(1 - progress) * w));
       } else if (drag.mode === "inspector-open") {
-        progress = Math.max(0, Math.min(1, -dx / w));
-        tx = (1 - progress) * w;
+        progress = Math.max(0, Math.min(1, -curDx / w));
+        tx = Math.max(0, Math.min(w, (1 - progress) * w));
       } else if (drag.mode === "inspector-close") {
-        progress = Math.max(0, Math.min(1, 1 - dx / w));
-        tx = (1 - progress) * w;
+        progress = Math.max(0, Math.min(1, 1 - curDx / w));
+        tx = Math.max(0, Math.min(w, (1 - progress) * w));
       }
       drag.progress = progress;
       if (drag.drawerEl?.style) {
@@ -2379,13 +2432,23 @@ function initMobileDrawerSwipeGestures() {
     { passive: false },
   );
 
-  const finishSwipe = (cancelled = false) => {
+  const finishSwipe = (e, cancelled = false) => {
+    if (!drag) return;
+    if (
+      !cancelled &&
+      drag.touchId !== undefined &&
+      e?.changedTouches &&
+      !Array.from(e.changedTouches).some((ct) => ct.identifier === drag.touchId)
+    ) {
+      return;
+    }
     const activeDrag = drag;
     drag = null;
-    if (!activeDrag || !activeDrag.mode) return;
+    if (!activeDrag.mode) return;
 
-    const dt = Math.max(1, Date.now() - activeDrag.prevTime);
-    const rawVel = (activeDrag.lastX - activeDrag.prevX) / dt;
+    const stale = Date.now() - activeDrag.lastTime > 90;
+    const dt = Math.max(12, activeDrag.lastTime - activeDrag.prevTime);
+    const rawVel = stale ? 0 : (activeDrag.lastX - activeDrag.prevX) / dt;
     const isSidebar = activeDrag.mode.startsWith("sidebar-");
     const opening = activeDrag.mode.endsWith("-open");
     const directionalVel = isSidebar ? rawVel : -rawVel;
@@ -2397,7 +2460,7 @@ function initMobileDrawerSwipeGestures() {
           opening,
         });
 
-    clearDragStyles(activeDrag);
+    clearDrawerInlineStyles();
     if (isSidebar) {
       toggleSidebar(nextOpen);
     } else {
@@ -2405,8 +2468,15 @@ function initMobileDrawerSwipeGestures() {
     }
   };
 
-  document.addEventListener("touchend", () => finishSwipe(false), { passive: true });
-  document.addEventListener("touchcancel", () => finishSwipe(true), { passive: true });
+  document.addEventListener("touchend", (e) => finishSwipe(e, false), { passive: true });
+  document.addEventListener("touchcancel", (e) => finishSwipe(e, true), { passive: true });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) cancelActiveDrag({ restoreBackdrop: true });
+  });
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("blur", () => cancelActiveDrag({ restoreBackdrop: true }));
+    window.addEventListener("orientationchange", () => cancelActiveDrag({ restoreBackdrop: true }));
+  }
 }
 
 function initMobileViewportSync() {
@@ -2433,6 +2503,11 @@ function initMobileViewportSync() {
           messageScrollEl.scrollTop = messageScrollEl.scrollHeight;
         });
       }
+    }
+  });
+  vv.addEventListener("scroll", () => {
+    if (Number(vv.scale || 1) <= 1.01 && (window.scrollX || window.scrollY)) {
+      resetViewportScrollOffset();
     }
   });
 }
@@ -2624,6 +2699,8 @@ if (window.innerWidth <= 780) {
 }
 
 function toggleSidebar(forceOpen = null) {
+  activeDrawerSwipeReset?.();
+  clearDrawerInlineStyles();
   const currentlyCollapsed = document.body.classList.contains("sidebar-collapsed");
   const nextCollapsed = forceOpen === null ? !currentlyCollapsed : !forceOpen;
   document.body.classList.toggle("sidebar-collapsed", nextCollapsed);
@@ -2634,6 +2711,8 @@ function toggleSidebar(forceOpen = null) {
 }
 
 function toggleInspector(forceOpen = null) {
+  activeDrawerSwipeReset?.();
+  clearDrawerInlineStyles();
   const currentlyCollapsed = document.body.classList.contains("inspector-collapsed");
   const nextCollapsed = forceOpen === null ? !currentlyCollapsed : !forceOpen;
   if (!nextCollapsed && state.inUsage) {
@@ -2662,12 +2741,16 @@ document.getElementById("btn-inspector-close").addEventListener("click", () => {
 });
 
 drawerBackdrop.addEventListener("click", () => {
+  activeDrawerSwipeReset?.();
+  clearDrawerInlineStyles();
   if (window.innerWidth <= 780) document.body.classList.add("sidebar-collapsed");
   if (window.innerWidth <= 1060) document.body.classList.add("inspector-collapsed");
   updateBackdrop();
 });
 
 window.addEventListener("resize", () => {
+  activeDrawerSwipeReset?.();
+  clearDrawerInlineStyles();
   hideUiTooltip({ immediate: true });
   updateBackdrop();
 });

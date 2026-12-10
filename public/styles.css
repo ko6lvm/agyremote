@@ -168,8 +168,12 @@
 }
 
 html, body {
+  width: 100%;
   height: 100%;
   margin: 0;
+  overflow: hidden;
+  overflow: clip;
+  overscroll-behavior: none;
 }
 
 body {
@@ -179,7 +183,7 @@ body {
   background: var(--bg-canvas);
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
-  overflow: hidden;
+  touch-action: manipulation;
   accent-color: var(--accent);
 }
 
@@ -1034,6 +1038,7 @@ body.sidebar-collapsed .sidebar-resizer {
   display: flex;
   flex-wrap: nowrap;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
   gap: 2px;
 }
@@ -1099,6 +1104,8 @@ body.sidebar-collapsed .sidebar-resizer {
 .chat-list {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   padding: 4px 10px 12px;
 }
 
@@ -11963,8 +11970,23 @@ body.is-swiping-drawer .drawer-backdrop {
 }
 
 @media (max-width: 1060px) {
-  .main-area {
+  .main-area,
+  .inspector {
     touch-action: pan-y;
+  }
+
+  .drawer-backdrop {
+    touch-action: none;
+  }
+
+  .sidebar-device-filter,
+  .inspector-tabbar,
+  .settings-nav,
+  .usage-tabbar,
+  .code-block,
+  .diff-table-wrap,
+  .usage-table-wrap {
+    touch-action: pan-x pan-y;
   }
 
   .inspector-inner {
@@ -11975,6 +11997,10 @@ body.is-swiping-drawer .drawer-backdrop {
 }
 
 @media (max-width: 780px) {
+  .sidebar {
+    touch-action: pan-y;
+  }
+
   .sidebar-inner {
     padding-top: var(--safe-top);
     padding-bottom: var(--safe-bottom);

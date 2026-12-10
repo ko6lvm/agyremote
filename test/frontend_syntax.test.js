@@ -9855,7 +9855,12 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
         _props: new Map(),
         setProperty(k, v) { this._props.set(k, String(v)); },
         getPropertyValue(k) { return this._props.get(k) || ""; },
-        removeProperty(k) { this._props.delete(k); },
+        removeProperty(k) {
+          this._props.delete(k);
+          const camel = String(k).replace(/-([a-z])/g, (_m, c) => c.toUpperCase());
+          delete this[k];
+          delete this[camel];
+        },
       },
       classList: {
         add(...cs) { cs.forEach((c) => classes.add(c)); },
@@ -9927,6 +9932,8 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
   const barLog = [];
   let webReadyCount = 0;
   let hostSwitchedCount = 0;
+  const docListeners = {};
+  const winListeners = {};
   const timers = [];
   const store = new Map();
   let biometricEnabledState = true;
@@ -9934,6 +9941,9 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
   const win = {
     innerWidth: 390,
     innerHeight: 844,
+    scrollX: 0,
+    scrollY: 0,
+    scrollTo(x, y) { this.scrollX = Number(x || 0); this.scrollY = Number(y || 0); },
     document: {
       documentElement: docEl,
       body: bodyEl,
@@ -9945,8 +9955,9 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
       createElementNS: (_ns, tag) => makeEl(tag),
       createTextNode: (t) => ({ nodeType: 3, data: String(t), nodeValue: String(t), textContent: String(t) }),
       createDocumentFragment: () => makeEl("#FRAG"),
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(t, fn) { (docListeners[t] ||= []).push(fn); },
+      removeEventListener(t, fn) { docListeners[t] = (docListeners[t] || []).filter((f) => f !== fn); },
+      dispatchEvent(ev) { for (const fn of docListeners[ev.type] || []) fn(ev); },
     },
     location: { protocol: "https:", host: "agy.example", pathname: "/", search: "", origin: "https://agy.example", replace() {} },
     history: { replaceState() {} },
@@ -9968,8 +9979,9 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
     clearTimeout: (id) => clearTimeout(id),
     setInterval: () => 0,
     clearInterval() {},
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(t, fn) { (winListeners[t] ||= []).push(fn); },
+    removeEventListener(t, fn) { winListeners[t] = (winListeners[t] || []).filter((f) => f !== fn); },
+    dispatchEvent(ev) { for (const fn of winListeners[ev.type] || []) fn(ev); },
     getComputedStyle: (el) => ({ display: "block", overflowX: el?.dataset?.overflowX || "visible" }),
     AgyAndroid: {
       setCanGoBack(flag) { backLog.push(Boolean(flag)); },
@@ -9979,7 +9991,7 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
       getShellInfo() {
         return JSON.stringify({
           platform: "android",
-          version: "0.6.1",
+          version: "0.6.2",
           biometricAvailable: true,
           biometricLockEnabled: biometricEnabledState,
           activeHostUrl: "https://agy.ko6lvm.org",
@@ -10126,6 +10138,137 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
     assert.equal(ex.state.attachments.length, 1);
     assert.equal(ex.state.attachments[0].name, "shot.png");
     assert.equal(ex.state.attachments[0].previewUrl, "data:image/png;base64,aGVsbG8=");
+
+    // Erratic sidebar swipe & viewport lock checks
+    const mainActivityKt = fs.readFileSync(
+      path.join(ROOT_DIR, "native/androidApp/src/main/kotlin/org/ko6lvm/agyremote/android/MainActivity.kt"),
+      "utf8",
+    );
+    assert.match(stylesCss, /html,\s*body\s*\{[\s\S]*?overflow:\s*clip;[\s\S]*?overscroll-behavior:\s*none;/);
+    assert.match(stylesCss, /body\s*\{[\s\S]*?touch-action:\s*manipulation;/);
+    assert.match(stylesCss, /\.chat-list\s*\{[\s\S]*?overflow-x:\s*hidden;[\s\S]*?overscroll-behavior:\s*contain;/);
+    assert.match(stylesCss, /\.main-area,\s*\.inspector\s*\{\s*touch-action:\s*pan-y;\s*\}/);
+    assert.match(stylesCss, /\.drawer-backdrop\s*\{\s*touch-action:\s*none;\s*\}/);
+    assert.match(stylesCss, /\.sidebar\s*\{\s*touch-action:\s*pan-y;\s*\}/);
+    assert.match(mainActivityKt, /settings\.loadWithOverviewMode\s*=\s*false/);
+    assert.match(mainActivityKt, /settings\.setSupportZoom\(false\)/);
+    assert.match(mainActivityKt, /settings\.builtInZoomControls\s*=\s*false/);
+    assert.match(mainActivityKt, /settings\.displayZoomControls\s*=\s*false/);
+    assert.match(mainActivityKt, /webView\.overScrollMode\s*=\s*View\.OVER_SCROLL_NEVER/);
+
+    const devFilterEl = makeEl("DIV");
+    devFilterEl.classList.add("sidebar-device-filter");
+    devFilterEl.scrollWidth = 460;
+    devFilterEl.clientWidth = 260;
+    devFilterEl.scrollLeft = 0;
+    assert.equal(ex.shouldYieldSwipeToTarget(devFilterEl, -20), true);
+
+    const sidebarDom = getEl("sidebar");
+    const backdropDom = getEl("drawer-backdrop");
+    ex.toggleSidebar(true);
+    assert.equal(bodyEl.classList.contains("sidebar-collapsed"), false);
+    assert.equal(backdropDom.hidden, false);
+
+    // Rightward first move inside open sidebar clamps to 0px and calls preventDefault() before leftward close
+    let rightMovePrevented = false;
+    win.document.dispatchEvent({
+      type: "touchstart",
+      target: sidebarDom,
+      touches: [{ identifier: 1, clientX: 180, clientY: 320 }],
+    });
+    win.document.dispatchEvent({
+      type: "touchmove",
+      cancelable: true,
+      preventDefault() { rightMovePrevented = true; },
+      touches: [{ identifier: 1, clientX: 220, clientY: 322 }],
+    });
+    assert.equal(rightMovePrevented, true);
+    assert.equal(bodyEl.classList.contains("is-swiping-drawer"), true);
+    assert.equal(sidebarDom.style.transform, "translate3d(0.0px, 0, 0)");
+
+    win.document.dispatchEvent({
+      type: "touchmove",
+      cancelable: true,
+      preventDefault() {},
+      touches: [{ identifier: 1, clientX: 140, clientY: 322 }],
+    });
+    assert.equal(sidebarDom.style.transform, "translate3d(-80.0px, 0, 0)");
+
+    // Non-zero accidental viewport scroll offset is reset when swipe finishes
+    docEl.scrollLeft = 140;
+    docEl.scrollTop = 48;
+    win.scrollX = 140;
+    win.scrollY = 48;
+    win.document.dispatchEvent({
+      type: "touchend",
+      changedTouches: [{ identifier: 1 }],
+    });
+    assert.equal(bodyEl.classList.contains("is-swiping-drawer"), false);
+    assert.equal(sidebarDom.style.transform, undefined);
+    assert.equal(sidebarDom.style.opacity, undefined);
+    assert.equal(backdropDom.style.opacity, undefined);
+    assert.equal(docEl.scrollLeft, 0);
+    assert.equal(docEl.scrollTop, 0);
+    assert.equal(win.scrollX, 0);
+    assert.equal(win.scrollY, 0);
+
+    // Multi-touch interruption mid-swipe clears inline styles and keeps open sidebar backdrop intact
+    ex.toggleSidebar(true);
+    win.document.dispatchEvent({
+      type: "touchstart",
+      target: sidebarDom,
+      touches: [{ identifier: 2, clientX: 200, clientY: 320 }],
+    });
+    win.document.dispatchEvent({
+      type: "touchmove",
+      cancelable: true,
+      preventDefault() {},
+      touches: [{ identifier: 2, clientX: 140, clientY: 320 }],
+    });
+    assert.equal(bodyEl.classList.contains("is-swiping-drawer"), true);
+    win.document.dispatchEvent({
+      type: "touchstart",
+      target: sidebarDom,
+      touches: [
+        { identifier: 2, clientX: 140, clientY: 320 },
+        { identifier: 3, clientX: 240, clientY: 320 },
+      ],
+    });
+    assert.equal(bodyEl.classList.contains("is-swiping-drawer"), false);
+    assert.equal(sidebarDom.style.transform, undefined);
+    assert.equal(backdropDom.hidden, false);
+
+    // Window blur and programmatic toggleSidebar(false) mid-swipe both clear inline styles
+    win.document.dispatchEvent({
+      type: "touchstart",
+      target: sidebarDom,
+      touches: [{ identifier: 4, clientX: 200, clientY: 320 }],
+    });
+    win.document.dispatchEvent({
+      type: "touchmove",
+      cancelable: true,
+      preventDefault() {},
+      touches: [{ identifier: 4, clientX: 150, clientY: 320 }],
+    });
+    win.dispatchEvent({ type: "blur" });
+    assert.equal(bodyEl.classList.contains("is-swiping-drawer"), false);
+    assert.equal(sidebarDom.style.transform, undefined);
+
+    win.document.dispatchEvent({
+      type: "touchstart",
+      target: sidebarDom,
+      touches: [{ identifier: 5, clientX: 200, clientY: 320 }],
+    });
+    win.document.dispatchEvent({
+      type: "touchmove",
+      cancelable: true,
+      preventDefault() {},
+      touches: [{ identifier: 5, clientX: 150, clientY: 320 }],
+    });
+    ex.toggleSidebar(false);
+    assert.equal(bodyEl.classList.contains("is-swiping-drawer"), false);
+    assert.equal(bodyEl.classList.contains("sidebar-collapsed"), true);
+    assert.equal(sidebarDom.style.transform, undefined);
   } finally {
     for (const id of timers) clearTimeout(id);
   }

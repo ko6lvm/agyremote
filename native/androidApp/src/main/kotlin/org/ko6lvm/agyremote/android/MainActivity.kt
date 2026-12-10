@@ -153,7 +153,9 @@ class MainActivity : ComponentActivity() {
             .build()
 
         rootContainer = FrameLayout(this)
-        webView = WebView(this)
+        webView = WebView(this).apply {
+            setBackgroundColor(if (sysDark) Color.parseColor("#191918") else Color.parseColor("#FAF9F5"))
+        }
         lockOverlay = buildLockOverlay(sysDark)
 
         rootContainer.addView(
@@ -361,7 +363,13 @@ class MainActivity : ComponentActivity() {
         settings.allowContentAccess = true
         settings.mediaPlaybackRequiresUserGesture = false
         settings.useWideViewPort = true
-        settings.loadWithOverviewMode = true
+        settings.loadWithOverviewMode = false
+        settings.setSupportZoom(false)
+        settings.builtInZoomControls = false
+        settings.displayZoomControls = false
+        webView.overScrollMode = View.OVER_SCROLL_NEVER
+        webView.isHorizontalScrollBarEnabled = false
+        webView.isVerticalScrollBarEnabled = false
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         settings.setSupportMultipleWindows(true)
 
@@ -626,6 +634,7 @@ class MainActivity : ComponentActivity() {
         val parsedColor = runCatching { Color.parseColor(bgHex) }.getOrNull()
         if (parsedColor != null) {
             rootContainer.setBackgroundColor(parsedColor)
+            webView.setBackgroundColor(parsedColor)
             lockOverlay.setBackgroundColor(parsedColor)
         }
         applyEdgeToEdgeBars(isDark)
