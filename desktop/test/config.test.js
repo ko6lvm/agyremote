@@ -23,8 +23,8 @@ const {
 } = require("../src/config");
 
 test("normalizeServerUrl normalizes valid URLs and prepends appropriate schemes", () => {
-  assert.equal(normalizeServerUrl("https://agy.ko6lvm.org/"), "https://agy.ko6lvm.org");
-  assert.equal(normalizeServerUrl("agy.ko6lvm.org"), "https://agy.ko6lvm.org");
+  assert.equal(normalizeServerUrl("https://agy.example.com/"), "https://agy.example.com");
+  assert.equal(normalizeServerUrl("agy.example.com"), "https://agy.example.com");
   assert.equal(normalizeServerUrl("localhost:3456/"), "http://localhost:3456");
   assert.equal(normalizeServerUrl("127.0.0.1:8080"), "http://127.0.0.1:8080");
   assert.equal(normalizeServerUrl("https://example.com:8443/sub/"), "https://example.com:8443/sub");
@@ -32,9 +32,9 @@ test("normalizeServerUrl normalizes valid URLs and prepends appropriate schemes"
   assert.throws(() => normalizeServerUrl(""), /required/i);
   assert.throws(() => normalizeServerUrl("file:///etc/passwd"), /http/i);
   assert.throws(() => normalizeServerUrl("javascript:alert(1)"), /http/i);
-  assert.throws(() => normalizeServerUrl("https://user:pass@agy.ko6lvm.org"), /credentials/i);
-  assert.throws(() => normalizeServerUrl("https://agy.ko6lvm.org\r\n"), /control/i);
-  assert.throws(() => normalizeServerUrl("https://agy.ko6lvm.org/\nfoo"), /control/i);
+  assert.throws(() => normalizeServerUrl("https://user:pass@agy.example.com"), /credentials/i);
+  assert.throws(() => normalizeServerUrl("https://agy.example.com\r\n"), /control/i);
+  assert.throws(() => normalizeServerUrl("https://agy.example.com/\nfoo"), /control/i);
 });
 
 test("parseCustomHeaders parses valid headers and blocks CR/LF and unsafe transport headers", () => {
@@ -70,17 +70,17 @@ test("parseCustomHeaders parses valid headers and blocks CR/LF and unsafe transp
 });
 
 test("isMatchingServerOrigin matches http(s) and ws(s) strictly by scheme family, host, and port", () => {
-  assert.equal(isMatchingServerOrigin("https://agy.ko6lvm.org/api/health", "https://agy.ko6lvm.org"), true);
-  assert.equal(isMatchingServerOrigin("wss://agy.ko6lvm.org:443/ws/acp", "https://agy.ko6lvm.org"), true);
+  assert.equal(isMatchingServerOrigin("https://agy.example.com/api/health", "https://agy.example.com"), true);
+  assert.equal(isMatchingServerOrigin("wss://agy.example.com:443/ws/acp", "https://agy.example.com"), true);
   assert.equal(isMatchingServerOrigin("ws://localhost:3456/ws/acp", "http://localhost:3456"), true);
   assert.equal(isMatchingServerOrigin("http://127.0.0.1:80/api/health", "http://127.0.0.1"), true);
 
   // Rejects scheme downgrade, host mismatch, subdomain mismatch, port mismatch
-  assert.equal(isMatchingServerOrigin("http://agy.ko6lvm.org/api/health", "https://agy.ko6lvm.org"), false);
-  assert.equal(isMatchingServerOrigin("ws://agy.ko6lvm.org/ws/acp", "https://agy.ko6lvm.org"), false);
-  assert.equal(isMatchingServerOrigin("https://evil.ko6lvm.org/", "https://agy.ko6lvm.org"), false);
-  assert.equal(isMatchingServerOrigin("https://agy.ko6lvm.org:8443/", "https://agy.ko6lvm.org"), false);
-  assert.equal(isMatchingServerOrigin("file:///tmp/x", "https://agy.ko6lvm.org"), false);
+  assert.equal(isMatchingServerOrigin("http://agy.example.com/api/health", "https://agy.example.com"), false);
+  assert.equal(isMatchingServerOrigin("ws://agy.example.com/ws/acp", "https://agy.example.com"), false);
+  assert.equal(isMatchingServerOrigin("https://evil.example.com/", "https://agy.example.com"), false);
+  assert.equal(isMatchingServerOrigin("https://agy.example.com:8443/", "https://agy.example.com"), false);
+  assert.equal(isMatchingServerOrigin("file:///tmp/x", "https://agy.example.com"), false);
 });
 
 test("clampWindowBounds clamps oversized, undersized, and off-screen bounds", () => {
@@ -144,11 +144,11 @@ test("ProfileStore persists encrypted and plaintext fallback profiles atomically
     const store = new ProfileStore({ configPath, safeStorage: mockSafeStorage, platform: "linux" });
     const created = store.upsertProfile({
       name: "Prod",
-      url: "https://agy.ko6lvm.org/",
+      url: "https://agy.example.com/",
       headers: "CF-Access-Client-Id: id-1\nCF-Access-Client-Secret: sec-1",
     });
 
-    assert.equal(created.url, "https://agy.ko6lvm.org");
+    assert.equal(created.url, "https://agy.example.com");
     assert.equal(created.headersEncryptedOnDisk, true);
     assert.equal(created.headerCount, 2);
 

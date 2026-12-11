@@ -160,23 +160,23 @@ test("Cross-platform config, path, auth proxy, and rate-limiter helpers", async 
 
     // 3. Windows path normalization, URIs, and resolveContained
     assert.equal(normalizeFsPath("C:\\"), "C:\\");
-    assert.equal(normalizeFsPath("C:\\Users\\ryan\\"), "C:\\Users\\ryan");
-    assert.equal(isWithinDir("c:\\users\\ryan\\proj", "C:\\Users\\Ryan", "win32"), true);
+    assert.equal(normalizeFsPath("C:\\Users\\dev\\"), "C:\\Users\\dev");
+    assert.equal(isWithinDir("c:\\users\\dev\\proj", "C:\\Users\\Dev", "win32"), true);
     assert.equal(isWithinDir("C:\\Projects\\app", "C:\\", "win32"), true);
-    assert.equal(pathLookupKey("C:/Users/Ryan/", "win32"), "c:\\users\\ryan");
+    assert.equal(pathLookupKey("C:/Users/Dev/", "win32"), "c:\\users\\dev");
     assert.equal(fsPathToFileUri("C:\\Users\\a b", { platform: "win32" }), "file:///C:/Users/a%20b");
     assert.equal(uriToFsPath("file:///C:/Users/a%20b", { platform: "win32" }), "C:\\Users\\a b");
     assert.equal(
-      uriToFsPath("file:///c%3A/Users/ryanj/Projects/Sync/bear", { platform: "linux" }),
-      "c:\\Users\\ryanj\\Projects\\Sync\\bear",
+      uriToFsPath("file:///c%3A/Users/dev/Projects/Sync/bear", { platform: "linux" }),
+      "c:\\Users\\dev\\Projects\\Sync\\bear",
     );
     assert.equal(
-      uriToFsPath("file:///c%3A%5CUsers%5Cryanj%5Cproj", { platform: "linux" }),
-      "c:\\Users\\ryanj\\proj",
+      uriToFsPath("file:///c%3A%5CUsers%5Cdev%5Cproj", { platform: "linux" }),
+      "c:\\Users\\dev\\proj",
     );
-    assert.equal(uriBasename("C:\\Users\\Ryan\\agyremote"), "agyremote");
+    assert.equal(uriBasename("C:\\Users\\Dev\\agyremote"), "agyremote");
     assert.equal(
-      contractHome("c:\\Users\\Ryan\\Projects\\app", { platform: "win32", homeDir: "C:\\Users\\Ryan" }),
+      contractHome("c:\\Users\\Dev\\Projects\\app", { platform: "win32", homeDir: "C:\\Users\\Dev" }),
       "~\\Projects\\app",
     );
 
@@ -340,7 +340,7 @@ test("Cross-platform config, path, auth proxy, and rate-limiter helpers", async 
     process.env.AGYREMOTE_CF_ACCESS_CLIENT_SECRET = "cf-sec";
     let capturedPairReq = null;
     try {
-      const pairRes = await runPairCli(["--hub", "https://agy.ko6lvm.org", "--label", "Mac"], {
+      const pairRes = await runPairCli(["--hub", "https://agy.example.com", "--label", "Mac"], {
         configDir: pairCfgDir,
         appVersion: "0.3.18",
         async fetchFn(url, init) {
@@ -354,7 +354,7 @@ test("Cross-platform config, path, auth proxy, and rate-limiter helpers", async 
           };
         },
       });
-      assert.equal(capturedPairReq.url, "https://agy.ko6lvm.org/api/nodes/pair");
+      assert.equal(capturedPairReq.url, "https://agy.example.com/api/nodes/pair");
       assert.equal(capturedPairReq.headers["CF-Access-Client-Id"], "cf-id");
       assert.equal(capturedPairReq.headers["CF-Access-Client-Secret"], "cf-sec");
       assert.equal(capturedPairReq.body.code, "agy_pair_secret123");
@@ -418,7 +418,7 @@ test("Hub <-> Spoke pairing, /ws/node usage/quota sync, dedup, offline calibrati
     JSON.stringify({
       id: "proj-mac",
       name: "MacApp",
-      projectResources: { resources: [{ folderUri: "file:///Users/ryan/Projects/MacApp" }] },
+      projectResources: { resources: [{ folderUri: "file:///Users/dev/Projects/MacApp" }] },
     }),
   );
   writeTranscriptJsonl(spokeGeminiRoot, "cid-spoke-1", [
@@ -432,13 +432,13 @@ test("Hub <-> Spoke pairing, /ws/node usage/quota sync, dedup, offline calibrati
     {
       cid: "cid-spoke-1",
       title: "Spoke Chat 1",
-      workspaceUris: "file:///Users/ryan/Projects/MacApp",
+      workspaceUris: "file:///Users/dev/Projects/MacApp",
       projectId: "proj-mac",
     },
     {
       cid: "cid-spoke-2",
       title: "Spoke Chat 2",
-      workspaceUris: "file:///Users/ryan/Projects/MacApp",
+      workspaceUris: "file:///Users/dev/Projects/MacApp",
       projectId: "proj-mac",
     },
   ]);
@@ -3181,14 +3181,14 @@ test("Hub /api/bootstrap and /api/sessions sort merged Hub + Spoke sessions by u
         {
           sessionId: "spoke-newest",
           provider: "agy",
-          cwd: "C:\\Users\\ryan\\Projects\\app",
+          cwd: "C:\\Users\\dev\\Projects\\app",
           title: "Spoke Newest",
           updatedAt: "2026-12-01T12:00:00Z",
         },
         {
           sessionId: "spoke-between",
           provider: "agy",
-          cwd: "C:\\Users\\ryan\\Projects\\app",
+          cwd: "C:\\Users\\dev\\Projects\\app",
           title: "Spoke Between",
           updatedAt: "2026-12-01T10:00:00Z",
         },

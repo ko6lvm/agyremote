@@ -197,7 +197,7 @@ test("TerminalManager handles ENOENT errors safely, validates directories, enfor
 });
 
 test("resolveTerminalBackend detects Win32 ConPTY (py -> ps -> pipe) and macOS python3 without CLT stub popup", () => {
-  assert.equal(normalizeTerminalCwdKey("C:\\Users\\Ryan\\", { platform: "win32" }), "c:\\users\\ryan");
+  assert.equal(normalizeTerminalCwdKey("C:\\Users\\Dev\\", { platform: "win32" }), "c:\\users\\dev");
   assert.equal(normalizeTerminalCwdKey("C:\\", { platform: "win32" }), "c:\\");
 
   const winPy = resolveTerminalBackend({

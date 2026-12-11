@@ -2,9 +2,9 @@
 
 Local Claude-inspired workspace, Multi-ACP bridge (`agy acp` + optional `opencode acp`), multi-device Hub/Spoke federation, **Electron desktop wrapper** ([desktop/](../desktop/package.json)), and **Android WebView shell** ([native/](../native/androidApp/build.gradle.kts)) for Google Antigravity CLI and OpenCode/OpenRouter/xAI models.
 
-- **Root Backend & Web SPA**: `v0.4.10` (zero external `npm` dependencies; Node.js 22+ ESM + Python stdlib PTY + Windows ConPTY/PS helpers + vanilla HTML/CSS/ESM)
-- **Electron Desktop**: `v0.5.1` (`electron ^45.6.1`, `electron-builder ^26.18.0`, zero runtime deps)
-- **Android Shell**: `v0.6.5` (`versionCode 22`, `minSdk 26`, `targetSdk 35`, `compileSdk 36`)
+- **Root Backend & Web SPA**: `v0.4.11` (zero external `npm` dependencies; Node.js 22+ ESM + Python stdlib PTY + Windows ConPTY/PS helpers + vanilla HTML/CSS/ESM)
+- **Electron Desktop**: `v0.5.2` (`electron ^45.6.1`, `electron-builder ^26.18.0`, zero runtime deps)
+- **Android Shell**: `v0.6.6` (`versionCode 23`, `minSdk 26`, `targetSdk 35`, `compileSdk 36`)
 - **Documentation & Governance**: [AGENTS.md](../AGENTS.md) is the master index; [README.md](../README.md) is the public overview. See [ARCHITECTURE.md](ARCHITECTURE.md), [API_AND_PROTOCOLS.md](API_AND_PROTOCOLS.md), [FEDERATION.md](FEDERATION.md), [USAGE_QUOTA_AND_STORAGE.md](USAGE_QUOTA_AND_STORAGE.md), [WEB_UI.md](WEB_UI.md), [NATIVE_AND_DESKTOP.md](NATIVE_AND_DESKTOP.md), and [TESTING.md](TESTING.md).
 
 ---
@@ -30,7 +30,7 @@ Local Claude-inspired workspace, Multi-ACP bridge (`agy acp` + optional `opencod
   4. **Terminal**: Pooled VT100/xterm sessions ([public/terminal_emulator.js](../public/terminal_emulator.js)), `MAX_TERMINALS = 8`, POSIX PTY / Windows ConPTY (`win_conpty_helper.py`/`.ps1`) / `pipe` fallback, and Hub↔Spoke multiplexing (`?nodes=1&nodeId=`, `--no-terminal` aware).
   5. **Files**: Workspace-first tree (preferring root files such as `README.md` ahead of session `artifacts/`), `.pane-rail-cwd` header, `"Back to workspace"` jump, inline raster/SVG previews (Preview/Raw toggle), relative `.md` images, and authenticated external file reads (`External` badge).
 - **Native Usage & Quota Analytics (`Usage & Quota`)**: Built-in Material One UI ([public/usage_ui.js](../public/usage_ui.js)) replacing QuotaTracker — `Overview | Models & Rates | API & Export`, rolling windows + `Custom…` popover, `#usage-device-filter` with inline live device spend, context-aware filters calling single-endpoint `loadUsageOnly()`, leading Gemini & Claude/3P **Quota Hero Cards** (fixed `--claude`/`--usage-tint-claude`, `Include cache` switch, `fetched_at` implied caps, `"Rolled over (stale)"` expired labels, partial-calibration badge), 3 KPI tiles, dedicated **Safety Monitors Burn** card (`Stage 2` `sir_flash_lite` + `Stage 3` `severe_internal_risks_agy`/`gemini-4-hydrogen-sonar`), **Burn Timeline** (`Chart | Table` toggle, `--claude`/`--green` bars), aligned Per-Chat & Models tables (multi-provider `.usage-chat-brand-icons` via `getChatModelBrands()`, `Switch`/`Auto`/`Rewind`/`Mon` pills, cost split bars, zero raw UUIDs, spoke tags, `Deleted` badges + Retired History Merge/Purge), `CSV`/`JSON`/`curl` export, and Chat Step Timeline modal. See [USAGE_QUOTA_AND_STORAGE.md](USAGE_QUOTA_AND_STORAGE.md).
-- **Android & Electron Desktop Clients**: Both Electron (`desktop/`, `v0.5.1`) and Android (`native/`, `v0.6.5`, `versionCode 22`) render the single canonical Web SPA (`public/*`) so every UI feature and fix lands everywhere with zero client parity drift. Electron adds hardened Chromium origin-scoped headers, Linux `safeStorage` plaintext warnings, Chrome-UA SSO, and native titlebars (`Windows` NSIS/portable, `macOS arm64` ad-hoc DMG, `Linux` AppImage/deb). Android adds `AndroidKeyStore` AES-256-GCM host storage (with automatic `v0.5.0` migration), `BiometricGate` (managed in Settings → Security), always-on `AcpForegroundService` background `/ws/acp?nodes=1&mode=notifications` monitoring (with WebView socket suspension via `__agySetAppBackgrounded` + inline notification Allow/Deny actions), `ACTION_SEND`/`ACTION_SEND_MULTIPLE` Share Sheet intake, native `performHapticFeedback()` haptics (`Off | Standard | Full` in Settings → General, incl. drawer threshold detents and throttled streaming micro-ticks), edge-to-edge dynamic bar sync, zoom/overscroll locking, and Predictive Back integration. See [NATIVE_AND_DESKTOP.md](NATIVE_AND_DESKTOP.md).
+- **Android & Electron Desktop Clients**: Both Electron (`desktop/`, `v0.5.2`) and Android (`native/`, `v0.6.6`, `versionCode 23`) render the single canonical Web SPA (`public/*`) so every UI feature and fix lands everywhere with zero client parity drift. Electron adds hardened Chromium origin-scoped headers, Linux `safeStorage` plaintext warnings, Chrome-UA SSO, and native titlebars (`Windows` NSIS/portable, `macOS arm64` ad-hoc DMG, `Linux` AppImage/deb). Android adds `AndroidKeyStore` AES-256-GCM host storage (with automatic `v0.5.0` migration), `BiometricGate` (managed in Settings → Security), always-on `AcpForegroundService` background `/ws/acp?nodes=1&mode=notifications` monitoring (with WebView socket suspension via `__agySetAppBackgrounded` + inline notification Allow/Deny actions), `ACTION_SEND`/`ACTION_SEND_MULTIPLE` Share Sheet intake, native `performHapticFeedback()` haptics (`Off | Standard | Full` in Settings → General, incl. drawer threshold detents and throttled streaming micro-ticks), edge-to-edge dynamic bar sync, zoom/overscroll locking, and Predictive Back integration. See [NATIVE_AND_DESKTOP.md](NATIVE_AND_DESKTOP.md).
 - **Desktop-Grade Web Ergonomics & Live Version Indicator**: Universal `Google Sans` (`--font-sans`) across UI chrome/counters (`Google Sans Code` strictly for code/diffs/terminals/CLI/paths), fuzzy `Cmd/Ctrl+K` Command Palette, desktop tooltips, `Cmd/Ctrl+,` floating Settings modal (`General` defaults to **Iris** + **Pure** with **Terracotta**, **Warm**, Slate, Sepia & custom `#RRGGBB` hex/picker + `--accent-fg` contrast), draggable/resettable pane resizers, read-only hover-prefetching, and sidebar footer `#server-version-text` (`server v<version> · up <HH:MM:SS>`).
 
 ---
@@ -93,7 +93,7 @@ npm start
 | `AGYREMOTE_LOG_FILE` | unset | Log file path fallback for `--spoke` |
 | `AGYREMOTE_SUPERVISED` | unset (`"1"` internal) | Indicates spoke is running under `runSupervisedSpokeLoop()` (`exit(75)` respawn) |
 | `AGYREMOTE_CF_ACCESS_CLIENT_ID` / `_SECRET` | unset | Optional Cloudflare Access service token headers for `/api/nodes/pair` & `/ws/node` |
-| `ANDROID_KEYSTORE_PATH`, `_PASSWORD`, `_ALIAS`, `_KEY_PASSWORD`, `ANDROID_VERSION_CODE`, `ANDROID_VERSION_NAME` | unset / `22` / `0.6.5` | Optional Android release signing & version overrides in [native/androidApp/build.gradle.kts](../native/androidApp/build.gradle.kts) |
+| `ANDROID_KEYSTORE_PATH`, `_PASSWORD`, `_ALIAS`, `_KEY_PASSWORD`, `ANDROID_VERSION_CODE`, `ANDROID_VERSION_NAME` | unset / `23` / `0.6.6` | Optional Android release signing & version overrides in [native/androidApp/build.gradle.kts](../native/androidApp/build.gradle.kts) |
 
 ---
 
@@ -104,7 +104,7 @@ npm start
 
 ```bash
 # First-time pair + start (subsequent starts: `node server.js --spoke`)
-AGYREMOTE_PAIR_CODE="agy_pair_..." node server.js --spoke --hub "https://agy.ko6lvm.org" --label "Mac"
+AGYREMOTE_PAIR_CODE="agy_pair_..." node server.js --spoke --hub "https://agy.example.com" --label "Mac"
 
 # Register background autostart (with opt-in Hub-driven auto-update)
 node server.js --install-autostart --auto-update

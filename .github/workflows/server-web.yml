@@ -1,0 +1,45 @@
+name: Hub, Spoke & Web SPA CI
+
+on:
+  push:
+    branches: [main, beta]
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "AGENTS.md"
+      - ".github/workflows/desktop.yml"
+      - ".github/workflows/android.yml"
+  pull_request:
+    branches: [main, beta]
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "AGENTS.md"
+      - ".github/workflows/desktop.yml"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: server-web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server-and-web:
+    name: Hub, Spoke & Web SPA Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: JS & Python syntax check
+        run: |
+          for f in server.js lib/*.js public/*.js test/*.js native/androidApp/src/main/assets/*.js; do node --check "$f" || exit 1; done
+          python3 -m py_compile lib/pty_helper.py lib/win_conpty_helper.py
+      - name: Run zero-dependency test suite
+        run: npm test
+      - name: CSS restraint check
+        run: |
+          if grep -nE "color-mix\(|--[a-z0-9-]+-soft\b|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter|transition:[^;]*allow-discrete|\.plan-mode-banner\.is-enter" public/styles.css; then
+            exit 1
+          fi

@@ -99,8 +99,8 @@ test("AntigravityProjectStore separates folderless projects, unassigned chats, m
     const geminiRoot = path.join(tmp, "antigravity-cli");
     const wsRoot = path.join(tmp, "Projects");
     const dirAgy = path.join(wsRoot, "agyremote");
-    const dirPhone = path.join(wsRoot, "hmg-phone-profiles");
-    const dirEv = path.join(wsRoot, "hmg-aa-ev");
+    const dirPhone = path.join(wsRoot, "demo-mobile-app");
+    const dirEv = path.join(wsRoot, "demo-companion-app");
     const dirOther = path.join(wsRoot, "unregistered-app");
     for (const d of [wsRoot, dirAgy, dirPhone, dirEv, dirOther]) {
       fs.mkdirSync(d, { recursive: true });
@@ -114,7 +114,7 @@ test("AntigravityProjectStore separates folderless projects, unassigned chats, m
     });
     writeProjectJson(projectsDir, "proj-ci.json", {
       id: "proj-ci",
-      name: "gclc-ci-auto",
+      name: "ci-runner",
       projectResources: {},
     });
     writeProjectJson(projectsDir, "proj-gen.json", {
@@ -122,9 +122,9 @@ test("AntigravityProjectStore separates folderless projects, unassigned chats, m
       name: "general",
       projectResources: {},
     });
-    writeProjectJson(projectsDir, "proj-ioniq5.json", {
-      id: "proj-ioniq5",
-      name: "ioniq5",
+    writeProjectJson(projectsDir, "proj-demo-suite.json", {
+      id: "proj-demo-suite",
+      name: "demo-suite",
       projectResources: {
         resources: [
           { gitFolder: { folderUri: pathToFileURL(dirPhone).href, defaultBranch: "main" } },
@@ -150,8 +150,8 @@ test("AntigravityProjectStore separates folderless projects, unassigned chats, m
         { cid: "c-ci", title: "CI nightly", projectId: "proj-ci", workspaceUris: "" },
         { cid: "c-gen", title: "General chat", projectId: "proj-gen", workspaceUris: "" },
         { cid: "c-unassigned", title: "Scratch", projectId: "outside-of-project", workspaceUris: "" },
-        { cid: "c-ioniq-1", title: "Phone profile", projectId: "proj-ioniq5", workspaceUris: pathToFileURL(dirPhone).href },
-        { cid: "c-ioniq-2", title: "EV route", projectId: "", workspaceUris: pathToFileURL(dirEv).href },
+        { cid: "c-demo-1", title: "Phone profile", projectId: "proj-demo-suite", workspaceUris: pathToFileURL(dirPhone).href },
+        { cid: "c-demo-2", title: "EV route", projectId: "", workspaceUris: pathToFileURL(dirEv).href },
         { cid: "c-ksf", title: "Workspace root", projectId: "proj-ksf", workspaceUris: pathToFileURL(wsRoot).href },
         { cid: "c-fts", title: "Deleted project JSON", projectId: "proj-removed", workspaceUris: "" },
         { cid: "c-child", title: "Subtask", parentId: "c-gen", agentName: "sub", workspaceUris: "", projectId: "" },
@@ -179,7 +179,7 @@ test("AntigravityProjectStore separates folderless projects, unassigned chats, m
     const rCi = store.resolveForSession({ sessionId: "c-ci", cwd: dirAgy }, { processCwd: dirAgy });
     assert.equal(rCi.cwd, "");
     assert.equal(rCi.projectId, "proj-ci");
-    assert.equal(rCi.projectName, "gclc-ci-auto");
+    assert.equal(rCi.projectName, "ci-runner");
     assert.equal(rCi.projectKey, "proj-ci");
     assert.equal(rCi.projectCwd, "");
 
@@ -197,18 +197,18 @@ test("AntigravityProjectStore separates folderless projects, unassigned chats, m
     assert.equal(rUnassigned.projectKey, "__unassigned__");
     assert.equal(rUnassigned.projectCwd, "");
 
-    // 3. Multi-folder ioniq5 resolves both via project_id and workspace_uri fallback while preserving sub-folder cwd
-    const rIoniq1 = store.resolveForSession({ sessionId: "c-ioniq-1", cwd: dirAgy }, { processCwd: dirAgy });
-    assert.equal(rIoniq1.projectId, "proj-ioniq5");
-    assert.equal(rIoniq1.projectName, "ioniq5");
-    assert.equal(rIoniq1.cwd, dirPhone);
-    assert.deepEqual(rIoniq1.projectWorkspacePaths, [dirPhone, dirEv]);
+    // 3. Multi-folder demo-suite resolves both via project_id and workspace_uri fallback while preserving sub-folder cwd
+    const rDemo1 = store.resolveForSession({ sessionId: "c-demo-1", cwd: dirAgy }, { processCwd: dirAgy });
+    assert.equal(rDemo1.projectId, "proj-demo-suite");
+    assert.equal(rDemo1.projectName, "demo-suite");
+    assert.equal(rDemo1.cwd, dirPhone);
+    assert.deepEqual(rDemo1.projectWorkspacePaths, [dirPhone, dirEv]);
 
-    const rIoniq2 = store.resolveForSession({ sessionId: "c-ioniq-2", cwd: dirEv }, { processCwd: dirAgy });
-    assert.equal(rIoniq2.projectId, "proj-ioniq5");
-    assert.equal(rIoniq2.projectName, "ioniq5");
-    assert.equal(rIoniq2.projectKey, "proj-ioniq5");
-    assert.equal(rIoniq2.cwd, dirEv);
+    const rDemo2 = store.resolveForSession({ sessionId: "c-demo-2", cwd: dirEv }, { processCwd: dirAgy });
+    assert.equal(rDemo2.projectId, "proj-demo-suite");
+    assert.equal(rDemo2.projectName, "demo-suite");
+    assert.equal(rDemo2.projectKey, "proj-demo-suite");
+    assert.equal(rDemo2.cwd, dirEv);
 
     // 4. Parent folder (ksf = wsRoot) does NOT steal subdirectories
     const rKsf = store.resolveForSession({ sessionId: "c-ksf", cwd: wsRoot }, { processCwd: dirAgy });
@@ -326,8 +326,8 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
     const projectsDir = path.join(tmp, "config", "projects");
     const geminiRoot = path.join(tmp, "antigravity-cli");
     const dirAgy = path.join(tmp, "Projects", "agyremote");
-    const dirPhone = path.join(tmp, "Projects", "hmg-phone-profiles");
-    const dirEv = path.join(tmp, "Projects", "hmg-aa-ev");
+    const dirPhone = path.join(tmp, "Projects", "demo-mobile-app");
+    const dirEv = path.join(tmp, "Projects", "demo-companion-app");
     const dirOther = path.join(tmp, "Projects", "unregistered-app");
     for (const d of [dirAgy, dirPhone, dirEv, dirOther]) fs.mkdirSync(d, { recursive: true });
     fs.mkdirSync(path.join(dirAgy, ".git"), { recursive: true });
@@ -342,9 +342,9 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
       name: "general",
       projectResources: {},
     });
-    writeProjectJson(projectsDir, "proj-ioniq5.json", {
-      id: "proj-ioniq5",
-      name: "ioniq5",
+    writeProjectJson(projectsDir, "proj-demo-suite.json", {
+      id: "proj-demo-suite",
+      name: "demo-suite",
       projectResources: {
         resources: [
           { gitFolder: { folderUri: pathToFileURL(dirPhone).href } },
@@ -363,7 +363,7 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
       { cid: "s-cli-agy", title: "CLI wrapper", projectId: "default-cli-project", workspaceUris: pathToFileURL(dirAgy).href },
       { cid: "s-cli-leaked", title: "Fallen review", projectId: "default-cli-project", workspaceUris: JSON.stringify([pathToFileURL(dirOther).href, pathToFileURL(dirAgy).href]) },
       { cid: "s-gen", title: "Quick note", projectId: "proj-gen", workspaceUris: "" },
-      { cid: "s-ioniq", title: "CAN check", projectId: "proj-ioniq5", workspaceUris: pathToFileURL(dirEv).href },
+      { cid: "s-demo", title: "CAN check", projectId: "proj-demo-suite", workspaceUris: pathToFileURL(dirEv).href },
       { cid: "s-un", title: "Random", projectId: "outside-of-project", workspaceUris: "" },
     ]);
 
@@ -379,7 +379,7 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
       { sessionId: "s-cli-leaked", cwd: dirAgy, title: "Fallen review", updatedAt: "2026-11-28T21:15:00Z" },
       // Simulate agy acp fallback returning dirAgy for folderless/unassigned/wrongly-seeded sessions
       { sessionId: "s-gen", cwd: dirAgy, title: "Quick note", updatedAt: "2026-11-28T21:00:00Z" },
-      { sessionId: "s-ioniq", cwd: dirEv, title: "CAN check", updatedAt: "2026-11-28T20:00:00Z" },
+      { sessionId: "s-demo", cwd: dirEv, title: "CAN check", updatedAt: "2026-11-28T20:00:00Z" },
       { sessionId: "s-un", cwd: dirAgy, title: "Random", updatedAt: "2026-11-28T19:00:00Z" },
     ];
     fakeAcp.createSession = async ({ cwd }) => ({
@@ -443,9 +443,9 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
     assert.equal(byId["s-gen"].projectCwd, "");
     assert.equal(byId["s-un"].cwd, "");
     assert.equal(byId["s-un"].projectKey, "__unassigned__");
-    assert.equal(byId["s-ioniq"].projectName, "ioniq5");
-    assert.equal(byId["s-ioniq"].cwd, dirEv);
-    assert.deepEqual(byId["s-ioniq"].projectWorkspacePaths, [dirPhone, dirEv]);
+    assert.equal(byId["s-demo"].projectName, "demo-suite");
+    assert.equal(byId["s-demo"].cwd, dirEv);
+    assert.deepEqual(byId["s-demo"].projectWorkspacePaths, [dirPhone, dirEv]);
 
     const envCliAgyRes = await fetch(
       `${base}/api/workspace/environment?sessionId=s-cli-agy&cwd=${encodeURIComponent(dirAgy)}`,
@@ -516,9 +516,9 @@ test("createAppServer enriches /api/bootstrap, /api/sessions, and POST /api/sess
     });
     assert.equal(createRes.status, 201);
     const created = await createRes.json();
-    assert.equal(created.projectId, "proj-ioniq5");
-    assert.equal(created.projectName, "ioniq5");
-    assert.equal(created.projectKey, "proj-ioniq5");
+    assert.equal(created.projectId, "proj-demo-suite");
+    assert.equal(created.projectName, "demo-suite");
+    assert.equal(created.projectKey, "proj-demo-suite");
     assert.deepEqual(created.projectWorkspacePaths, [dirPhone, dirEv]);
   } finally {
     if (app) await app.shutdown();
@@ -534,8 +534,8 @@ test("AntigravityProjectStore prefers project git repo cwd over non-git parent c
     const wsRoot = path.join(tmp, "Projects");
     const dirAgy = path.join(wsRoot, "agyremote");
     const dirKsf = path.join(wsRoot, "ksf");
-    const dirPhone = path.join(wsRoot, "hmg-phone-profiles");
-    const dirEv = path.join(wsRoot, "hmg-aa-ev");
+    const dirPhone = path.join(wsRoot, "demo-mobile-app");
+    const dirEv = path.join(wsRoot, "demo-companion-app");
     for (const d of [wsRoot, dirAgy, dirKsf, dirPhone, dirEv]) {
       fs.mkdirSync(d, { recursive: true });
     }
@@ -555,9 +555,9 @@ test("AntigravityProjectStore prefers project git repo cwd over non-git parent c
       name: "ksf",
       projectResources: { resources: [{ folderUri: pathToFileURL(wsRoot).href }] },
     });
-    writeProjectJson(projectsDir, "proj-ioniq5.json", {
-      id: "proj-ioniq5",
-      name: "ioniq5",
+    writeProjectJson(projectsDir, "proj-demo-suite.json", {
+      id: "proj-demo-suite",
+      name: "demo-suite",
       projectResources: {
         resources: [
           { gitFolder: { folderUri: pathToFileURL(dirPhone).href } },
@@ -580,9 +580,9 @@ test("AntigravityProjectStore prefers project git repo cwd over non-git parent c
         workspaceUris: JSON.stringify([pathToFileURL(wsRoot).href, pathToFileURL(dirKsf).href]),
       },
       {
-        cid: "s-ioniq-ev",
+        cid: "s-demo-ev",
         title: "EV repo",
-        projectId: "proj-ioniq5",
+        projectId: "proj-demo-suite",
         workspaceUris: JSON.stringify([pathToFileURL(dirPhone).href, pathToFileURL(dirEv).href]),
       },
     ]);
@@ -597,9 +597,9 @@ test("AntigravityProjectStore prefers project git repo cwd over non-git parent c
     assert.equal(ksfRes.cwd, dirKsf);
     assert.equal(ksfRes.projectName, "ksf");
 
-    const evRes = store.resolveForSession({ sessionId: "s-ioniq-ev", cwd: dirEv });
+    const evRes = store.resolveForSession({ sessionId: "s-demo-ev", cwd: dirEv });
     assert.equal(evRes.cwd, dirEv);
-    assert.equal(evRes.projectName, "ioniq5");
+    assert.equal(evRes.projectName, "demo-suite");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -709,7 +709,7 @@ test("isEphemeralTempPath and listProjects annotate cwdExists and isTemp accurat
     });
     writeProjectJson(projectsDir, "proj-ci.json", {
       id: "proj-ci",
-      name: "gclc-ci-auto",
+      name: "ci-runner",
       projectResources: {},
     });
 
@@ -1235,16 +1235,16 @@ test("NodeRegistry.listRemoteInventory emits SQL projects including folderless e
     });
 
     stateStore.syncExternalProjects(pairedCode.nodeId, "PC", [
-      { id: "pc-proj-1", name: "beampilot", workspacePaths: ["C:\\Users\\ryanj\\Projects\\beampilot"] },
+      { id: "pc-proj-1", name: "win-app", workspacePaths: ["C:\\Users\\dev\\Projects\\win-app"] },
       { id: "pc-proj-folderless", name: "swarm/swarm_board", workspacePaths: [] },
     ]);
 
     const inv = nodeRegistry.listRemoteInventory({ chatMetaStore });
-    const pcFolder = inv.projects.find((p) => p.name === "beampilot");
+    const pcFolder = inv.projects.find((p) => p.name === "win-app");
     const pcFolderless = inv.projects.find((p) => p.name === "swarm/swarm_board");
     assert.ok(pcFolder);
     assert.equal(pcFolder.nodeId, pairedCode.nodeId);
-    assert.equal(pcFolder.cwd, "C:\\Users\\ryanj\\Projects\\beampilot");
+    assert.equal(pcFolder.cwd, "C:\\Users\\dev\\Projects\\win-app");
     assert.equal(pcFolder.cwdExists, true);
     assert.ok(pcFolderless);
     assert.equal(pcFolderless.nodeId, pairedCode.nodeId);
@@ -1254,33 +1254,33 @@ test("NodeRegistry.listRemoteInventory emits SQL projects including folderless e
 
     // Simulate live remote inventory with a session in spoke homeDir assigned to folderless swarm/swarm_board, and another repo session moved to it
     nodeRegistry._setNodeInventory(pairedCode.nodeId, {
-      homeDir: "C:\\Users\\ryanj",
+      homeDir: "C:\\Users\\dev",
       defaultParentDir: "~\\Projects",
       pathSep: "\\",
       projects: [
-        { id: "pc-proj-1", key: "pc-proj-1", name: "beampilot", cwd: "C:\\Users\\ryanj\\Projects\\beampilot", workspacePaths: ["C:\\Users\\ryanj\\Projects\\beampilot"] },
+        { id: "pc-proj-1", key: "pc-proj-1", name: "win-app", cwd: "C:\\Users\\dev\\Projects\\win-app", workspacePaths: ["C:\\Users\\dev\\Projects\\win-app"] },
         { id: "pc-proj-folderless", key: "pc-proj-folderless", name: "swarm/swarm_board", cwd: "", cwdExists: false, workspacePaths: [] },
       ],
       sessions: [
         {
           sessionId: "pc-sess-home-fl",
-          cwd: "c:\\users\\ryanj",
+          cwd: "c:\\users\\dev",
           projectId: "pc-proj-folderless",
           projectKey: "pc-proj-folderless",
           projectName: "swarm/swarm_board",
-          projectCwd: "C:\\Users\\ryanj",
-          projectWorkspacePaths: ["C:\\Users\\ryanj"],
+          projectCwd: "C:\\Users\\dev",
+          projectWorkspacePaths: ["C:\\Users\\dev"],
           title: "Folderless remote",
           updatedAt: "2026-12-08T10:10:00Z",
         },
         {
           sessionId: "pc-sess-moved-repo",
-          cwd: "C:\\Users\\ryanj\\Projects\\beampilot",
+          cwd: "C:\\Users\\dev\\Projects\\win-app",
           projectId: "pc-proj-1",
           projectKey: "pc-proj-1",
-          projectName: "beampilot",
-          projectCwd: "C:\\Users\\ryanj\\Projects\\beampilot",
-          projectWorkspacePaths: ["C:\\Users\\ryanj\\Projects\\beampilot"],
+          projectName: "win-app",
+          projectCwd: "C:\\Users\\dev\\Projects\\win-app",
+          projectWorkspacePaths: ["C:\\Users\\dev\\Projects\\win-app"],
           title: "Repo moved to folderless",
           updatedAt: "2026-12-08T10:05:00Z",
         },
@@ -1295,10 +1295,10 @@ test("NodeRegistry.listRemoteInventory emits SQL projects including folderless e
     });
     nodeRegistry.saveTranscriptCache(pairedCode.nodeId, "pc-sess-moved-repo", {
       sessionId: "pc-sess-moved-repo",
-      cwd: "C:\\Users\\ryanj\\Projects\\beampilot",
+      cwd: "C:\\Users\\dev\\Projects\\win-app",
       projectId: "pc-proj-1",
-      projectCwd: "C:\\Users\\ryanj\\Projects\\beampilot",
-      projectWorkspacePaths: ["C:\\Users\\ryanj\\Projects\\beampilot"],
+      projectCwd: "C:\\Users\\dev\\Projects\\win-app",
+      projectWorkspacePaths: ["C:\\Users\\dev\\Projects\\win-app"],
       messages: [],
     });
 
@@ -1309,7 +1309,7 @@ test("NodeRegistry.listRemoteInventory emits SQL projects including folderless e
     assert.deepEqual(flRemote.projectWorkspacePaths, []);
 
     const movedRemote = liveInv.sessions.find((s) => s.sessionId === "pc-sess-moved-repo");
-    assert.equal(movedRemote.cwd, "C:\\Users\\ryanj\\Projects\\beampilot");
+    assert.equal(movedRemote.cwd, "C:\\Users\\dev\\Projects\\win-app");
     assert.equal(movedRemote.projectId, "pc-proj-folderless");
     assert.equal(movedRemote.projectName, "swarm/swarm_board");
     assert.equal(movedRemote.projectCwd, "");

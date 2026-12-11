@@ -1,114 +1,25 @@
-name: AgyRemote CI (Backend, Electron Desktop & Native Android)
+name: Android WebView Shell
 
 on:
   push:
     branches: [main, beta]
+    paths:
+      - "native/**"
+      - ".github/workflows/android.yml"
   pull_request:
     branches: [main, beta]
+    paths:
+      - "native/**"
+      - ".github/workflows/android.yml"
   workflow_dispatch:
 
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  node-backend-and-web:
-    name: Node.js Backend & Web Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: JS syntax check
-        run: for f in server.js lib/*.js public/*.js test/*.js; do node --check "$f" || exit 1; done
-      - name: Run zero-dependency test suite
-        run: npm test
-      - name: CSS restraint check
-        run: |
-          if grep -nE "color-mix\(|--[a-z0-9-]+-soft|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|transition:[^\n;]*allow-discrete" public/styles.css; then
-            exit 1
-          fi
-
-  desktop-electron:
-    name: Electron Desktop (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            platform: linux
-            dist_script: dist:linux
-            artifact_name: agyremote-desktop-linux
-          - os: windows-latest
-            platform: win
-            dist_script: dist:win
-            artifact_name: agyremote-desktop-windows
-          - os: macos-latest
-            platform: mac
-            dist_script: dist:mac
-            artifact_name: agyremote-desktop-macos
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-      - name: Install desktop dependencies
-        working-directory: desktop
-        run: npm ci
-      - name: Check desktop syntax and unit tests
-        working-directory: desktop
-        run: |
-          npm run check
-          npm test
-      - name: Desktop CSS restraint check
-        if: matrix.platform == 'linux'
-        run: |
-          if grep -nE "color-mix\(|--[a-z0-9-]+-soft|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter" desktop/src/styles.css; then
-            exit 1
-          fi
-      - name: Build Electron package
-        working-directory: desktop
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ matrix.platform == 'mac' && 'false' || '' }}
-        run: npm run ${{ matrix.dist_script }}
-      - name: Verify macOS ad-hoc code signature
-        if: matrix.platform == 'mac'
-        shell: bash
-        run: |
-          APP_PATH="$(find desktop/dist -maxdepth 3 -name '*.app' | head -n 1)"
-          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
-            echo "Built .app bundle not found under desktop/dist" >&2
-            exit 1
-          fi
-          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
-      - name: Upload Linux Desktop Artifacts
-        if: matrix.platform == 'linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact_name }}
-          if-no-files-found: error
-          path: |
-            desktop/dist/*.AppImage
-            desktop/dist/*.deb
-      - name: Upload Windows Desktop Artifacts
-        if: matrix.platform == 'win'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact_name }}
-          if-no-files-found: error
-          path: |
-            desktop/dist/AgyRemote-Setup-*.exe
-            desktop/dist/AgyRemote-*-portable.exe
-      - name: Upload macOS Desktop Artifacts
-        if: matrix.platform == 'mac'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact_name }}
-          if-no-files-found: error
-          path: desktop/dist/*.dmg
-
-  native-android-tests:
-    name: Android Core Unit Tests & Shell Checks
+  android-core-tests:
+    name: Android Core Tests & Shell Checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -127,8 +38,9 @@ jobs:
         working-directory: native
         run: ./gradlew -PenableAndroid=false :core:test --stacktrace
 
-  native-android:
-    name: Native Android APK & AAB Build
+  android-webview-build:
+    name: Android WebView App (APK / AAB & Firebase)
+    needs: android-core-tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -187,11 +99,11 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT_KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_KEY }}
         run: |
           set -euo pipefail
-          if [ -z "$FIREBASE_SERVICE_ACCOUNT_KEY" ]; then
-            echo "Skipping Firebase App Distribution (FIREBASE_SERVICE_ACCOUNT_KEY not set)"
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT_KEY" ] || [ -z "$FIREBASE_APP_ID" ]; then
+            echo "Skipping Firebase App Distribution (FIREBASE_SERVICE_ACCOUNT_KEY or FIREBASE_APP_ID not set)"
             exit 0
           fi
-          APP_ID="${FIREBASE_APP_ID:-1:632787190946:android:c0aa15c3358344ab2243fb}"
+          APP_ID="$FIREBASE_APP_ID"
           TARGET_GROUPS="${FIREBASE_GROUPS:-main-beta}"
           CRED_FILE="$RUNNER_TEMP/firebase-sa.json"
           NOTES_FILE="$RUNNER_TEMP/firebase-release-notes.txt"

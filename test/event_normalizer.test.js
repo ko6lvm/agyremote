@@ -16,7 +16,7 @@ import {
 test("applySessionUpdate normalizes live and replayed ACP events chronologically", () => {
   const tr = createTurnTranscript({
     sessionId: "sess-1",
-    cwd: "/home/ryankim/Projects/agyremote",
+    cwd: "/home/dev/Projects/agyremote",
     title: "Initial",
   });
   tr.configOptions = [
@@ -34,7 +34,7 @@ test("applySessionUpdate normalizes live and replayed ACP events chronologically
     name: "read_file",
     kind: "read",
     status: "completed",
-    args: { Path: "/home/ryankim/Projects/agyremote/server.js", StartLine: 1, EndLine: 50 },
+    args: { Path: "/home/dev/Projects/agyremote/server.js", StartLine: 1, EndLine: 50 },
   });
   applySessionUpdate(tr, {
     sessionUpdate: "tool_call",
@@ -42,7 +42,7 @@ test("applySessionUpdate normalizes live and replayed ACP events chronologically
     name: "read_file",
     kind: "read",
     status: "completed",
-    args: { Path: "/home/ryankim/Projects/agyremote/public/app.js" },
+    args: { Path: "/home/dev/Projects/agyremote/public/app.js" },
   });
 
   applySessionUpdate(tr, {
@@ -52,14 +52,14 @@ test("applySessionUpdate normalizes live and replayed ACP events chronologically
     kind: "edit",
     status: "completed",
     args: {
-      Path: "/home/ryankim/Projects/agyremote/server.js",
+      Path: "/home/dev/Projects/agyremote/server.js",
       Target: "const A = 1;\nconst B = 2;",
       Replacement: "const A = 1;\nconst B = 3;\nconst C = 4;",
     },
     content: [
       {
         type: "diff",
-        path: "/home/ryankim/Projects/agyremote/server.js",
+        path: "/home/dev/Projects/agyremote/server.js",
         oldText: "import http from 'node:http';\nconst A = 1;\nconst B = 2;\n",
         newText: "import http from 'node:http';\nconst A = 1;\nconst B = 3;\nconst C = 4;\n",
       },

@@ -1,0 +1,103 @@
+name: Desktop App (Electron)
+
+on:
+  push:
+    branches: [main, beta]
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop.yml"
+  pull_request:
+    branches: [main, beta]
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop-app:
+    name: Desktop App (${{ matrix.platform_label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            platform_label: Linux
+            dist_script: dist:linux
+            artifact_name: agyremote-desktop-linux
+          - os: windows-latest
+            platform: win
+            platform_label: Windows
+            dist_script: dist:win
+            artifact_name: agyremote-desktop-windows
+          - os: macos-latest
+            platform: mac
+            platform_label: macOS
+            dist_script: dist:mac
+            artifact_name: agyremote-desktop-macos
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Check desktop syntax and unit tests
+        working-directory: desktop
+        run: |
+          npm run check
+          npm test
+      - name: Desktop CSS restraint check
+        if: matrix.platform == 'linux'
+        run: |
+          if grep -nE "color-mix\(|--[a-z0-9-]+-soft|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter" desktop/src/styles.css; then
+            exit 1
+          fi
+      - name: Build Electron package
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ matrix.platform == 'mac' && 'false' || '' }}
+        run: npm run ${{ matrix.dist_script }}
+      - name: Verify macOS ad-hoc code signature
+        if: matrix.platform == 'mac'
+        shell: bash
+        run: |
+          APP_PATH="$(find desktop/dist -maxdepth 3 -name '*.app' | head -n 1)"
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "Built .app bundle not found under desktop/dist" >&2
+            exit 1
+          fi
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+      - name: Upload Linux Desktop Artifacts
+        if: matrix.platform == 'linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          if-no-files-found: error
+          path: |
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+      - name: Upload Windows Desktop Artifacts
+        if: matrix.platform == 'win'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          if-no-files-found: error
+          path: |
+            desktop/dist/AgyRemote-Setup-*.exe
+            desktop/dist/AgyRemote-*-portable.exe
+      - name: Upload macOS Desktop Artifacts
+        if: matrix.platform == 'mac'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          if-no-files-found: error
+          path: desktop/dist/*.dmg

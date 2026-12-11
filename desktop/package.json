@@ -1,9 +1,9 @@
 {
   "name": "agyremote-desktop",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "description": "Standalone desktop client for AgyRemote",
-  "author": "AgyRemote <ai@ko6lvm.org>",
+  "author": "AgyRemote <noreply@users.noreply.github.com>",
   "homepage": "https://github.com/ko6lvm/agyremote",
   "main": "src/main.js",
   "scripts": {
@@ -76,7 +76,7 @@
     "linux": {
       "icon": "assets/icon.png",
       "category": "Development",
-      "maintainer": "AgyRemote <ai@ko6lvm.org>",
+      "maintainer": "AgyRemote <noreply@users.noreply.github.com>",
       "target": [
         {
           "target": "AppImage",
@@ -94,7 +94,7 @@
     },
     "deb": {
       "packageName": "agyremote-desktop",
-      "maintainer": "AgyRemote <ai@ko6lvm.org>"
+      "maintainer": "AgyRemote <noreply@users.noreply.github.com>"
     },
     "appImage": {
       "artifactName": "AgyRemote-${version}-linux-${arch}.${ext}"

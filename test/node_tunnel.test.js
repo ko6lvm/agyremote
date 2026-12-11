@@ -41,10 +41,10 @@ test("formatNodeScopedId and parseNodeScopedId handle colons and Windows drive p
     innerId: "perm-99",
   });
 
-  const winKey = formatNodeScopedId("pc_2", "cwd:C:\\Users\\ryanj\\Projects\\app");
+  const winKey = formatNodeScopedId("pc_2", "cwd:C:\\Users\\dev\\Projects\\app");
   assert.deepEqual(parseNodeScopedId(winKey), {
     nodeId: "pc_2",
-    innerId: "cwd:C:\\Users\\ryanj\\Projects\\app",
+    innerId: "cwd:C:\\Users\\dev\\Projects\\app",
   });
 
   assert.equal(parseNodeScopedId("perm-99"), null);

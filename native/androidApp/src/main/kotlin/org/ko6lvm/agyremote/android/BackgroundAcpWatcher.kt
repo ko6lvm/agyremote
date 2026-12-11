@@ -155,7 +155,7 @@ class BackgroundAcpWatcher(
         private const val MAX_BACKOFF_MS = 30_000L
 
         fun shellUserAgent(): String =
-            "AgyRemote-Android/0.6.5 (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
+            "AgyRemote-Android/0.6.6 (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
 
         fun defaultClient(): OkHttpClient =
             OkHttpClient.Builder()

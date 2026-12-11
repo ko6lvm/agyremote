@@ -15,7 +15,7 @@ class HostProfileModelsTest {
                 HostProfile(
                     id = "p1",
                     name = "Home Hub",
-                    baseUrl = "https://agy.ko6lvm.org",
+                    baseUrl = "https://agy.example.com",
                     extraHeaders = mapOf("CF-Access-Client-Id" to "id-1", "Cookie" to "bad"),
                     legacyToken = "tok123",
                     updatedAt = 1700000000000L,
@@ -33,7 +33,7 @@ class HostProfileModelsTest {
         assertEquals(1, decoded.profiles.size)
         val p = decoded.profiles.first()
         assertEquals("Home Hub", p.name)
-        assertEquals("https://agy.ko6lvm.org", p.baseUrl)
+        assertEquals("https://agy.example.com", p.baseUrl)
         assertEquals(mapOf("CF-Access-Client-Id" to "id-1"), p.extraHeaders)
         assertEquals("tok123", p.legacyToken)
     }
@@ -42,21 +42,21 @@ class HostProfileModelsTest {
     fun migratesLegacyV05StateAndPrefsWithoutDuplicateUrls() {
         val legacyState = """
             {
-              "baseUrl": "https://agy.ko6lvm.org/",
+              "baseUrl": "https://agy.example.com/",
               "token": "sid123.999999.sigabc",
               "extraHeaders": {"CF-Access-Client-Id": "cid-from-state"}
             }
         """.trimIndent()
         val legacyPrefs = """
             {
-              "activeBaseUrl": "https://agy.ko6lvm.org",
+              "activeBaseUrl": "https://agy.example.com",
               "biometricLockEnabled": true,
               "backgroundKeepAliveEnabled": true,
               "profiles": [
                 {
                   "id": "legacy-1",
                   "label": "Workstation",
-                  "baseUrl": "https://agy.ko6lvm.org",
+                  "baseUrl": "https://agy.example.com",
                   "token": "older-tok",
                   "extraHeaders": {"CF-Access-Client-Id": "cid-from-prefs"},
                   "lastUsedAt": 12345

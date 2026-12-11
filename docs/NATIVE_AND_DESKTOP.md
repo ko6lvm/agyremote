@@ -6,14 +6,16 @@ Editing map, build/CI release rules, Android WebView & origin-gated JS bridge in
 
 ## 1. Edit, Build & Release Workflow
 
-- **No Backend Restart**: `native/`-only, `desktop/`-only, and `.github/workflows/native.yml` edits do not require bumping root [package.json](../package.json) or running `systemctl --user restart agyremote.service`.
+- **No Backend Restart**: `native/`-only, `desktop/`-only, and `.github/workflows/*.yml` edits do not require bumping root [package.json](../package.json) or running `systemctl --user restart agyremote.service`.
 - **Isolated Dependency Graphs**: Root `package.json` stays zero-dependency. Android Gradle dependencies live strictly in [native/gradle/libs.versions.toml](../native/gradle/libs.versions.toml) (`AGP 8.13.2`, `Kotlin 2.4.21`, `androidx.activity:activity-ktx 1.12.4`, `androidx.core:core-ktx 1.16.0`, `androidx.webkit 1.14.0`, `OkHttp 4.12.0`, `org.json 20240303` `compileOnly`/`testImplementation`). Electron devDependencies (`electron ^45.6.1`, `electron-builder ^26.18.0`, zero runtime deps) live strictly in [desktop/package.json](../desktop/package.json).
 - **Single Canonical UI**: Both Electron Desktop (`desktop/`) and Android (`native/`) render [public/index.html](../public/index.html) (`public/*`), eliminating client UI duplication and feature drift.
 - **Release Version Bump Checklist**:
-  1. **Android**: Always bump `versionCode` (currently `22`) and `versionName` (currently `"0.6.5"`) in [native/androidApp/build.gradle.kts](../native/androidApp/build.gradle.kts), `SHELL_VERSION_NAME`/`SHELL_VERSION_CODE` in [AgyAndroidBridge.kt](../native/androidApp/src/main/kotlin/org/ko6lvm/agyremote/android/AgyAndroidBridge.kt), `BackgroundAcpWatcher.shellUserAgent()`, and the default pill in [connect.html](../native/androidApp/src/main/assets/connect.html) / [offline.html](../native/androidApp/src/main/assets/offline.html).
-  2. **Electron Desktop**: [desktop/package.json](../desktop/package.json) (`"version"` `"0.5.1"` + refreshed `desktop/package-lock.json`).
-- **CI & Firebase App Distribution ([.github/workflows/native.yml](../.github/workflows/native.yml))**:
-  - Triggers on `push` / `pull_request` to `main` & `beta` (+ `workflow_dispatch`): `node-backend-and-web`, `desktop-electron` (`ubuntu-latest` AppImage/deb + CSS restraint check, `windows-latest` NSIS/portable, `macos-latest` arm64 DMG with ad-hoc signing `identity: "-"` verified via `codesign --verify --deep --strict`), `native-android-tests` (`:core:test` + shell JS/CSS checks), and `native-android` (API `36`, optional keystore signing, Debug/Release APK/AAB, Firebase App Distribution group `main-beta`).
+  1. **Android**: Always bump `versionCode` (currently `23`) and `versionName` (currently `"0.6.6"`) in [native/androidApp/build.gradle.kts](../native/androidApp/build.gradle.kts), `SHELL_VERSION_NAME`/`SHELL_VERSION_CODE` in [AgyAndroidBridge.kt](../native/androidApp/src/main/kotlin/org/ko6lvm/agyremote/android/AgyAndroidBridge.kt), `BackgroundAcpWatcher.shellUserAgent()`, and the default pill in [connect.html](../native/androidApp/src/main/assets/connect.html) / [offline.html](../native/androidApp/src/main/assets/offline.html).
+  2. **Electron Desktop**: [desktop/package.json](../desktop/package.json) (`"version"` `"0.5.2"` + refreshed `desktop/package-lock.json`).
+- **Path-Filtered CI & Firebase App Distribution (`push` / `pull_request` on `main` & `beta`, `+ workflow_dispatch`)**:
+  - [.github/workflows/server-web.yml](../.github/workflows/server-web.yml) (**Hub, Spoke & Web SPA CI** → `server-and-web`, `paths-ignore` docs/`desktop.yml`/`android.yml`): JS/Python syntax, CSS restraint check, and `npm test`.
+  - [.github/workflows/desktop.yml](../.github/workflows/desktop.yml) (**Desktop App (Electron)** → `desktop-app`, `paths: desktop/**`): `Linux` AppImage/deb + CSS check, `Windows` NSIS/portable, and `macOS` arm64 DMG (`identity: "-"`, verified via `codesign --verify --deep --strict`).
+  - [.github/workflows/android.yml](../.github/workflows/android.yml) (**Android WebView Shell** → `android-core-tests` → `android-webview-build`, `paths: native/**`): `:core:test` + shell JS/CSS checks, then API `36` Debug/Release APK & AAB + Firebase App Distribution (`main-beta`).
 
 ---
 

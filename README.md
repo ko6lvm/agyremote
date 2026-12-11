@@ -24,12 +24,12 @@
 
 AgyRemote runs `agy acp` (and optionally `opencode acp`) on your machines and puts them behind one fast interface. Start a conversation at your computer, switch models or providers mid-conversation, and approve the next step from your laptop or phone.
 
-It is built around Google Antigravity CLI, with  support for OpenCode and handoffs between them. Pair your macOS, Windows, and Linux machines to one always-on Hub and control all of them from one place.
+It is built around Google Antigravity CLI, with support for OpenCode and handoffs between them. Pair your macOS, Windows, and Linux machines to one always-on Hub and control all of them from one place.
 
 ## What you get
 
-- **Your choice of ACP servers.** AgyRemote by default drives the `agy` and `opencode` [ACP](https://agentcommunicationprotocol.dev/introduction/welcome$0) servers, and can be easily customized to use any harness that supports ACP.
-- **Cross-harness functionality** Switch between `agy` and `opencode` (and with customization, any harness of your choice).
+- **Your choice of ACP servers.** AgyRemote by default drives the `agy` and `opencode` [ACP](https://agentcommunicationprotocol.dev/introduction/welcome) servers, and can be easily customized to use any harness that supports ACP.
+- **Cross-harness functionality.** Switch between `agy` and `opencode` (and with customization, any harness of your choice).
 - **Web, desktop, and Android.** One host server, and every client stays in sync. Use the web app in any browser, the sandboxed Electron app (macOS, Windows, Linux), or the Android WebView shell app.
 - **Remote and multi-device ready.** Run the main server over SSH, Tailscale, or Cloudflare Tunnel, then pair laptops and workstations outbound as spokes. Cached threads stay readable and organizable even when a machine is asleep.
 - **Built-in workspace inspector.** Review git diffs, browse workspace files and artifacts, open pooled PTY/ConPTY terminals on any host, and watch live Swarm boards and mention graphs right beside your chat.
@@ -91,7 +91,7 @@ Standalone sandboxed Electron clients live in [`desktop/`](./desktop) and are bu
 
 ### Android
 
-The thin Android WebView client (`v0.6.5`, Android 8.0+ / API 26+) lives in [`native/`](./native). It renders the live Web UI inside an edge-to-edge `WebView` with zoom/overscroll locked, `AndroidKeyStore` host encryption, Biometric App Lock (configured under **Settings → Security**), native haptic feedback (`Off | Standard | Full` in **Settings → General**, including drawer detents and streaming micro-ticks), always-on `AcpForegroundService` background approval notifications (`mode=notifications` with WebView socket suspension and inline **Allow / Deny** buttons), Android Share Sheet intake, and Predictive Back integration. Build it with JDK 21 and Android SDK API 36, or install builds from CI / Firebase App Distribution, then point it at your Hub URL.
+The thin Android WebView client (`v0.6.6`, Android 8.0+ / API 26+) lives in [`native/`](./native). It renders the live Web UI inside an edge-to-edge `WebView` with zoom/overscroll locked, `AndroidKeyStore` host encryption, Biometric App Lock (configured under **Settings → Security**), native haptic feedback (`Off | Standard | Full` in **Settings → General**, including drawer detents and streaming micro-ticks), always-on `AcpForegroundService` background approval notifications (`mode=notifications` with WebView socket suspension and inline **Allow / Deny** buttons), Android Share Sheet intake, and Predictive Back integration. Build it with JDK 21 and Android SDK API 36, or install builds from CI / Firebase App Distribution, then point it at your Hub URL.
 
 ## Documentation
 

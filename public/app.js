@@ -25209,7 +25209,7 @@ let pairShellMode = /Windows/i.test(window.navigator?.userAgent || "") ? "powers
 
 function formatPairCommand(pairData, includeCfAccess = false, shellMode = pairShellMode) {
   if (!pairData?.code) return "";
-  const origin = window.location?.origin || "https://agy.ko6lvm.org";
+  const origin = window.location?.origin || "https://agy.example.com";
   if (shellMode === "powershell") {
     const prefix = includeCfAccess
       ? '$env:AGYREMOTE_CF_ACCESS_CLIENT_ID="<cf-client-id>"; $env:AGYREMOTE_CF_ACCESS_CLIENT_SECRET="<cf-client-secret>"; '

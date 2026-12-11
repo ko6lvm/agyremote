@@ -340,7 +340,7 @@ test("TranscriptUsageStore supports collapsed projects, custom title groups with
     const geminiRoot = path.join(tmp, "gemini");
     const projectsDir = path.join(tmp, "config", "projects");
     const wsAgy = path.join(tmp, "Projects", "agyremote");
-    const wsCi = path.join(tmp, "Projects", "gclc");
+    const wsCi = path.join(tmp, "Projects", "work-ci");
     const wsOther = path.join(tmp, "Projects", "hc-fallen-review");
     fs.mkdirSync(wsAgy, { recursive: true });
     fs.mkdirSync(wsCi, { recursive: true });
@@ -353,7 +353,7 @@ test("TranscriptUsageStore supports collapsed projects, custom title groups with
     });
     writeProjectJson(projectsDir, "proj-ci.json", {
       id: "proj-ci",
-      name: "gclc",
+      name: "work-ci",
       projectResources: { resources: [{ folderUri: pathToFileURL(wsCi).href }] },
     });
     writeProjectJson(projectsDir, "proj-bear.json", {
@@ -425,20 +425,20 @@ test("TranscriptUsageStore supports collapsed projects, custom title groups with
       Cookie: `${COOKIE_NAME}=${token}`,
     };
 
-    // Configure collapsed rules ("gclc", "bear" must NOT collapse s-bear-title!)
+    // Configure collapsed rules ("work-ci", "bear" must NOT collapse s-bear-title!)
     const cfgRes = await fetch(`${base}/api/usage/config`, {
       method: "POST",
       headers,
       body: JSON.stringify({
         pricing_mode: "auto",
-        collapsed_projects: ["gclc", "bear"],
-        collapsed_nicknames: { gclc: "Work CI" },
+        collapsed_projects: ["work-ci", "bear"],
+        collapsed_nicknames: { "work-ci": "Work CI" },
       }),
     });
     assert.equal(cfgRes.status, 200);
     const cfgJson = await cfgRes.json();
-    assert.deepEqual(cfgJson.collapsed_projects, ["gclc", "bear"]);
-    assert.deepEqual(cfgJson.collapsed_nicknames, { gclc: "Work CI" });
+    assert.deepEqual(cfgJson.collapsed_projects, ["work-ci", "bear"]);
+    assert.deepEqual(cfgJson.collapsed_nicknames, { "work-ci": "Work CI" });
 
     // Strict validation error -> 400
     const badCfgRes = await fetch(`${base}/api/usage/config`, {
@@ -468,7 +468,7 @@ test("TranscriptUsageStore supports collapsed projects, custom title groups with
     assert.ok(bearTitleRow);
     assert.equal(bearTitleRow.is_collapsed_project, false);
 
-    // "gclc" collapsed cleanly under nickname "Work CI" and hides individual cid/title from search
+    // "work-ci" collapsed cleanly under nickname "Work CI" and hides individual cid/title from search
     const ciRow = usage.chats.find((c) => c.cid === "project:proj-ci");
     assert.ok(ciRow);
     assert.equal(ciRow.title, "Work CI");

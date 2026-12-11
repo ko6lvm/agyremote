@@ -1,12 +1,12 @@
 # Agent Handbook & Knowledge Board (`AGENTS.md`)
 
-Compact master index and hard invariants for AI agents maintaining **AgyRemote** (`/home/ryankim/Projects/agyremote`). Kept intentionally compact (< 18 KiB) so rule loaders never truncate it; detailed subsystems live in `docs/*.md` (each single-read `< 38 KiB`). [README.md](README.md) holds the GitHub overview.
+Compact master index and hard invariants for AI agents maintaining **AgyRemote**. Kept intentionally compact (< 18 KiB) so rule loaders never truncate it; detailed subsystems live in `docs/*.md` (each single-read `< 38 KiB`). [README.md](README.md) holds the GitHub overview.
 
 ---
 
 ## 1. Repository At-a-Glance
 
-- **Versions**: Hub/Backend & Web SPA **`v0.4.10`** ([package.json](package.json)) · Electron Desktop **`v0.5.1`** ([desktop/package.json](desktop/package.json)) · Android WebView Shell **`v0.6.5` (`versionCode 22`)** ([native/androidApp/build.gradle.kts](native/androidApp/build.gradle.kts)).
+- **Versions**: Hub/Backend & Web SPA **`v0.4.11`** ([package.json](package.json)) · Electron Desktop **`v0.5.2`** ([desktop/package.json](desktop/package.json)) · Android WebView Shell **`v0.6.6` (`versionCode 23`)** ([native/androidApp/build.gradle.kts](native/androidApp/build.gradle.kts)).
 - **Stack**: Zero external `npm` deps in root (Node.js 22+ ESM with explicit `.js` imports, Python 3 stdlib PTY/ConPTY + Windows inbox PowerShell, vanilla browser HTML/CSS/ESM). Isolated devDeps in `desktop/` (`electron ^45.6.1`, `electron-builder ^26.18.0`); isolated Android/JVM Gradle deps in [native/gradle/libs.versions.toml](native/gradle/libs.versions.toml).
 - **Verified Test Totals**: Root `npm test` = **31 files / 189 cases** · Android `:core:test` = **4 suites / 11 `@Test` cases** · Desktop `npm test` = **1 file / 8 cases**.
 
@@ -22,14 +22,14 @@ Compact master index and hard invariants for AI agents maintaining **AgyRemote**
 | [docs/FEDERATION.md](docs/FEDERATION.md) | `node_registry.js`, `node_tunnel.js`, `spoke_agent.js`, `spoke_updater.js`, `customizations_sync.js`, `autostart.js` | 3-lane `PriorityWsSender`, `AgyNode` auth/rate-limiter isolation, ID scoping, offline cache, `--lock-machine-config`, Hub auto-update, global rules/skills sync, autostart builders |
 | [docs/USAGE_QUOTA_AND_STORAGE.md](docs/USAGE_QUOTA_AND_STORAGE.md) | `usage.js`, `composite_usage.js`, `pricing.js`, `quota.js`, `storage_retention.js`, `usage_ui.js` | Dedup, Safety Monitors (`S2`/`S3`), `8` `RATE_SPECS`, `agy usage` calibration & expiry, `state.sqlite` WAL ledger & tombstones, symlink/ledger cleanup safety |
 | [docs/WEB_UI.md](docs/WEB_UI.md) | `public/*` (`index.html`, `app.js`, `styles.css`, `usage_ui.js`, `math_renderer.js`, `terminal_emulator.js`, `login.html`) | Hot reload, CSS restraint bans, file/13-section maps, palette/appearance/Claude tokens, primitives, Option A draft picker, `MockEl` VM recipes, sync hooks |
-| [docs/NATIVE_AND_DESKTOP.md](docs/NATIVE_AND_DESKTOP.md) | `native/*`, `desktop/*`, `.github/workflows/native.yml` | Gradle `-PenableAndroid`, `:core` + Android WebView shell (`v0.6.5`) & Electron (`v0.5.1`) maps, origin-gated JS bridges, `v0.5.0` migration, CI pitfalls |
+| [docs/NATIVE_AND_DESKTOP.md](docs/NATIVE_AND_DESKTOP.md) | `native/*`, `desktop/*`, `.github/workflows/*.yml` | Gradle `-PenableAndroid`, `:core` + Android WebView shell (`v0.6.6`) & Electron (`v0.5.2`) maps, origin-gated JS bridges, `v0.5.0` migration, CI pitfalls |
 | [docs/TESTING.md](docs/TESTING.md) | Writing/running any tests or CI checks | Complete catalog of all 31 JS, 4 Android Core, and 1 Electron test files + exact check/restraint commands |
 
 ---
 
 ## 3. Complete Repository File Map
 
-- **Root**: [server.js](server.js), [package.json](package.json), [AGENTS.md](AGENTS.md), [README.md](README.md), [.github/workflows/native.yml](.github/workflows/native.yml).
+- **Root**: [server.js](server.js), [package.json](package.json), [AGENTS.md](AGENTS.md), [README.md](README.md), `.github/workflows/{server-web,desktop,android}.yml`.
 - **Backend (`lib/`)**: `acp_bridge.js`, `auth.js`, `autostart.js`, `chat_meta.js`, `composite_usage.js`, `config.js`, `customizations_sync.js`, `event_normalizer.js`, `handoff.js`, `model_state.js`, `node_registry.js`, `node_tunnel.js`, `pricing.js`, `projects.js`, `provider_registry.js`, `quota.js`, `spoke_agent.js`, `spoke_updater.js`, `state_store.js`, `storage_retention.js`, `swarm.js`, `terminal.js`, `threads.js`, `transcript_reader.js`, `transcript_watcher.js`, `usage.js`, `workspace.js`, `ws.js`, `ws_client.js`, plus `pty_helper.py`, `win_conpty_helper.py`, `win_conpty_helper.ps1`.
 - **Web SPA (`public/`)**: `index.html`, `app.js`, `styles.css`, `usage_ui.js`, `math_renderer.js`, `terminal_emulator.js`, `login.html`, `manifest.json`, `icon.svg`.
 - **Electron (`desktop/`)**: `package.json`, `src/{config.js,connect.html,connect.js,main.js,offline.html,offline.js,preload.js,styles.css}`, `test/config.test.js`, `assets/icon.{icns,ico,png}`.
@@ -78,7 +78,7 @@ systemctl --user restart agyremote.service
 ### E. Mandatory Documentation Sync & Git Rules
 
 - **Document Every Change Fully Before Finishing (Non-Negotiable)**: **After every change** (features, bugfixes, refactors, security, config, tests, or UI/native updates), **fully document all modifications** in the matching `docs/*.md` files before replying or committing — including new/changed files, symbols, HTTP/WS endpoints, CLI flags, env vars, config/storage fields, UI controls/tokens, hard invariants, and verified test counts checked directly against disk/test output. Update this `AGENTS.md`'s Knowledge Board index, file map, invariants, and test totals whenever affected, keeping `AGENTS.md` **under `18 KiB`** and each `docs/*.md` **under `38 KiB`** (always use `../` relative links from `docs/*.md` to repo-root code files, with zero broken links).
-- **Git Commits**: Preserve author/signing config, include `Co-Authored-By:` per user rules, and append `[skip ci]` when neither `native/` nor `desktop/` builds need CI. For spoke/shared-backend changes (`spoke_agent.js`, `node_tunnel.js`, `node_registry.js`, spoke `server.js`, cross-OS `lib/*`), stage, commit, and `git push` automatically unless the user explicitly asks not to push.
+- **Git Commits**: Preserve author/signing config, include `Co-Authored-By:` per user rules, and append `[skip ci]` only when skipping `server-web.yml` too (`desktop.yml`/`android.yml` are path-filtered). For spoke/shared-backend changes (`spoke_agent.js`, `node_tunnel.js`, `node_registry.js`, spoke `server.js`, cross-OS `lib/*`), stage, commit, and `git push` automatically unless the user explicitly asks not to push.
 
 ---
 

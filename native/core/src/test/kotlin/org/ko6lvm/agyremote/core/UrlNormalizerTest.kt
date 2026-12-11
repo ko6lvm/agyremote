@@ -10,8 +10,8 @@ import kotlin.test.assertTrue
 class UrlNormalizerTest {
     @Test
     fun normalizesDomainsAndLoopbackHosts() {
-        assertEquals("https://agy.ko6lvm.org", UrlNormalizer.normalizeBaseUrl("agy.ko6lvm.org/"))
-        assertEquals("https://agy.ko6lvm.org", UrlNormalizer.normalizeBaseUrl("HTTPS://AGY.KO6LVM.ORG:443/"))
+        assertEquals("https://agy.example.com", UrlNormalizer.normalizeBaseUrl("agy.example.com/"))
+        assertEquals("https://agy.example.com", UrlNormalizer.normalizeBaseUrl("HTTPS://AGY.EXAMPLE.COM:443/"))
         assertEquals("http://localhost:5003", UrlNormalizer.normalizeBaseUrl("localhost:5003/"))
         assertEquals("http://127.0.0.1:5003", UrlNormalizer.normalizeBaseUrl("127.0.0.1:5003"))
         assertEquals("https://agy.example/sub", UrlNormalizer.normalizeBaseUrl("https://agy.example/sub/#frag"))

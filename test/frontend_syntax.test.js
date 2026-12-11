@@ -818,9 +818,9 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
           : {
               sessionId: "s-created-draft",
               cwd,
-              projectId: cwd.includes("hmg-phone-profiles") ? "proj-ioniq5" : "proj-agy",
-              projectName: cwd.includes("hmg-phone-profiles") ? "ioniq5" : "agyremote",
-              projectKey: cwd.includes("hmg-phone-profiles") ? "proj-ioniq5" : "proj-agy",
+              projectId: cwd.includes("demo-mobile-app") ? "proj-demo-suite" : "proj-agy",
+              projectName: cwd.includes("demo-mobile-app") ? "demo-suite" : "agyremote",
+              projectKey: cwd.includes("demo-mobile-app") ? "proj-demo-suite" : "proj-agy",
               projectCwd: cwd,
               projectWorkspacePaths: [cwd, ...extra],
               title: "New conversation",
@@ -856,17 +856,17 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
           projectCwd: "/home/u/Projects/agyremote",
           messages: [],
         };
-      } else if (url.startsWith("/api/sessions/s-20-ioniq/history")) {
+      } else if (url.startsWith("/api/sessions/s-20-demo/history")) {
         payload = {
           source: "disk",
           hasDiskHistory: true,
           acpAttached: false,
-          sessionId: "s-20-ioniq",
-          cwd: "/home/u/Projects/hmg-phone-profiles",
-          projectId: "proj-ioniq5",
-          projectName: "ioniq5",
-          projectKey: "proj-ioniq5",
-          projectCwd: "/home/u/Projects/hmg-phone-profiles",
+          sessionId: "s-20-demo",
+          cwd: "/home/u/Projects/demo-mobile-app",
+          projectId: "proj-demo-suite",
+          projectName: "demo-suite",
+          projectKey: "proj-demo-suite",
+          projectCwd: "/home/u/Projects/demo-mobile-app",
           messages: [],
         };
       } else if (url.startsWith("/api/sessions/s-20-un/history")) {
@@ -1157,7 +1157,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
           canFork: true,
           forkMode: "agy_seed",
           forkedFrom: { sessionId: fSid, title: "Origin" },
-          cwd: qNode === "pc" ? "C:\\Users\\ryan\\proj" : "/home/u/Projects/agyremote",
+          cwd: qNode === "pc" ? "C:\\Users\\dev\\proj" : "/home/u/Projects/agyremote",
           title: "Forked Remote Chat",
           messages: [],
         };
@@ -1405,7 +1405,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     ex.state.projects = [
       { id: "proj-agy", key: "proj-agy", name: "agyremote", cwd: "/home/u/Projects/agyremote", workspacePaths: ["/home/u/Projects/agyremote"] },
       { id: "proj-gen", key: "proj-gen", name: "general", cwd: "", workspacePaths: [] },
-      { id: "proj-ioniq5", key: "proj-ioniq5", name: "ioniq5", cwd: "/home/u/Projects/hmg-phone-profiles", workspacePaths: ["/home/u/Projects/hmg-phone-profiles", "/home/u/Projects/hmg-aa-ev"] },
+      { id: "proj-demo-suite", key: "proj-demo-suite", name: "demo-suite", cwd: "/home/u/Projects/demo-mobile-app", workspacePaths: ["/home/u/Projects/demo-mobile-app", "/home/u/Projects/demo-companion-app"] },
       { id: "", key: "__unassigned__", name: "Unassigned", cwd: "", workspacePaths: [] },
     ];
     ex.state.sessions = [
@@ -1446,25 +1446,25 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         archived: false,
       },
       {
-        sessionId: "p-ioniq-1",
-        cwd: "/home/u/Projects/hmg-phone-profiles",
-        projectId: "proj-ioniq5",
-        projectName: "ioniq5",
-        projectKey: "proj-ioniq5",
-        projectCwd: "/home/u/Projects/hmg-phone-profiles",
-        projectWorkspacePaths: ["/home/u/Projects/hmg-phone-profiles", "/home/u/Projects/hmg-aa-ev"],
+        sessionId: "p-demo-1",
+        cwd: "/home/u/Projects/demo-mobile-app",
+        projectId: "proj-demo-suite",
+        projectName: "demo-suite",
+        projectKey: "proj-demo-suite",
+        projectCwd: "/home/u/Projects/demo-mobile-app",
+        projectWorkspacePaths: ["/home/u/Projects/demo-mobile-app", "/home/u/Projects/demo-companion-app"],
         title: "Phone chat",
         updatedAt: "2026-11-28T21:30:00Z",
         archived: false,
       },
       {
-        sessionId: "p-ioniq-2",
-        cwd: "/home/u/Projects/hmg-aa-ev",
-        projectId: "proj-ioniq5",
-        projectName: "ioniq5",
-        projectKey: "proj-ioniq5",
-        projectCwd: "/home/u/Projects/hmg-phone-profiles",
-        projectWorkspacePaths: ["/home/u/Projects/hmg-phone-profiles", "/home/u/Projects/hmg-aa-ev"],
+        sessionId: "p-demo-2",
+        cwd: "/home/u/Projects/demo-companion-app",
+        projectId: "proj-demo-suite",
+        projectName: "demo-suite",
+        projectKey: "proj-demo-suite",
+        projectCwd: "/home/u/Projects/demo-mobile-app",
+        projectWorkspacePaths: ["/home/u/Projects/demo-mobile-app", "/home/u/Projects/demo-companion-app"],
         title: "EV chat",
         updatedAt: "2026-11-28T21:00:00Z",
         archived: false,
@@ -1478,21 +1478,21 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(projSections.length, 4);
     assert.deepEqual(
       projSections.map((sec) => sec.querySelectorAll(".project-folder-name")[0].textContent),
-      ["agyremote", "general", "Unassigned", "ioniq5"],
+      ["agyremote", "general", "Unassigned", "demo-suite"],
     );
     // "+" button appears on configured projects (including folderless SQL projects like general), omitted on Unassigned
     assert.deepEqual(
       projSections.map((sec) => sec.querySelectorAll(".project-folder-new-btn").length),
       [1, 1, 0, 1],
     );
-    // Multi-folder ioniq5 merges both chats into a single folder
+    // Multi-folder demo-suite merges both chats into a single folder
     assert.equal(projSections[3].querySelectorAll(".chat-item-wrap").length, 2);
 
     // Filter dropdown narrows strictly by projectKey and updates label
-    ex.state.workspaceFilter = "proj-ioniq5";
+    ex.state.workspaceFilter = "proj-demo-suite";
     ex.renderWorkspaceFilterMenu();
     ex.renderChatList();
-    assert.equal(getEl("workspace-trigger-label").textContent, "ioniq5");
+    assert.equal(getEl("workspace-trigger-label").textContent, "demo-suite");
     assert.equal(chatList.querySelectorAll(".project-folder").length, 1);
     assert.equal(chatList.querySelectorAll(".chat-item-wrap").length, 2);
 
@@ -1519,7 +1519,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     ex.renderChatList();
     assert.deepEqual(
       chatList.querySelectorAll(".project-folder").map((sec) => sec.querySelectorAll(".project-folder-name")[0].textContent),
-      ["agyremote", "general", "Unassigned", "ioniq5"],
+      ["agyremote", "general", "Unassigned", "demo-suite"],
     );
     const rowWraps = chatList.querySelectorAll(".chat-item-wrap");
     assert.ok(rowWraps.length >= 1);
@@ -1539,7 +1539,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(ex.state.sessions.find((s) => s.sessionId === "p-agy").archived, true);
     assert.deepEqual(
       chatList.querySelectorAll(".project-folder").map((sec) => sec.querySelectorAll(".project-folder-name")[0].textContent),
-      ["agyremote", "general", "Unassigned", "ioniq5"],
+      ["agyremote", "general", "Unassigned", "demo-suite"],
     );
 
     // Collapsing/expanding Archived works even when active chat is archived or search query is active
@@ -1592,7 +1592,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(ex.state.sessions.find((s) => s.sessionId === "p-agy").archived, false);
     assert.deepEqual(
       chatList.querySelectorAll(".project-folder").map((sec) => sec.querySelectorAll(".project-folder-name")[0].textContent),
-      ["agyremote", "general", "Unassigned", "ioniq5"],
+      ["agyremote", "general", "Unassigned", "demo-suite"],
     );
 
     // 8. Workerless "New chat" draft flow defaults to latest SQL project in composer popover and creates session on first prompt
@@ -1611,7 +1611,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(draftOpts.length, 3);
     assert.deepEqual(
       draftOpts.map((c) => c.querySelectorAll(".menu-item-title")[0].textContent),
-      ["agyremote", "general", "ioniq5"],
+      ["agyremote", "general", "demo-suite"],
     );
 
     // Explicitly clearing draftProject refuses to spawn when sending
@@ -1622,23 +1622,23 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       false,
     );
 
-    // Selecting ioniq5 in popover updates draftProject without spawning, then sending spawns ONE worker with primary cwd + additionalDirectories
-    const ioniqOpt = draftOpts.find((o) => o.textContent.includes("ioniq5"));
-    assert.ok(ioniqOpt);
-    await ex.handleMenuSelection(draftProjMenuEl, ioniqOpt);
-    assert.equal(ex.state.draftProject?.name, "ioniq5");
+    // Selecting demo-suite in popover updates draftProject without spawning, then sending spawns ONE worker with primary cwd + additionalDirectories
+    const demoOpt = draftOpts.find((o) => o.textContent.includes("demo-suite"));
+    assert.ok(demoOpt);
+    await ex.handleMenuSelection(draftProjMenuEl, demoOpt);
+    assert.equal(ex.state.draftProject?.name, "demo-suite");
     assert.equal(
       win.__fetchLog.some((r) => r.method === "POST" && r.url === "/api/sessions"),
       false,
     );
-    await ex.sendPromptText("hello ioniq5");
+    await ex.sendPromptText("hello demo-suite");
     await new Promise((r) => setTimeout(r, 25));
     const createReqs = win.__fetchLog.filter((r) => r.method === "POST" && r.url === "/api/sessions");
     assert.equal(createReqs.length, 1);
     assert.deepEqual(createReqs[0].body, {
-      cwd: "/home/u/Projects/hmg-phone-profiles",
-      additionalDirectories: ["/home/u/Projects/hmg-aa-ev"],
-      projectId: "proj-ioniq5",
+      cwd: "/home/u/Projects/demo-mobile-app",
+      additionalDirectories: ["/home/u/Projects/demo-companion-app"],
+      projectId: "proj-demo-suite",
     });
     assert.equal(ex.state.draftNewChat, false);
     assert.equal(ex.state.activeChatId, "s-created-draft");
@@ -2880,14 +2880,14 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         archived: false,
       },
       {
-        sessionId: "s-20-ioniq",
-        cwd: "/home/u/Projects/hmg-phone-profiles",
-        projectId: "proj-ioniq5",
-        projectName: "ioniq5",
-        projectKey: "proj-ioniq5",
-        projectCwd: "/home/u/Projects/hmg-phone-profiles",
-        projectWorkspacePaths: ["/home/u/Projects/hmg-phone-profiles", "/home/u/Projects/hmg-aa-ev"],
-        title: "Ioniq 20",
+        sessionId: "s-20-demo",
+        cwd: "/home/u/Projects/demo-mobile-app",
+        projectId: "proj-demo-suite",
+        projectName: "demo-suite",
+        projectKey: "proj-demo-suite",
+        projectCwd: "/home/u/Projects/demo-mobile-app",
+        projectWorkspacePaths: ["/home/u/Projects/demo-mobile-app", "/home/u/Projects/demo-companion-app"],
+        title: "Demo 20",
         updatedAt: "2026-11-28T23:09:00Z",
         archived: false,
       },
@@ -2927,10 +2927,10 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(ex.state.changesState.files.length, 1);
     assert.equal(getEl("tab-changes-count").textContent, "1");
 
-    await ex.selectSession("s-20-ioniq", "/home/u/Projects/hmg-phone-profiles");
+    await ex.selectSession("s-20-demo", "/home/u/Projects/demo-mobile-app");
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(topCwdEl.textContent, "ioniq5");
-    assert.ok(topCwdEl.title.includes("~/Projects/hmg-phone-profiles"));
+    assert.equal(topCwdEl.textContent, "demo-suite");
+    assert.ok(topCwdEl.title.includes("~/Projects/demo-mobile-app"));
 
     await ex.selectSession("s-20-agy", "/home/u/Projects/agyremote");
     await ex.selectSession("s-20-un", "");
@@ -3493,16 +3493,16 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         },
       ],
       [
-        "s-env-ioniq",
+        "s-env-demo",
         {
-          sessionId: "s-env-ioniq",
+          sessionId: "s-env-demo",
           provider: "agy",
-          cwd: "/home/u/Projects/hmg-aa-ev",
-          projectId: "proj-ioniq5",
-          projectName: "ioniq5",
-          projectKey: "proj-ioniq5",
-          projectCwd: "/home/u/Projects/hmg-phone-profiles",
-          title: "Env Ioniq5",
+          cwd: "/home/u/Projects/demo-companion-app",
+          projectId: "proj-demo-suite",
+          projectName: "demo-suite",
+          projectKey: "proj-demo-suite",
+          projectCwd: "/home/u/Projects/demo-mobile-app",
+          title: "Env Demo Suite",
           modelState: { kind: "single", model: "gemini-4-hydrogen", effort: "xhigh" },
           updatedAt: "2026-11-29T09:50:00Z",
           archived: false,
@@ -3552,8 +3552,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
           const info =
             qSid === "s-env-cached"
               ? { proj: "hc-fallen-review", ws: "~/Projects/hc-fallen-review" }
-              : qSid === "s-env-ioniq"
-                ? { proj: "ioniq5", ws: "~/Projects/hmg-aa-ev" }
+              : qSid === "s-env-demo"
+                ? { proj: "demo-suite", ws: "~/Projects/demo-companion-app" }
                 : { proj: "agyremote", ws: "~/Projects/agyremote" };
           return {
             ok: true,
@@ -3624,18 +3624,18 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
 
       win.__fetchLog.length = 0;
       deferNextEnv = true;
-      const pendingSwitch = ex.selectSession("s-env-ioniq", "/home/u/Projects/hmg-aa-ev");
+      const pendingSwitch = ex.selectSession("s-env-demo", "/home/u/Projects/demo-companion-app");
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(ex.state.envState.data, null);
       assert.equal(ex.state.envState.dataKey, null);
-      assert.match(getEl("inspector-content").textContent, /ioniq5/);
+      assert.match(getEl("inspector-content").textContent, /demo-suite/);
       assert.equal(getEl("inspector-content").textContent.includes("agyremote"), false);
 
       releaseDeferredEnv?.();
       await pendingSwitch;
       await new Promise((r) => setTimeout(r, 25));
-      assert.equal(ex.state.envState.dataKey, "s-env-ioniq:/home/u/Projects/hmg-aa-ev:agy");
-      assert.match(getEl("inspector-content").textContent, /ioniq5/);
+      assert.equal(ex.state.envState.dataKey, "s-env-demo:/home/u/Projects/demo-companion-app:agy");
+      assert.match(getEl("inspector-content").textContent, /demo-suite/);
       assert.equal(
         win.__fetchLog.filter((r) => r.url.startsWith("/api/workspace/environment")).length,
         1,
@@ -3653,12 +3653,12 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
 
       // 25c. Failing /api/workspace/environment clears stale data, renders error note, and retries cleanly on tab switch
       forceFailEnv = true;
-      await ex.selectSession("s-env-ioniq", "/home/u/Projects/hmg-aa-ev");
+      await ex.selectSession("s-env-demo", "/home/u/Projects/demo-companion-app");
       await new Promise((r) => setTimeout(r, 25));
       assert.equal(ex.state.envState.data, null);
       assert.equal(ex.state.envState.dataKey, null);
       assert.equal(ex.state.envState.error, "env backend down");
-      assert.match(getEl("inspector-content").textContent, /ioniq5/);
+      assert.match(getEl("inspector-content").textContent, /demo-suite/);
       assert.match(getEl("inspector-content").textContent, /Environment refresh failed: env backend down/);
 
       ex.switchInspectorTab("changes", { animate: false });
@@ -3666,7 +3666,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       ex.switchInspectorTab("environment", { animate: false });
       await new Promise((r) => setTimeout(r, 25));
       assert.equal(ex.state.envState.error, null);
-      assert.equal(ex.state.envState.dataKey, "s-env-ioniq:/home/u/Projects/hmg-aa-ev:agy");
+      assert.equal(ex.state.envState.dataKey, "s-env-demo:/home/u/Projects/demo-companion-app:agy");
       assert.equal(getEl("inspector-content").textContent.includes("Environment refresh failed"), false);
 
       // 25d. reconcileCachedSession updating cwd invalidates envState and refreshes Environment
@@ -4396,13 +4396,13 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         count: 4,
       },
       {
-        id: "proj-ioniq5",
-        key: "proj-ioniq5",
-        name: "ioniq5",
-        cwd: "/home/u/Projects/hmg-phone-profiles",
+        id: "proj-demo-suite",
+        key: "proj-demo-suite",
+        name: "demo-suite",
+        cwd: "/home/u/Projects/demo-mobile-app",
         cwdExists: true,
         isTemp: false,
-        workspacePaths: ["/home/u/Projects/hmg-phone-profiles", "/home/u/Projects/hmg-aa-ev"],
+        workspacePaths: ["/home/u/Projects/demo-mobile-app", "/home/u/Projects/demo-companion-app"],
         count: 10,
       },
       {
@@ -4436,7 +4436,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       {
         id: "proj-ci",
         key: "proj-ci",
-        name: "gclc-ci-auto",
+        name: "ci-runner",
         cwd: "",
         cwdExists: false,
         isTemp: false,
@@ -4448,8 +4448,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       { path: "/home/u", label: "~" },
       { path: "/home/u/Projects/agyremote", label: "~/Projects/agyremote" },
       { path: "/home/u/Projects/DXoIP", label: "~/Projects/DXoIP" },
-      { path: "/home/u/Projects/hmg-aa-ev", label: "~/Projects/hmg-aa-ev" },
-      { path: "/home/u/Projects/hmg-ep-ar", label: "~/Projects/hmg-ep-ar" },
+      { path: "/home/u/Projects/demo-companion-app", label: "~/Projects/demo-companion-app" },
+      { path: "/home/u/Projects/demo-extra-app", label: "~/Projects/demo-extra-app" },
       { path: "/tmp/stray-ws", label: "/tmp/stray-ws" },
     ];
     ex.renderWorkspaceFilterMenu();
@@ -4464,16 +4464,16 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     const mergedNames = mergedOpts.map((c) => c.querySelectorAll(".menu-item-title")[0].textContent);
     const mergedPaths = mergedOpts.map((c) => c.querySelectorAll(".draft-project-row-sub")[0].textContent);
     assert.equal(mergedNames.includes("agyremote"), true);
-    assert.equal(mergedNames.includes("ioniq5"), true);
-    assert.equal(mergedNames.includes("gclc-ci-auto"), true);
+    assert.equal(mergedNames.includes("demo-suite"), true);
+    assert.equal(mergedNames.includes("ci-runner"), true);
     assert.equal(mergedNames.includes("general"), true);
     assert.equal(mergedNames.includes("Home (~)"), true);
     assert.equal(mergedNames.includes("DXoIP"), true);
-    assert.equal(mergedNames.includes("hmg-ep-ar"), true);
+    assert.equal(mergedNames.includes("demo-extra-app"), true);
     assert.equal(mergedNames.includes("agy-elicit-probe-e52EGv"), false);
     assert.equal(mergedNames.includes("legacy-no-flags"), false);
     assert.equal(mergedNames.includes("stray-ws"), false);
-    assert.equal(mergedNames.includes("hmg-aa-ev"), false);
+    assert.equal(mergedNames.includes("demo-companion-app"), false);
     const genOptIdx = mergedNames.indexOf("general");
     assert.equal(mergedPaths[genOptIdx], "~/general"); // ad-hoc ws:* must NOT display "+2" leaked dirs
 
@@ -4830,8 +4830,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       transcriptCount: 0,
       providers: { agy: { enabled: true, connected: true, version: "1.5.22", name: "Antigravity ACP" } },
       usageScan: {
-        geminiRoot: "C:\\Users\\ryanj\\.gemini\\antigravity-cli",
-        brainRoot: "C:\\Users\\ryanj\\.gemini\\antigravity-cli\\brain",
+        geminiRoot: "C:\\Users\\dev\\.gemini\\antigravity-cli",
+        brainRoot: "C:\\Users\\dev\\.gemini\\antigravity-cli\\brain",
         brainExists: true,
         brainEntries: 0,
         transcriptCount: 0,
@@ -4854,13 +4854,13 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.ok(pcMeta.includes("agy 1.5.22"));
     assert.equal(pcMeta.includes("Seen "), false);
     const pcDiag = pcCard.querySelectorAll(".device-card-diag")[0].textContent;
-    assert.ok(pcDiag.includes("C:\\Users\\ryanj\\.gemini\\antigravity-cli\\brain"));
+    assert.ok(pcDiag.includes("C:\\Users\\dev\\.gemini\\antigravity-cli\\brain"));
 
     // 27. Multi-device Milestone 2 UI: device filters, inline spoke tags, New Chat / Create Folder device selectors, offline lock & acp_status isolation
     ex.state.localNodeLabel = "Linux";
     ex.state.nodeDefaults = {
       local: { label: "Linux", online: true, platform: "linux", defaultParentDir: "~/Projects", pathSep: "/" },
-      pc: { label: "PC", online: true, platform: "win32", defaultParentDir: "C:\\Users\\ryanj\\Projects", pathSep: "\\" },
+      pc: { label: "PC", online: true, platform: "win32", defaultParentDir: "C:\\Users\\dev\\Projects", pathSep: "\\" },
       mac: { label: "Mac", online: false, platform: "darwin", defaultParentDir: "~/Projects", pathSep: "/" },
     };
     ex.state.nodes = [
@@ -4870,7 +4870,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         online: true,
         platform: "win32",
         arch: "x64",
-        machineConfig: { agyBin: "agy", defaultCwd: "C:\\Users\\ryanj\\Projects", sandbox: true },
+        machineConfig: { agyBin: "agy", defaultCwd: "C:\\Users\\dev\\Projects", sandbox: true },
         capabilities: { lockMachineConfig: false },
       },
       {
@@ -4886,13 +4886,13 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     ex.state.workspaces = [];
     ex.state.projects = [
       { id: "loc-app", key: "loc-app", name: "app", cwd: "/home/u/Projects/app", workspacePaths: ["/home/u/Projects/app"], count: 1 },
-      { id: "pc-app", key: "node:pc:pc-app", nodeId: "pc", nodeLabel: "PC", nodeOnline: true, name: "app", cwd: "C:\\Users\\ryanj\\Projects\\app", workspacePaths: ["C:\\Users\\ryanj\\Projects\\app"], count: 2 },
-      { id: "mac-app", key: "node:mac:mac-app", nodeId: "mac", nodeLabel: "Mac", nodeOnline: false, name: "mac-app", cwd: "/Users/ryan/Projects/mac-app", workspacePaths: ["/Users/ryan/Projects/mac-app"], count: 1 },
+      { id: "pc-app", key: "node:pc:pc-app", nodeId: "pc", nodeLabel: "PC", nodeOnline: true, name: "app", cwd: "C:\\Users\\dev\\Projects\\app", workspacePaths: ["C:\\Users\\dev\\Projects\\app"], count: 2 },
+      { id: "mac-app", key: "node:mac:mac-app", nodeId: "mac", nodeLabel: "Mac", nodeOnline: false, name: "mac-app", cwd: "/Users/dev/Projects/mac-app", workspacePaths: ["/Users/dev/Projects/mac-app"], count: 1 },
     ];
     ex.state.sessions = [
       { sessionId: "loc-1", provider: "agy", cwd: "/home/u/Projects/app", projectId: "loc-app", projectKey: "loc-app", projectName: "app", title: "Local Chat", updatedAt: "2026-12-01T12:00:00Z", busy: true },
-      { sessionId: "pc-1", provider: "agy", nodeId: "pc", nodeLabel: "PC", nodeOnline: true, offline: false, cwd: "C:\\Users\\ryanj\\Projects\\app", projectId: "pc-app", projectKey: "node:pc:pc-app", projectName: "app", title: "PC Chat", updatedAt: "2026-12-01T11:00:00Z", busy: true },
-      { sessionId: "mac-1", provider: "agy", nodeId: "mac", nodeLabel: "Mac", nodeOnline: false, offline: true, cwd: "/Users/ryan/Projects/mac-app", projectId: "mac-app", projectKey: "node:mac:mac-app", projectName: "mac-app", title: "Mac Cached", updatedAt: "2026-12-01T10:00:00Z" },
+      { sessionId: "pc-1", provider: "agy", nodeId: "pc", nodeLabel: "PC", nodeOnline: true, offline: false, cwd: "C:\\Users\\dev\\Projects\\app", projectId: "pc-app", projectKey: "node:pc:pc-app", projectName: "app", title: "PC Chat", updatedAt: "2026-12-01T11:00:00Z", busy: true },
+      { sessionId: "mac-1", provider: "agy", nodeId: "mac", nodeLabel: "Mac", nodeOnline: false, offline: true, cwd: "/Users/dev/Projects/mac-app", projectId: "mac-app", projectKey: "node:mac:mac-app", projectName: "mac-app", title: "Mac Cached", updatedAt: "2026-12-01T10:00:00Z" },
     ];
     ex.state.deviceFilter = "all";
     ex.state.draftDeviceFilter = "all";
@@ -4937,11 +4937,11 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.ok(pcChipBtn);
     pcChipBtn.dispatchEvent({ type: "click", stopPropagation() {} });
     assert.ok(draftSearchInp.placeholder.includes("C:\\"));
-    draftSearchInp.value = "C:\\Users\\ryanj\\Projects\\custom";
+    draftSearchInp.value = "C:\\Users\\dev\\Projects\\custom";
     draftSearchInp.dispatchEvent({ type: "input" });
     const customPathOpt = getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.dataset?.customPath === "1");
     assert.ok(customPathOpt);
-    assert.match(customPathOpt.textContent, /Use folder "C:\\Users\\ryanj\\Projects\\custom"/);
+    assert.match(customPathOpt.textContent, /Use folder "C:\\Users\\dev\\Projects\\custom"/);
     draftSearchInp.value = "";
     ex.state.draftDeviceFilter = "all";
 
@@ -4951,8 +4951,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     const cfDev = getEl("create-folder-device");
     cfDev.value = "pc";
     cfDev.dispatchEvent({ type: "change" });
-    assert.equal(getEl("create-folder-parent").value, "C:\\Users\\ryanj\\Projects");
-    assert.equal(getEl("create-folder-preview").textContent, "Path: C:\\Users\\ryanj\\Projects\\<folder-name>");
+    assert.equal(getEl("create-folder-parent").value, "C:\\Users\\dev\\Projects");
+    assert.equal(getEl("create-folder-preview").textContent, "Path: C:\\Users\\dev\\Projects\\<folder-name>");
 
     // Active remote session preserves busy on local acp_status disconnect, and locks cleanly when spoke goes offline
     ex.state.draftNewChat = false;
@@ -4963,7 +4963,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       nodeLabel: "PC",
       nodeOnline: true,
       offline: false,
-      cwd: "C:\\Users\\ryanj\\Projects\\app",
+      cwd: "C:\\Users\\dev\\Projects\\app",
       projectKey: "node:pc:pc-app",
       projectName: "app",
       busy: true,
@@ -5099,7 +5099,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     // New Chat draft disables projects on hosts without opencode when OpenCode is selected, and resets draftProvider when filtering to PC
     ex.state.projects = [
       { id: "proj-local-oc", key: "proj-local-oc", name: "localproj", cwd: "/home/u/Projects/localproj", nodeId: "local", nodeOnline: true, chatCount: 1 },
-      { id: "proj-pc-nooc", key: "node:pc:proj-pc", name: "winproj", cwd: "C:\\Users\\ryan\\proj", nodeId: "pc", nodeLabel: "PC", nodeOnline: true, chatCount: 1 },
+      { id: "proj-pc-nooc", key: "node:pc:proj-pc", name: "winproj", cwd: "C:\\Users\\dev\\proj", nodeId: "pc", nodeLabel: "PC", nodeOnline: true, chatCount: 1 },
     ];
     ex.state.draftDeviceFilter = "all";
     ex.openNewChatDraft();
@@ -5356,8 +5356,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(idxHtml.includes('data-inspector-tab="browser"'), false);
     assert.equal(fs.readFileSync(path.join(ROOT_DIR, "public", "styles.css"), "utf8").includes(".browser-pane"), false);
     assert.equal(ex.termCacheKey("local", "/home/u/proj"), "/home/u/proj");
-    assert.equal(ex.termCacheKey("pc", "C:\\Users\\ryan\\app"), "pc:C:\\Users\\ryan\\app");
-    assert.equal(ex.contractPath("C:\\Users\\ryan\\Projects\\app", "pc"), "~\\Projects\\app");
+    assert.equal(ex.termCacheKey("pc", "C:\\Users\\dev\\app"), "pc:C:\\Users\\dev\\app");
+    assert.equal(ex.contractPath("C:\\Users\\dev\\Projects\\app", "pc"), "~\\Projects\\app");
     assert.equal(ex.contractPath("/Users/alice/Projects/app", "mac"), "~/Projects/app");
 
     // Unassigned remote chat does NOT leak Hub Linux defaultCwd into terminal CWD
@@ -5369,19 +5369,19 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
         label: "PC",
         online: true,
         capabilities: {},
-        machineConfig: { defaultCwd: "C:\\Users\\ryan" },
+        machineConfig: { defaultCwd: "C:\\Users\\dev" },
       },
     ];
     ex.state.activeChatId = "pc-unassigned";
     ex.state.activeSession = { sessionId: "pc-unassigned", nodeId: "pc", cwd: "", messages: [] };
-    assert.equal(ex.getActiveTerminalCwd(), "C:\\Users\\ryan");
+    assert.equal(ex.getActiveTerminalCwd(), "C:\\Users\\dev");
     ex.state.activeInspectorTab = "terminal";
     ex.renderTerminalPane();
-    const remoteTerm = ex.state.terminalsByCwd.get("pc:C:\\Users\\ryan");
+    const remoteTerm = ex.state.terminalsByCwd.get("pc:C:\\Users\\dev");
     assert.ok(remoteTerm && remoteTerm.ws);
     assert.ok(remoteTerm.ws.url.includes("nodeId=pc"));
     assert.ok(remoteTerm.ws.url.includes("nodes=1"));
-    remoteTerm.ws.emitMessage({ type: "ready", cwd: "C:\\Users\\ryan\\Projects", backend: "conpty-py", cols: 80, rows: 24 });
+    remoteTerm.ws.emitMessage({ type: "ready", cwd: "C:\\Users\\dev\\Projects", backend: "conpty-py", cols: 80, rows: 24 });
     assert.ok((remoteTerm.subbarLabelEl?.textContent || "").includes("PC ·"));
 
     // --no-terminal capability renders clean flat empty state
@@ -5398,14 +5398,14 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       label: "PC",
       online: false,
       capabilities: {},
-      machineConfig: { defaultCwd: "C:\\Users\\ryan" },
+      machineConfig: { defaultCwd: "C:\\Users\\dev" },
     });
     assert.ok(inspectorContent.textContent.includes("PC is offline"));
 
     // Revoking node purges its cached terminals
-    assert.ok(ex.state.terminalsByCwd.has("pc:C:\\Users\\ryan"));
+    assert.ok(ex.state.terminalsByCwd.has("pc:C:\\Users\\dev"));
     fakeWs.emitMessage({ type: "node_status", nodeId: "pc", revoked: true });
-    assert.equal(ex.state.terminalsByCwd.has("pc:C:\\Users\\ryan"), false);
+    assert.equal(ex.state.terminalsByCwd.has("pc:C:\\Users\\dev"), false);
 
     // 4403 / 4429 close-code loop guards: local --no-terminal renders disabled state & stops retrying
     ex.state.activeChatId = "local-1";
@@ -5492,11 +5492,11 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
           currentSha: "deadbeef123",
           checkedAt: "2026-12-03T12:00:00Z",
         },
-        machineConfig: { defaultCwd: "C:\\Users\\ryan", opencodeEnabled: true },
+        machineConfig: { defaultCwd: "C:\\Users\\dev", opencodeEnabled: true },
       },
     ];
     ex.state.nodeDefaults = {
-      pc: { label: "Windows PC", online: true, platform: "win32", pathSep: "\\", defaultParentDir: "C:\\Users\\ryan\\Projects" },
+      pc: { label: "Windows PC", online: true, platform: "win32", pathSep: "\\", defaultParentDir: "C:\\Users\\dev\\Projects" },
     };
     const pcOrigin = {
       sessionId: "pc-orig-1",
@@ -5505,8 +5505,8 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       nodeOnline: true,
       offline: false,
       provider: "agy",
-      cwd: "C:\\Users\\ryan\\proj",
-      projectKey: "pc:C:\\Users\\ryan\\proj",
+      cwd: "C:\\Users\\dev\\proj",
+      projectKey: "pc:C:\\Users\\dev\\proj",
       projectName: "proj",
       messages: [],
     };
@@ -5524,7 +5524,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
 
     // 3. Windows spoke file picker joins attachments with \ and folder dialog uses Windows placeholder
     ex.state.attachments = [];
-    ex.state.treeCache.set(ex.treeCacheKey("pc", "C:\\Users\\ryan\\proj"), {
+    ex.state.treeCache.set(ex.treeCacheKey("pc", "C:\\Users\\dev\\proj"), {
       sessionId: "pc-orig-1-fork",
       nodes: [{ type: "file", path: "src/main.js", source: "workspace" }],
     });
@@ -5533,7 +5533,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(pickerBtns.length, 1);
     await pickerBtns[0].dispatchEvent({ type: "click" });
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(ex.state.attachments[0]?.path, "C:\\Users\\ryan\\proj\\src\\main.js");
+    assert.equal(ex.state.attachments[0]?.path, "C:\\Users\\dev\\proj\\src\\main.js");
 
     ex.openFolderDialog();
     assert.equal(getEl("folder-dialog-input").placeholder, "C:\\Users\\user\\Projects\\repo");
@@ -8388,13 +8388,13 @@ test("public/app.js Option A New Chat composer project picker exposes all SQL pr
       { id: "proj-agy", key: "proj-agy", name: "agyremote", cwd: "/home/u/Projects/agyremote", cwdExists: true, workspacePaths: ["/home/u/Projects/agyremote"], count: zeroActivity ? 0 : 3 },
       { id: "proj-gen", key: "proj-gen", name: "general", cwd: "", cwdExists: false, workspacePaths: [], count: zeroActivity ? 0 : 1 },
       { id: "", key: "ws:/tmp/scrap-tmp", name: "scrap-tmp", cwd: "/tmp/scrap-tmp", cwdExists: false, isTemp: true, workspacePaths: ["/tmp/scrap-tmp"], count: 1 },
-      { id: "node:pc:pc-beampilot", key: "node:pc:pc-beampilot", nodeId: "pc", nodeLabel: "PC", nodeOnline: pcOnline, name: "beampilot", cwd: "C:\\Users\\ryanj\\Projects\\beampilot", cwdExists: true, workspacePaths: ["C:\\Users\\ryanj\\Projects\\beampilot"], count: zeroActivity ? 0 : 2 },
+      { id: "node:pc:pc-winapp", key: "node:pc:pc-winapp", nodeId: "pc", nodeLabel: "PC", nodeOnline: pcOnline, name: "win-app", cwd: "C:\\Users\\dev\\Projects\\win-app", cwdExists: true, workspacePaths: ["C:\\Users\\dev\\Projects\\win-app"], count: zeroActivity ? 0 : 2 },
       { id: "node:pc:pc-swarm", key: "node:pc:pc-swarm", nodeId: "pc", nodeLabel: "PC", nodeOnline: pcOnline, name: "swarm/swarm_board", cwd: "", cwdExists: false, workspacePaths: [], count: zeroActivity ? 0 : 1 },
     ];
     const bootSessions = zeroActivity
       ? []
       : [
-          { sessionId: "s-pc-latest", nodeId: "pc", nodeLabel: "PC", nodeOnline: pcOnline, offline: !pcOnline, cwd: "C:\\Users\\ryanj\\Projects\\beampilot", projectId: "pc-beampilot", projectKey: "node:pc:pc-beampilot", projectName: "beampilot", title: "PC work", updatedAt: "2026-12-08T10:30:00Z" },
+          { sessionId: "s-pc-latest", nodeId: "pc", nodeLabel: "PC", nodeOnline: pcOnline, offline: !pcOnline, cwd: "C:\\Users\\dev\\Projects\\win-app", projectId: "pc-winapp", projectKey: "node:pc:pc-winapp", projectName: "win-app", title: "PC work", updatedAt: "2026-12-08T10:30:00Z" },
           { sessionId: "s-loc-agy", cwd: "/home/u/Projects/agyremote", projectId: "proj-agy", projectKey: "proj-agy", projectName: "agyremote", title: "Linux agy", updatedAt: "2026-12-08T10:00:00Z" },
           { sessionId: "s-loc-alpha", cwd: "/home/u/Projects/alpha", projectId: "proj-loc-alpha", projectKey: "proj-loc-alpha", projectName: "alpha", title: "Linux alpha", updatedAt: "2026-12-08T09:00:00Z" },
         ];
@@ -8471,12 +8471,12 @@ test("public/app.js Option A New Chat composer project picker exposes all SQL pr
                   online: pcOnline,
                   platform: "win32",
                   providers: { agy: { enabled: true, connected: true }, opencode: { enabled: false, connected: false } },
-                  machineConfig: { opencodeEnabled: false, opencodeDetected: false, defaultCwd: "C:\\Users\\ryanj\\Projects" },
+                  machineConfig: { opencodeEnabled: false, opencodeDetected: false, defaultCwd: "C:\\Users\\dev\\Projects" },
                 },
               ],
               nodeDefaults: {
                 local: { label: "Linux", online: true, platform: "linux", defaultParentDir: "~/Projects", pathSep: "/" },
-                pc: { label: "PC", online: pcOnline, platform: "win32", defaultParentDir: "C:\\Users\\ryanj\\Projects", pathSep: "\\" },
+                pc: { label: "PC", online: pcOnline, platform: "win32", defaultParentDir: "C:\\Users\\dev\\Projects", pathSep: "\\" },
               },
               settings: { defaultCwd: "/home/u/Projects/agyremote", allowlist: [], opencodeEnabled: true, opencodeDetected: true },
               usingDefaultPassword: false,
@@ -8617,7 +8617,7 @@ test("public/app.js Option A New Chat composer project picker exposes all SQL pr
     const listNames = tab1.getEl("draft-project-list").querySelectorAll(".menu-item-title").map((el) => el.textContent);
     assert.equal(listNames.includes("agyremote"), true);
     assert.equal(listNames.includes("general"), true);
-    assert.equal(listNames.includes("beampilot"), true);
+    assert.equal(listNames.includes("win-app"), true);
     assert.equal(listNames.includes("swarm/swarm_board"), true);
     assert.equal(listNames.includes("scrap-tmp"), false);
 
@@ -8656,12 +8656,12 @@ test("public/app.js Option A New Chat composer project picker exposes all SQL pr
     assert.ok(pcChip);
     pcChip.dispatchEvent({ type: "click", stopPropagation() {} });
     assert.ok(tab1.getEl("draft-project-search").placeholder.includes("C:\\"));
-    tab1.getEl("draft-project-search").value = "C:\\Users\\ryanj\\Projects\\custom";
+    tab1.getEl("draft-project-search").value = "C:\\Users\\dev\\Projects\\custom";
     tab1.getEl("draft-project-search").dispatchEvent({ type: "input" });
     const customOpt = tab1.getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.dataset?.customPath === "1");
     assert.ok(customOpt);
     await ex1.handleMenuSelection(tab1.getEl("draft-project-menu"), customOpt);
-    assert.equal(ex1.state.draftProject?.cwd, "C:\\Users\\ryanj\\Projects\\custom");
+    assert.equal(ex1.state.draftProject?.cwd, "C:\\Users\\dev\\Projects\\custom");
     assert.equal(ex1.state.draftProject?.nodeId, "pc");
 
     // 6: OpenCode host gating in popover resets draftProvider to agy when PC chip clicked
@@ -8670,7 +8670,7 @@ test("public/app.js Option A New Chat composer project picker exposes all SQL pr
     ex1.state.draftDeviceFilter = "all";
     ex1.state.draftProvider = "opencode";
     ex1.syncComposerControls();
-    const pcOptOc = tab1.getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.textContent.includes("beampilot"));
+    const pcOptOc = tab1.getEl("draft-project-list").querySelectorAll(".draft-project-option").find((o) => o.textContent.includes("win-app"));
     assert.equal(pcOptOc?.disabled, true);
     assert.match(pcOptOc?.textContent || "", /No OpenCode/);
     const pcChipOc = tab1.getEl("draft-project-device-chips").querySelectorAll(".model-chip-btn").find((b) => b.dataset?.deviceFilter === "pc");
@@ -10083,12 +10083,12 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
       getShellInfo() {
         return JSON.stringify({
           platform: "android",
-          version: "0.6.5",
-          versionCode: 22,
+          version: "0.6.6",
+          versionCode: 23,
           biometricAvailable: true,
           biometricLockEnabled: biometricEnabledState,
           hapticsSupported: true,
-          activeHostUrl: "https://agy.ko6lvm.org",
+          activeHostUrl: "https://agy.example.com",
         });
       },
       setBiometricEnabled(flag) {
@@ -10138,7 +10138,7 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
 
     // Bridge initialization, Settings -> Security Android rows & Change server button
     assert.equal(getEl("android-server-setting-row").hidden, false);
-    assert.equal(getEl("android-server-url-desc").textContent, "https://agy.ko6lvm.org");
+    assert.equal(getEl("android-server-url-desc").textContent, "https://agy.example.com");
     assert.equal(getEl("android-biometric-setting-row").hidden, false);
     assert.equal(getEl("set-android-biometric-lock").checked, true);
     getEl("set-android-biometric-lock").checked = false;
@@ -10543,8 +10543,8 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
     );
     assert.match(bridgeKt, /class AgyWebAppBridge[\s\S]*?@JavascriptInterface\s+fun haptic\(kind: String\?\)[\s\S]*?isTrustedServerOrigin\(\)[\s\S]*?HapticKind\.fromKey[\s\S]*?runOnUiThread/);
     assert.match(bridgeKt, /class AgyLocalShellBridge[\s\S]*?@JavascriptInterface\s+fun haptic\(kind: String\?\)[\s\S]*?isTrustedLocalShell\(\)[\s\S]*?HapticKind\.fromKey[\s\S]*?runOnUiThread/);
-    assert.match(bridgeKt, /SHELL_VERSION_NAME\s*=\s*"0\.6\.5"/);
-    assert.match(bridgeKt, /SHELL_VERSION_CODE\s*=\s*22/);
+    assert.match(bridgeKt, /SHELL_VERSION_NAME\s*=\s*"0\.6\.6"/);
+    assert.match(bridgeKt, /SHELL_VERSION_CODE\s*=\s*23/);
     assert.match(mainActivityKt, /fun performHaptic\(kind: HapticKind\)/);
     assert.match(mainActivityKt, /window\.__agySetAppBackgrounded\(true\)/);
     assert.match(mainActivityKt, /window\.__agySetAppBackgrounded\(false\)/);
@@ -10558,12 +10558,12 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
     assert.match(mainActivityKt, /Build\.VERSION_CODES\.R/);
     assert.match(mainActivityKt, /Build\.VERSION_CODES\.O_MR1/);
     assert.doesNotMatch(manifestXml, /android\.permission\.VIBRATE/);
-    assert.match(gradleKts, /22/);
-    assert.match(gradleKts, /"0\.6\.5"/);
-    assert.match(watcherKt, /AgyRemote-Android\/0\.6\.5/);
+    assert.match(gradleKts, /23/);
+    assert.match(gradleKts, /"0\.6\.6"/);
+    assert.match(watcherKt, /AgyRemote-Android\/0\.6\.6/);
     assert.match(watcherKt, /\/ws\/acp\?nodes=1&mode=notifications/);
-    assert.match(connectHtml, /v0\.6\.5/);
-    assert.match(offlineHtml, /v0\.6\.5/);
+    assert.match(connectHtml, /v0\.6\.6/);
+    assert.match(offlineHtml, /v0\.6\.6/);
     assert.match(connectJs, /api\?\.haptic\?\./);
     assert.match(offlineJs, /api\?\.haptic\?\./);
   } finally {

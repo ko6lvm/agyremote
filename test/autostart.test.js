@@ -47,14 +47,14 @@ test("autostart builders generate valid macOS LaunchAgent plist, Windows UTF-16L
   const winSpec = resolveAutostartSpec({
     argv: ["--install-autostart"],
     platform: "win32",
-    homeDir: "C:\\Users\\ryan & Co",
+    homeDir: "C:\\Users\\dev & Co",
     execPath: "C:\\Program Files\\nodejs\\node.exe",
     scriptPath: "C:\\agyremote\\server.js",
-    env: { AGYREMOTE_CONFIG_DIR: "C:\\Users\\ryan & Co\\.config\\agyremote" },
+    env: { AGYREMOTE_CONFIG_DIR: "C:\\Users\\dev & Co\\.config\\agyremote" },
   });
   const { xmlText, xmlBuffer } = buildWindowsTaskXml({
     ...winSpec,
-    userId: "DESKTOP\\ryan",
+    userId: "DESKTOP\\dev",
   });
   assert.equal(xmlBuffer[0], 0xff);
   assert.equal(xmlBuffer[1], 0xfe);
@@ -69,7 +69,7 @@ test("autostart builders generate valid macOS LaunchAgent plist, Windows UTF-16L
   assert.ok(xmlText.includes("<Command>%SystemRoot%\\System32\\conhost.exe</Command>"));
   assert.ok(xmlText.includes("--headless"));
   assert.ok(xmlText.includes("--log-file"));
-  assert.ok(xmlText.includes("C:\\Users\\ryan &amp; Co"));
+  assert.ok(xmlText.includes("C:\\Users\\dev &amp; Co"));
 
   // Linux systemd unit quotes ExecStart and escapes % characters distinctly from Hub unit
   const linuxUnit = buildLinuxSystemdUnit({
@@ -225,14 +225,14 @@ test("resolveAutostartSpec preserves --auto-update across platforms and strips i
   assert.ok(macPlist.includes("<string>--auto-update</string>"));
 
   const winSpec = resolveAutostartSpec({
-    argv: ["--install-autostart", "--auto-update", "--config-dir", "C:\\Users\\ryan\\.config\\agy-spoke"],
+    argv: ["--install-autostart", "--auto-update", "--config-dir", "C:\\Users\\dev\\.config\\agy-spoke"],
     platform: "win32",
-    homeDir: "C:\\Users\\ryan",
+    homeDir: "C:\\Users\\dev",
     execPath: "C:\\Program Files\\nodejs\\node.exe",
     scriptPath: "C:\\agyremote\\server.js",
   });
   assert.ok(winSpec.spokeArgs.includes("--auto-update"));
-  const winXml = buildWindowsTaskXml({ ...winSpec, userId: "DESKTOP\\ryan" }).xmlText;
+  const winXml = buildWindowsTaskXml({ ...winSpec, userId: "DESKTOP\\dev" }).xmlText;
   assert.ok(winXml.includes("--auto-update"));
 
   const linuxUnit = buildLinuxSystemdUnit(

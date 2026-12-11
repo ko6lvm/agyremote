@@ -39,35 +39,35 @@ test("isValidCustomizationRelPath allows GEMINI.md, rules/*.md, skills/** and bl
 
 test("rewriteMarkdownConfigPaths rewrites Linux URIs and paths to macOS and Windows targets in one pass", () => {
   const md = [
-    "Follow [subagent-check](file:///home/ryankim/.gemini/config/skills/subagent-check/SKILL.md).",
-    "Inspect /home/ryankim/.gemini/config/rules/extra.md and `/home/ryankim/.gemini/config`.",
-    "Do not touch /home/ryankim/.gemini/config_other or ~/relative.",
+    "Follow [subagent-check](file:///home/dev/.gemini/config/skills/subagent-check/SKILL.md).",
+    "Inspect /home/dev/.gemini/config/rules/extra.md and `/home/dev/.gemini/config`.",
+    "Do not touch /home/dev/.gemini/config_other or ~/relative.",
   ].join("\n");
 
   const macOut = rewriteMarkdownConfigPaths(md, {
-    sourceConfigDir: "/home/ryankim/.gemini/config",
-    sourceConfigUri: "file:///home/ryankim/.gemini/config",
-    targetConfigDir: "/Users/ryan/.gemini/config",
-    targetConfigUri: "file:///Users/ryan/.gemini/config",
+    sourceConfigDir: "/home/dev/.gemini/config",
+    sourceConfigUri: "file:///home/dev/.gemini/config",
+    targetConfigDir: "/Users/dev/.gemini/config",
+    targetConfigUri: "file:///Users/dev/.gemini/config",
   });
-  assert.match(macOut, /file:\/\/\/Users\/ryan\/\.gemini\/config\/skills\/subagent-check\/SKILL\.md/);
-  assert.match(macOut, /\/Users\/ryan\/\.gemini\/config\/rules\/extra\.md/);
-  assert.match(macOut, /`\/Users\/ryan\/\.gemini\/config`/);
-  assert.match(macOut, /\/home\/ryankim\/\.gemini\/config_other/);
+  assert.match(macOut, /file:\/\/\/Users\/dev\/\.gemini\/config\/skills\/subagent-check\/SKILL\.md/);
+  assert.match(macOut, /\/Users\/dev\/\.gemini\/config\/rules\/extra\.md/);
+  assert.match(macOut, /`\/Users\/dev\/\.gemini\/config`/);
+  assert.match(macOut, /\/home\/dev\/\.gemini\/config_other/);
 
   const winOut = rewriteMarkdownConfigPaths(md, {
-    sourceConfigDir: "/home/ryankim/.gemini/config",
-    sourceConfigUri: "file:///home/ryankim/.gemini/config",
-    targetConfigDir: "C:\\Users\\ryan\\.gemini\\config",
-    targetConfigUri: "file:///C:/Users/ryan/.gemini/config",
+    sourceConfigDir: "/home/dev/.gemini/config",
+    sourceConfigUri: "file:///home/dev/.gemini/config",
+    targetConfigDir: "C:\\Users\\dev\\.gemini\\config",
+    targetConfigUri: "file:///C:/Users/dev/.gemini/config",
   });
-  assert.match(winOut, /file:\/\/\/C:\/Users\/ryan\/\.gemini\/config\/skills\/subagent-check\/SKILL\.md/);
-  assert.match(winOut, /C:\\Users\\ryan\\\.gemini\\config\\rules\\extra\.md/);
-  assert.match(winOut, /`C:\\Users\\ryan\\\.gemini\\config`/);
+  assert.match(winOut, /file:\/\/\/C:\/Users\/dev\/\.gemini\/config\/skills\/subagent-check\/SKILL\.md/);
+  assert.match(winOut, /C:\\Users\\dev\\\.gemini\\config\\rules\\extra\.md/);
+  assert.match(winOut, /`C:\\Users\\dev\\\.gemini\\config`/);
 
   const sameOut = rewriteMarkdownConfigPaths(md, {
-    sourceConfigDir: "/home/ryankim/.gemini/config",
-    targetConfigDir: "/home/ryankim/.gemini/config",
+    sourceConfigDir: "/home/dev/.gemini/config",
+    targetConfigDir: "/home/dev/.gemini/config",
   });
   assert.equal(sameOut, md);
 });

@@ -108,8 +108,8 @@ class AgyWebAppBridge(
     }
 
     companion object {
-        const val SHELL_VERSION_NAME = "0.6.5"
-        const val SHELL_VERSION_CODE = 22
+        const val SHELL_VERSION_NAME = "0.6.6"
+        const val SHELL_VERSION_CODE = 23
     }
 }
 
