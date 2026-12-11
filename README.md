@@ -118,3 +118,7 @@ cd native && ./gradlew -PenableAndroid=false :core:test
 ~~~
 
 See [AGENTS.md](./AGENTS.md) for repository invariants and [docs/TESTING.md](./docs/TESTING.md) for more.
+
+## License
+
+Licensed under the [GNU Affero General Public License v3.0](./LICENSE) (`AGPL-3.0-or-later`).

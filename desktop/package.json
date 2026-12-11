@@ -2,6 +2,7 @@
   "name": "agyremote-desktop",
   "version": "0.5.2",
   "private": true,
+  "license": "AGPL-3.0-or-later",
   "description": "Standalone desktop client for AgyRemote",
   "author": "AgyRemote <noreply@users.noreply.github.com>",
   "homepage": "https://github.com/ko6lvm/agyremote",
