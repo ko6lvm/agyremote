@@ -650,7 +650,7 @@
     buckets,
     spanLabel,
     doc = globalScope.document,
-    { initialView = "chart", onViewChange = null } = {},
+    { initialView = "chart", onViewChange = null, onHaptic = null } = {},
   ) {
     const startTable = initialView === "table";
     const list = Array.isArray(buckets) ? buckets : [];
@@ -1031,9 +1031,14 @@
       tablePanel.appendChild(tableWrap);
     }
 
+    let currentHistView = startTable ? "table" : "chart";
     const setHistView = (mode) => {
       const showTable = mode === "table";
-      onViewChange?.(showTable ? "table" : "chart");
+      const nextHistView = showTable ? "table" : "chart";
+      const changed = nextHistView !== currentHistView;
+      currentHistView = nextHistView;
+      if (changed) onHaptic?.("tick");
+      onViewChange?.(nextHistView);
       chartWrap.hidden = showTable;
       readout.hidden = showTable;
       tablePanel.hidden = !showTable;
@@ -1137,6 +1142,7 @@
     const onOpenChat = opts.onOpenChat || (() => {});
     const onLiveQuotaUpdated = opts.onLiveQuotaUpdated || (() => {});
     const onConfigSaved = opts.onConfigSaved || (() => {});
+    const onHaptic = typeof opts.onHaptic === "function" ? opts.onHaptic : null;
 
     const VALID_SORTS = new Set(["cost", "tokens", "input", "cache", "output", "calls", "recent", "title"]);
     const VALID_POOLS = new Set(["all", "gemini", "claude", "monitors", "untagged"]);
@@ -1407,6 +1413,7 @@
       allBtn.title = `All synced devices · ${fmtUsd(totalNodesCost)}`;
       allBtn.addEventListener("click", () => {
         if (state.device === "all") return;
+        onHaptic?.("tick");
         state.device = "all";
         renderDeviceFilterBar();
         syncUrl();
@@ -1437,6 +1444,7 @@
         btn.title = `${n.label || n.node_id} (${syncSuffix}): ${fmtUsd(n.cost_usd || 0)}${monNote}`;
         btn.addEventListener("click", () => {
           if (state.device === n.node_id) return;
+          onHaptic?.("tick");
           state.device = n.node_id;
           renderDeviceFilterBar();
           syncUrl();
@@ -2175,6 +2183,7 @@
           onViewChange: (mode) => {
             histViewMode = mode;
           },
+          onHaptic,
         }),
       );
 
@@ -2906,11 +2915,13 @@
         copyBtn.addEventListener("click", async () => {
           try {
             await writeClipboardText(win, doc, cmdText);
+            onHaptic?.("confirm", { bypassCooldown: true });
             copyLabel.textContent = "Copied";
             win.setTimeout(() => {
               copyLabel.textContent = "Copy";
             }, 1500);
           } catch {
+            onHaptic?.("reject", { bypassCooldown: true });
             copyLabel.textContent = "Copy failed";
           }
         });
@@ -3675,6 +3686,7 @@
         let confirming = false;
         purgeBtn.addEventListener("click", async () => {
           if (!confirming) {
+            onHaptic?.("tick");
             confirming = true;
             purgeBtn.className = "danger-btn btn-xs";
             purgeBtn.textContent = "Confirm purge";
@@ -3686,10 +3698,12 @@
               method: "DELETE",
               body: { confirm: true, projectId: proj.id, nodeId: proj.nodeId || "local" },
             });
+            onHaptic?.("reject", { bypassCooldown: true });
             showToast(`Purged deleted usage history for "${proj.name || proj.id}"`);
             await refreshDeletedProjectsLedger();
             if (isActiveView()) await loadAll({ refreshLiveQuota: false });
           } catch (err) {
+            onHaptic?.("reject", { bypassCooldown: true });
             showToast(err?.message || "Purge failed");
             confirming = false;
             purgeBtn.className = "secondary-btn btn-xs";
@@ -3944,6 +3958,9 @@
     }
 
     function setSince(since) {
+      if (since !== state.since || state.bucket) {
+        onHaptic?.("tick");
+      }
       state.since = since;
       state.bucket = "";
       syncControlsFromState();
@@ -3984,6 +4001,7 @@
         activeBtn?.focus?.();
       }
       if (!changed) return;
+      onHaptic?.("tick");
       syncUrl();
       renderActiveTab({ resetScroll: true });
     }
@@ -4063,6 +4081,7 @@
         btn.addEventListener("click", () => {
           const g = btn.dataset?.usageGroup === "flat" ? "flat" : "grouped";
           if (g === state.group) return;
+          onHaptic?.("tick");
           state.group = g;
           syncControlsFromState();
           syncUrl();
@@ -4078,7 +4097,7 @@
         }
         if (state.autoRefresh) {
           autoTimer = win.setInterval(() => {
-            if (isActiveView()) void loadAll({ refreshLiveQuota: false });
+            if (!doc.hidden && isActiveView()) void loadAll({ refreshLiveQuota: false });
           }, 30_000);
         }
       });

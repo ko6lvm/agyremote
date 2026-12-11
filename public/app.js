@@ -350,6 +350,7 @@ const state = {
     bgPreset: "neutral",
     bgCustom: "",
     verbosity: "low",
+    hapticsMode: "full",
     defaultCwd: "",
     density: "comfortable",
     expandThinking: false,
@@ -621,6 +622,7 @@ const androidBiometricRowEl = document.getElementById("android-biometric-setting
 const setAndroidBiometricLockEl = document.getElementById("set-android-biometric-lock");
 const androidServerRowEl = document.getElementById("android-server-setting-row");
 const androidServerUrlDescEl = document.getElementById("android-server-url-desc");
+const hapticsSettingRowEl = document.getElementById("haptics-setting-row");
 let usageController = null;
 const inspectorContentEl = document.getElementById("inspector-content");
 const toastRegionEl = document.getElementById("toast-region");
@@ -2031,6 +2033,127 @@ function syncVerbosityControlUI() {
   }
 }
 
+const HAPTICS_STORAGE_KEY = "agyremote-haptics-mode";
+const DEFAULT_HAPTICS_MODE = "full";
+const HAPTIC_COOLDOWN_MS = 45;
+const STREAM_HAPTIC_MIN_INTERVAL_MS = 115;
+const TURN_DONE_HAPTIC_MIN_DURATION_MS = 1000;
+const WEB_VIBRATE_PATTERNS = {
+  tap: 8,
+  tick: 6,
+  toggle_on: 10,
+  toggle_off: 6,
+  threshold_activate: 10,
+  threshold_deactivate: 6,
+  gesture_end: 8,
+  confirm: [10, 24, 14],
+  reject: [16, 28, 22],
+  attention: [12, 30, 16],
+  milestone: 10,
+};
+let lastHapticAt = 0;
+let lastStreamHapticAt = 0;
+
+function normalizeHapticsMode(val) {
+  return val === "off" || val === "standard" || val === "full" ? val : DEFAULT_HAPTICS_MODE;
+}
+
+function getStoredHapticsMode() {
+  try {
+    return normalizeHapticsMode(localStorage.getItem(HAPTICS_STORAGE_KEY));
+  } catch {
+    return DEFAULT_HAPTICS_MODE;
+  }
+}
+
+function isHapticsSupported() {
+  if (typeof window !== "undefined" && typeof window.AgyAndroid?.haptic === "function") {
+    return true;
+  }
+  return (
+    isCoarseTouchDevice() &&
+    typeof navigator !== "undefined" &&
+    typeof navigator.vibrate === "function"
+  );
+}
+
+function syncHapticsControlUI() {
+  const mode = normalizeHapticsMode(state.settings.hapticsMode);
+  if (hapticsSettingRowEl) {
+    hapticsSettingRowEl.hidden = !isHapticsSupported();
+    for (const btn of Array.from(hapticsSettingRowEl.querySelectorAll?.(".seg-btn") || [])) {
+      if (btn?.dataset?.haptics) {
+        btn.setAttribute("aria-checked", String(btn.dataset.haptics === mode));
+      }
+    }
+  }
+}
+
+function applyHapticsMode(val, { persist = true, preview = false } = {}) {
+  const normalized = normalizeHapticsMode(val);
+  if (persist) {
+    try {
+      localStorage.setItem(HAPTICS_STORAGE_KEY, normalized);
+    } catch {
+      // Ignore storage write errors
+    }
+  }
+  state.settings.hapticsMode = normalized;
+  syncHapticsControlUI();
+  if (preview && normalized !== "off") {
+    triggerHaptic("tick", { bypassCooldown: true });
+  }
+}
+
+function triggerHaptic(kind, { bypassCooldown = false, allowHidden = false } = {}) {
+  if (typeof kind !== "string" || !kind.trim()) return false;
+  const mode = normalizeHapticsMode(state.settings.hapticsMode);
+  if (mode === "off") return false;
+  if (kind === "stream_tick" && mode !== "full") return false;
+  if (!allowHidden && typeof document !== "undefined" && document.hidden) return false;
+
+  const now = Date.now();
+  if (kind === "stream_tick") {
+    if (document.body?.classList?.contains?.("is-swiping-drawer")) return false;
+    if (now - lastStreamHapticAt < STREAM_HAPTIC_MIN_INTERVAL_MS || now - lastHapticAt < HAPTIC_COOLDOWN_MS) {
+      return false;
+    }
+  } else if (!bypassCooldown && now - lastHapticAt < HAPTIC_COOLDOWN_MS) {
+    return false;
+  }
+
+  if (typeof window !== "undefined" && typeof window.AgyAndroid?.haptic === "function") {
+    try {
+      window.AgyAndroid.haptic(kind);
+      lastHapticAt = now;
+      if (kind === "stream_tick") lastStreamHapticAt = now;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  if (
+    kind !== "stream_tick" &&
+    isCoarseTouchDevice() &&
+    typeof navigator !== "undefined" &&
+    typeof navigator.vibrate === "function"
+  ) {
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) {
+      return false;
+    }
+    try {
+      navigator.vibrate(WEB_VIBRATE_PATTERNS[kind] || 8);
+      lastHapticAt = now;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
 window.addEventListener("storage", (e) => {
   if (e.key === "color-scheme") {
     state.settings.theme = getStoredTheme();
@@ -2049,6 +2172,9 @@ window.addEventListener("storage", (e) => {
     state.settings.verbosity = getStoredVerbosity();
     syncVerbosityControlUI();
     renderMessages({ preserveScroll: true });
+  } else if (e.key === HAPTICS_STORAGE_KEY) {
+    state.settings.hapticsMode = getStoredHapticsMode();
+    syncHapticsControlUI();
   }
 });
 
@@ -2322,6 +2448,7 @@ function initMobileDrawerSwipeGestures() {
         drawerEl: null,
         width: 280,
         progress: sidebarOpen || inspectorOpen ? 1 : 0,
+        thresholdCrossed: false,
         aborted: false,
       };
     },
@@ -2430,6 +2557,16 @@ function initMobileDrawerSwipeGestures() {
         tx = Math.max(0, Math.min(w, (1 - progress) * w));
       }
       drag.progress = progress;
+      const openingSwipe = drag.mode.endsWith("-open");
+      const willCommit = openingSwipe
+        ? progress >= SWIPE_SNAP_PROGRESS
+        : 1 - progress >= SWIPE_SNAP_PROGRESS;
+      if (willCommit !== drag.thresholdCrossed) {
+        drag.thresholdCrossed = willCommit;
+        triggerHaptic(willCommit ? "threshold_activate" : "threshold_deactivate", {
+          bypassCooldown: true,
+        });
+      }
       if (drag.drawerEl?.style) {
         drag.drawerEl.style.transform = `translate3d(${tx.toFixed(1)}px, 0, 0)`;
         drag.drawerEl.style.opacity = "1";
@@ -2472,6 +2609,9 @@ function initMobileDrawerSwipeGestures() {
         });
 
     clearDrawerInlineStyles();
+    if (!cancelled && nextOpen === opening) {
+      triggerHaptic("gesture_end", { bypassCooldown: true });
+    }
     if (isSidebar) {
       toggleSidebar(nextOpen);
     } else {
@@ -2607,6 +2747,7 @@ function syncAndroidSettingsUI() {
     if (androidBiometricRowEl) androidBiometricRowEl.hidden = true;
     if (androidServerRowEl) androidServerRowEl.hidden = true;
     if (btnSwitchHostEl) btnSwitchHostEl.hidden = true;
+    syncHapticsControlUI();
     return;
   }
   let info = {};
@@ -2629,11 +2770,14 @@ function syncAndroidSettingsUI() {
   if (setAndroidBiometricLockEl) {
     setAndroidBiometricLockEl.checked = Boolean(info.biometricLockEnabled);
   }
+  syncHapticsControlUI();
 }
 
 function initAndroidBridge() {
   window.__agyHandleBack = handleMobileBackNavigation;
   window.__agyReceiveShare = receiveAndroidSharePayload;
+  window.__agySetAppBackgrounded = (bg) =>
+    bg ? suspendAcpWebSocketForBackground() : resumeAcpWebSocketFromBackground();
   window.__agyOpenSession = (sid) => {
     const clean = String(sid || "").trim();
     if (!clean) return;
@@ -4603,6 +4747,7 @@ function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
       const hitCtrl = ev.target.closest("a, button, input, select, textarea");
       if (hitCtrl) return;
     }
+    triggerHaptic("tick");
     if (prefersReducedMotion() || typeof det.animate !== "function") {
       const anchor = beginBottomScrollAnchor(det);
       if (typeof window.requestAnimationFrame === "function") {
@@ -4751,12 +4896,14 @@ async function updateActiveModelState(patch, toastMsg = "") {
       renderMessages({ preserveScroll: true });
       refreshHandoffPreview();
     }
+    triggerHaptic("tick");
     if (toastMsg) showToast(toastMsg);
     return;
   }
 
   try {
     if (sess.nodeId && sess.nodeId !== "local" && !isNodeOnline(sess.nodeId)) {
+      triggerHaptic("reject", { bypassCooldown: true });
       showToast(`${getNodeLabel(sess.nodeId)} is offline`);
       return;
     }
@@ -4780,8 +4927,10 @@ async function updateActiveModelState(patch, toastMsg = "") {
     }
     syncComposerControls();
     if (state.activeInspectorTab === "environment") refreshEnvironment({ force: true });
+    triggerHaptic("tick");
     if (toastMsg) showToast(toastMsg);
   } catch (err) {
+    triggerHaptic("reject", { bypassCooldown: true });
     showToast(err.message);
   }
 }
@@ -4812,13 +4961,18 @@ async function handleMenuSelection(popover, btn) {
     const valKey = btn.dataset.value;
     const proj = valKey ? draftProjectOptionMap.get(valKey) : null;
     if (proj) {
+      triggerHaptic("tick");
       selectDraftProject(proj);
     }
     return;
   }
 
   if (kind === "workspace") {
-    state.workspaceFilter = btn.dataset.value || "all";
+    const nextWs = btn.dataset.value || "all";
+    if (nextWs !== state.workspaceFilter) {
+      triggerHaptic("tick");
+    }
+    state.workspaceFilter = nextWs;
     workspaceTriggerLabel.textContent =
       state.workspaceFilter === "all" ? "All projects" : btn.textContent || state.workspaceFilter;
     renderWorkspaceFilterMenu();
@@ -4849,11 +5003,15 @@ async function handleMenuSelection(popover, btn) {
     if (nextProv === "opencode") {
       const ocAvail = getOpenCodeAvailabilityForNode(targetNodeId);
       if (!ocAvail.available) {
+        triggerHaptic("reject", { bypassCooldown: true });
         showToast(ocAvail.reason || "OpenCode ACP is not available on this host");
         return;
       }
     }
     if (!sess || state.draftNewChat) {
+      if (nextProv !== state.draftProvider) {
+        triggerHaptic("tick");
+      }
       state.draftProvider = nextProv;
       if (nextProv === "opencode") {
         ensureProviderCatalog("opencode");
@@ -4866,11 +5024,13 @@ async function handleMenuSelection(popover, btn) {
       return;
     }
     if (sess.busy) {
+      triggerHaptic("reject", { bypassCooldown: true });
       showToast("Wait for the active turn to finish before switching backends");
       return;
     }
     const curSessProv = sess.provider || "agy";
     if (nextProv === curSessProv) {
+      triggerHaptic("tick");
       cancelPendingBackendSwitch();
       showToast(`Stayed on ${nextProv === "opencode" ? "OpenCode" : "Antigravity"}`);
       return;
@@ -4888,7 +5048,11 @@ async function handleMenuSelection(popover, btn) {
         providerOverride: nextProv,
         projectId: sess.projectId || "",
       });
-      if (!created) return;
+      if (!created) {
+        triggerHaptic("reject", { bypassCooldown: true });
+        return;
+      }
+      triggerHaptic("tick");
       state.pendingBackendSwitch = null;
       state.draftProvider = nextProv;
       if (curSessProv === "opencode") {
@@ -4905,6 +5069,7 @@ async function handleMenuSelection(popover, btn) {
       removeDeletedSessionFromState(oldId);
       return;
     }
+    triggerHaptic("tick");
     stageBackendSwitch(nextProv);
     return;
   }
@@ -4927,17 +5092,22 @@ async function handleMenuSelection(popover, btn) {
         renderMessages({ preserveScroll: true });
         refreshHandoffPreview();
       }
+      triggerHaptic("tick");
       showToast(`Updated ${kind} to ${labelText}`);
       return;
     }
     try {
       if (sess.nodeId && sess.nodeId !== "local" && !isNodeOnline(sess.nodeId)) {
+        triggerHaptic("reject", { bypassCooldown: true });
         showToast(`${getNodeLabel(sess.nodeId)} is offline`);
         return;
       }
       if (!sess.acpAttached) {
         const attached = await ensureSessionAttached(sess);
-        if (!attached) return;
+        if (!attached) {
+          triggerHaptic("reject", { bypassCooldown: true });
+          return;
+        }
       }
       const res = await apiFetch(
         appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sess.sessionId)}/config`, getSessionNodeId(sess)),
@@ -4957,8 +5127,10 @@ async function handleMenuSelection(popover, btn) {
       }
       syncComposerControls();
       if (state.activeInspectorTab === "environment") refreshEnvironment({ force: true });
+      triggerHaptic("tick");
       showToast(`Updated ${kind} to ${labelText}`);
     } catch (err) {
+      triggerHaptic("reject", { bypassCooldown: true });
       showToast(err.message);
     }
     return;
@@ -7236,9 +7408,11 @@ async function toggleArchiveSession(target, triggerBtn = null) {
       updateChatMeta(target.sessionId, { archived: nextArchived }),
       animHandle.promise,
     ]);
+    triggerHaptic(nextArchived ? "reject" : "confirm", { bypassCooldown: true });
     showToast(nextArchived ? "Conversation archived" : "Conversation restored");
   } catch (err) {
     animHandle.cancel();
+    triggerHaptic("reject", { bypassCooldown: true });
     showToast(err.message);
   } finally {
     state.animatingArchiveIds.delete(target.sessionId);
@@ -7307,9 +7481,11 @@ chatMenuDeleteEl?.addEventListener("click", async () => {
         method: "DELETE",
       },
     );
+    triggerHaptic("reject", { bypassCooldown: true });
     removeDeletedSessionFromState(sid);
     showToast("Conversation deleted");
   } catch (err) {
+    triggerHaptic("reject", { bypassCooldown: true });
     showToast(err.message);
   }
 });
@@ -7322,6 +7498,7 @@ for (const [btn, provVal] of [
   btn?.addEventListener("click", () => {
     if (btn.disabled) return;
     if (state.providerFilter === provVal) return;
+    triggerHaptic("tick");
     state.providerFilter = provVal;
     syncProviderFilterUI();
     renderChatList();
@@ -7349,9 +7526,11 @@ btnUnarchiveActiveChatEl?.addEventListener("click", async () => {
       updateChatMeta(sid, { archived: false }),
       animHandle.promise,
     ]);
+    triggerHaptic("confirm", { bypassCooldown: true });
     showToast("Conversation restored");
   } catch (err) {
     animHandle.cancel();
+    triggerHaptic("reject", { bypassCooldown: true });
     showToast(err.message);
   } finally {
     state.animatingArchiveIds.delete(sid);
@@ -7548,6 +7727,9 @@ function renderDeviceFilterBar(containerEl, activeValue, onSelect) {
 
 function renderSidebarDeviceFilter() {
   state.deviceFilter = renderDeviceFilterBar(sidebarDeviceFilterEl, state.deviceFilter, (nextId) => {
+    if (nextId !== state.deviceFilter) {
+      triggerHaptic("tick");
+    }
     state.deviceFilter = nextId;
     syncProviderFilterUI();
     renderChatList();
@@ -7907,6 +8089,28 @@ function getPlanModeBlockInfo(blk) {
     };
   }
   return null;
+}
+
+function getTailPlanModeSignature(sess) {
+  const msgs = Array.isArray(sess?.messages) ? sess.messages : [];
+  if (!msgs.length) return "";
+  let tailMsg = null;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (!m) continue;
+    if (m.role === "user") break;
+    if (m.role === "assistant") {
+      tailMsg = m;
+      break;
+    }
+  }
+  const blocks = Array.isArray(tailMsg?.blocks) ? tailMsg.blocks : [];
+  const parts = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const info = getPlanModeBlockInfo(blocks[i]);
+    if (info) parts.push(`${i}:${info.action}:${info.status}`);
+  }
+  return parts.join("|");
 }
 
 function isActivityBlock(blk) {
@@ -8648,6 +8852,7 @@ async function copyIconWithFeedback(btn, text, { defaultLabel = "Copy", copiedLa
 
   const ok = await writeClipboardText(text);
   if (ok) {
+    triggerHaptic("confirm", { bypassCooldown: true });
     btn.removeAttribute("data-failed");
     btn.setAttribute("data-copied", "true");
     btn.innerHTML = MSG_CHECK_ICON_SVG;
@@ -8664,6 +8869,7 @@ async function copyIconWithFeedback(btn, text, { defaultLabel = "Copy", copiedLa
     }, 1500);
     copyIconTimers.set(btn, tid);
   } else {
+    triggerHaptic("reject", { bypassCooldown: true });
     btn.removeAttribute("data-copied");
     btn.setAttribute("data-failed", "true");
     showToast("Clipboard unavailable");
@@ -11190,6 +11396,7 @@ function updateScrollBottomButton() {
 messageScrollEl?.addEventListener("scroll", updateScrollBottomButton, { passive: true });
 window.addEventListener("resize", updateScrollBottomButton);
 btnScrollBottomEl?.addEventListener("click", () => {
+  triggerHaptic("tap");
   scrollChatToBottom({ smooth: true, pinMs: 700 });
 });
 
@@ -11978,6 +12185,7 @@ function renderLiveQuestionCard(req) {
         tb.disabled = submitting;
         tb.addEventListener("click", () => {
           if (submitting || activeIdx === i) return;
+          triggerHaptic("tick");
           activeIdx = i;
           renderBody();
         });
@@ -12002,6 +12210,7 @@ function renderLiveQuestionCard(req) {
     submitting = true;
     syncFooterAndTabs();
     const isAccept = action === "accept";
+    triggerHaptic(isAccept ? "confirm" : "reject", { bypassCooldown: true });
     const payload = isAccept
       ? req.isElicitation
         ? { action: "accept", content: buildContentPayload() }
@@ -12047,6 +12256,7 @@ function renderLiveQuestionCard(req) {
     } catch (err) {
       submitting = false;
       syncFooterAndTabs();
+      triggerHaptic("reject", { bypassCooldown: true });
       showToast(err.message);
     }
   };
@@ -12124,6 +12334,7 @@ function renderLiveQuestionCard(req) {
         if (inputEl.checked) label.classList.add("is-selected");
 
         inputEl.addEventListener("change", () => {
+          triggerHaptic("tick");
           if (q.multiSelect) {
             if (inputEl.checked) st.selectedValues.add(optVal);
             else st.selectedValues.delete(optVal);
@@ -12175,6 +12386,7 @@ function renderLiveQuestionCard(req) {
         activeOtherInput = otherInput;
 
         otherToggle.addEventListener("change", () => {
+          triggerHaptic("tick");
           if (q.multiSelect) {
             if (!otherToggle.checked) {
               st.customText = "";
@@ -12238,6 +12450,7 @@ function renderLiveQuestionCard(req) {
         radio.checked = st.boolVal === choice.val;
         if (radio.checked) label.classList.add("is-selected");
         radio.addEventListener("change", () => {
+          triggerHaptic("tick");
           st.boolVal = choice.val;
           renderBody();
         });
@@ -12283,11 +12496,13 @@ function renderLiveQuestionCard(req) {
   skipBtn.addEventListener("click", () => submitResponse("cancel"));
   backBtn.addEventListener("click", () => {
     if (submitting || activeIdx <= 0) return;
+    triggerHaptic("tick");
     activeIdx -= 1;
     renderBody();
   });
   nextBtn.addEventListener("click", () => {
     if (submitting || activeIdx >= questions.length - 1) return;
+    triggerHaptic("tick");
     activeIdx += 1;
     renderBody();
   });
@@ -12427,6 +12642,7 @@ function renderPermissionCard(perm) {
     b.className = `perm-btn${opt.kind === "allow_once" ? " primary" : isDeny ? " deny" : ""}`;
     b.textContent = opt.name || opt.optionId;
     b.addEventListener("click", async () => {
+      triggerHaptic(isDeny ? "reject" : "confirm", { bypassCooldown: true });
       try {
         await apiFetch(
           appendNodeIdQuery(
@@ -12445,6 +12661,7 @@ function renderPermissionCard(perm) {
           renderMessages();
         }
       } catch (err) {
+        triggerHaptic("reject", { bypassCooldown: true });
         showToast(err.message);
       }
     });
@@ -13666,11 +13883,13 @@ function buildCodeLinesTable(text, highlightRange = null) {
 async function copyTextWithFeedback(btn, text) {
   const ok = await writeClipboardText(text);
   if (ok) {
+    triggerHaptic("confirm", { bypassCooldown: true });
     btn.textContent = "Copied";
     window.setTimeout(() => {
       btn.textContent = "Copy";
     }, 1400);
   } else {
+    triggerHaptic("reject", { bypassCooldown: true });
     showToast("Clipboard unavailable");
   }
 }
@@ -17685,7 +17904,11 @@ function switchInspectorTab(nextTab, { animate = true } = {}) {
 
 document.querySelectorAll(".inspector-tab[data-inspector-tab]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    switchInspectorTab(btn.dataset.inspectorTab);
+    const nextTab = btn.dataset.inspectorTab;
+    if (nextTab && nextTab !== state.activeInspectorTab) {
+      triggerHaptic("tick");
+    }
+    switchInspectorTab(nextTab);
   });
 });
 
@@ -20025,6 +20248,7 @@ function renderQueuedMessagesBar() {
 async function cancelActiveTurn() {
   const sess = state.activeSession;
   if (!sess?.busy) return;
+  triggerHaptic("reject", { bypassCooldown: true });
   try {
     await apiFetch(
       appendNodeIdQuery(`/api/sessions/${encodeURIComponent(sess.sessionId)}/cancel`, getSessionNodeId(sess)),
@@ -20105,11 +20329,13 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
       clearComposer();
       saveComposerDraftForKey(getCurrentComposerDraftKey());
     }
+    triggerHaptic("tick");
     openSwarmBoard({ subView: swarmBoardMatch[1].toLowerCase(), toggle: false });
     return;
   }
 
   if (state.activeSession && !state.draftNewChat && isActiveNodeOffline()) {
+    triggerHaptic("reject", { bypassCooldown: true });
     showToast(`${getNodeLabel(getActiveNodeId())} is offline — waiting for reconnect`);
     return;
   }
@@ -20117,14 +20343,17 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
   const forkCmdMatch = sendOpts?.skipForkIntercept ? null : /^\/fork(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (forkCmdMatch) {
     if (!state.activeSession || state.draftNewChat) {
+      triggerHaptic("reject", { bypassCooldown: true });
       showToast("Open a conversation with at least one message before using /fork");
       return;
     }
     if (state.activeSession.busy) {
+      triggerHaptic("reject", { bypassCooldown: true });
       showToast("Wait for the current turn to finish before forking");
       return;
     }
     if (!state.activeSession.messages?.length) {
+      triggerHaptic("reject", { bypassCooldown: true });
       showToast("Cannot fork an empty conversation");
       return;
     }
@@ -20142,6 +20371,7 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
       renderAttachmentChips();
       clearComposerDraftForKey(preForkDraftKey);
     }
+    triggerHaptic("tap", { bypassCooldown: true });
     await forkConversation(state.activeSession, {
       followUpPrompt,
       attachments: cleanForkAttachments,
@@ -20162,6 +20392,7 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
   );
 
   let preSeededOptimistic = null;
+  let sentTapFired = false;
   if (!state.activeSession) {
     if (state.sendingDraftPrompt) return;
     if (state.creatingNewChatPromise) {
@@ -20174,6 +20405,7 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
       const draftProj = state.draftProject;
       const draftNodeId = getSessionNodeId(draftProj);
       if (draftNodeId !== "local" && !isNodeOnline(draftNodeId)) {
+        triggerHaptic("reject", { bypassCooldown: true });
         showToast(`${draftProj.nodeLabel || getNodeLabel(draftNodeId)} is offline`);
         return;
       }
@@ -20199,6 +20431,8 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
         renderAttachmentChips();
         clearComposerDraftForKey(DRAFT_COMPOSER_KEY);
       }
+      sentTapFired = true;
+      triggerHaptic("tap", { bypassCooldown: true });
       renderOptimisticDraftPending(preSeededOptimistic, state.creatingNewChat.name);
       renderAcpStatus();
       const createPromise = createAndOpenNewChat(draftProj.cwd || "", extraDirs, {
@@ -20217,6 +20451,7 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
         state.sendingDraftPrompt = false;
       }
       if (!createdSess) {
+        triggerHaptic("reject", { bypassCooldown: true });
         if (textOverride === null) {
           restoreFailedSendDraft(DRAFT_COMPOSER_KEY, text, attachments);
         }
@@ -20226,6 +20461,7 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
       if (!state.draftNewChat) {
         openNewChatDraft();
       }
+      triggerHaptic("reject", { bypassCooldown: true });
       showToast("Choose a project first");
       draftProjectTriggerEl?.focus?.({ preventScroll: true });
       return;
@@ -20239,6 +20475,7 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
   if (!isSwitchSend) {
     const attached = await ensureSessionAttached(sess);
     if (!attached) {
+      triggerHaptic("reject", { bypassCooldown: true });
       if (preSeededOptimistic) {
         const idx = sess.messages?.indexOf(preSeededOptimistic) ?? -1;
         if (idx >= 0) sess.messages.splice(idx, 1);
@@ -20262,6 +20499,11 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
 
   const queueIfBusy = !isSwitchSend && !preSeededOptimistic && Boolean(sess.busy);
   if (!queueIfBusy && !preSeededOptimistic && sess._sendingPrompt) return;
+
+  if (!sentTapFired) {
+    sentTapFired = true;
+    triggerHaptic("tap", { bypassCooldown: true });
+  }
 
   const prevBusy = preSeededOptimistic ? false : Boolean(sess.busy);
   const prevBusyStartedAt = preSeededOptimistic ? null : sess.busyStartedAt || null;
@@ -20432,6 +20674,7 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
       }, 600);
     }
   } catch (err) {
+    triggerHaptic("reject", { bypassCooldown: true });
     if (optimisticMsg && Array.isArray(sess.messages)) {
       const optIdx = sess.messages.indexOf(optimisticMsg);
       if (optIdx >= 0) sess.messages.splice(optIdx, 1);
@@ -22467,12 +22710,124 @@ function mergeDiskPageIntoSession(sess, page) {
 
 let acpReconnectAttempts = 0;
 let hasOpenedAcpWs = false;
+let appBackgrounded = false;
+
+function suspendAcpWebSocketForBackground() {
+  appBackgrounded = true;
+  if (acpReconnectTimer) {
+    window.clearTimeout(acpReconnectTimer);
+    acpReconnectTimer = null;
+  }
+  if (acpWs) {
+    const wsToClose = acpWs;
+    acpWs = null;
+    try {
+      wsToClose.close(1000, "backgrounded");
+    } catch {
+      // Ignore close error
+    }
+  }
+}
+
+function resumeAcpWebSocketFromBackground() {
+  const wasBg = appBackgrounded;
+  appBackgrounded = false;
+  if (acpReconnectTimer) {
+    window.clearTimeout(acpReconnectTimer);
+    acpReconnectTimer = null;
+  }
+  acpReconnectAttempts = 0;
+  if (!acpWs || acpWs.readyState > WebSocket.OPEN) {
+    connectAcpWebSocket();
+  } else if (wasBg && state.activeSession?.sessionId && state.loadedCache.has(state.activeSession.sessionId)) {
+    void reconcileCachedSession(state.activeSession.sessionId, state.activeSession.cwd || "");
+  }
+}
+
+function applyTailPatchToSession(sess, tailPatch) {
+  if (!sess || !tailPatch || typeof tailPatch !== "object") {
+    return { ok: false, applied: false };
+  }
+  if (!Array.isArray(sess.messages)) sess.messages = [];
+  let lastUserIdx = -1;
+  for (let mi = sess.messages.length - 1; mi >= 0; mi--) {
+    if (sess.messages[mi]?.role === "user") {
+      lastUserIdx = mi;
+      break;
+    }
+  }
+  const msgId = tailPatch.messageId;
+  if (!msgId) return { ok: false, applied: false };
+  const targetIdx = sess.messages.findIndex((m, mi) => mi > lastUserIdx && m?.id === msgId);
+  const targetMsg = targetIdx >= 0 ? sess.messages[targetIdx] : null;
+
+  if (tailPatch.op === "append_text") {
+    if (!targetMsg || !Array.isArray(targetMsg.blocks)) {
+      return { ok: false, applied: false };
+    }
+    if (targetMsg.blocks.length !== tailPatch.blockCount) {
+      return { ok: false, applied: false };
+    }
+    const blk = targetMsg.blocks[tailPatch.blockIndex];
+    if (!blk || blk.type !== tailPatch.blockType) {
+      return { ok: false, applied: false };
+    }
+    if (tailPatch.blockType === "thinking") {
+      const cur = String(blk.text || "");
+      if (cur.length !== tailPatch.prevLen) return { ok: false, applied: false };
+      blk.text = cur + String(tailPatch.text || "");
+      return { ok: true, applied: true };
+    }
+    if (tailPatch.blockType === "prose") {
+      const cur = String(blk.markdown || "");
+      if (cur.length !== tailPatch.prevLen) return { ok: false, applied: false };
+      blk.markdown = cur + String(tailPatch.text || "");
+      return { ok: true, applied: true };
+    }
+    return { ok: false, applied: false };
+  }
+
+  if (tailPatch.op === "set_block") {
+    const nextBlk = tailPatch.block;
+    if (!nextBlk || typeof nextBlk !== "object") {
+      return { ok: false, applied: false };
+    }
+    if (!targetMsg) {
+      if (tailPatch.blockIndex === 0 && tailPatch.blockCount === 1) {
+        sess.messages.push({ id: msgId, role: "assistant", blocks: [nextBlk] });
+        return { ok: true, applied: true };
+      }
+      return { ok: false, applied: false };
+    }
+    if (!Array.isArray(targetMsg.blocks)) targetMsg.blocks = [];
+    if (
+      tailPatch.blockIndex >= 0 &&
+      tailPatch.blockIndex < targetMsg.blocks.length &&
+      targetMsg.blocks.length === tailPatch.blockCount
+    ) {
+      targetMsg.blocks[tailPatch.blockIndex] = nextBlk;
+      return { ok: true, applied: true };
+    }
+    if (
+      tailPatch.blockIndex === targetMsg.blocks.length &&
+      tailPatch.blockCount === targetMsg.blocks.length + 1
+    ) {
+      targetMsg.blocks.push(nextBlk);
+      return { ok: true, applied: true };
+    }
+    return { ok: false, applied: false };
+  }
+
+  return { ok: false, applied: false };
+}
 
 function connectAcpWebSocket() {
+  if (appBackgrounded) return;
   if (acpWs && acpWs.readyState <= WebSocket.OPEN) return;
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const qs = new URLSearchParams();
   qs.set("nodes", "1");
+  qs.set("deltas", "1");
   if (state.activeChatId) {
     qs.set("sessionId", state.activeChatId);
     qs.set("cwd", getActiveCwd());
@@ -22961,8 +23316,14 @@ function connectAcpWebSocket() {
     }
 
     const prevBusy = Boolean(cachedSess ? cachedSess.busy : listItem?.busy);
+    const prevBusyStartedAt = cachedSess?.busyStartedAt || listItem?.busyStartedAt || null;
     const prevCompacting = Boolean(cachedSess?.compacting);
     const prevTitle = cachedSess?.title || listItem?.title || "";
+    const hasTailUpdate = Boolean(evt.tailMessage || evt.tailPatch);
+    const prevPlanModeSig =
+      evt.type === "session_update" && evt.sessionId === state.activeChatId && hasTailUpdate
+        ? getTailPlanModeSignature(cachedSess)
+        : "";
 
     if (cachedSess) {
       cachedSess._wsSeq = (cachedSess._wsSeq || 0) + 1;
@@ -23036,6 +23397,14 @@ function connectAcpWebSocket() {
           ...evt.reconciledMessages,
         ];
         cachedSess.totalMessages = cachedSess.messages.length;
+      } else if (evt.tailPatch) {
+        const patchRes = applyTailPatchToSession(cachedSess, evt.tailPatch);
+        if (!patchRes.ok) {
+          reconcileCachedSession(evt.sessionId, cachedSess.cwd);
+        }
+        if (typeof evt.messageCount === "number") {
+          cachedSess.totalMessages = Math.max(cachedSess.totalMessages || 0, evt.messageCount);
+        }
       } else if (evt.tailMessage) {
         if (evt.tailMessage.role === "user") {
           upsertUserMessageOnSession(cachedSess, evt.tailMessage);
@@ -23071,6 +23440,11 @@ function connectAcpWebSocket() {
         if (typeof evt.messageCount === "number") {
           cachedSess.totalMessages = Math.max(cachedSess.messages.length, evt.messageCount);
         }
+      } else if (
+        evt.sessionId !== state.activeChatId &&
+        (evt.type === "turn_done" || evt.type === "turn_error" || evt.type === "session_update")
+      ) {
+        cachedSess._loadedAt = 0;
       }
     }
 
@@ -23151,13 +23525,45 @@ function connectAcpWebSocket() {
           if (state.activeInspectorTab === "swarm" && !state.swarmState.data?.available && !state.swarmState.loading) {
             refreshSwarm({ force: true });
           }
+          if (!state.inUsage && (typeof document === "undefined" || !document.hidden)) {
+            const elapsedMs =
+              typeof evt.durationMs === "number" && evt.durationMs > 0
+                ? evt.durationMs
+                : prevBusyStartedAt
+                  ? Date.now() - prevBusyStartedAt
+                  : Infinity;
+            if (elapsedMs >= TURN_DONE_HAPTIC_MIN_DURATION_MS) {
+              triggerHaptic("confirm", { bypassCooldown: true });
+            }
+          }
+        } else if (evt.type === "turn_error") {
+          if (!state.inUsage && (typeof document === "undefined" || !document.hidden)) {
+            triggerHaptic("reject", { bypassCooldown: true });
+          }
+        } else if (
+          evt.type === "session_update" &&
+          hasTailUpdate &&
+          !state.inUsage &&
+          (typeof document === "undefined" || !document.hidden)
+        ) {
+          const nextPlanModeSig = getTailPlanModeSignature(cachedSess);
+          if (nextPlanModeSig && nextPlanModeSig !== prevPlanModeSig) {
+            triggerHaptic("milestone", { bypassCooldown: true });
+          } else if (
+            getOpenModalDialogs().length === 0 &&
+            (evt.updateKind === "prose" ||
+              evt.updateKind === "assistant_text" ||
+              (evt.updateKind === "thinking" && state.settings.expandThinking))
+          ) {
+            triggerHaptic("stream_tick");
+          }
         }
         if (evt.type === "session_update" && evt.updateKind === "metrics") {
           applyLiveUsageToEnvState(evt.sessionId, evt.usage);
         }
         if (evt.messagesReconciled) {
           renderMessages({ preserveScroll: true });
-        } else if (evt.updateKind !== "session_info" || evt.tailMessage) {
+        } else if ((evt.updateKind !== "session_info" && evt.updateKind !== "status") || hasTailUpdate) {
           scheduleTailPatch({
             immediate:
               evt.type !== "session_update" ||
@@ -23271,6 +23677,9 @@ function connectAcpWebSocket() {
         }
       }
       if (approvalChanged) renderChatList();
+      if (approvalChanged && (typeof document === "undefined" || !document.hidden)) {
+        triggerHaptic("attention", { bypassCooldown: true });
+      }
     } else if (evt.type === "permission_resolved" && evt.requestId) {
       let approvalChanged = false;
       if (cachedSess) {
@@ -23321,6 +23730,9 @@ function connectAcpWebSocket() {
         }
       }
       if (approvalChanged) renderChatList();
+      if (approvalChanged && (typeof document === "undefined" || !document.hidden)) {
+        triggerHaptic("attention", { bypassCooldown: true });
+      }
     } else if (evt.type === "question_resolved" && evt.requestId) {
       let approvalChanged = false;
       if (cachedSess) {
@@ -23370,6 +23782,7 @@ function connectAcpWebSocket() {
       window.location.replace("/login");
       return;
     }
+    if (appBackgrounded) return;
     if (!acpReconnectTimer) {
       const delay = Math.min(15_000, Math.round(2000 * Math.pow(1.5, acpReconnectAttempts)));
       acpReconnectAttempts = Math.min(acpReconnectAttempts + 1, 6);
@@ -24538,6 +24951,7 @@ document.getElementById("settings-nav").addEventListener("click", (e) => {
   if (!btn) return;
   const nextPanel = btn.dataset.panel;
   if (nextPanel === state.activeSettingsPanel) return;
+  triggerHaptic("tick");
   activateSettingsPanel(nextPanel);
   if (nextPanel === "security") loadSecurityPanelData();
   if (nextPanel === "storage") loadStoragePanelData();
@@ -24547,6 +24961,9 @@ document.getElementById("settings-nav").addEventListener("click", (e) => {
 document.querySelectorAll(".seg-btn[data-theme]").forEach((btn) => {
   btn.addEventListener("click", () => {
     settingsUserEdited = true;
+    if (btn.dataset.theme !== state.settings.theme) {
+      triggerHaptic("tick");
+    }
     applyTheme(btn.dataset.theme);
   });
 });
@@ -24554,10 +24971,12 @@ document.querySelectorAll(".seg-btn[data-theme]").forEach((btn) => {
 for (const btn of Array.from(document.querySelectorAll(".appearance-swatch-btn"))) {
   if (btn.dataset?.accentPreset) {
     btn.addEventListener("click", () => {
+      triggerHaptic("tick");
       applyAppearanceColors({ accentPreset: btn.dataset.accentPreset, accentCustom: "" });
     });
   } else if (btn.dataset?.bgPreset) {
     btn.addEventListener("click", () => {
+      triggerHaptic("tick");
       applyAppearanceColors({ bgPreset: btn.dataset.bgPreset, bgCustom: "" });
     });
   }
@@ -24587,6 +25006,7 @@ document.getElementById("set-accent-custom-hex")?.addEventListener("change", (e)
 });
 
 document.getElementById("btn-accent-reset")?.addEventListener("click", () => {
+  triggerHaptic("tick");
   applyAppearanceColors({ accentPreset: DEFAULT_ACCENT_PRESET, accentCustom: "" });
 });
 
@@ -24614,14 +25034,24 @@ document.getElementById("set-bg-custom-hex")?.addEventListener("change", (e) => 
 });
 
 document.getElementById("btn-bg-reset")?.addEventListener("click", () => {
+  triggerHaptic("tick");
   applyAppearanceColors({ bgPreset: DEFAULT_BG_PRESET, bgCustom: "" });
 });
 
 document.querySelectorAll(".seg-btn[data-verbosity]").forEach((btn) => {
   btn.addEventListener("click", () => {
     settingsUserEdited = true;
+    if (btn.dataset.verbosity !== state.settings.verbosity) {
+      triggerHaptic("tick");
+    }
     applyVerbosity(btn.dataset.verbosity);
   });
+});
+
+hapticsSettingRowEl?.addEventListener("click", (e) => {
+  const btn = e.target?.closest?.(".seg-btn");
+  if (!btn?.dataset?.haptics) return;
+  applyHapticsMode(btn.dataset.haptics, { preview: true });
 });
 
 function syncSettingsModelAndEffortOptions() {
@@ -24979,6 +25409,7 @@ async function revokeDeviceNode(node) {
     purgeNodeTerminals(node.id);
     renderDevicesPanel();
     if (preserveUsage) scheduleRemoteInventoryRefresh(120);
+    triggerHaptic("reject", { bypassCooldown: true });
     showToast(
       preserveUsage
         ? `Revoked ${node.label || node.id} (token usage preserved on Hub)`
@@ -24986,6 +25417,7 @@ async function revokeDeviceNode(node) {
     );
     return true;
   } catch (err) {
+    triggerHaptic("reject", { bypassCooldown: true });
     showToast(err.message);
     return false;
   }
@@ -26398,6 +26830,7 @@ usageController =
     ? globalThis.AgyUsage.createUsageController({
         apiFetch,
         showToast,
+        onHaptic: triggerHaptic,
         isActiveView: () => state.inUsage,
         onOpenChat: (cid) => {
           const target = state.sessions.find((x) => x.sessionId === cid);
@@ -26434,6 +26867,7 @@ usageController =
 
 // Background passive quota poll respecting Settings TTL
 window.setInterval(() => {
+  if (document.hidden || appBackgrounded) return;
   const ttlSec = Number(state.settings.quotaTtl || 0);
   if (!ttlSec || state.inUsage) return;
   if (state.activeInspectorTab === "environment") {
@@ -26451,6 +26885,7 @@ window.setInterval(() => {
 async function initApp() {
   state.settings.theme = getStoredTheme();
   state.settings.verbosity = getStoredVerbosity();
+  state.settings.hapticsMode = getStoredHapticsMode();
   loadPersistedComposerDrafts();
   syncPlatformShortcutHints();
   syncWindowFocusState(typeof document.hasFocus === "function" ? document.hasFocus() : true);
@@ -26460,9 +26895,18 @@ async function initApp() {
   initMobileDrawerSwipeGestures();
   initMobileViewportSync();
   initAndroidBridge();
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("change", (ev) => {
+      const target = ev?.target;
+      if (target?.classList?.contains?.("ui-switch")) {
+        triggerHaptic(target.checked ? "toggle_on" : "toggle_off");
+      }
+    });
+  }
   syncThemeControlUI();
   applyAppearanceColors(readStoredAppearanceColors(), { persist: false });
   syncVerbosityControlUI();
+  syncHapticsControlUI();
   updateBackdrop();
 
   try {
@@ -26545,8 +26989,17 @@ async function initApp() {
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) syncWindowFocusState(false);
-  else if (typeof document.hasFocus === "function") syncWindowFocusState(document.hasFocus());
+  if (document.hidden) {
+    syncWindowFocusState(false);
+    if (window.AgyAndroid) {
+      suspendAcpWebSocketForBackground();
+    }
+  } else {
+    if (typeof document.hasFocus === "function") syncWindowFocusState(document.hasFocus());
+    if (window.AgyAndroid) {
+      resumeAcpWebSocketFromBackground();
+    }
+  }
   clearUnreadForActiveSession();
 });
 window.addEventListener("blur", () => {

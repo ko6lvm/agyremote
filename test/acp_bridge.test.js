@@ -3351,3 +3351,179 @@ test("AcpBridge coalesces rapid thinking/prose bursts while flushing transitions
     fs.rmSync(geminiRoot, { recursive: true, force: true });
   }
 });
+
+test("AcpBridge emits incremental tailPatch deltas that coalesce cleanly and reconstruct exact tailMessage across thinking, prose, and tool calls", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-patch-cfg-"));
+  const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-patch-gem-"));
+  const { child, finishSlowTurn } = createFakeAcpChild();
+
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: true,
+    sandbox: false,
+    defaultCwd: "/home/ryankim/Projects/agyremote",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    geminiRoot,
+    streamCoalesceMs: 50,
+  });
+
+  try {
+    const created = await bridge.createSession({ cwd: cfg.defaultCwd });
+    const sid = created.sessionId;
+    const events = [];
+    bridge.on("session_event", (e) => events.push(e));
+
+    await bridge.sendPrompt(sid, { text: "Slow: tailPatch test" });
+    await waitFor(() => Boolean(child._activePromptRpcId));
+
+    // 1. Burst 20 thinking chunks
+    const thinkBurst = Array.from({ length: 20 }, (_, i) =>
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: sid,
+          update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `th${i} ` } },
+        },
+      }),
+    );
+    child.stdout.write(thinkBurst.join("\n") + "\n");
+    await waitFor(() =>
+      events.some((e) => e.updateKind === "thinking" && e.tailMessage?.blocks?.[0]?.text?.includes("th19 ")),
+    );
+
+    // 2. Buffered thinking -> prose transition + buffered prose -> tool_call -> update -> trailing prose
+    child.stdout.write(
+      [
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: sid, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "buf-th-1 " } } },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: sid, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "buf-th-2" } } },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Prose A " } } },
+        }),
+      ].join("\n") + "\n",
+    );
+    await waitFor(() => events.some((e) => e.updateKind === "prose"));
+
+    child.stdout.write(
+      [
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Prose B " } } },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Prose C" } } },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-p1",
+              name: "read_file",
+              kind: "read",
+              status: "in_progress",
+              args: { path: "server.js" },
+            },
+          },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc-p1",
+              name: "read_file",
+              kind: "read",
+              status: "completed",
+              args: { path: "server.js" },
+            },
+          },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "End." } } },
+        }),
+      ].join("\n") + "\n",
+    );
+    await waitFor(() =>
+      events.some((e) => e.updateKind === "prose" && e.tailPatch?.block?.markdown === "End."),
+    );
+
+    finishSlowTurn("");
+    await waitFor(() => events.some((e) => e.type === "turn_done"));
+
+    // Reconstruct assistant message solely from tailPatch deltas
+    let reconstructed = null;
+    const patchEvents = events.filter((e) => e.type === "session_update" && e.tailPatch);
+    assert.ok(patchEvents.length >= 5);
+    assert.equal(patchEvents[0].tailPatch.op, "set_block");
+    assert.ok(patchEvents.some((e) => e.tailPatch.op === "append_text"));
+
+    for (const ev of patchEvents) {
+      assert.equal(ev.liveChecklist, undefined);
+      const p = ev.tailPatch;
+      if (p.op === "set_block") {
+        if (!reconstructed) {
+          assert.equal(p.blockIndex, 0);
+          assert.equal(p.blockCount, 1);
+          reconstructed = { id: p.messageId, role: "assistant", blocks: [structuredClone(p.block)] };
+        } else {
+          assert.equal(reconstructed.id, p.messageId);
+          if (p.blockIndex === reconstructed.blocks.length) {
+            assert.equal(p.blockCount, reconstructed.blocks.length + 1);
+            reconstructed.blocks.push(structuredClone(p.block));
+          } else {
+            assert.equal(p.blockCount, reconstructed.blocks.length);
+            reconstructed.blocks[p.blockIndex] = structuredClone(p.block);
+          }
+        }
+      } else if (p.op === "append_text") {
+        assert.ok(reconstructed);
+        assert.equal(reconstructed.id, p.messageId);
+        assert.equal(reconstructed.blocks.length, p.blockCount);
+        const blk = reconstructed.blocks[p.blockIndex];
+        assert.equal(blk.type, p.blockType);
+        if (p.blockType === "thinking") {
+          assert.equal(blk.text.length, p.prevLen);
+          blk.text += p.text;
+        } else {
+          assert.equal(blk.markdown.length, p.prevLen);
+          blk.markdown += p.text;
+        }
+      }
+    }
+
+    const doneEv = events.find((e) => e.type === "turn_done");
+    assert.ok(doneEv.liveChecklist !== undefined);
+    assert.deepEqual(reconstructed.blocks, doneEv.tailMessage.blocks);
+  } finally {
+    await bridge.shutdown();
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});

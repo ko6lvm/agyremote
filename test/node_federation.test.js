@@ -3390,3 +3390,259 @@ test("CompositeUsageStore preserves local monitor steps on shared CIDs and spoke
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Hub advertises hubCapabilities.tailPatch, Spoke negotiates internal deltas, and Hub tiers remote events across subscribed/unsubscribed/notifications-only clients", async () => {
+  const root = makeTempDir("agyremote-fed-delta-");
+  const hubCfg = path.join(root, "hub-cfg");
+  const hubGemini = path.join(root, "hub-gemini");
+  const spokeCfg = path.join(root, "spoke-cfg");
+  const spokeGemini = path.join(root, "spoke-gemini");
+  const spokeProjects = path.join(root, "spoke-projects");
+  const spokeProjRoot = path.join(spokeProjects, "demo");
+  fs.mkdirSync(spokeProjRoot, { recursive: true });
+
+  const seededCid = "sp-fed-1";
+  class MockSpokeDeltaAcp extends EventEmitter {
+    constructor() {
+      super();
+      this.loadedSessions = new Map();
+    }
+    getStatus() {
+      return { connected: true, enabled: true, version: "1.5.22", name: "Mock ACP" };
+    }
+    async listSessions() {
+      return [
+        {
+          sessionId: seededCid,
+          provider: "agy",
+          cwd: spokeProjRoot,
+          title: "Fed Spoke Chat",
+          updatedAt: new Date().toISOString(),
+        },
+      ];
+    }
+    getLoadedSession(id) {
+      return this.loadedSessions.get(id) || null;
+    }
+    getSessionPage() {
+      return null;
+    }
+    setSessionLocalTitle() {
+      return true;
+    }
+    syncTranscriptFromDiskPage() {
+      return false;
+    }
+    async shutdown() {}
+  }
+  const spokeMockAcp = new MockSpokeDeltaAcp();
+  spokeMockAcp.chatModelStore = { resolve: () => null };
+
+  const hubApp = createAppServer({
+    host: "127.0.0.1",
+    port: 0,
+    configDir: hubCfg,
+    homeDir: root,
+    geminiRoot: hubGemini,
+    statuslinePaths: [],
+    acpBridge: new EventEmitter(),
+    terminalManager: { shutdownAll() {} },
+  });
+
+  let agent = null;
+  const wsClients = [];
+  const prevEnv = process.env.AGYREMOTE_PAIR_CODE;
+  try {
+    await new Promise((resolve) => hubApp.server.listen(0, "127.0.0.1", resolve));
+    const hubPort = hubApp.server.address().port;
+    const hubUrl = `http://127.0.0.1:${hubPort}`;
+
+    const loginRes = await fetch(`${hubUrl}/api/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "admin" }),
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = (loginRes.headers.get("set-cookie") || "").split(";")[0];
+    const bearerRes = await (
+      await fetch(`${hubUrl}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: "admin", returnToken: true, deviceName: "fed-delta-test" }),
+      })
+    ).json();
+    assert.ok(bearerRes.token);
+
+    const pair = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "DeltaSpoke" }),
+      })
+    ).json();
+
+    process.env.AGYREMOTE_PAIR_CODE = pair.code;
+    await runPairCli(["--pair", "--hub", hubUrl, "--label", "DeltaSpoke"], {
+      configDir: spokeCfg,
+    });
+
+    let welcomeMsg = null;
+    agent = new SpokeAgent({
+      configDir: spokeCfg,
+      geminiRoot: spokeGemini,
+      projectsDir: spokeProjects,
+      homeDir: root,
+      statuslinePaths: [],
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      appVersion: PKG_VERSION,
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: spokeMockAcp,
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+    agent.on("welcome", (msg) => {
+      welcomeMsg = msg;
+    });
+
+    await agent.start();
+    await waitFor(() => Boolean(welcomeMsg) && Boolean(agent._internalWs?.connected));
+    assert.equal(welcomeMsg.hubCapabilities?.tailPatch, true);
+    assert.equal(agent._hubSupportsTailPatch, true);
+
+    await waitFor(() =>
+      hubApp.nodeRegistry.listRemoteInventory().sessions.some((s) => s.sessionId === seededCid),
+    );
+
+    const openHubWs = (pathAndQs) => {
+      const log = [];
+      const ws = new WsClient(`ws://127.0.0.1:${hubPort}${pathAndQs}`, {
+        headers: { Authorization: `Bearer ${bearerRes.token}` },
+        pingIntervalMs: 0,
+        sleepCheckIntervalMs: 0,
+      });
+      ws.on("message", (raw, isBin) => {
+        if (!isBin) log.push(JSON.parse(String(raw)));
+      });
+      ws.connect();
+      wsClients.push(ws);
+      return { ws, log };
+    };
+
+    const subDelta = openHubWs("/ws/acp?nodes=1&deltas=1");
+    const unsub = openHubWs("/ws/acp?nodes=1&deltas=1");
+    const notif = openHubWs("/ws/acp?nodes=1&mode=notifications");
+
+    await waitFor(
+      () =>
+        subDelta.log.some((e) => e.type === "acp_status") &&
+        unsub.log.some((e) => e.type === "acp_status") &&
+        notif.log.some((e) => e.type === "acp_status"),
+    );
+
+    subDelta.ws.sendJson({
+      type: "subscribe",
+      sessionId: seededCid,
+      cwd: spokeProjRoot,
+      nodeId: pair.nodeId,
+    });
+    unsub.ws.sendJson({
+      type: "subscribe",
+      sessionId: "some-local-chat",
+      cwd: root,
+    });
+    await waitFor(() => agent._activeSubs.has(seededCid));
+
+    const thinkTailMsg = {
+      id: "sp-a1",
+      role: "assistant",
+      blocks: [{ type: "thinking", text: "Spoke thinking..." }],
+    };
+    const thinkPatch = {
+      op: "set_block",
+      messageId: "sp-a1",
+      blockIndex: 0,
+      blockCount: 1,
+      block: { type: "thinking", text: "Spoke thinking..." },
+    };
+
+    spokeMockAcp.emit("session_event", {
+      sessionId: seededCid,
+      type: "session_update",
+      updateKind: "user_message",
+      busy: true,
+      tailMessage: { id: "sp-u1", role: "user", text: "Go" },
+    });
+    spokeMockAcp.emit("session_event", {
+      sessionId: seededCid,
+      type: "session_update",
+      updateKind: "thinking",
+      busy: true,
+      tailMessage: thinkTailMsg,
+      tailPatch: thinkPatch,
+    });
+    spokeMockAcp.emit("session_event", {
+      sessionId: seededCid,
+      type: "permission_request",
+      request: {
+        requestId: "sp-req-1",
+        sessionId: seededCid,
+        title: "Run build",
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      },
+    });
+    spokeMockAcp.emit("session_event", {
+      sessionId: seededCid,
+      type: "turn_done",
+      title: "Fed Spoke Chat",
+      busy: false,
+      tailMessage: thinkTailMsg,
+      liveChecklist: { title: "Done", steps: [] },
+    });
+
+    await waitFor(
+      () =>
+        subDelta.log.some((e) => e.type === "turn_done" && e.sessionId === seededCid) &&
+        unsub.log.some((e) => e.type === "turn_done" && e.sessionId === seededCid) &&
+        notif.log.some((e) => e.type === "turn_done" && e.sessionId === seededCid),
+    );
+    await new Promise((r) => setTimeout(r, 40));
+
+    const subThink = subDelta.log.find((e) => e.updateKind === "thinking" && e.sessionId === seededCid);
+    assert.ok(subThink);
+    assert.deepEqual(subThink.tailPatch, thinkPatch);
+    assert.equal(subThink.tailMessage, undefined);
+    const subDone = subDelta.log.find((e) => e.type === "turn_done" && e.sessionId === seededCid);
+    assert.deepEqual(subDone.tailMessage, thinkTailMsg);
+
+    assert.equal(
+      unsub.log.some((e) => e.updateKind === "thinking" && e.sessionId === seededCid),
+      false,
+    );
+    const unsubDone = unsub.log.find((e) => e.type === "turn_done" && e.sessionId === seededCid);
+    assert.equal(unsubDone.tailMessage, undefined);
+    assert.equal(unsubDone.liveChecklist, undefined);
+
+    assert.equal(notif.log.some((e) => e.type === "session_update"), false);
+    assert.equal(
+      notif.log.some(
+        (e) =>
+          e.type === "permission_request" &&
+          e.request?.requestId === `node:${pair.nodeId}:sp-req-1`,
+      ),
+      true,
+    );
+    const notifDone = notif.log.find((e) => e.type === "turn_done" && e.sessionId === seededCid);
+    assert.equal(notifDone.tailMessage, undefined);
+    assert.equal(notifDone.liveChecklist, undefined);
+  } finally {
+    for (const c of wsClients) c.stop();
+    if (prevEnv === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
+    else process.env.AGYREMOTE_PAIR_CODE = prevEnv;
+    await agent?.shutdown();
+    await hubApp.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

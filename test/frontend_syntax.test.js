@@ -2145,6 +2145,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(getEl("message-list").textContent.includes("Chunk 3"), false);
     await new Promise((r) => setTimeout(r, 90));
     assert.ok(getEl("message-list").textContent.includes("Chunk 3"));
+    assert.ok(fakeWs.url.includes("deltas=1"));
 
     // Collapsed project folder shows .chat-busy-dot when a child chat is busy
     ex.state.sessions = [
@@ -2165,6 +2166,59 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     ex.state.workspaceFilter = "all";
     ex.renderChatList();
     assert.equal(chatList.querySelectorAll(".project-folder-toggle")[0].querySelectorAll(".chat-busy-dot").length, 1);
+
+    // Incremental tailPatch deltas (set_block + append_text) update DOM and reconcile on mismatch
+    fakeWs.emitMessage({
+      type: "session_update",
+      sessionId: "s-work",
+      updateKind: "prose",
+      busy: true,
+      tailPatch: {
+        op: "set_block",
+        messageId: "turn-0-m-2",
+        blockIndex: 0,
+        blockCount: 1,
+        block: { type: "prose", markdown: "Delta " },
+      },
+    });
+    fakeWs.emitMessage({
+      type: "session_update",
+      sessionId: "s-work",
+      updateKind: "prose",
+      busy: true,
+      tailPatch: {
+        op: "append_text",
+        messageId: "turn-0-m-2",
+        blockIndex: 0,
+        blockCount: 1,
+        blockType: "prose",
+        prevLen: 6,
+        text: "works!",
+      },
+    });
+    await new Promise((r) => setTimeout(r, 90));
+    assert.ok(getEl("message-list").textContent.includes("Delta works!"));
+
+    const prevFetchLog = win.__fetchLog;
+    win.__fetchLog = [];
+    fakeWs.emitMessage({
+      type: "session_update",
+      sessionId: "s-work",
+      updateKind: "prose",
+      busy: true,
+      tailPatch: {
+        op: "append_text",
+        messageId: "turn-0-m-2",
+        blockIndex: 0,
+        blockCount: 1,
+        blockType: "prose",
+        prevLen: 999,
+        text: "drift",
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(win.__fetchLog.some((f) => String(f.url).includes("/api/sessions/s-work/history")));
+    win.__fetchLog = prevFetchLog;
 
     // 13. Real terminal pane renders .term-stage with zero .term-input-row bottom form
     ex.renderTerminalPane();
@@ -9947,6 +10001,7 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
   const themeMeta = makeEl("META", "theme-meta");
   const backLog = [];
   const barLog = [];
+  const hapticLog = [];
   let webReadyCount = 0;
   let hostSwitchedCount = 0;
   const docListeners = {};
@@ -9954,6 +10009,8 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
   const timers = [];
   const store = new Map();
   let biometricEnabledState = true;
+  const wsInstances = [];
+  let longTimerCount = 0;
 
   const win = {
     innerWidth: 390,
@@ -9989,10 +10046,27 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
     HTMLElement: { prototype: {} },
     HTMLButtonElement: { prototype: {} },
     ResizeObserver: class { observe() {} disconnect() {} },
-    WebSocket: class { constructor() { this.readyState = 1; } addEventListener() {} send() {} close() {} },
+    WebSocket: class {
+      static OPEN = 1;
+      constructor(url = "") {
+        this.url = String(url);
+        this.readyState = 1;
+        this._h = {};
+        this.closedWith = null;
+        wsInstances.push(this);
+      }
+      addEventListener(t, fn) { (this._h[t] ||= []).push(fn); }
+      emitMessage(obj) { (this._h.message || []).forEach((fn) => fn({ data: JSON.stringify(obj) })); }
+      send() {}
+      close(code = 1000, reason = "") {
+        this.readyState = 3;
+        this.closedWith = { code, reason };
+        (this._h.close || []).forEach((fn) => fn({ code, reason }));
+      }
+    },
     requestAnimationFrame: (fn) => { const id = setTimeout(fn, 0); timers.push(id); return id; },
     cancelAnimationFrame: (id) => clearTimeout(id),
-    setTimeout: (fn, ms) => { if (ms > 100) return 0; const id = setTimeout(fn, ms); timers.push(id); return id; },
+    setTimeout: (fn, ms) => { if (ms > 100) { longTimerCount += 1; return longTimerCount; } const id = setTimeout(fn, ms); timers.push(id); return id; },
     clearTimeout: (id) => clearTimeout(id),
     setInterval: () => 0,
     clearInterval() {},
@@ -10005,12 +10079,15 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
       syncSystemBars(bgHex, isDark) { barLog.push({ bgHex, isDark }); },
       onWebAppReady() { webReadyCount += 1; },
       openHostSwitcher() { hostSwitchedCount += 1; },
+      haptic(kind) { hapticLog.push(String(kind)); },
       getShellInfo() {
         return JSON.stringify({
           platform: "android",
-          version: "0.6.3",
+          version: "0.6.5",
+          versionCode: 22,
           biometricAvailable: true,
           biometricLockEnabled: biometricEnabledState,
+          hapticsSupported: true,
           activeHostUrl: "https://agy.ko6lvm.org",
         });
       },
@@ -10050,7 +10127,7 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
     vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
     vm.runInNewContext(
       js +
-        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), setView, openSettingsView, toggleSidebar, toggleInspector, handleMobileBackNavigation, shouldYieldSwipeToTarget, computeSwipeSnapDecision, receiveAndroidSharePayload, isCoarseTouchDevice, getComposerMarkdown };",
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), setView, openSettingsView, toggleSidebar, toggleInspector, handleMobileBackNavigation, shouldYieldSwipeToTarget, computeSwipeSnapDecision, receiveAndroidSharePayload, isCoarseTouchDevice, getComposerMarkdown, isHapticsSupported, getStoredHapticsMode, applyHapticsMode, triggerHaptic, copyTextWithFeedback };",
       win,
       { filename: "public/app.js" },
     );
@@ -10287,6 +10364,208 @@ test("mobile PWA metadata, swipe drawer guards, Universal Back priority, and And
     assert.equal(bodyEl.classList.contains("is-swiping-drawer"), false);
     assert.equal(bodyEl.classList.contains("sidebar-collapsed"), true);
     assert.equal(sidebarDom.style.transform, undefined);
+
+    // Haptics settings row, modes, cooldown, stream_tick throttling, drawer detents, copy & switch feedback
+    assert.equal(ex.isHapticsSupported(), true);
+    assert.equal(getEl("haptics-setting-row").hidden, false);
+    assert.equal(ex.getStoredHapticsMode(), "full");
+    assert.equal(ex.state.settings.hapticsMode, "full");
+    assert.match(html, /id="haptics-setting-row"/);
+
+    hapticLog.length = 0;
+    ex.applyHapticsMode("standard", { preview: true });
+    assert.equal(ex.getStoredHapticsMode(), "standard");
+    assert.deepEqual(hapticLog, ["tick"]);
+    assert.equal(ex.triggerHaptic("stream_tick"), false);
+
+    ex.applyHapticsMode("off", { preview: true });
+    assert.equal(ex.getStoredHapticsMode(), "off");
+    assert.equal(ex.triggerHaptic("confirm", { bypassCooldown: true }), false);
+    assert.deepEqual(hapticLog, ["tick"]);
+
+    ex.applyHapticsMode("full", { preview: true });
+    assert.equal(ex.getStoredHapticsMode(), "full");
+    assert.deepEqual(hapticLog, ["tick", "tick"]);
+
+    // Cooldown (< 45 ms) suppresses rapid repeat unless bypassCooldown is set
+    assert.equal(ex.triggerHaptic("tap"), false);
+    assert.equal(ex.triggerHaptic("confirm", { bypassCooldown: true }), true);
+    assert.deepEqual(hapticLog, ["tick", "tick", "confirm"]);
+
+    // stream_tick obeys 115 ms throttle and pauses during drawer swipe or hidden document
+    await new Promise((r) => setTimeout(r, 130));
+    hapticLog.length = 0;
+    assert.equal(ex.triggerHaptic("stream_tick"), true);
+    assert.equal(ex.triggerHaptic("stream_tick"), false);
+    await new Promise((r) => setTimeout(r, 130));
+    bodyEl.classList.add("is-swiping-drawer");
+    assert.equal(ex.triggerHaptic("stream_tick"), false);
+    bodyEl.classList.remove("is-swiping-drawer");
+    win.document.hidden = true;
+    assert.equal(ex.triggerHaptic("stream_tick"), false);
+    win.document.hidden = false;
+    assert.equal(ex.triggerHaptic("stream_tick"), true);
+    assert.deepEqual(hapticLog, ["stream_tick", "stream_tick"]);
+
+    // Drawer swipe threshold crossings & snap settle emit threshold_activate / threshold_deactivate / gesture_end
+    hapticLog.length = 0;
+    ex.toggleSidebar(false);
+    win.document.dispatchEvent({
+      type: "touchstart",
+      target: makeEl("DIV"),
+      touches: [{ identifier: 9, clientX: 40, clientY: 320 }],
+    });
+    win.document.dispatchEvent({
+      type: "touchmove",
+      cancelable: true,
+      preventDefault() {},
+      touches: [{ identifier: 9, clientX: 60, clientY: 320 }],
+    });
+    win.document.dispatchEvent({
+      type: "touchmove",
+      cancelable: true,
+      preventDefault() {},
+      touches: [{ identifier: 9, clientX: 180, clientY: 320 }],
+    });
+    win.document.dispatchEvent({
+      type: "touchmove",
+      cancelable: true,
+      preventDefault() {},
+      touches: [{ identifier: 9, clientX: 100, clientY: 320 }],
+    });
+    win.document.dispatchEvent({
+      type: "touchmove",
+      cancelable: true,
+      preventDefault() {},
+      touches: [{ identifier: 9, clientX: 180, clientY: 320 }],
+    });
+    win.document.dispatchEvent({
+      type: "touchend",
+      changedTouches: [{ identifier: 9 }],
+    });
+    assert.equal(bodyEl.classList.contains("sidebar-collapsed"), false);
+    assert.deepEqual(hapticLog, [
+      "threshold_activate",
+      "threshold_deactivate",
+      "threshold_activate",
+      "gesture_end",
+    ]);
+
+    // Copy feedback & .ui-switch haptics
+    hapticLog.length = 0;
+    const dummyCopyBtn = makeEl("BUTTON");
+    await ex.copyTextWithFeedback(dummyCopyBtn, "hello");
+    assert.equal(dummyCopyBtn.textContent, "Copied");
+    assert.deepEqual(hapticLog, ["confirm"]);
+
+    const origWriteText = win.navigator.clipboard.writeText;
+    win.navigator.clipboard.writeText = async () => { throw new Error("denied"); };
+    win.document.execCommand = () => false;
+    await ex.copyTextWithFeedback(dummyCopyBtn, "hello");
+    win.navigator.clipboard.writeText = origWriteText;
+    delete win.document.execCommand;
+    assert.deepEqual(hapticLog, ["confirm", "reject"]);
+
+    await new Promise((r) => setTimeout(r, 60));
+    hapticLog.length = 0;
+    const switchEl = makeEl("INPUT");
+    switchEl.classList.add("ui-switch");
+    switchEl.checked = true;
+    win.document.dispatchEvent({ type: "change", target: switchEl });
+    await new Promise((r) => setTimeout(r, 60));
+    switchEl.checked = false;
+    win.document.dispatchEvent({ type: "change", target: switchEl });
+    assert.deepEqual(hapticLog, ["toggle_on", "toggle_off"]);
+
+    // Background WebView WS suspension / resumption & tailPatch stream_tick haptics
+    assert.ok(wsInstances.length >= 1);
+    assert.ok(wsInstances[0].url.includes("deltas=1"));
+    const baselineLongTimers = longTimerCount;
+    win.__agySetAppBackgrounded(true);
+    assert.deepEqual(wsInstances[0].closedWith, { code: 1000, reason: "backgrounded" });
+    assert.equal(longTimerCount, baselineLongTimers);
+    win.__agySetAppBackgrounded(false);
+    assert.equal(wsInstances.length, 2);
+    assert.ok(wsInstances[1].url.includes("deltas=1"));
+
+    await new Promise((r) => setTimeout(r, 130));
+    hapticLog.length = 0;
+    ex.state.activeChatId = "chat-m1";
+    ex.state.activeSession = { sessionId: "chat-m1", messages: [], cwd: "/tmp", provider: "agy" };
+    ex.state.loadedCache.set("chat-m1", ex.state.activeSession);
+    wsInstances[1].emitMessage({
+      type: "session_update",
+      sessionId: "chat-m1",
+      updateKind: "prose",
+      busy: true,
+      tailPatch: {
+        op: "set_block",
+        messageId: "m-h1",
+        blockIndex: 0,
+        blockCount: 1,
+        block: { type: "prose", markdown: "Streamed" },
+      },
+    });
+    assert.ok(hapticLog.includes("stream_tick"));
+
+    // Static Android Kotlin/Gradle/asset haptic & version consistency checks
+    const bridgeKt = fs.readFileSync(
+      path.join(ROOT_DIR, "native/androidApp/src/main/kotlin/org/ko6lvm/agyremote/android/AgyAndroidBridge.kt"),
+      "utf8",
+    );
+    const manifestXml = fs.readFileSync(
+      path.join(ROOT_DIR, "native/androidApp/src/main/AndroidManifest.xml"),
+      "utf8",
+    );
+    const gradleKts = fs.readFileSync(
+      path.join(ROOT_DIR, "native/androidApp/build.gradle.kts"),
+      "utf8",
+    );
+    const watcherKt = fs.readFileSync(
+      path.join(ROOT_DIR, "native/androidApp/src/main/kotlin/org/ko6lvm/agyremote/android/BackgroundAcpWatcher.kt"),
+      "utf8",
+    );
+    const connectHtml = fs.readFileSync(
+      path.join(ROOT_DIR, "native/androidApp/src/main/assets/connect.html"),
+      "utf8",
+    );
+    const offlineHtml = fs.readFileSync(
+      path.join(ROOT_DIR, "native/androidApp/src/main/assets/offline.html"),
+      "utf8",
+    );
+    const connectJs = fs.readFileSync(
+      path.join(ROOT_DIR, "native/androidApp/src/main/assets/connect.js"),
+      "utf8",
+    );
+    const offlineJs = fs.readFileSync(
+      path.join(ROOT_DIR, "native/androidApp/src/main/assets/offline.js"),
+      "utf8",
+    );
+    assert.match(bridgeKt, /class AgyWebAppBridge[\s\S]*?@JavascriptInterface\s+fun haptic\(kind: String\?\)[\s\S]*?isTrustedServerOrigin\(\)[\s\S]*?HapticKind\.fromKey[\s\S]*?runOnUiThread/);
+    assert.match(bridgeKt, /class AgyLocalShellBridge[\s\S]*?@JavascriptInterface\s+fun haptic\(kind: String\?\)[\s\S]*?isTrustedLocalShell\(\)[\s\S]*?HapticKind\.fromKey[\s\S]*?runOnUiThread/);
+    assert.match(bridgeKt, /SHELL_VERSION_NAME\s*=\s*"0\.6\.5"/);
+    assert.match(bridgeKt, /SHELL_VERSION_CODE\s*=\s*22/);
+    assert.match(mainActivityKt, /fun performHaptic\(kind: HapticKind\)/);
+    assert.match(mainActivityKt, /window\.__agySetAppBackgrounded\(true\)/);
+    assert.match(mainActivityKt, /window\.__agySetAppBackgrounded\(false\)/);
+    assert.match(mainActivityKt, /Accept-Encoding/);
+    assert.match(mainActivityKt, /HapticFeedbackConstants\.SEGMENT_FREQUENT_TICK/);
+    assert.match(mainActivityKt, /HapticFeedbackConstants\.GESTURE_THRESHOLD_ACTIVATE/);
+    assert.match(mainActivityKt, /HapticFeedbackConstants\.TOGGLE_ON/);
+    assert.match(mainActivityKt, /HapticFeedbackConstants\.CONFIRM/);
+    assert.match(mainActivityKt, /HapticFeedbackConstants\.REJECT/);
+    assert.match(mainActivityKt, /Build\.VERSION_CODES\.UPSIDE_DOWN_CAKE/);
+    assert.match(mainActivityKt, /Build\.VERSION_CODES\.R/);
+    assert.match(mainActivityKt, /Build\.VERSION_CODES\.O_MR1/);
+    assert.doesNotMatch(manifestXml, /android\.permission\.VIBRATE/);
+    assert.match(gradleKts, /22/);
+    assert.match(gradleKts, /"0\.6\.5"/);
+    assert.match(watcherKt, /AgyRemote-Android\/0\.6\.5/);
+    assert.match(watcherKt, /\/ws\/acp\?nodes=1&mode=notifications/);
+    assert.match(connectHtml, /v0\.6\.5/);
+    assert.match(offlineHtml, /v0\.6\.5/);
+    assert.match(connectJs, /api\?\.haptic\?\./);
+    assert.match(offlineJs, /api\?\.haptic\?\./);
   } finally {
     for (const id of timers) clearTimeout(id);
   }

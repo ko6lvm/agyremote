@@ -13,6 +13,7 @@ import android.os.Message
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -39,6 +40,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import org.ko6lvm.agyremote.core.HapticKind
 import org.ko6lvm.agyremote.core.HostProfile
 import org.ko6lvm.agyremote.core.UrlNormalizer
 import java.io.ByteArrayInputStream
@@ -197,6 +199,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         handleIncomingIntent(intent)
         if (webAppReady) {
+            webView.evaluateJavascript("window.__agySetAppBackgrounded && window.__agySetAppBackgrounded(false);", null)
             deliverPendingQueues()
         }
     }
@@ -213,6 +216,7 @@ class MainActivity : ComponentActivity() {
             lockOverlay.visibility = View.GONE
         }
         if (webAppReady) {
+            webView.evaluateJavascript("window.__agySetAppBackgrounded && window.__agySetAppBackgrounded(false);", null)
             deliverPendingQueues()
         }
     }
@@ -226,6 +230,9 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         if (isChangingConfigurations) return
         runCatching { CookieManager.getInstance().flush() }
+        if (webAppReady) {
+            webView.evaluateJavascript("window.__agySetAppBackgrounded && window.__agySetAppBackgrounded(true);", null)
+        }
         val state = storage.load()
         if (state.biometricLockEnabled) {
             biometricUnlocked = false
@@ -533,7 +540,11 @@ class MainActivity : ComponentActivity() {
             }
             if (webHeaders != null) {
                 for ((k, v) in webHeaders) {
-                    if (!k.equals("Cookie", ignoreCase = true) && !UrlNormalizer.isForbiddenHeaderName(k)) {
+                    if (
+                        !k.equals("Cookie", ignoreCase = true) &&
+                        !k.equals("Accept-Encoding", ignoreCase = true) &&
+                        !UrlNormalizer.isForbiddenHeaderName(k)
+                    ) {
                         builder.header(k, v)
                     }
                 }
@@ -667,6 +678,84 @@ class MainActivity : ComponentActivity() {
         webAppReady = true
         injectWindowInsetsCss()
         deliverPendingQueues()
+    }
+
+    fun performHaptic(kind: HapticKind) {
+        if (isFinishing || isDestroyed || !::webView.isInitialized) return
+        if (::lockOverlay.isInitialized && lockOverlay.visibility == View.VISIBLE) return
+        webView.performHapticFeedback(resolveHapticConstant(kind))
+    }
+
+    private fun resolveHapticConstant(kind: HapticKind): Int = when (kind) {
+        HapticKind.TAP -> HapticFeedbackConstants.CONTEXT_CLICK
+        HapticKind.TICK ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                HapticFeedbackConstants.SEGMENT_TICK
+            } else {
+                HapticFeedbackConstants.CLOCK_TICK
+            }
+        HapticKind.STREAM_TICK -> when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+                HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 ->
+                HapticFeedbackConstants.TEXT_HANDLE_MOVE
+            else -> HapticFeedbackConstants.CLOCK_TICK
+        }
+        HapticKind.TOGGLE_ON ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                HapticFeedbackConstants.TOGGLE_ON
+            } else {
+                HapticFeedbackConstants.CONTEXT_CLICK
+            }
+        HapticKind.TOGGLE_OFF ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                HapticFeedbackConstants.TOGGLE_OFF
+            } else {
+                HapticFeedbackConstants.CLOCK_TICK
+            }
+        HapticKind.THRESHOLD_ACTIVATE -> when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+                HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                HapticFeedbackConstants.GESTURE_START
+            else -> HapticFeedbackConstants.CLOCK_TICK
+        }
+        HapticKind.THRESHOLD_DEACTIVATE ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                HapticFeedbackConstants.GESTURE_THRESHOLD_DEACTIVATE
+            } else {
+                HapticFeedbackConstants.CLOCK_TICK
+            }
+        HapticKind.GESTURE_END ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.GESTURE_END
+            } else {
+                HapticFeedbackConstants.CONTEXT_CLICK
+            }
+        HapticKind.CONFIRM ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.CONFIRM
+            } else {
+                HapticFeedbackConstants.CONTEXT_CLICK
+            }
+        HapticKind.REJECT ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.REJECT
+            } else {
+                HapticFeedbackConstants.LONG_PRESS
+            }
+        HapticKind.ATTENTION ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.CONFIRM
+            } else {
+                HapticFeedbackConstants.LONG_PRESS
+            }
+        HapticKind.MILESTONE ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.GESTURE_START
+            } else {
+                HapticFeedbackConstants.CONTEXT_CLICK
+            }
     }
 
     private fun deliverPendingQueues() {

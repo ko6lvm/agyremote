@@ -6,6 +6,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import org.ko6lvm.agyremote.core.AcpNotificationParser
+import org.ko6lvm.agyremote.core.HapticKind
 import org.ko6lvm.agyremote.core.UrlNormalizer
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -72,6 +73,15 @@ class AgyWebAppBridge(
     }
 
     @JavascriptInterface
+    fun haptic(kind: String?) {
+        if (!isTrustedServerOrigin()) return
+        val parsed = HapticKind.fromKey(kind) ?: return
+        activity.runOnUiThread {
+            activity.performHaptic(parsed)
+        }
+    }
+
+    @JavascriptInterface
     fun getShellInfo(): String {
         if (!isTrustedServerOrigin()) return "{}"
         val state = storage.load()
@@ -83,6 +93,7 @@ class AgyWebAppBridge(
             put("sdkInt", Build.VERSION.SDK_INT)
             put("biometricAvailable", BiometricGate.isAvailable(activity))
             put("biometricLockEnabled", state.biometricLockEnabled)
+            put("hapticsSupported", true)
             put("activeHostUrl", active?.baseUrl.orEmpty())
             put("activeHostName", active?.name.orEmpty())
         }.toString()
@@ -97,8 +108,8 @@ class AgyWebAppBridge(
     }
 
     companion object {
-        const val SHELL_VERSION_NAME = "0.6.3"
-        const val SHELL_VERSION_CODE = 20
+        const val SHELL_VERSION_NAME = "0.6.5"
+        const val SHELL_VERSION_CODE = 22
     }
 }
 
@@ -217,6 +228,15 @@ class AgyLocalShellBridge(
         if (!isTrustedLocalShell()) return
         activity.runOnUiThread {
             activity.loadLocalConnectScreen()
+        }
+    }
+
+    @JavascriptInterface
+    fun haptic(kind: String?) {
+        if (!isTrustedLocalShell()) return
+        val parsed = HapticKind.fromKey(kind) ?: return
+        activity.runOnUiThread {
+            activity.performHaptic(parsed)
         }
     }
 

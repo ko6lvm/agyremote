@@ -3,12 +3,15 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { AuthStore, COOKIE_NAME } from "../lib/auth.js";
 import { ChatMetaStore } from "../lib/chat_meta.js";
 import { StateStore } from "../lib/state_store.js";
+import { WsClient } from "../lib/ws_client.js";
 import { createAppServer } from "../server.js";
 
 test("ChatMetaStore persists custom titles, archive flags, resets, prunes empty entries, and validates IDs", () => {
@@ -236,6 +239,310 @@ test("ChatMetaStore delegates to StateStore and persists projectId overrides and
     assert.deepEqual(meta.getAll(), {});
   } finally {
     stateStore?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("createAppServer enforces /ws/acp mode=notifications, session-scoped filtering, deltas=1 tailPatch/disk_update diffing, and gzip+ETag caching", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-bw-srv-"));
+  const workDir = path.join(dir, "workspace");
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.writeFileSync(path.join(workDir, "big.txt"), "hello-bandwidth-test\n".repeat(400), "utf8");
+
+  let app = null;
+  const clients = [];
+  const waitFor = async (pred, timeoutMs = 4000) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error("Timed out waiting for condition");
+  };
+  const httpRawGet = (urlStr, headers = {}) =>
+    new Promise((resolve, reject) => {
+      http
+        .get(urlStr, { agent: false, headers }, (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () =>
+            resolve({
+              status: res.statusCode,
+              headers: res.headers,
+              body: Buffer.concat(chunks),
+            }),
+          );
+        })
+        .on("error", reject);
+    });
+
+  try {
+    const auth = new AuthStore({ configDir: dir, envPassword: "secret" });
+    const { token } = auth.createSession({ ip: "127.0.0.1", userAgent: "node-test" });
+
+    const fakeAcp = new EventEmitter();
+    fakeAcp.getStatus = () => ({ connected: true, version: "1.5.19", name: "Mock ACP" });
+    fakeAcp.listSessions = async () => [
+      { sessionId: "s-1", cwd: workDir, title: "Active Chat", updatedAt: "2026-12-10T10:00:00Z" },
+      { sessionId: "s-other", cwd: workDir, title: "Other Chat", updatedAt: "2026-12-10T09:00:00Z" },
+    ];
+    fakeAcp.getSessionPage = () => null;
+    fakeAcp.getLoadedSession = () => null;
+    fakeAcp.syncTranscriptFromDiskPage = () => false;
+    fakeAcp.setSessionLocalTitle = () => true;
+    fakeAcp.chatModelStore = {
+      resolve: () => ({ kind: "single", model: "gemini-4-neon", effort: "high", userMode: "default" }),
+    };
+    fakeAcp.shutdown = async () => {};
+
+    const fakeWatcher = new EventEmitter();
+    fakeWatcher.subscribe = () => {};
+    fakeWatcher.unsubscribe = () => {};
+    fakeWatcher.closeAll = () => {};
+
+    app = createAppServer({
+      host: "127.0.0.1",
+      port: 0,
+      configDir: dir,
+      auth,
+      acpBridge: fakeAcp,
+      transcriptWatcher: fakeWatcher,
+      terminalManager: { shutdownAll() {} },
+    });
+
+    await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+    const cookieHdr = `${COOKIE_NAME}=${token}`;
+
+    // 1. Static asset gzip + ETag + 304 Not Modified
+    const cssRes = await httpRawGet(`${base}/styles.css`, {
+      Cookie: cookieHdr,
+      "Accept-Encoding": "gzip",
+    });
+    assert.equal(cssRes.status, 200);
+    assert.equal(cssRes.headers["content-encoding"], "gzip");
+    assert.equal(cssRes.headers["cache-control"], "no-cache");
+    assert.ok(cssRes.headers.etag);
+    assert.match(String(cssRes.headers.vary || ""), /Accept-Encoding/i);
+    const inflatedCss = zlib.gunzipSync(cssRes.body).toString("utf8");
+    assert.ok(inflatedCss.includes("--font-sans"));
+
+    const css304 = await httpRawGet(`${base}/styles.css`, {
+      Cookie: cookieHdr,
+      "Accept-Encoding": "gzip",
+      "If-None-Match": cssRes.headers.etag,
+    });
+    assert.equal(css304.status, 304);
+    assert.equal(css304.body.length, 0);
+
+    // 2. Large workspace JSON response compresses via gzip
+    const fileRes = await httpRawGet(
+      `${base}/api/workspace/file?cwd=${encodeURIComponent(workDir)}&path=big.txt`,
+      {
+        Cookie: cookieHdr,
+        "Accept-Encoding": "gzip",
+      },
+    );
+    assert.equal(fileRes.status, 200);
+    assert.equal(fileRes.headers["content-encoding"], "gzip");
+    const parsedFile = JSON.parse(zlib.gunzipSync(fileRes.body).toString("utf8"));
+    assert.ok(parsedFile.content.includes("hello-bandwidth-test"));
+
+    // 3. Connect 4 /ws/acp clients: notificationsOnly, unsubscribed, subscribed delta, subscribed legacy
+    const openWs = (pathAndQs) => {
+      const log = [];
+      const ws = new WsClient(`ws://127.0.0.1:${port}${pathAndQs}`, {
+        headers: { Cookie: cookieHdr, Origin: base },
+        pingIntervalMs: 0,
+        sleepCheckIntervalMs: 0,
+      });
+      ws.on("message", (raw, isBin) => {
+        if (!isBin) log.push(JSON.parse(String(raw)));
+      });
+      ws.connect();
+      clients.push(ws);
+      return { ws, log };
+    };
+
+    const notif = openWs("/ws/acp?nodes=1&mode=notifications");
+    const unsub = openWs("/ws/acp?sessionId=s-other&deltas=1");
+    const delta = openWs("/ws/acp?sessionId=s-1&deltas=1");
+    const legacy = openWs("/ws/acp?sessionId=s-1");
+
+    await waitFor(
+      () =>
+        notif.log.some((e) => e.type === "acp_status") &&
+        unsub.log.some((e) => e.type === "acp_status") &&
+        delta.log.some((e) => e.type === "acp_status") &&
+        legacy.log.some((e) => e.type === "acp_status"),
+    );
+
+    // Notifications client gets minimal handshake without providerCatalogs and ignores subscribe
+    assert.equal(notif.log[0].mode, "notifications");
+    assert.equal(notif.log[0].providerCatalogs, undefined);
+    notif.ws.sendJson({ type: "subscribe", sessionId: "s-1" });
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Emit user_message (busy: true), streaming thinking chunks, permission_request, and turn_done
+    const largeTailMsg = {
+      id: "msg-a1",
+      role: "assistant",
+      blocks: [{ type: "thinking", text: "Step 1. Step 2." }],
+    };
+    const thinkPatch1 = {
+      op: "set_block",
+      messageId: "msg-a1",
+      blockIndex: 0,
+      blockCount: 1,
+      block: { type: "thinking", text: "Step 1. " },
+    };
+    const thinkPatch2 = {
+      op: "append_text",
+      messageId: "msg-a1",
+      blockIndex: 0,
+      blockCount: 1,
+      blockType: "thinking",
+      prevLen: 8,
+      text: "Step 2.",
+    };
+
+    fakeAcp.emit("session_event", {
+      sessionId: "s-1",
+      type: "session_update",
+      updateKind: "user_message",
+      busy: true,
+      tailMessage: { id: "msg-u1", role: "user", text: "Go" },
+    });
+    fakeAcp.emit("session_event", {
+      sessionId: "s-1",
+      type: "session_update",
+      updateKind: "thinking",
+      busy: true,
+      tailMessage: { id: "msg-a1", role: "assistant", blocks: [{ type: "thinking", text: "Step 1. " }] },
+      tailPatch: thinkPatch1,
+    });
+    fakeAcp.emit("session_event", {
+      sessionId: "s-1",
+      type: "session_update",
+      updateKind: "thinking",
+      busy: true,
+      tailMessage: largeTailMsg,
+      tailPatch: thinkPatch2,
+    });
+    fakeAcp.emit("session_event", {
+      sessionId: "s-1",
+      type: "permission_request",
+      request: {
+        requestId: "req-n1",
+        sessionId: "s-1",
+        title: "Run ls",
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      },
+    });
+    fakeAcp.emit("session_event", {
+      sessionId: "s-1",
+      type: "turn_done",
+      title: "Active Chat",
+      busy: false,
+      tailMessage: largeTailMsg,
+      liveChecklist: { title: "Done", steps: [] },
+    });
+
+    // Also emit projects_updated which notifications client must ignore
+    await fetch(`${base}/api/sessions/s-1/meta`, {
+      method: "PATCH",
+      headers: { Cookie: cookieHdr, Origin: base, "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Custom Chat Name" }),
+    });
+
+    await waitFor(
+      () =>
+        delta.log.some((e) => e.type === "turn_done") &&
+        legacy.log.some((e) => e.type === "turn_done") &&
+        unsub.log.some((e) => e.type === "turn_done") &&
+        notif.log.some((e) => e.type === "turn_done"),
+    );
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Verify notificationsOnly client
+    assert.equal(notif.log.some((e) => e.type === "session_update"), false);
+    assert.equal(notif.log.some((e) => e.type === "session_meta_updated"), false);
+    assert.equal(notif.log.some((e) => e.type === "permission_request" && e.request?.requestId === "req-n1"), true);
+    const notifDone = notif.log.find((e) => e.type === "turn_done");
+    assert.equal(notifDone.title, "Active Chat");
+    assert.equal(notifDone.tailMessage, undefined);
+    assert.equal(notifDone.liveChecklist, undefined);
+
+    // Verify unsubscribed UI client received stripped user_message + turn_done and ZERO thinking updates
+    assert.equal(unsub.log.some((e) => e.updateKind === "thinking"), false);
+    const unsubUser = unsub.log.find((e) => e.updateKind === "user_message");
+    assert.ok(unsubUser);
+    assert.equal(unsubUser.tailMessage, undefined);
+    const unsubDone = unsub.log.find((e) => e.type === "turn_done");
+    assert.equal(unsubDone.tailMessage, undefined);
+    assert.equal(unsubDone.liveChecklist, undefined);
+
+    // Verify subscribed delta client got tailPatch (no tailMessage) during thinking, and full tailMessage on turn_done
+    const deltaThinks = delta.log.filter((e) => e.updateKind === "thinking");
+    assert.equal(deltaThinks.length, 2);
+    assert.deepEqual(deltaThinks[0].tailPatch, thinkPatch1);
+    assert.equal(deltaThinks[0].tailMessage, undefined);
+    assert.deepEqual(deltaThinks[1].tailPatch, thinkPatch2);
+    assert.equal(deltaThinks[1].tailMessage, undefined);
+    const deltaDone = delta.log.find((e) => e.type === "turn_done");
+    assert.deepEqual(deltaDone.tailMessage, largeTailMsg);
+    assert.equal(deltaDone.tailPatch, undefined);
+
+    // Verify subscribed legacy client got full tailMessage (no tailPatch) during thinking
+    const legacyThinks = legacy.log.filter((e) => e.updateKind === "thinking");
+    assert.equal(legacyThinks.length, 2);
+    assert.equal(legacyThinks[0].tailPatch, undefined);
+    assert.ok(legacyThinks[0].tailMessage);
+
+    // 4. Verify disk_update diffing for ?deltas=1 vs legacy
+    const m1 = { id: "turn-0-m-0", role: "user", text: "Hi" };
+    const m2v1 = { id: "turn-0-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "v1" }] };
+    const m2v2 = { id: "turn-0-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "v2" }] };
+
+    fakeWatcher.emit("disk_update", {
+      sessionId: "s-1",
+      page: { sessionId: "s-1", title: "Active Chat", messages: [m1, m2v1] },
+    });
+    await waitFor(
+      () =>
+        delta.log.filter((e) => e.type === "disk_update").length === 1 &&
+        legacy.log.filter((e) => e.type === "disk_update").length === 1,
+    );
+    assert.equal(delta.log.find((e) => e.type === "disk_update").page.messages.length, 2);
+
+    fakeWatcher.emit("disk_update", {
+      sessionId: "s-1",
+      page: { sessionId: "s-1", title: "Active Chat", messages: [m1, m2v2] },
+    });
+    await waitFor(
+      () =>
+        delta.log.filter((e) => e.type === "disk_update").length === 2 &&
+        legacy.log.filter((e) => e.type === "disk_update").length === 2,
+    );
+    const secondDeltaDisk = delta.log.filter((e) => e.type === "disk_update")[1];
+    assert.equal(secondDeltaDisk.page.messages.length, 1);
+    assert.equal(secondDeltaDisk.page.messages[0].id, "turn-0-m-1");
+    assert.equal(legacy.log.filter((e) => e.type === "disk_update")[1].page.messages.length, 2);
+
+    // Identical third disk_update is suppressed for delta client, still sent for legacy
+    fakeWatcher.emit("disk_update", {
+      sessionId: "s-1",
+      page: { sessionId: "s-1", title: "Active Chat", messages: [m1, m2v2] },
+    });
+    await waitFor(() => legacy.log.filter((e) => e.type === "disk_update").length === 3);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(delta.log.filter((e) => e.type === "disk_update").length, 2);
+    assert.equal(notif.log.some((e) => e.type === "disk_update"), false);
+    assert.equal(unsub.log.some((e) => e.type === "disk_update"), false);
+  } finally {
+    for (const c of clients) c.stop();
+    if (app) await app.shutdown();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

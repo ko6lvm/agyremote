@@ -21,6 +21,14 @@
   let testSeq = 0;
   const pendingTests = new Map();
 
+  function haptic(kind) {
+    try {
+      api?.haptic?.(kind);
+    } catch {
+      // Ignore unavailable haptic bridge
+    }
+  }
+
   window.__onAgyTestConnection = function (reqId, resultJson) {
     const cb = pendingTests.get(reqId);
     if (!cb) return;
@@ -135,9 +143,11 @@
       connectBtn.textContent = "Connect";
       connectBtn.addEventListener("click", () => {
         connectBtn.disabled = true;
+        haptic("tap");
         try {
           api.connectProfile(profile.id);
         } catch (err) {
+          haptic("reject");
           showStatus(err?.message || "Failed to connect.", "err");
           connectBtn.disabled = false;
         }
@@ -146,7 +156,10 @@
       const editBtn = document.createElement("button");
       editBtn.type = "button";
       editBtn.textContent = "Edit";
-      editBtn.addEventListener("click", () => startEdit(profile));
+      editBtn.addEventListener("click", () => {
+        haptic("tick");
+        startEdit(profile);
+      });
 
       const deleteBtn = document.createElement("button");
       deleteBtn.type = "button";
@@ -154,6 +167,7 @@
       deleteBtn.textContent = "Delete";
       deleteBtn.addEventListener("click", () => {
         deleteBtn.disabled = true;
+        haptic("reject");
         try {
           const next = callStateApi(() => api.deleteProfile(profile.id));
           if (editingId === profile.id) resetForm();
@@ -189,10 +203,12 @@
   testBtn.addEventListener("click", () => {
     if (!api) return;
     testBtn.disabled = true;
+    haptic("tap");
     showStatus("Checking server reachability…", "");
     const reqId = `t_${++testSeq}`;
     pendingTests.set(reqId, (res) => {
       testBtn.disabled = false;
+      haptic(res?.ok ? "confirm" : "reject");
       showStatus(res?.message || "Connection check finished.", res?.ok ? "ok" : "err");
     });
     try {
@@ -206,17 +222,20 @@
     } catch (err) {
       pendingTests.delete(reqId);
       testBtn.disabled = false;
+      haptic("reject");
       showStatus(err?.message || "Connection test failed.", "err");
     }
   });
 
   cancelEditBtn.addEventListener("click", () => {
+    haptic("tick");
     resetForm();
     showStatus("", "");
   });
 
   backActiveBtn?.addEventListener("click", () => {
     if (!api) return;
+    haptic("tick");
     backActiveBtn.disabled = true;
     api.retryActive();
   });
@@ -239,10 +258,14 @@
         ),
       );
       if (res?.error) {
+        haptic("reject");
         showStatus(res.error, "err");
         saveConnectBtn.disabled = false;
+      } else {
+        haptic("confirm");
       }
     } catch (err) {
+      haptic("reject");
       showStatus(err?.message || "Could not connect to server.", "err");
       saveConnectBtn.disabled = false;
     }

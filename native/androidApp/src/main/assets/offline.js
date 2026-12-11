@@ -8,6 +8,14 @@
   const switchBtn = document.getElementById("switch-btn");
   const retryBtn = document.getElementById("retry-btn");
 
+  function haptic(kind) {
+    try {
+      api?.haptic?.(kind);
+    } catch {
+      // Ignore unavailable haptic bridge
+    }
+  }
+
   function init() {
     if (!api) return;
     try {
@@ -30,12 +38,14 @@
 
   retryBtn.addEventListener("click", () => {
     if (!api) return;
+    haptic("tap");
     retryBtn.disabled = true;
     api.retryActive();
   });
 
   switchBtn.addEventListener("click", () => {
     if (!api) return;
+    haptic("tick");
     switchBtn.disabled = true;
     api.openConnect();
   });

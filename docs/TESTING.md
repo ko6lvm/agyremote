@@ -1,6 +1,6 @@
 # AgyRemote Test Catalog & Verification Commands
 
-Complete test inventory across Root Node/Web (**31** files, **186** cases as of `v0.4.9`), Android Core pure-JVM (**3** suites, **9** `@Test` cases as of `v0.6.3`), and Electron Desktop (**1** file, **8** cases as of `v0.5.1`).
+Complete test inventory across Root Node/Web (**31** files, **189** cases as of `v0.4.10`), Android Core pure-JVM (**4** suites, **11** `@Test` cases as of `v0.6.5`), and Electron Desktop (**1** file, **8** cases as of `v0.5.1`).
 
 > [!IMPORTANT]
 > Run `npm test` and Gradle `:core:test` **sequentially** (never concurrently on low-RAM hosts) so Gradle JVM workers do not starve timing-sensitive Node integration tests.
@@ -13,7 +13,7 @@ Complete test inventory across Root Node/Web (**31** files, **186** cases as of 
 # 1. Per-file JS syntax check (incl. Android local shell assets)
 for f in server.js lib/*.js public/*.js test/*.js native/androidApp/src/main/assets/*.js; do node --check "$f" || exit 1; done
 
-# 2. Python PTY/ConPTY helper syntax + full zero-dep Node/UI test suite (31 files, 186 tests)
+# 2. Python PTY/ConPTY helper syntax + full zero-dep Node/UI test suite (31 files, 189 tests)
 python3 -m py_compile lib/pty_helper.py lib/win_conpty_helper.py
 npm test
 
@@ -25,7 +25,7 @@ npm test
 cd desktop && npm run check && npm test && cd ..
 ! grep -nE "color-mix\(|--[a-z0-9-]+-soft|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter" desktop/src/styles.css
 
-# 5. Pure-JVM Android Core unit tests (3 suites, 9 tests, no Android SDK needed)
+# 5. Pure-JVM Android Core unit tests (4 suites, 11 tests, no Android SDK needed)
 cd native && ./gradlew -PenableAndroid=false :core:test --rerun-tasks --no-daemon --max-workers=2 --console=plain && cd ..
 
 # 6. Full Android Debug APK & App Bundle (requires JDK 21 + Android SDK API 36 / ANDROID_HOME)
@@ -34,21 +34,21 @@ cd native && ./gradlew -PenableAndroid=true :androidApp:assembleDebug :androidAp
 
 ---
 
-## 2. Node.js & Web SPA Test Catalog (`npm test` — 31 Files, 186 Cases)
+## 2. Node.js & Web SPA Test Catalog (`npm test` — 31 Files, 189 Cases)
 
 | File | Cases | Coverage Summary |
 | --- | --- | --- |
-| [test/acp_bridge.test.js](../test/acp_bridge.test.js) | 26 | `matchesAllowlist` shell-meta guard, `session/new`/`resume`/`fork`/delete, idle LRU eviction, sliding `session/prompt` watchdog + pending approval/question pause, Turbo & Plan mode workspace/implementation-plan approval guards, `--dangerously-skip-permissions`/`--disable-telemetry` idle-safe restarts, live `syncLiveDiskProgress()` backfill & anti-duplicate thought/`plan_mode` reconciliation + `makeLiveMessageId()`, `6 MiB` attachment persistence, cold-boot `agy models` catalog, `streamCoalesceMs` leading/trailing `thinking`/`prose` coalescing & timer cleanup |
+| [test/acp_bridge.test.js](../test/acp_bridge.test.js) | 27 | `matchesAllowlist` shell-meta guard, `session/new`/`resume`/`fork`/delete, idle LRU eviction, sliding `session/prompt` watchdog + pending approval/question pause, Turbo & Plan mode workspace/implementation-plan approval guards, `--dangerously-skip-permissions`/`--disable-telemetry` idle-safe restarts, live `syncLiveDiskProgress()` backfill & anti-duplicate thought/`plan_mode` reconciliation + `makeLiveMessageId()`, `6 MiB` attachment persistence, cold-boot `agy models` catalog, `streamCoalesceMs` leading/trailing `thinking`/`prose` coalescing & timer cleanup, incremental `tailPatch` (`set_block`/`append_text`) delta reconstruction & non-checklist `liveChecklist` omission |
 | [test/auth.test.js](../test/auth.test.js) | 4 | Bootstrap password, `scrypt` rotation, 30-day Bearer login/refresh, rate limiter & CSRF Origin check, `/ws/acp` Bearer upgrade |
 | [test/autostart.test.js](../test/autostart.test.js) | 3 | macOS plist, UTF-16LE BOM Windows XML + HKCU Run fallback, Linux systemd unit, `--auto-update` / `--lock-machine-config`, cross-OS path guards |
-| [test/chat_meta.test.js](../test/chat_meta.test.js) | 3 | Custom titles, archives, project ID overrides/resets, `/api/bootstrap` & `PATCH /api/sessions/:id/meta`, `StateStore` delegation |
+| [test/chat_meta.test.js](../test/chat_meta.test.js) | 4 | Custom titles, archives, project ID overrides/resets, `/api/bootstrap` & `PATCH /api/sessions/:id/meta`, `StateStore` delegation, `/ws/acp` `?mode=notifications` + unsubscribed metadata filtering + `?deltas=1` `tailPatch`/`disk_update` diffing + static `gzip`/`ETag`/`304` + large JSON `gzip` |
 | [test/customizations_sync.test.js](../test/customizations_sync.test.js) | 5 | Hub bundle snapshot, `.md` cross-OS path rewriting, symlink/traversal rejection, spoke backup (`GEMINI.md.pre-sync.bak`) & manifest deletes |
 | [test/event_normalizer.test.js](../test/event_normalizer.test.js) | 9 | ACP/OpenCode event normalization, Patience/Myers/LCS 5000-line multi-hunk diffs, `args.Edits` multi-edit + `rawOutput` stat fallback, `plan_mode` & `ask_question` blocks, `reconcileDiskSyncedBlocks()` rebinding & late ACP claiming |
-| [test/frontend_syntax.test.js](../test/frontend_syntax.test.js) | 9 | Per-file syntax, CSS restraint regexes, `<title>AgyRemote</title>` & HTML ID boot contract, VM mock-DOM SPA checks (Option A composer project picker, Move/Merge folderless pickers, native Orchestrator presets & `.composer-bar` layout, WAAPI `.ctx-consumers` & Changes transitions, positional rainbow context breakdown `.ctx-seg-0`..`.ctx-seg-7` & `.seg-free` checks, code/output-block vertical scroll-chaining CSS guard, CommonMark variable-length backtick/tilde fence parsing, toggle/select `Escape` & `/` shortcut focus checks, major-title Plan banners, Iris + Pure default palette + Terracotta/Warm presets & custom hex vars/color-scheme, Command Palette, desktop physics, Electron macOS & Windows integrated titlebar CSS & `login.html` drag bar, Swarm Graph/Playback, in-place long `.activity-group`/`.cmd-item` streaming patching, `.is-closing`-aware 3-level `copyDetailsOpenState()`, `>1200px` disclosure animation guard, `_cancelAnimation()`, detached scroll-anchor cleanup, post-mount scroll preservation across sidebar/chat/inspector/Settings/inventory updates, macOS pane-resizer (`#inspector-resizer`/`#sidebar-resizer`) capture-loss, missed-`pointerup`, and titlebar-drag recovery, plus mobile PWA manifest/viewport/icon, coarse-pointer newline `Enter`, `handleMobileBackNavigation()` priority stack, `shouldYieldSwipeToTarget()` horizontal-scroller/`.inspector-tabbar`/`.sidebar-device-filter` guards, `computeSwipeSnapDecision()` math, erratic sidebar swipe/multi-touch/`blur`/`toggleSidebar` cleanup + viewport scroll reset & root `overflow: clip`/`touch-action`/Android `MainActivity.kt` zoom-lock checks, mobile `.inspector-tab`/`topbar-title`/full-page Settings CSS checks, `receiveAndroidSharePayload()`, and Settings → Security Android biometrics & server-switch bridge hooks) |
+| [test/frontend_syntax.test.js](../test/frontend_syntax.test.js) | 9 | Per-file syntax, CSS restraint regexes, `<title>AgyRemote</title>` & HTML ID boot contract, VM mock-DOM SPA checks (Option A composer project picker, Move/Merge folderless pickers, native Orchestrator presets & `.composer-bar` layout, WAAPI `.ctx-consumers` & Changes transitions, positional rainbow context breakdown `.ctx-seg-0`..`.ctx-seg-7` & `.seg-free` checks, code/output-block vertical scroll-chaining CSS guard, CommonMark variable-length backtick/tilde fence parsing, toggle/select `Escape` & `/` shortcut focus checks, major-title Plan banners, Iris + Pure default palette + Terracotta/Warm presets & custom hex vars/color-scheme, Command Palette, desktop physics, Electron macOS & Windows integrated titlebar CSS & `login.html` drag bar, Swarm Graph/Playback, in-place long `.activity-group`/`.cmd-item` streaming patching, `.is-closing`-aware 3-level `copyDetailsOpenState()`, `>1200px` disclosure animation guard, `_cancelAnimation()`, detached scroll-anchor cleanup, post-mount scroll preservation across sidebar/chat/inspector/Settings/inventory updates, macOS pane-resizer (`#inspector-resizer`/`#sidebar-resizer`) capture-loss, missed-`pointerup`, and titlebar-drag recovery, `?deltas=1` `tailPatch` DOM updates & mismatch `/history` reconcile, `__agySetAppBackgrounded` socket suspend/resume & `tailPatch` `stream_tick` haptics, plus mobile PWA manifest/viewport/icon, coarse-pointer newline `Enter`, `handleMobileBackNavigation()` priority stack, `shouldYieldSwipeToTarget()` horizontal-scroller/`.inspector-tabbar`/`.sidebar-device-filter` guards, `computeSwipeSnapDecision()` math, erratic sidebar swipe/multi-touch/`blur`/`toggleSidebar` cleanup + viewport scroll reset & root `overflow: clip`/`touch-action`/Android `MainActivity.kt` zoom-lock checks, mobile `.inspector-tab`/`topbar-title`/full-page Settings CSS checks, `receiveAndroidSharePayload()`, Settings → Security Android biometrics & server-switch bridge hooks, `#haptics-setting-row` `Off\|Standard\|Full` modes/cooldown/`stream_tick` throttling/swipe threshold detents/copy/`.ui-switch` VM checks, and static Android Kotlin/Gradle/asset haptic, `mode=notifications`, `__agySetAppBackgrounded`, `Accept-Encoding` & `v0.6.5` checks) |
 | [test/handoff.test.js](../test/handoff.test.js) | 4 | Compact/balanced/deep briefs, fork briefs, `<agyremote_handoff>` wrap/strip, OpenCode `$0.00` estimates |
 | [test/math_renderer.test.js](../test/math_renderer.test.js) | 4 | Delimiter scanning, currency/shell false-positive rejection, mid-stream unclosed blocks (incl. ```` ``` ```` & `~~~` fence breaks), MathML Core DOM + depth/node budget fallback |
 | [test/model_state.test.js](../test/model_state.test.js) | 4 | Model/effort/mode & native preset canonicalization, legacy `kind: "orchestrator"` / `defaultModel: "orchestrator"` migration, `"turbo"` → `"accept-edits"`, CLI `settings.json` resolution, `parseAgyModelsOutput()` |
-| [test/node_federation.test.js](../test/node_federation.test.js) | 13 | Hub↔Spoke pairing, idempotent Up-Arrow restarts, Hub-triggered `--auto-update`, `POST /api/acp/restart` & spoke updates, remote terminal mux & close codes, folderless `!inv` inventory, `offline_cache` + `503` write guards, `settings_sync` & `--lock-machine-config` `403`, remote safety monitors & `calibration_partial` |
+| [test/node_federation.test.js](../test/node_federation.test.js) | 14 | Hub↔Spoke pairing, idempotent Up-Arrow restarts, Hub-triggered `--auto-update`, `POST /api/acp/restart` & spoke updates, remote terminal mux & close codes, folderless `!inv` inventory, `offline_cache` + `503` write guards, `settings_sync` & `--lock-machine-config` `403`, remote safety monitors & `calibration_partial`, `hubCapabilities.tailPatch` internal delta negotiation & Hub remote `node_event` tiering (`deltas=1` / unsubscribed / `mode=notifications`) |
 | [test/node_tunnel.test.js](../test/node_tunnel.test.js) | 6 | 5-byte binary chunks, `node:<id>:<inner>` scoping, route allowlist, header sanitization, 3-lane `PriorityWsSender` interleaving & backpressure |
 | [test/pricing.test.js](../test/pricing.test.js) | 1 | 8 `RATE_SPECS` (incl. `gemini-flash-lite` monitor rates), intro/standard cutoffs, `gpt`/`openai` → `claude` pool, switch/rewind penalties |
 | [test/projects.test.js](../test/projects.test.js) | 13 | `AntigravityProjectStore` SQLite title/folder resolution, `outside-of-project`/`/tmp` filtering, `POST /api/sessions` `{ projectId }` folderless `homeDir` spawn & `400` guard, folderless move/merge/`mode: "folderless"`/resume/fork |
@@ -72,11 +72,12 @@ cd native && ./gradlew -PenableAndroid=true :androidApp:assembleDebug :androidAp
 
 ---
 
-## 3. Android Core (`3` Suites, `9` Tests) & Electron (`1` File, `8` Tests)
+## 3. Android Core (`4` Suites, `11` Tests) & Electron (`1` File, `8` Tests)
 
 | Suite | Tests | Coverage |
 | --- | --- | --- |
 | [UrlNormalizerTest.kt](../native/core/src/test/kotlin/org/ko6lvm/agyremote/core/UrlNormalizerTest.kt) | 4 | Domain/loopback URL defaults, port `80`/`443` normalization, invalid URL/credential rejection, WS derivation, origin matching, RFC custom-header parsing & transport-header sanitization |
 | [HostProfileModelsTest.kt](../native/core/src/test/kotlin/org/ko6lvm/agyremote/core/HostProfileModelsTest.kt) | 3 | `AndroidShellState` / `HostProfile` `org.json` round-trip, forbidden header filtering, legacy `v0.5.0` `state_json` + `prefs_json` migration & URL deduplication |
 | [AcpNotificationEventTest.kt](../native/core/src/test/kotlin/org/ko6lvm/agyremote/core/AcpNotificationEventTest.kt) | 2 | Nested `permission_request` / `permission_resolved`, `question_request` / `question_resolved`, `turn_done`, `turn_error`, node-scoped IDs |
+| [HapticKindTest.kt](../native/core/src/test/kotlin/org/ko6lvm/agyremote/core/HapticKindTest.kt) | 2 | Round-trip parsing of all 12 `HapticKind` wire keys, whitespace/case normalization, null/blank/unknown key rejection |
 | [desktop/test/config.test.js](../desktop/test/config.test.js) | 8 | `normalizeServerUrl()`, `parseCustomHeaders()` safety, `isMatchingServerOrigin()`, `clampWindowBounds()`, `getWindowFrameOptions()` (macOS inset, Pure Windows `titleBarOverlay` + `autoHideMenuBar`, Linux default), `getWindowsTitleBarOverlay()` & `sanitizeTitleBarOverlayColors()`, `AgyRemote` HTML/window title lock, Linux `basic_text` detection, `0600` `ProfileStore` |
