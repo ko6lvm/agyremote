@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AgyRemote Desktop Downloads</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg-canvas: light-dark(#ffffff, #0b0b0c);
+      --bg-sidebar: light-dark(#f5f5f5, #050506);
+      --bg-surface: light-dark(#ffffff, #151517);
+      --bg-surface-hover: light-dark(#efefef, #1f1f22);
+      --bg-input: light-dark(#f7f7f7, #101012);
+      --border: light-dark(#e2e2e2, #28282b);
+      --border-subtle: light-dark(#ececec, #1d1d20);
+      --border-strong: light-dark(#cccccc, #3b3b40);
+      --text-primary: light-dark(#161616, #f0f0f2);
+      --text-secondary: light-dark(#5c5c5c, #a0a0a8);
+      --text-muted: light-dark(#858585, #73737c);
+      --accent: light-dark(#6d4eb3, #a78bfa);
+      --accent-hover: light-dark(#5b3e9c, #b9a2fc);
+      --accent-fg: light-dark(#ffffff, #1a1917);
+      --tint-red: light-dark(#fbeeee, #301c1c);
+      --red: light-dark(#b33232, #ee7c73);
+      --shadow-sm: light-dark(0 2px 8px rgba(26, 25, 23, 0.06), 0 4px 12px rgba(0, 0, 0, 0.25));
+      --font-sans: "Google Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "Google Sans Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-weight: 400;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .page-shell {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 32px 20px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .brand-wrap {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-badge {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .brand-badge svg {
+      width: 22px;
+      height: 22px;
+      fill: none;
+      stroke: var(--accent);
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      margin: 3px 0 0;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .channel-tabs {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-sidebar);
+      gap: 4px;
+    }
+
+    .channel-tab {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      border-radius: 7px;
+      padding: 6px 12px;
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: default;
+    }
+
+    .channel-tab:hover:not(:disabled) {
+      color: var(--text-primary);
+    }
+
+    .channel-tab.is-active {
+      background: var(--bg-surface);
+      border-color: var(--border);
+      color: var(--text-primary);
+    }
+
+    .channel-tab:disabled {
+      opacity: 0.45;
+    }
+
+    .meta-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    .pill {
+      font-size: 11.5px;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      color: var(--text-secondary);
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-sidebar);
+    }
+
+    .pill.is-accent {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .hero-box {
+      padding: 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .hero-title {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .hero-meta {
+      margin-top: 3px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 9px 16px;
+      border-radius: 9px;
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: var(--accent-fg);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    .assets-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .asset-row {
+      padding: 12px 14px;
+      border-radius: 11px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-input);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .asset-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .asset-name {
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .asset-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .asset-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn-link {
+      display: inline-flex;
+      align-items: center;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 12.5px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    .btn-link:hover {
+      background: var(--bg-surface-hover);
+      border-color: var(--border-strong);
+    }
+
+    button.btn-copy {
+      appearance: none;
+      padding: 5px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: default;
+    }
+
+    button.btn-copy:hover {
+      background: var(--bg-surface-hover);
+      color: var(--text-primary);
+    }
+
+    .sha-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .sha-code {
+      font-family: var(--font-mono);
+      word-break: break-all;
+      color: var(--text-secondary);
+    }
+
+    .notes-box {
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-sidebar);
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+      white-space: pre-wrap;
+      margin: 0;
+    }
+
+    .status-box {
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-sidebar);
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .status-box.is-err {
+      border-color: var(--red);
+      background: var(--tint-red);
+      color: var(--text-primary);
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <main class="page-shell">
+    <section class="card">
+      <header class="header-row">
+        <div class="brand-wrap">
+          <div class="brand-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <path d="M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.5l-1.9-5.9L4 10.7l6.1-1.9L12 3z"/>
+            </svg>
+          </div>
+          <div>
+            <h1>AgyRemote Desktop</h1>
+            <p class="subtitle">Download signed &amp; checksum-verified desktop builds for Windows, macOS, and Linux</p>
+          </div>
+        </div>
+        <div class="channel-tabs" role="tablist" aria-label="Release channel">
+          <button id="tab-stable" class="channel-tab is-active" type="button" role="tab">Stable</button>
+          <button id="tab-beta" class="channel-tab" type="button" role="tab">Beta</button>
+        </div>
+      </header>
+
+      <div id="status-box" class="status-box">Loading release manifests…</div>
+
+      <div id="release-view" hidden>
+        <div class="meta-row" style="margin-bottom: 14px;">
+          <span id="meta-version" class="pill is-accent"></span>
+          <span id="meta-channel" class="pill"></span>
+          <span id="meta-commit" class="pill" hidden></span>
+          <span id="meta-date"></span>
+        </div>
+
+        <div id="hero-box" class="hero-box" hidden>
+          <div>
+            <div id="hero-title" class="hero-title">Recommended for this device</div>
+            <div id="hero-meta" class="hero-meta"></div>
+          </div>
+          <a id="hero-link" class="btn-primary" href="#" download>Download</a>
+        </div>
+
+        <div style="margin-top: 16px;">
+          <p class="section-title" style="margin-bottom: 10px;">All Platforms</p>
+          <div id="assets-list" class="assets-list"></div>
+        </div>
+
+        <div id="notes-wrap" style="margin-top: 16px;" hidden>
+          <p class="section-title" style="margin-bottom: 8px;">Release Notes</p>
+          <pre id="notes-box" class="notes-box"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const tabStable = document.getElementById("tab-stable");
+      const tabBeta = document.getElementById("tab-beta");
+      const statusBox = document.getElementById("status-box");
+      const releaseView = document.getElementById("release-view");
+      const metaVersion = document.getElementById("meta-version");
+      const metaChannel = document.getElementById("meta-channel");
+      const metaCommit = document.getElementById("meta-commit");
+      const metaDate = document.getElementById("meta-date");
+      const heroBox = document.getElementById("hero-box");
+      const heroTitle = document.getElementById("hero-title");
+      const heroMeta = document.getElementById("hero-meta");
+      const heroLink = document.getElementById("hero-link");
+      const assetsList = document.getElementById("assets-list");
+      const notesWrap = document.getElementById("notes-wrap");
+      const notesBox = document.getElementById("notes-box");
+
+      const manifests = { stable: null, beta: null };
+      let activeChannel = "stable";
+
+      function getBaseDirUrl() {
+        const pathname = window.location.pathname || "/";
+        if (pathname.endsWith("/")) {
+          return new URL(".", window.location.href);
+        }
+        if (/\/[^/]+\.[a-z0-9]+$/i.test(pathname)) {
+          return new URL(".", window.location.href);
+        }
+        return new URL(pathname + "/", window.location.origin);
+      }
+
+      function formatBytes(bytes) {
+        if (!Number.isFinite(bytes) || bytes <= 0) return "";
+        const mb = bytes / (1024 * 1024);
+        if (mb >= 1) return mb.toFixed(1) + " MB";
+        return Math.max(1, Math.round(bytes / 1024)) + " KB";
+      }
+
+      function detectClientTarget() {
+        const ua = (navigator.userAgent || "").toLowerCase();
+        const uaDataPlatform = (navigator.userAgentData && navigator.userAgentData.platform || "").toLowerCase();
+        const combined = uaDataPlatform + " " + ua;
+        if (combined.includes("mac")) return { platform: "darwin", arch: "arm64", label: "macOS" };
+        if (combined.includes("win")) return { platform: "win32", arch: "x64", label: "Windows" };
+        if (combined.includes("linux")) return { platform: "linux", arch: "x64", label: "Linux" };
+        return null;
+      }
+
+      function describeAsset(asset) {
+        if (asset.platform === "win32") {
+          return asset.packageType === "portable"
+            ? "Windows Portable (" + asset.arch + ")"
+            : "Windows Installer (.exe, " + asset.arch + ")";
+        }
+        if (asset.platform === "darwin") {
+          return "macOS Disk Image (.dmg, " + asset.arch + ")";
+        }
+        if (asset.platform === "linux") {
+          return asset.packageType === "appimage"
+            ? "Linux AppImage (" + asset.arch + ")"
+            : "Linux Debian/Ubuntu (.deb, " + asset.arch + ")";
+        }
+        return asset.filename;
+      }
+
+      function resolveSafeAssetHref(rawUrl, manifestUrl) {
+        if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+        try {
+          const resolved = new URL(rawUrl.trim(), manifestUrl);
+          if (resolved.origin !== window.location.origin) return null;
+          if (resolved.protocol !== "https:" && resolved.protocol !== "http:") return null;
+          return resolved.toString();
+        } catch {
+          return null;
+        }
+      }
+
+      function renderChannel(channel) {
+        activeChannel = channel;
+        tabStable.classList.toggle("is-active", channel === "stable");
+        tabBeta.classList.toggle("is-active", channel === "beta");
+
+        const entry = manifests[channel];
+        if (!entry) {
+          releaseView.hidden = true;
+          statusBox.hidden = false;
+          statusBox.className = "status-box is-err";
+          statusBox.textContent = "No builds published yet for the " + channel + " channel.";
+          return;
+        }
+
+        const { data, manifestUrl } = entry;
+        statusBox.hidden = true;
+        releaseView.hidden = false;
+
+        metaVersion.textContent = "v" + String(data.version || "").replace(/^[vV]/, "");
+        metaChannel.textContent = channel;
+        if (data.commitSha) {
+          metaCommit.hidden = false;
+          metaCommit.textContent = data.commitSha.slice(0, 7);
+        } else {
+          metaCommit.hidden = true;
+        }
+        if (data.publishedAt) {
+          const dt = new Date(data.publishedAt);
+          metaDate.textContent = Number.isFinite(dt.getTime()) ? "Published " + dt.toLocaleString() : "";
+        } else {
+          metaDate.textContent = "";
+        }
+
+        const assets = Array.isArray(data.assets) ? data.assets : [];
+        const detected = detectClientTarget();
+        let recommended = null;
+        if (detected) {
+          recommended =
+            assets.find((a) => a.platform === detected.platform && (a.packageType === "nsis" || a.packageType === "dmg" || a.packageType === "appimage")) ||
+            assets.find((a) => a.platform === detected.platform) ||
+            null;
+        }
+
+        const recHref = recommended ? resolveSafeAssetHref(recommended.url, manifestUrl) : null;
+        if (recommended && recHref) {
+          heroBox.hidden = false;
+          heroTitle.textContent = "Download for " + detected.label;
+          heroMeta.textContent = recommended.filename + " · " + formatBytes(recommended.size);
+          heroLink.href = recHref;
+          heroLink.setAttribute("download", recommended.filename);
+          heroLink.textContent = "Download v" + String(data.version || "").replace(/^[vV]/, "");
+        } else {
+          heroBox.hidden = true;
+        }
+
+        assetsList.textContent = "";
+        for (const asset of assets) {
+          const href = resolveSafeAssetHref(asset.url, manifestUrl);
+          if (!href) continue;
+
+          const row = document.createElement("div");
+          row.className = "asset-row";
+
+          const top = document.createElement("div");
+          top.className = "asset-top";
+
+          const info = document.createElement("div");
+          const title = document.createElement("div");
+          title.className = "asset-name";
+          title.textContent = describeAsset(asset);
+          const sub = document.createElement("div");
+          sub.className = "asset-sub";
+          sub.textContent = asset.filename + " · " + formatBytes(asset.size);
+          info.appendChild(title);
+          info.appendChild(sub);
+
+          const actions = document.createElement("div");
+          actions.className = "asset-actions";
+
+          const link = document.createElement("a");
+          link.className = "btn-link";
+          link.href = href;
+          link.setAttribute("download", asset.filename);
+          link.textContent = "Download";
+          actions.appendChild(link);
+
+          top.appendChild(info);
+          top.appendChild(actions);
+
+          const shaRow = document.createElement("div");
+          shaRow.className = "sha-row";
+
+          const shaSpan = document.createElement("span");
+          shaSpan.className = "sha-code";
+          shaSpan.textContent = "SHA-256: " + asset.sha256;
+
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "btn-copy";
+          copyBtn.textContent = "Copy SHA-256";
+          copyBtn.addEventListener("click", async () => {
+            try {
+              await navigator.clipboard.writeText(asset.sha256);
+              copyBtn.textContent = "Copied";
+              setTimeout(() => { copyBtn.textContent = "Copy SHA-256"; }, 1800);
+            } catch {
+              copyBtn.textContent = "Copy failed";
+            }
+          });
+
+          shaRow.appendChild(shaSpan);
+          shaRow.appendChild(copyBtn);
+
+          row.appendChild(top);
+          row.appendChild(shaRow);
+          assetsList.appendChild(row);
+        }
+
+        if (data.notes && String(data.notes).trim()) {
+          notesWrap.hidden = false;
+          notesBox.textContent = String(data.notes).trim();
+        } else {
+          notesWrap.hidden = true;
+        }
+      }
+
+      async function fetchManifest(baseDirUrl, channel) {
+        const manifestUrl = new URL("./" + channel + "/latest.json", baseDirUrl).toString();
+        try {
+          const resp = await fetch(manifestUrl, { cache: "no-store" });
+          if (!resp.ok) return null;
+          const data = await resp.json();
+          if (!data || data.schemaVersion !== 1 || !Array.isArray(data.assets)) return null;
+          return { data, manifestUrl };
+        } catch {
+          return null;
+        }
+      }
+
+      async function init() {
+        const baseDirUrl = getBaseDirUrl();
+        const [stable, beta] = await Promise.all([
+          fetchManifest(baseDirUrl, "stable"),
+          fetchManifest(baseDirUrl, "beta"),
+        ]);
+        manifests.stable = stable;
+        manifests.beta = beta;
+        tabStable.disabled = !stable;
+        tabBeta.disabled = !beta;
+
+        if (!stable && !beta) {
+          statusBox.className = "status-box is-err";
+          statusBox.textContent = "No desktop release manifests were found at this URL yet.";
+          return;
+        }
+
+        const paramChannel = new URLSearchParams(window.location.search).get("channel");
+        if (paramChannel === "beta" && beta) {
+          renderChannel("beta");
+        } else if (stable) {
+          renderChannel("stable");
+        } else {
+          renderChannel("beta");
+        }
+      }
+
+      tabStable.addEventListener("click", () => renderChannel("stable"));
+      tabBeta.addEventListener("click", () => renderChannel("beta"));
+
+      init();
+    })();
+  </script>
+</body>
+</html>

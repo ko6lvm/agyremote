@@ -212,5 +212,15 @@ if (window.location.protocol === "file:") {
     retryActiveProfile: () => ipcRenderer.invoke("agy:retry-active"),
     openConnectScreen: () => ipcRenderer.invoke("agy:open-connect"),
     getAppInfo: () => ipcRenderer.invoke("agy:get-app-info"),
+    saveUpdateSettings: (payload) => ipcRenderer.invoke("agy:save-update-settings", payload),
+    checkForUpdates: () => ipcRenderer.invoke("agy:check-updates"),
+    installUpdate: () => ipcRenderer.invoke("agy:install-update"),
+    openExternalUrl: (url) => ipcRenderer.invoke("agy:open-external", url),
+    onUpdateState: (callback) => {
+      if (typeof callback !== "function") return () => {};
+      const listener = (_event, state) => callback(state);
+      ipcRenderer.on("agy:update-state", listener);
+      return () => ipcRenderer.removeListener("agy:update-state", listener);
+    },
   });
 }

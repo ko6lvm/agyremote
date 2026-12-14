@@ -15,6 +15,7 @@ const UNSAFE_HEADER_NAMES = new Set([
 ]);
 
 const HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const VALID_UPDATE_CHANNELS = new Set(["stable", "beta"]);
 
 const DEFAULT_WINDOW_BOUNDS = Object.freeze({
   width: 1220,
@@ -142,6 +143,73 @@ function normalizeServerUrl(raw) {
   parsed.pathname = cleanPath || "/";
   const formatted = parsed.toString();
   return parsed.pathname === "/" && !parsed.search ? formatted.replace(/\/$/, "") : formatted;
+}
+
+/**
+ * Normalizes and validates an update feed URL.
+ * Empty input returns "". Non-loopback URLs strictly require https://.
+ */
+function normalizeUpdateFeedUrl(raw) {
+  const rawStr = String(raw ?? "");
+  if (/[\r\n\0]/.test(rawStr)) {
+    throw new Error("Update feed URL contains invalid control characters.");
+  }
+  const trimmed = rawStr.trim();
+  if (!trimmed) {
+    return "";
+  }
+
+  let candidate = trimmed;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate) && !/^[^/]+:\d+(\/|$)/.test(candidate)) {
+      throw new Error("Only https:// (or loopback http://) update feed URLs are supported.");
+    }
+    const hostToken = candidate.split("/")[0];
+    candidate = `${isLocalHostname(hostToken) ? "http" : "https"}://${candidate}`;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error("Invalid update feed URL.");
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Only https:// (or loopback http://) update feed URLs are supported.");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Embedded username/password credentials in update feed URL are not allowed.");
+  }
+  if (!parsed.hostname) {
+    throw new Error("Update feed URL must include a hostname.");
+  }
+  if (parsed.protocol === "http:" && !isLocalHostname(parsed.hostname)) {
+    throw new Error("Update feed URL must use https:// for non-loopback hosts.");
+  }
+
+  parsed.hash = "";
+  const cleanPath = parsed.pathname.replace(/\/+$/, "");
+  parsed.pathname = cleanPath || "/";
+  const formatted = parsed.toString();
+  return parsed.pathname === "/" && !parsed.search ? formatted.replace(/\/$/, "") : formatted;
+}
+
+/**
+ * Normalizes an update channel override ("stable", "beta", or null for default).
+ */
+function normalizeUpdateChannel(raw) {
+  if (raw == null || raw === "") {
+    return null;
+  }
+  const trimmed = String(raw).trim().toLowerCase();
+  if (!trimmed) {
+    return null;
+  }
+  if (!VALID_UPDATE_CHANNELS.has(trimmed)) {
+    throw new Error(`Invalid update channel "${raw}". Expected "stable" or "beta".`);
+  }
+  return trimmed;
 }
 
 function validateHeaderEntry(rawName, rawValue) {
@@ -384,6 +452,45 @@ class ProfileStore {
         height: DEFAULT_WINDOW_BOUNDS.height,
         isMaximized: false,
       },
+      updateSettings: {
+        feedUrlOverride: "",
+        channel: null,
+        autoCheckOnStartup: false,
+        skippedVersion: "",
+      },
+    };
+  }
+
+  _hydrateUpdateSettings(raw) {
+    const def = this._defaultData().updateSettings;
+    if (!raw || typeof raw !== "object") {
+      return def;
+    }
+    let feedUrlOverride = "";
+    if (typeof raw.feedUrlOverride === "string" && raw.feedUrlOverride.trim()) {
+      try {
+        feedUrlOverride = normalizeUpdateFeedUrl(raw.feedUrlOverride);
+      } catch {
+        feedUrlOverride = "";
+      }
+    }
+    let channel = null;
+    if (typeof raw.channel === "string" && raw.channel.trim()) {
+      try {
+        channel = normalizeUpdateChannel(raw.channel);
+      } catch {
+        channel = null;
+      }
+    }
+    let skippedVersion = "";
+    if (typeof raw.skippedVersion === "string" && !/[\r\n\0]/.test(raw.skippedVersion)) {
+      skippedVersion = raw.skippedVersion.trim().slice(0, 128);
+    }
+    return {
+      feedUrlOverride,
+      channel,
+      autoCheckOnStartup: Boolean(raw.autoCheckOnStartup),
+      skippedVersion,
     };
   }
 
@@ -428,6 +535,7 @@ class ProfileStore {
                 isMaximized: Boolean(parsed.windowBounds.isMaximized),
               }
             : this._defaultData().windowBounds,
+        updateSettings: this._hydrateUpdateSettings(parsed.updateSettings),
       };
     } catch {
       this.data = this._defaultData();
@@ -581,6 +689,38 @@ class ProfileStore {
     this.save();
     return this.getWindowBounds();
   }
+
+  getUpdateSettings() {
+    const s = this.data.updateSettings || this._defaultData().updateSettings;
+    return { ...s };
+  }
+
+  setUpdateSettings(patch = {}) {
+    if (!patch || typeof patch !== "object") {
+      throw new Error("Update settings patch must be an object.");
+    }
+    const current = this.getUpdateSettings();
+    const next = { ...current };
+    if (Object.prototype.hasOwnProperty.call(patch, "feedUrlOverride")) {
+      next.feedUrlOverride = normalizeUpdateFeedUrl(patch.feedUrlOverride);
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, "channel")) {
+      next.channel = normalizeUpdateChannel(patch.channel);
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, "autoCheckOnStartup")) {
+      next.autoCheckOnStartup = Boolean(patch.autoCheckOnStartup);
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, "skippedVersion")) {
+      const rawSkip = String(patch.skippedVersion ?? "");
+      if (/[\r\n\0]/.test(rawSkip)) {
+        throw new Error("Skipped version contains invalid control characters.");
+      }
+      next.skippedVersion = rawSkip.trim().slice(0, 128);
+    }
+    this.data.updateSettings = next;
+    this.save();
+    return this.getUpdateSettings();
+  }
 }
 
 module.exports = {
@@ -588,6 +728,7 @@ module.exports = {
   MAC_TRAFFIC_LIGHT_POSITION,
   TITLEBAR_THEME_PALETTE,
   UNSAFE_HEADER_NAMES,
+  VALID_UPDATE_CHANNELS,
   WIN_TITLEBAR_OVERLAY_HEIGHT,
   clampWindowBounds,
   formatHeadersText,
@@ -596,6 +737,8 @@ module.exports = {
   getWindowsTitleBarOverlay,
   isMatchingServerOrigin,
   normalizeServerUrl,
+  normalizeUpdateChannel,
+  normalizeUpdateFeedUrl,
   parseCustomHeaders,
   ProfileStore,
   sanitizeTitleBarOverlayColors,

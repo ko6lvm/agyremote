@@ -1,6 +1,6 @@
 {
   "name": "agyremote-desktop",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "license": "AGPL-3.0-or-later",
   "description": "Standalone desktop client for AgyRemote",
@@ -9,7 +9,7 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/config.js && node --check src/connect.js && node --check src/offline.js",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/config.js && node --check src/updater.js && node --check src/connect.js && node --check src/offline.js && node --check scripts/build_update_manifest.js",
     "test": "node --test test/*.test.js",
     "dist:win": "electron-builder --win --x64 --publish never",
     "dist:mac": "electron-builder --mac --arm64 --publish never",

@@ -18,6 +18,8 @@ const {
   getWindowsTitleBarOverlay,
   isMatchingServerOrigin,
   normalizeServerUrl,
+  normalizeUpdateChannel,
+  normalizeUpdateFeedUrl,
   parseCustomHeaders,
   sanitizeTitleBarOverlayColors,
 } = require("../src/config");
@@ -279,5 +281,80 @@ test("getWindowsTitleBarOverlay and sanitizeTitleBarOverlayColors validate opaqu
     { color: "#faf9f5", symbolColor: "#1a1917\r" },
   ]) {
     assert.equal(sanitizeTitleBarOverlayColors(invalid), null);
+  }
+});
+
+test("normalizeUpdateFeedUrl enforces https for non-loopback hosts and normalizes paths", () => {
+  assert.equal(normalizeUpdateFeedUrl(""), "");
+  assert.equal(normalizeUpdateFeedUrl("   "), "");
+  assert.equal(normalizeUpdateFeedUrl(null), "");
+  assert.equal(normalizeUpdateFeedUrl("updates.example.com/desktop/"), "https://updates.example.com/desktop");
+  assert.equal(normalizeUpdateFeedUrl("https://updates.example.com/"), "https://updates.example.com");
+  assert.equal(normalizeUpdateFeedUrl("127.0.0.1:8080/feed/"), "http://127.0.0.1:8080/feed");
+  assert.equal(normalizeUpdateFeedUrl("http://localhost:3000/"), "http://localhost:3000");
+
+  assert.throws(() => normalizeUpdateFeedUrl("http://updates.example.com"), /https:\/\//i);
+  assert.throws(() => normalizeUpdateFeedUrl("https://user:pass@updates.example.com"), /credentials/i);
+  assert.throws(() => normalizeUpdateFeedUrl("file:///tmp/latest.json"), /https/i);
+  assert.throws(() => normalizeUpdateFeedUrl("https://updates.example.com\r\n"), /control/i);
+});
+
+test("normalizeUpdateChannel validates stable, beta, or default null", () => {
+  assert.equal(normalizeUpdateChannel(null), null);
+  assert.equal(normalizeUpdateChannel(""), null);
+  assert.equal(normalizeUpdateChannel("  "), null);
+  assert.equal(normalizeUpdateChannel("Stable"), "stable");
+  assert.equal(normalizeUpdateChannel("BETA"), "beta");
+  assert.throws(() => normalizeUpdateChannel("nightly"), /invalid update channel/i);
+});
+
+test("ProfileStore migrates legacy configs and persists updateSettings atomically", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-desktop-upd-cfg-"));
+  try {
+    const configPath = path.join(tmpDir, "desktop_config.json");
+    // Simulate pre-v0.5.3 desktop_config.json with no updateSettings key
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        version: 1,
+        activeProfileId: null,
+        profiles: [],
+        windowBounds: { width: 1220, height: 800, isMaximized: false },
+      }),
+      "utf8",
+    );
+
+    const store = new ProfileStore({ configPath, platform: "linux" });
+    assert.deepEqual(store.getUpdateSettings(), {
+      feedUrlOverride: "",
+      channel: null,
+      autoCheckOnStartup: false,
+      skippedVersion: "",
+    });
+
+    const updated = store.setUpdateSettings({
+      feedUrlOverride: "https://cdn.example.com/agy/",
+      channel: "beta",
+      autoCheckOnStartup: true,
+      skippedVersion: "0.5.4+abc1234",
+    });
+    assert.deepEqual(updated, {
+      feedUrlOverride: "https://cdn.example.com/agy",
+      channel: "beta",
+      autoCheckOnStartup: true,
+      skippedVersion: "0.5.4+abc1234",
+    });
+
+    const reloaded = new ProfileStore({ configPath, platform: "linux" });
+    assert.deepEqual(reloaded.getUpdateSettings(), updated);
+
+    // Invalid feed URL does not corrupt existing persisted settings
+    assert.throws(
+      () => reloaded.setUpdateSettings({ feedUrlOverride: "http://insecure.example.com" }),
+      /https:\/\//i,
+    );
+    assert.deepEqual(reloaded.getUpdateSettings(), updated);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

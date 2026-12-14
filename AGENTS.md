@@ -6,9 +6,9 @@ Compact master index and hard invariants for AI agents maintaining **AgyRemote**
 
 ## 1. Repository At-a-Glance
 
-- **Versions**: Hub/Backend & Web SPA **`v0.4.11`** ([package.json](package.json)) · Electron Desktop **`v0.5.2`** ([desktop/package.json](desktop/package.json)) · Android WebView Shell **`v0.6.6` (`versionCode 23`)** ([native/androidApp/build.gradle.kts](native/androidApp/build.gradle.kts)).
+- **Versions**: Hub/Backend & Web SPA **`v0.4.11`** ([package.json](package.json)) · Electron Desktop **`v0.5.3`** ([desktop/package.json](desktop/package.json)) · Android WebView Shell **`v0.6.6` (`versionCode 23`)** ([native/androidApp/build.gradle.kts](native/androidApp/build.gradle.kts)).
 - **Stack**: Zero external `npm` deps in root (Node.js 22+ ESM with explicit `.js` imports, Python 3 stdlib PTY/ConPTY + Windows inbox PowerShell, vanilla browser HTML/CSS/ESM). Isolated devDeps in `desktop/` (`electron ^45.6.1`, `electron-builder ^26.18.0`); isolated Android/JVM Gradle deps in [native/gradle/libs.versions.toml](native/gradle/libs.versions.toml).
-- **Verified Test Totals**: Root `npm test` = **31 files / 189 cases** · Android `:core:test` = **4 suites / 11 `@Test` cases** · Desktop `npm test` = **1 file / 8 cases**.
+- **Verified Test Totals**: Root `npm test` = **31 files / 189 cases** · Android `:core:test` = **4 suites / 11 `@Test` cases** · Desktop `npm test` = **2 files / 17 cases**.
 
 ---
 
@@ -22,8 +22,8 @@ Compact master index and hard invariants for AI agents maintaining **AgyRemote**
 | [docs/FEDERATION.md](docs/FEDERATION.md) | `node_registry.js`, `node_tunnel.js`, `spoke_agent.js`, `spoke_updater.js`, `customizations_sync.js`, `autostart.js` | 3-lane `PriorityWsSender`, `AgyNode` auth/rate-limiter isolation, ID scoping, offline cache, `--lock-machine-config`, Hub auto-update, global rules/skills sync, autostart builders |
 | [docs/USAGE_QUOTA_AND_STORAGE.md](docs/USAGE_QUOTA_AND_STORAGE.md) | `usage.js`, `composite_usage.js`, `pricing.js`, `quota.js`, `storage_retention.js`, `usage_ui.js` | Dedup, Safety Monitors (`S2`/`S3`), `8` `RATE_SPECS`, `agy usage` calibration & expiry, `state.sqlite` WAL ledger & tombstones, symlink/ledger cleanup safety |
 | [docs/WEB_UI.md](docs/WEB_UI.md) | `public/*` (`index.html`, `app.js`, `styles.css`, `usage_ui.js`, `math_renderer.js`, `terminal_emulator.js`, `login.html`) | Hot reload, CSS restraint bans, file/13-section maps, palette/appearance/Claude tokens, primitives, Option A draft picker, `MockEl` VM recipes, sync hooks |
-| [docs/NATIVE_AND_DESKTOP.md](docs/NATIVE_AND_DESKTOP.md) | `native/*`, `desktop/*`, `.github/workflows/*.yml` | Gradle `-PenableAndroid`, `:core` + Android WebView shell (`v0.6.6`) & Electron (`v0.5.2`) maps, origin-gated JS bridges, `v0.5.0` migration, CI pitfalls |
-| [docs/TESTING.md](docs/TESTING.md) | Writing/running any tests or CI checks | Complete catalog of all 31 JS, 4 Android Core, and 1 Electron test files + exact check/restraint commands |
+| [docs/NATIVE_AND_DESKTOP.md](docs/NATIVE_AND_DESKTOP.md) | `native/*`, `desktop/*`, `.github/workflows/*.yml` | Gradle `-PenableAndroid`, `:core` + Android WebView shell (`v0.6.6`) & Electron (`v0.5.3` + custom R2 updater) maps, origin-gated JS bridges, `v0.5.0` migration, CI pitfalls |
+| [docs/TESTING.md](docs/TESTING.md) | Writing/running any tests or CI checks | Complete catalog of all 31 JS, 4 Android Core, and 2 Electron test files + exact check/restraint commands |
 
 ---
 
@@ -32,7 +32,7 @@ Compact master index and hard invariants for AI agents maintaining **AgyRemote**
 - **Root**: [server.js](server.js), [package.json](package.json), [LICENSE](LICENSE), [AGENTS.md](AGENTS.md), [README.md](README.md), `.github/workflows/{server-web,desktop,android}.yml`.
 - **Backend (`lib/`)**: `acp_bridge.js`, `auth.js`, `autostart.js`, `chat_meta.js`, `composite_usage.js`, `config.js`, `customizations_sync.js`, `event_normalizer.js`, `handoff.js`, `model_state.js`, `node_registry.js`, `node_tunnel.js`, `pricing.js`, `projects.js`, `provider_registry.js`, `quota.js`, `spoke_agent.js`, `spoke_updater.js`, `state_store.js`, `storage_retention.js`, `swarm.js`, `terminal.js`, `threads.js`, `transcript_reader.js`, `transcript_watcher.js`, `usage.js`, `workspace.js`, `ws.js`, `ws_client.js`, plus `pty_helper.py`, `win_conpty_helper.py`, `win_conpty_helper.ps1`.
 - **Web SPA (`public/`)**: `index.html`, `app.js`, `styles.css`, `usage_ui.js`, `math_renderer.js`, `terminal_emulator.js`, `login.html`, `manifest.json`, `icon.svg`.
-- **Electron (`desktop/`)**: `package.json`, `src/{config.js,connect.html,connect.js,main.js,offline.html,offline.js,preload.js,styles.css}`, `test/config.test.js`, `assets/icon.{icns,ico,png}`.
+- **Electron (`desktop/`)**: `package.json`, `src/{config.js,connect.html,connect.js,main.js,offline.html,offline.js,preload.js,styles.css,update_defaults.json,updater.js}`, `scripts/{build_update_manifest.js,download_page.html}`, `test/{config,updater}.test.js`, `assets/icon.{icns,ico,png}`.
 - **Android WebView Shell (`native/`)**: `settings.gradle.kts`, `build.gradle.kts`, `gradle/libs.versions.toml`, `core/src/main/kotlin/org/ko6lvm/agyremote/core/{UrlNormalizer,HostProfileModels,AcpNotificationEvent,HapticKind}.kt` + 4 test suites in `core/src/test/...`, `androidApp/src/main/kotlin/org/ko6lvm/agyremote/android/{MainActivity,AgyAndroidBridge,AndroidHostStorage,AcpForegroundService,BackgroundAcpWatcher,NotificationHelper,PermissionActionReceiver,BiometricGate}.kt`, plus `androidApp/src/main/assets/{connect.html,connect.js,offline.html,offline.js,styles.css}` & `res/`.
 - **Tests (`test/`)**: 31 zero-dep `.test.js` files (`acp_bridge`, `auth`, `autostart`, `chat_meta`, `customizations_sync`, `event_normalizer`, `frontend_syntax`, `handoff`, `math_renderer`, `model_state`, `node_federation`, `node_tunnel`, `pricing`, `projects`, `projects_api`, `provider_registry`, `quota`, `spoke_updater`, `state_store`, `storage_retention`, `swarm`, `terminal`, `terminal_emulator`, `threads`, `transcript_reader`, `transcript_watcher`, `usage`, `usage_ui`, `workspace`, `ws`, `ws_client`).
 
@@ -98,7 +98,7 @@ npm test
 
 # 3. Electron desktop checks (when modifying desktop/)
 cd desktop && npm run check && npm test && cd ..
-! grep -nE "color-mix\(|--[a-z0-9-]+-soft|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter" desktop/src/styles.css
+! grep -nE "color-mix\(|--[a-z0-9-]+-soft|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter" desktop/src/styles.css desktop/scripts/download_page.html
 
 # 4. Android Core pure-JVM tests (4 suites, 11 cases, when modifying native/)
 cd native && ./gradlew -PenableAndroid=false :core:test --rerun-tasks --no-daemon --max-workers=2 --console=plain && cd ..

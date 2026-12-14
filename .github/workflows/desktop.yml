@@ -58,9 +58,43 @@ jobs:
       - name: Desktop CSS restraint check
         if: matrix.platform == 'linux'
         run: |
-          if grep -nE "color-mix\(|--[a-z0-9-]+-soft|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter" desktop/src/styles.css; then
+          if grep -nE "color-mix\(|--[a-z0-9-]+-soft|text-transform:\s*uppercase|font-weight:\s*(600|700)\b|\bblur\(|backdrop-filter" desktop/src/styles.css desktop/scripts/download_page.html; then
             exit 1
           fi
+      - name: Write build-time update defaults
+        working-directory: desktop
+        shell: bash
+        env:
+          FEED_URL: ${{ vars.DESKTOP_UPDATE_URL }}
+          BUILD_REF: ${{ github.ref_name }}
+          BUILD_SHA: ${{ github.sha }}
+        run: |
+          node - <<'EOF'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const { normalizeUpdateFeedUrl } = require("./src/config");
+          let feedUrl = "";
+          if (process.env.FEED_URL) {
+            try {
+              feedUrl = normalizeUpdateFeedUrl(process.env.FEED_URL);
+            } catch (err) {
+              console.warn("Ignoring invalid DESKTOP_UPDATE_URL:", err.message);
+              feedUrl = "";
+            }
+          }
+          const channel = process.env.BUILD_REF === "beta" ? "beta" : "stable";
+          const defaults = {
+            feedUrl,
+            channel,
+            commitSha: String(process.env.BUILD_SHA || "").trim().toLowerCase(),
+            builtAt: new Date().toISOString(),
+          };
+          fs.writeFileSync(
+            path.join("src", "update_defaults.json"),
+            JSON.stringify(defaults, null, 2) + "\n",
+            "utf8",
+          );
+          EOF
       - name: Build Electron package
         working-directory: desktop
         env:
@@ -101,3 +135,104 @@ jobs:
           name: ${{ matrix.artifact_name }}
           if-no-files-found: error
           path: desktop/dist/*.dmg
+
+  publish-r2:
+    name: Publish Desktop Updates (Cloudflare R2)
+    needs: desktop-app
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Download built desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: agyremote-desktop-*
+          path: staged-artifacts
+      - name: Publish Desktop Manifest & Installers to R2
+        shell: bash
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_PREFIX: ${{ vars.R2_PREFIX }}
+        run: |
+          set -euo pipefail
+          if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ] || [ -z "$R2_BUCKET" ]; then
+            echo "Skipping Cloudflare R2 publish (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, or R2_BUCKET not set)"
+            exit 0
+          fi
+
+          if ! command -v aws >/dev/null 2>&1; then
+            echo "AWS CLI not found on runner" >&2
+            exit 1
+          fi
+
+          CHANNEL="stable"
+          if [ "${GITHUB_REF_NAME:-}" = "beta" ]; then
+            CHANNEL="beta"
+          fi
+
+          VERSION="$(node -p "require('./desktop/package.json').version")"
+          NOTES_FILE="$RUNNER_TEMP/desktop-release-notes.txt"
+          OUT_DIR="$RUNNER_TEMP/r2-publish"
+          trap 'rm -rf "$NOTES_FILE" "$OUT_DIR"' EXIT
+          rm -rf "$OUT_DIR"
+
+          {
+            echo "Branch: ${GITHUB_REF_NAME} (${GITHUB_SHA::7})"
+            echo ""
+            git log -1 --pretty="format:%s%n%n%b"
+          } | head -c 4000 > "$NOTES_FILE"
+
+          node desktop/scripts/build_update_manifest.js \
+            --dist-dir staged-artifacts \
+            --out-dir "$OUT_DIR" \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            --commit "${GITHUB_SHA}" \
+            --notes-file "$NOTES_FILE"
+
+          PREFIX="$(printf '%s' "${R2_PREFIX:-}" | sed 's#^/*##; s#/*$##')"
+          if [ -n "$PREFIX" ]; then
+            S3_BASE="s3://${R2_BUCKET}/${PREFIX}"
+          else
+            S3_BASE="s3://${R2_BUCKET}"
+          fi
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+
+          export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
+          export AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+          export AWS_DEFAULT_REGION="auto"
+          export AWS_EC2_METADATA_DISABLED="true"
+          export AWS_REQUEST_CHECKSUM_CALCULATION="when_required"
+          export AWS_RESPONSE_CHECKSUM_VALIDATION="when_required"
+
+          # 1. Upload immutable versioned installers before updating latest.json
+          aws s3 cp \
+            "${OUT_DIR}/${CHANNEL}/releases/" \
+            "${S3_BASE}/${CHANNEL}/releases/" \
+            --endpoint-url "$ENDPOINT" \
+            --recursive \
+            --cache-control "public, max-age=31536000, immutable"
+
+          # 2. Upload channel manifest with short cache TTL
+          aws s3 cp \
+            "${OUT_DIR}/${CHANNEL}/latest.json" \
+            "${S3_BASE}/${CHANNEL}/latest.json" \
+            --endpoint-url "$ENDPOINT" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "public, max-age=60, must-revalidate"
+
+          # 3. Upload static browser download page
+          aws s3 cp \
+            "${OUT_DIR}/index.html" \
+            "${S3_BASE}/index.html" \
+            --endpoint-url "$ENDPOINT" \
+            --content-type "text/html; charset=utf-8" \
+            --cache-control "public, max-age=60, must-revalidate"

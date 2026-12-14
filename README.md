@@ -6,7 +6,7 @@
 
 <h1 align="center">AgyRemote</h1>
 
-<p align="center">The self-hosted control plane for Antigravity ACP and OpenCode.</p>
+<p align="center">Yet another ACP client for Antigravity and OpenCode.</p>
 
 <p align="center">
   <a href="#quick-start"><strong>Quick start</strong></a> ·
@@ -81,7 +81,7 @@ node server.js --install-autostart
 
 ### Desktop app
 
-Standalone sandboxed Electron clients live in [`desktop/`](./desktop) and are built in CI for macOS, Windows, and Linux:
+Standalone sandboxed Electron clients (`v0.5.3`) live in [`desktop/`](./desktop), support self-updates from your own HTTPS link or Cloudflare R2 bucket (`stable` & `beta` channels, SHA-256 verified, with a static download page), and are built in CI for macOS, Windows, and Linux:
 
 | Platform       | Output                    | Build from source                            |
 | -------------- | ------------------------- | -------------------------------------------- |
