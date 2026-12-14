@@ -358,7 +358,7 @@ test("buildUpdateBundle stages all 5 desktop installer types, emits latest.json 
       ["agyremote-desktop-windows/AgyRemote-0.5.3-portable.exe", "win-portable"],
       ["agyremote-desktop-windows/AgyRemote-Setup-0.5.3.exe.blockmap", "ignored-blockmap"],
       ["agyremote-desktop-macos/AgyRemote-0.5.3-macos-arm64.dmg", "mac-dmg"],
-      ["agyremote-desktop-linux/AgyRemote-0.5.3-linux-x64.AppImage", "linux-appimage"],
+      ["agyremote-desktop-linux/AgyRemote-0.5.3-linux-x86_64.AppImage", "linux-appimage"],
       ["agyremote-desktop-linux/agyremote-desktop_0.5.3_amd64.deb", "linux-deb"],
     ];
 
@@ -367,6 +367,24 @@ test("buildUpdateBundle stages all 5 desktop installer types, emits latest.json 
     }
 
     assert.equal(classifyArtifact("AgyRemote-Setup-0.5.3.exe.blockmap"), null);
+    assert.deepEqual(classifyArtifact("AgyRemote-0.5.3-linux-x86_64.AppImage"), {
+      platform: "linux",
+      arch: "x64",
+      packageType: "appimage",
+      filename: "AgyRemote-0.5.3-linux-x86_64.AppImage",
+    });
+    assert.deepEqual(classifyArtifact("AgyRemote-0.5.3-linux-x64.AppImage"), {
+      platform: "linux",
+      arch: "x64",
+      packageType: "appimage",
+      filename: "AgyRemote-0.5.3-linux-x64.AppImage",
+    });
+    assert.deepEqual(classifyArtifact("AgyRemote-0.5.3-linux-aarch64.AppImage"), {
+      platform: "linux",
+      arch: "arm64",
+      packageType: "appimage",
+      filename: "AgyRemote-0.5.3-linux-aarch64.AppImage",
+    });
 
     const outDir = path.join(tmpDir, "r2-out");
     const built = buildUpdateBundle({

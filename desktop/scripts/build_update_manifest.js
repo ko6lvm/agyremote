@@ -8,6 +8,14 @@ const { parseSemver, validateSafeFilename } = require("../src/updater");
 
 const DEFAULT_DOWNLOAD_PAGE_PATH = path.join(__dirname, "download_page.html");
 
+function normalizeArchToken(rawArch) {
+  const lower = String(rawArch || "").trim().toLowerCase();
+  if (lower === "arm64" || lower === "aarch64") return "arm64";
+  if (lower === "x64" || lower === "x86_64" || lower === "amd64") return "x64";
+  if (lower === "universal") return "universal";
+  return lower;
+}
+
 /**
  * Classifies a built desktop installer file by platform, arch, and packageType.
  * Returns null for auxiliary files (.blockmap, .yml, manifests, etc.).
@@ -23,14 +31,14 @@ function classifyArtifact(filePath) {
     return { platform: "win32", arch: "x64", packageType: "portable", filename };
   }
 
-  const macMatch = filename.match(/^AgyRemote-.*-macos-(arm64|x64|universal)\.dmg$/i);
+  const macMatch = filename.match(/^AgyRemote-.*-macos-(arm64|aarch64|x64|x86_64|universal)\.dmg$/i);
   if (macMatch) {
-    return { platform: "darwin", arch: macMatch[1].toLowerCase(), packageType: "dmg", filename };
+    return { platform: "darwin", arch: normalizeArchToken(macMatch[1]), packageType: "dmg", filename };
   }
 
-  const appImageMatch = filename.match(/^AgyRemote-.*-linux-(x64|arm64)\.AppImage$/i);
+  const appImageMatch = filename.match(/^AgyRemote-.*-linux-(x64|x86_64|amd64|arm64|aarch64)\.AppImage$/i);
   if (appImageMatch) {
-    return { platform: "linux", arch: appImageMatch[1].toLowerCase(), packageType: "appimage", filename };
+    return { platform: "linux", arch: normalizeArchToken(appImageMatch[1]), packageType: "appimage", filename };
   }
 
   if (/\.deb$/i.test(filename)) {
