@@ -3,28 +3,29 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AgyRemote Desktop Downloads</title>
+  <title>AgyRemote</title>
   <style>
     :root {
-      color-scheme: light dark;
-      --bg-canvas: light-dark(#ffffff, #0b0b0c);
-      --bg-sidebar: light-dark(#f5f5f5, #050506);
-      --bg-surface: light-dark(#ffffff, #151517);
-      --bg-surface-hover: light-dark(#efefef, #1f1f22);
-      --bg-input: light-dark(#f7f7f7, #101012);
-      --border: light-dark(#e2e2e2, #28282b);
-      --border-subtle: light-dark(#ececec, #1d1d20);
-      --border-strong: light-dark(#cccccc, #3b3b40);
-      --text-primary: light-dark(#161616, #f0f0f2);
-      --text-secondary: light-dark(#5c5c5c, #a0a0a8);
-      --text-muted: light-dark(#858585, #73737c);
-      --accent: light-dark(#6d4eb3, #a78bfa);
-      --accent-hover: light-dark(#5b3e9c, #b9a2fc);
-      --accent-fg: light-dark(#ffffff, #1a1917);
-      --tint-red: light-dark(#fbeeee, #301c1c);
-      --red: light-dark(#b33232, #ee7c73);
-      --shadow-sm: light-dark(0 2px 8px rgba(26, 25, 23, 0.06), 0 4px 12px rgba(0, 0, 0, 0.25));
-      --font-sans: "Google Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color-scheme: dark;
+      --bg-canvas: #050506;
+      --bg-grid-line: rgba(255, 255, 255, 0.042);
+      --bg-surface: #0c0c0f;
+      --bg-surface-hover: #17171d;
+      --bg-input: #08080a;
+      --border: #22222b;
+      --border-subtle: #18181f;
+      --border-strong: #343442;
+      --text-primary: #f4f4f6;
+      --text-secondary: #a1a1aa;
+      --text-muted: #71717a;
+      --cta-bg: #7c5ce6;
+      --cta-bg-hover: #8d71ee;
+      --cta-fg: #ffffff;
+      --accent: #a78bfa;
+      --accent-border: #6d4eb3;
+      --red: #ee7c73;
+      --tint-red: #2a1616;
+      --font-sans: "Google Sans", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       --font-mono: "Google Sans Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
 
@@ -32,9 +33,15 @@
       box-sizing: border-box;
     }
 
+    @media (prefers-reduced-motion: no-preference) {
+      html {
+        scroll-behavior: smooth;
+      }
+    }
+
     html, body {
       margin: 0;
-      min-height: 100%;
+      min-block-size: 100%;
       background: var(--bg-canvas);
       color: var(--text-primary);
       font-family: var(--font-sans);
@@ -43,81 +50,263 @@
     }
 
     .page-shell {
-      max-width: 780px;
-      margin: 0 auto;
-      padding: 32px 20px 48px;
+      position: relative;
+      min-block-size: 100dvb;
       display: flex;
       flex-direction: column;
-      gap: 18px;
+      overflow-x: clip;
+      background-color: var(--bg-canvas);
+      background-image:
+        radial-gradient(ellipse 65% 42% at 50% 18%, rgba(124, 92, 230, 0.14), transparent 72%),
+        radial-gradient(ellipse 78% 62% at 50% 34%, transparent 40%, var(--bg-canvas) 100%),
+        linear-gradient(to right, var(--bg-grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--bg-grid-line) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 56px 56px, 56px 56px;
+      background-position: center top, center top, center top, center top;
     }
 
-    .card {
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 22px;
-      box-shadow: var(--shadow-sm);
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-
-    .header-row {
+    .topbar {
+      position: relative;
+      z-index: 2;
+      inline-size: 100%;
+      max-inline-size: 1120px;
+      margin-inline: auto;
+      padding: 20px 28px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 14px;
-      flex-wrap: wrap;
+      gap: 16px;
     }
 
-    .brand-wrap {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
-
-    .brand-badge {
-      width: 38px;
-      height: 38px;
-      border-radius: 10px;
-      background: var(--bg-sidebar);
-      border: 1px solid var(--border);
+    .brand-link {
       display: inline-flex;
       align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-
-    .brand-badge svg {
-      width: 22px;
-      height: 22px;
-      fill: none;
-      stroke: var(--accent);
-      stroke-width: 2;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-    }
-
-    h1 {
-      margin: 0;
-      font-size: 19px;
+      gap: 9px;
+      line-height: 1;
+      color: var(--text-primary);
+      text-decoration: none;
+      font-size: 15.5px;
       font-weight: 500;
       letter-spacing: -0.01em;
     }
 
-    .subtitle {
-      margin: 3px 0 0;
-      font-size: 13px;
+    .brand-mark {
+      inline-size: 20px;
+      block-size: 20px;
+      display: block;
+      flex-shrink: 0;
+      color: var(--accent);
+    }
+
+    .top-nav {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      flex-wrap: wrap;
+    }
+
+    .nav-item {
+      appearance: none;
+      background: transparent;
+      border: 0;
+      padding: 0;
+      margin: 0;
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      font-weight: 400;
       color: var(--text-secondary);
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      transition: color 0.15s ease;
+    }
+
+    .nav-item:hover {
+      color: var(--accent);
+    }
+
+    .nav-icon {
+      inline-size: 14px;
+      block-size: 14px;
+      display: block;
+      flex-shrink: 0;
+    }
+
+    .hero {
+      position: relative;
+      z-index: 2;
+      inline-size: 100%;
+      max-inline-size: 980px;
+      margin-inline: auto;
+      min-block-size: min(74dvb, 640px);
+      padding: 48px 24px 56px;
+      display: grid;
+      place-items: center;
+    }
+
+    .hero-content {
+      max-inline-size: 720px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 20px;
+    }
+
+    .hero-title {
+      margin: 0;
+      font-size: clamp(2.5rem, 6.1vw, 4.65rem);
+      font-weight: 500;
+      line-height: 1.04;
+      letter-spacing: -0.04em;
+      color: var(--text-primary);
+      text-wrap: balance;
+    }
+
+    .hero-subtitle {
+      margin: 0;
+      max-inline-size: 560px;
+      font-size: clamp(1rem, 1.8vw, 1.15rem);
+      line-height: 1.52;
+      color: var(--text-secondary);
+      text-wrap: pretty;
+    }
+
+    .cta-stack {
+      margin-block-start: 6px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .hero-cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 13px 26px;
+      border-radius: 12px;
+      border: 1px solid rgba(167, 139, 250, 0.35);
+      background: var(--cta-bg);
+      color: var(--cta-fg);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      font-weight: 500;
+      text-decoration: none;
+      box-shadow: 0 12px 34px rgba(124, 92, 230, 0.34);
+      cursor: pointer;
+      transition: background-color 0.15s ease, transform 0.15s ease;
+    }
+
+    .hero-cta:hover {
+      background: var(--cta-bg-hover);
+      transform: translateY(-1px);
+    }
+
+    .hero-cta svg {
+      inline-size: 18px;
+      block-size: 18px;
+      display: block;
+      flex-shrink: 0;
+    }
+
+    .cta-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+      text-decoration: none;
+      transition: color 0.15s ease;
+    }
+
+    .cta-secondary:hover {
+      color: var(--accent);
+    }
+
+    .cta-secondary svg {
+      inline-size: 15px;
+      block-size: 15px;
+      display: block;
+    }
+
+    .cta-meta {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .meta-link {
+      color: var(--text-secondary);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      text-decoration-color: var(--border-strong);
+      transition: color 0.15s ease, text-decoration-color 0.15s ease;
+    }
+
+    .meta-link:hover {
+      color: var(--accent);
+      text-decoration-color: var(--accent);
+    }
+
+    .version-tag {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--accent);
+    }
+
+    .downloads-section {
+      position: relative;
+      z-index: 2;
+      inline-size: 100%;
+      max-inline-size: 760px;
+      margin-inline: auto;
+      padding: 8px 20px 64px;
+    }
+
+    .downloads-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px 22px 22px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.52);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .downloads-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding-block-end: 14px;
+      border-block-end: 1px solid var(--border-subtle);
+    }
+
+    .downloads-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 500;
+      color: var(--text-primary);
     }
 
     .channel-tabs {
       display: inline-flex;
       padding: 3px;
-      border-radius: 10px;
+      border-radius: 9px;
       border: 1px solid var(--border);
-      background: var(--bg-sidebar);
-      gap: 4px;
+      background: var(--bg-input);
+      gap: 3px;
     }
 
     .channel-tab {
@@ -125,12 +314,12 @@
       border: 1px solid transparent;
       background: transparent;
       color: var(--text-secondary);
-      border-radius: 7px;
-      padding: 6px 12px;
+      border-radius: 6px;
+      padding: 5px 12px;
       font-family: var(--font-sans);
       font-size: 12.5px;
       font-weight: 500;
-      cursor: default;
+      cursor: pointer;
     }
 
     .channel-tab:hover:not(:disabled) {
@@ -138,13 +327,14 @@
     }
 
     .channel-tab.is-active {
-      background: var(--bg-surface);
-      border-color: var(--border);
-      color: var(--text-primary);
+      background: var(--bg-surface-hover);
+      border-color: var(--accent-border);
+      color: var(--accent);
     }
 
     .channel-tab:disabled {
-      opacity: 0.45;
+      opacity: 0.4;
+      cursor: default;
     }
 
     .meta-row {
@@ -152,83 +342,30 @@
       align-items: center;
       gap: 8px;
       flex-wrap: wrap;
-      font-size: 12.5px;
+      font-size: 12px;
       color: var(--text-secondary);
     }
 
     .pill {
-      font-size: 11.5px;
       font-family: var(--font-mono);
+      font-size: 11.5px;
       font-variant-numeric: tabular-nums;
-      color: var(--text-secondary);
       padding: 3px 9px;
       border-radius: 999px;
       border: 1px solid var(--border);
-      background: var(--bg-sidebar);
+      background: var(--bg-input);
+      color: var(--text-secondary);
     }
 
     .pill.is-accent {
-      border-color: var(--accent);
+      border-color: var(--accent-border);
       color: var(--accent);
-    }
-
-    .hero-box {
-      padding: 16px;
-      border-radius: 12px;
-      border: 1px solid var(--border);
-      background: var(--bg-input);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      flex-wrap: wrap;
-    }
-
-    .hero-title {
-      font-size: 14px;
-      font-weight: 500;
-      color: var(--text-primary);
-    }
-
-    .hero-meta {
-      margin-top: 3px;
-      font-size: 12px;
-      color: var(--text-secondary);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .btn-primary {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      padding: 9px 16px;
-      border-radius: 9px;
-      border: 1px solid var(--accent);
-      background: var(--accent);
-      color: var(--accent-fg);
-      font-family: var(--font-sans);
-      font-size: 13px;
-      font-weight: 500;
-      text-decoration: none;
-      cursor: pointer;
-    }
-
-    .btn-primary:hover {
-      background: var(--accent-hover);
-      border-color: var(--accent-hover);
-    }
-
-    .section-title {
-      margin: 0;
-      font-size: 13px;
-      font-weight: 500;
-      color: var(--text-secondary);
     }
 
     .assets-list {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 9px;
     }
 
     .asset-row {
@@ -256,19 +393,13 @@
     }
 
     .asset-sub {
+      margin-block-start: 2px;
       font-size: 12px;
       color: var(--text-secondary);
-      margin-top: 2px;
       font-variant-numeric: tabular-nums;
     }
 
-    .asset-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .btn-link {
+    .btn-download {
       display: inline-flex;
       align-items: center;
       padding: 6px 12px;
@@ -279,30 +410,13 @@
       font-size: 12.5px;
       font-weight: 500;
       text-decoration: none;
-      cursor: pointer;
+      transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
     }
 
-    .btn-link:hover {
+    .btn-download:hover {
       background: var(--bg-surface-hover);
-      border-color: var(--border-strong);
-    }
-
-    button.btn-copy {
-      appearance: none;
-      padding: 5px 10px;
-      border-radius: 7px;
-      border: 1px solid var(--border);
-      background: var(--bg-surface);
-      color: var(--text-secondary);
-      font-family: var(--font-sans);
-      font-size: 11.5px;
-      font-weight: 500;
-      cursor: default;
-    }
-
-    button.btn-copy:hover {
-      background: var(--bg-surface-hover);
-      color: var(--text-primary);
+      border-color: var(--accent-border);
+      color: var(--accent);
     }
 
     .sha-row {
@@ -321,23 +435,50 @@
       color: var(--text-secondary);
     }
 
+    .btn-copy {
+      appearance: none;
+      padding: 4px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .btn-copy:hover {
+      background: var(--bg-surface-hover);
+      border-color: var(--accent-border);
+      color: var(--accent);
+    }
+
+    .notes-label {
+      margin: 0 0 6px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
     .notes-box {
-      padding: 12px 14px;
+      margin: 0;
+      padding: 12px;
       border-radius: 10px;
       border: 1px solid var(--border-subtle);
-      background: var(--bg-sidebar);
+      background: var(--bg-input);
+      font-family: var(--font-sans);
       font-size: 12.5px;
       line-height: 1.5;
       color: var(--text-secondary);
       white-space: pre-wrap;
-      margin: 0;
     }
 
     .status-box {
       padding: 12px 14px;
       border-radius: 10px;
       border: 1px solid var(--border);
-      background: var(--bg-sidebar);
+      background: var(--bg-input);
       font-size: 13px;
       color: var(--text-secondary);
     }
@@ -348,66 +489,158 @@
       color: var(--text-primary);
     }
 
+    @media (max-width: 720px) {
+      .topbar {
+        padding: 16px 18px;
+      }
+
+      .top-nav {
+        gap: 14px;
+      }
+
+      .hero {
+        min-block-size: auto;
+        padding: 40px 18px 36px;
+      }
+
+      .downloads-section {
+        padding: 4px 14px 48px;
+      }
+
+      .downloads-card {
+        padding: 16px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .hero-cta,
+      .nav-item,
+      .cta-secondary,
+      .meta-link,
+      .btn-download {
+        transition: none;
+      }
+      .hero-cta:hover {
+        transform: none;
+      }
+    }
+
     [hidden] {
       display: none !important;
     }
   </style>
 </head>
 <body>
-  <main class="page-shell">
-    <section class="card">
-      <header class="header-row">
-        <div class="brand-wrap">
-          <div class="brand-badge" aria-hidden="true">
-            <svg viewBox="0 0 24 24">
-              <path d="M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.5l-1.9-5.9L4 10.7l6.1-1.9L12 3z"/>
-            </svg>
+  <div class="page-shell">
+    <header class="topbar">
+      <a class="brand-link" href="./">
+        <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2 2-6z"/>
+        </svg>
+        <span>AgyRemote</span>
+      </a>
+
+      <nav class="top-nav" aria-label="Primary">
+        <a class="nav-item" href="https://github.com/ko6lvm/agyremote#documentation" target="_blank" rel="noopener noreferrer">Docs</a>
+        <a class="nav-item" href="#downloads">Downloads</a>
+        <a class="nav-item" href="https://github.com/ko6lvm/agyremote" target="_blank" rel="noopener noreferrer">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.48 2 2 6.59 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.37-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.72 0 0 .84-.27 2.75 1.05A9.36 9.36 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.46.1 2.72.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.25C22 6.59 17.52 2 12 2z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="hero-content">
+          <h1 class="hero-title">AgyRemote</h1>
+
+          <p class="hero-subtitle">Yet another ACP client for Antigravity and OpenCode.</p>
+
+          <div class="cta-stack">
+            <a id="hero-cta" class="hero-cta" href="#downloads">
+              <svg id="os-icon-mac" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden>
+                <path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z"/>
+              </svg>
+              <svg id="os-icon-win" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden>
+                <path d="M3 5.5l7.5-1.03v7.03H3V5.5zm8.5-1.17L21 3v8.5h-9.5V4.33zM3 12.5h7.5v7.03L3 18.5v-6zm8.5 0H21V21l-9.5-1.33V12.5z"/>
+              </svg>
+              <svg id="os-icon-linux" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+                <polyline points="5 17 11 11 5 5"/>
+                <line x1="12" y1="18" x2="19" y2="18"/>
+              </svg>
+              <svg id="os-icon-generic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+              </svg>
+              <span id="hero-cta-label">Download Desktop App</span>
+            </a>
+
+            <a class="cta-secondary" href="https://github.com/ko6lvm/agyremote" target="_blank" rel="noopener noreferrer">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 2C6.48 2 2 6.59 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.37-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.72 0 0 .84-.27 2.75 1.05A9.36 9.36 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.46.1 2.72.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.25C22 6.59 17.52 2 12 2z"/>
+              </svg>
+              <span>Source on GitHub ↗</span>
+            </a>
+
+            <div class="cta-meta">
+              <span>Also on:</span>
+              <a class="meta-link" href="#downloads">All platforms &amp; SHA-256</a>
+              <span aria-hidden="true">·</span>
+              <a class="meta-link" href="https://github.com/ko6lvm/agyremote#android" target="_blank" rel="noopener noreferrer">Android</a>
+              <span id="hero-version-tag" class="version-tag" hidden></span>
+            </div>
           </div>
-          <div>
-            <h1>AgyRemote Desktop</h1>
-            <p class="subtitle">Download signed &amp; checksum-verified desktop builds for Windows, macOS, and Linux</p>
+        </div>
+      </section>
+
+      <section id="downloads" class="downloads-section" aria-labelledby="downloads-heading">
+        <div class="downloads-card">
+          <div class="downloads-header">
+            <h2 id="downloads-heading" class="downloads-title">All Platforms</h2>
+            <div class="channel-tabs" role="tablist" aria-label="Release channel">
+              <button id="tab-stable" class="channel-tab is-active" type="button" role="tab" aria-selected="true">Stable</button>
+              <button id="tab-beta" class="channel-tab" type="button" role="tab" aria-selected="false">Beta</button>
+            </div>
+          </div>
+
+          <div id="status-box" class="status-box">Loading release manifests…</div>
+
+          <div id="release-view" hidden>
+            <div class="meta-row" style="margin-block-end: 12px;">
+              <span id="meta-version" class="pill is-accent"></span>
+              <span id="meta-channel" class="pill"></span>
+              <span id="meta-commit" class="pill" hidden></span>
+              <span id="meta-date"></span>
+            </div>
+
+            <div id="assets-list" class="assets-list"></div>
+
+            <div id="notes-wrap" style="margin-block-start: 14px;" hidden>
+              <p class="notes-label">Release Notes</p>
+              <pre id="notes-box" class="notes-box"></pre>
+            </div>
           </div>
         </div>
-        <div class="channel-tabs" role="tablist" aria-label="Release channel">
-          <button id="tab-stable" class="channel-tab is-active" type="button" role="tab">Stable</button>
-          <button id="tab-beta" class="channel-tab" type="button" role="tab">Beta</button>
-        </div>
-      </header>
-
-      <div id="status-box" class="status-box">Loading release manifests…</div>
-
-      <div id="release-view" hidden>
-        <div class="meta-row" style="margin-bottom: 14px;">
-          <span id="meta-version" class="pill is-accent"></span>
-          <span id="meta-channel" class="pill"></span>
-          <span id="meta-commit" class="pill" hidden></span>
-          <span id="meta-date"></span>
-        </div>
-
-        <div id="hero-box" class="hero-box" hidden>
-          <div>
-            <div id="hero-title" class="hero-title">Recommended for this device</div>
-            <div id="hero-meta" class="hero-meta"></div>
-          </div>
-          <a id="hero-link" class="btn-primary" href="#" download>Download</a>
-        </div>
-
-        <div style="margin-top: 16px;">
-          <p class="section-title" style="margin-bottom: 10px;">All Platforms</p>
-          <div id="assets-list" class="assets-list"></div>
-        </div>
-
-        <div id="notes-wrap" style="margin-top: 16px;" hidden>
-          <p class="section-title" style="margin-bottom: 8px;">Release Notes</p>
-          <pre id="notes-box" class="notes-box"></pre>
-        </div>
-      </div>
-    </section>
-  </main>
+      </section>
+    </main>
+  </div>
 
   <script>
     (function () {
       "use strict";
+
+      const heroCta = document.getElementById("hero-cta");
+      const heroCtaLabel = document.getElementById("hero-cta-label");
+      const heroVersionTag = document.getElementById("hero-version-tag");
+
+      const osIcons = {
+        darwin: document.getElementById("os-icon-mac"),
+        win32: document.getElementById("os-icon-win"),
+        linux: document.getElementById("os-icon-linux"),
+        generic: document.getElementById("os-icon-generic"),
+      };
 
       const tabStable = document.getElementById("tab-stable");
       const tabBeta = document.getElementById("tab-beta");
@@ -417,10 +650,6 @@
       const metaChannel = document.getElementById("meta-channel");
       const metaCommit = document.getElementById("meta-commit");
       const metaDate = document.getElementById("meta-date");
-      const heroBox = document.getElementById("hero-box");
-      const heroTitle = document.getElementById("hero-title");
-      const heroMeta = document.getElementById("hero-meta");
-      const heroLink = document.getElementById("hero-link");
       const assetsList = document.getElementById("assets-list");
       const notesWrap = document.getElementById("notes-wrap");
       const notesBox = document.getElementById("notes-box");
@@ -429,14 +658,28 @@
       let activeChannel = "stable";
 
       function getBaseDirUrl() {
+        if (window.location.protocol === "file:") return "";
         const pathname = window.location.pathname || "/";
-        if (pathname.endsWith("/")) {
-          return new URL(".", window.location.href);
+        if (pathname.endsWith("/") || /\/[^/]+\.[a-z0-9]+$/i.test(pathname)) {
+          return new URL(".", window.location.href).toString();
         }
-        if (/\/[^/]+\.[a-z0-9]+$/i.test(pathname)) {
-          return new URL(".", window.location.href);
+        return new URL(pathname + "/", window.location.origin).toString();
+      }
+
+      function detectClientTarget() {
+        const ua = (navigator.userAgent || "").toLowerCase();
+        const uaDataPlatform = ((navigator.userAgentData && navigator.userAgentData.platform) || "").toLowerCase();
+        const combined = uaDataPlatform + " " + ua;
+        if (combined.includes("mac")) return { platform: "darwin", label: "macOS" };
+        if (combined.includes("win")) return { platform: "win32", label: "Windows" };
+        if (combined.includes("linux")) return { platform: "linux", label: "Linux" };
+        return null;
+      }
+
+      function setHeroOsIcon(platform) {
+        for (const [key, svg] of Object.entries(osIcons)) {
+          if (svg) svg.hidden = key !== (platform || "generic");
         }
-        return new URL(pathname + "/", window.location.origin);
       }
 
       function formatBytes(bytes) {
@@ -444,16 +687,6 @@
         const mb = bytes / (1024 * 1024);
         if (mb >= 1) return mb.toFixed(1) + " MB";
         return Math.max(1, Math.round(bytes / 1024)) + " KB";
-      }
-
-      function detectClientTarget() {
-        const ua = (navigator.userAgent || "").toLowerCase();
-        const uaDataPlatform = (navigator.userAgentData && navigator.userAgentData.platform || "").toLowerCase();
-        const combined = uaDataPlatform + " " + ua;
-        if (combined.includes("mac")) return { platform: "darwin", arch: "arm64", label: "macOS" };
-        if (combined.includes("win")) return { platform: "win32", arch: "x64", label: "Windows" };
-        if (combined.includes("linux")) return { platform: "linux", arch: "x64", label: "Linux" };
-        return null;
       }
 
       function describeAsset(asset) {
@@ -485,17 +718,61 @@
         }
       }
 
+      function updateHeroFromEntry(channel, entry) {
+        const detected = detectClientTarget();
+        setHeroOsIcon(detected ? detected.platform : "generic");
+
+        if (!entry) {
+          heroCta.href = "#downloads";
+          heroCta.removeAttribute("download");
+          heroCtaLabel.textContent = detected ? "Download for " + detected.label : "Download Desktop App";
+          heroVersionTag.hidden = true;
+          return;
+        }
+
+        const { data, manifestUrl } = entry;
+        const cleanVer = String(data.version || "").replace(/^[vV]/, "");
+        heroVersionTag.hidden = !cleanVer;
+        heroVersionTag.textContent = cleanVer ? "v" + cleanVer + " · " + channel : "";
+
+        const assets = Array.isArray(data.assets) ? data.assets : [];
+        let recommended = null;
+        if (detected) {
+          recommended =
+            assets.find((a) => a.platform === detected.platform && (a.packageType === "nsis" || a.packageType === "dmg" || a.packageType === "appimage")) ||
+            assets.find((a) => a.platform === detected.platform) ||
+            null;
+        }
+
+        const recHref = recommended ? resolveSafeAssetHref(recommended.url, manifestUrl) : null;
+        if (recommended && recHref) {
+          heroCta.href = recHref;
+          heroCta.setAttribute("download", recommended.filename);
+          heroCtaLabel.textContent = "Download for " + detected.label;
+        } else {
+          heroCta.href = "#downloads";
+          heroCta.removeAttribute("download");
+          heroCtaLabel.textContent = detected ? "Download for " + detected.label : "Download Desktop App";
+        }
+      }
+
       function renderChannel(channel) {
         activeChannel = channel;
         tabStable.classList.toggle("is-active", channel === "stable");
         tabBeta.classList.toggle("is-active", channel === "beta");
+        tabStable.setAttribute("aria-selected", channel === "stable" ? "true" : "false");
+        tabBeta.setAttribute("aria-selected", channel === "beta" ? "true" : "false");
 
         const entry = manifests[channel];
+        updateHeroFromEntry(channel, entry);
+
         if (!entry) {
           releaseView.hidden = true;
           statusBox.hidden = false;
           statusBox.className = "status-box is-err";
-          statusBox.textContent = "No builds published yet for the " + channel + " channel.";
+          statusBox.textContent = window.location.protocol === "file:"
+            ? "Release manifests load automatically once hosted at your R2 domain."
+            : "No builds published yet for the " + channel + " channel.";
           return;
         }
 
@@ -519,27 +796,6 @@
         }
 
         const assets = Array.isArray(data.assets) ? data.assets : [];
-        const detected = detectClientTarget();
-        let recommended = null;
-        if (detected) {
-          recommended =
-            assets.find((a) => a.platform === detected.platform && (a.packageType === "nsis" || a.packageType === "dmg" || a.packageType === "appimage")) ||
-            assets.find((a) => a.platform === detected.platform) ||
-            null;
-        }
-
-        const recHref = recommended ? resolveSafeAssetHref(recommended.url, manifestUrl) : null;
-        if (recommended && recHref) {
-          heroBox.hidden = false;
-          heroTitle.textContent = "Download for " + detected.label;
-          heroMeta.textContent = recommended.filename + " · " + formatBytes(recommended.size);
-          heroLink.href = recHref;
-          heroLink.setAttribute("download", recommended.filename);
-          heroLink.textContent = "Download v" + String(data.version || "").replace(/^[vV]/, "");
-        } else {
-          heroBox.hidden = true;
-        }
-
         assetsList.textContent = "";
         for (const asset of assets) {
           const href = resolveSafeAssetHref(asset.url, manifestUrl);
@@ -561,18 +817,14 @@
           info.appendChild(title);
           info.appendChild(sub);
 
-          const actions = document.createElement("div");
-          actions.className = "asset-actions";
-
           const link = document.createElement("a");
-          link.className = "btn-link";
+          link.className = "btn-download";
           link.href = href;
           link.setAttribute("download", asset.filename);
           link.textContent = "Download";
-          actions.appendChild(link);
 
           top.appendChild(info);
-          top.appendChild(actions);
+          top.appendChild(link);
 
           const shaRow = document.createElement("div");
           shaRow.className = "sha-row";
@@ -612,6 +864,7 @@
       }
 
       async function fetchManifest(baseDirUrl, channel) {
+        if (!baseDirUrl) return null;
         const manifestUrl = new URL("./" + channel + "/latest.json", baseDirUrl).toString();
         try {
           const resp = await fetch(manifestUrl, { cache: "no-store" });
@@ -625,6 +878,7 @@
       }
 
       async function init() {
+        updateHeroFromEntry(activeChannel, null);
         const baseDirUrl = getBaseDirUrl();
         const [stable, beta] = await Promise.all([
           fetchManifest(baseDirUrl, "stable"),
@@ -636,8 +890,7 @@
         tabBeta.disabled = !beta;
 
         if (!stable && !beta) {
-          statusBox.className = "status-box is-err";
-          statusBox.textContent = "No desktop release manifests were found at this URL yet.";
+          renderChannel("stable");
           return;
         }
 
