@@ -3527,3 +3527,518 @@ test("AcpBridge emits incremental tailPatch deltas that coalesce cleanly and rec
     fs.rmSync(geminiRoot, { recursive: true, force: true });
   }
 });
+
+function createFake1531AcpChild() {
+  const child = new EventEmitter();
+  child.pid = 53100;
+  child.killed = false;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => {
+    child.killed = true;
+    child.emit("exit", 0, "SIGTERM");
+  };
+
+  let curModel = "gemini-4-neon";
+  let curEffort = "high";
+  let curMode = "default";
+  const familyDefaultEffort = {
+    "gemini-4-neon": "high",
+    "gemini-4-carbon": "medium",
+    "gemini-4-hydrogen": "high",
+    "claude-opus-5-5": "low",
+    "claude-sonnet-5-5": "low",
+  };
+  const buildConfigOptions = () => [
+    { id: "model", currentValue: curModel, options: [] },
+    {
+      id: "thought_level",
+      currentValue: curEffort,
+      options: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+      ],
+    },
+    { id: "mode", currentValue: curMode, options: [] },
+  ];
+
+  const sentToChild = [];
+  let pendingSlowPrompt = null;
+  const rl = readline.createInterface({ input: child.stdin });
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    sentToChild.push(msg);
+    if (msg.method === "initialize") {
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { protocolVersion: 1, agentInfo: { name: "Mock ACP", version: "1.5.31" } },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/new") {
+      curModel = "gemini-4-neon";
+      curEffort = "high";
+      curMode = "default";
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { sessionId: `fake-1531-${msg.id}`, configOptions: buildConfigOptions() },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/set_config_option") {
+      if (msg.params.configId === "model") {
+        curModel = msg.params.value;
+        curEffort = familyDefaultEffort[curModel] || "high";
+      } else if (msg.params.configId === "thought_level") {
+        curEffort = msg.params.value;
+      } else if (msg.params.configId === "mode") {
+        curMode = msg.params.value;
+      }
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { configOptions: buildConfigOptions() },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/close") {
+      child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\n");
+    } else if (msg.method === "session/prompt") {
+      const promptText = msg.params?.prompt?.[0]?.text || "";
+      const sid = msg.params.sessionId;
+      if (promptText.trim() === "/usage") {
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: sid,
+              update: { sessionUpdate: "usage_update", used: 42000, size: 1048576 },
+            },
+          }) + "\n",
+        );
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: sid,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Context: 42k / 1M" } },
+            },
+          }) + "\n",
+        );
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { stopReason: "end_turn" },
+          }) + "\n",
+        );
+      } else if (promptText.startsWith("BusyAll:")) {
+        pendingSlowPrompt = { rpcId: msg.id, sid };
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 9011,
+            method: "session/request_permission",
+            params: {
+              sessionId: sid,
+              toolCall: { toolCallId: "tc-b1", name: "run_command", kind: "execute", args: { CommandLine: "sleep 5" } },
+              options: [
+                { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+                { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+              ],
+            },
+          }) + "\n",
+        );
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 9012,
+            method: "elicitation/create",
+            params: {
+              sessionId: sid,
+              toolCallId: "tc-b2",
+              mode: "form",
+              message: "Need input",
+              requestedSchema: {
+                type: "object",
+                properties: { q1: { type: "string", title: "Pick" } },
+              },
+            },
+          }) + "\n",
+        );
+      } else if (promptText.startsWith("McpElicit:")) {
+        pendingSlowPrompt = { rpcId: msg.id, sid, toolCallId: "tc-mcp-1", elicitId: 9013 };
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: sid,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-mcp-1",
+                name: "mcp__github__create_issue",
+                status: "in_progress",
+                args: { repo: "a/b", title: "Bug" },
+              },
+            },
+          }) + "\n",
+        );
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 9013,
+            method: "elicitation/create",
+            params: {
+              sessionId: sid,
+              toolCallId: "tc-mcp-1",
+              mode: "form",
+              message: "Confirm GitHub issue creation",
+              requestedSchema: {
+                type: "object",
+                properties: { ok: { type: "string", oneOf: [{ const: "y", title: "Yes" }] } },
+              },
+            },
+          }) + "\n",
+        );
+      } else if (promptText.startsWith("AskQOnly:")) {
+        pendingSlowPrompt = { rpcId: msg.id, sid, toolCallId: "tc-aq-only", elicitId: 9014 };
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: sid,
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-aq-only",
+                name: "ask_question",
+                status: "in_progress",
+                args: { questions: [{ question: "Q1" }] },
+              },
+            },
+          }) + "\n",
+        );
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 9014,
+            method: "elicitation/create",
+            params: {
+              sessionId: sid,
+              toolCallId: "tc-aq-only",
+              mode: "form",
+              message: "Answer",
+              requestedSchema: {
+                type: "object",
+                properties: { q1: { type: "string", title: "Q1" } },
+              },
+            },
+          }) + "\n",
+        );
+      }
+    } else if (pendingSlowPrompt && pendingSlowPrompt.elicitId != null && msg.id === pendingSlowPrompt.elicitId) {
+      const { rpcId, sid, toolCallId } = pendingSlowPrompt;
+      pendingSlowPrompt = null;
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: { sessionUpdate: "tool_call_update", toolCallId, status: "completed" },
+          },
+        }) + "\n",
+      );
+      child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: rpcId, result: { stopReason: "end_turn" } }) + "\n");
+    }
+  });
+
+  const resolvePendingPrompt = (stopReason = "cancelled") => {
+    if (!pendingSlowPrompt) return false;
+    const { rpcId } = pendingSlowPrompt;
+    pendingSlowPrompt = null;
+    child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: rpcId, result: { stopReason } }) + "\n");
+    return true;
+  };
+
+  child.stdin.on("finish", () => {
+    setImmediate(() => child.emit("exit", 0, null));
+  });
+
+  return { child, sentToChild, resolvePendingPrompt };
+}
+
+test("AcpBridge preserves ACP family default effort on model-only switch and sends explicit effort changes", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-1531-effort-"));
+  const { child, sentToChild } = createFake1531AcpChild();
+  const store = new ChatModelStore({ configDir: cfgDir });
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: false,
+    sandbox: false,
+    defaultCwd: "/home/dev/Projects/agyremote",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: store,
+    idleSessionTtlMs: 0,
+  });
+
+  try {
+    const sess = await bridge.createSession({ cwd: cfg.defaultCwd });
+    const baseRpcCount = sentToChild.length;
+
+    const switched = await bridge.setSessionModelState(sess.sessionId, { model: "claude-opus-5-5" });
+    const switchSetRpcs = sentToChild
+      .slice(baseRpcCount)
+      .filter((m) => m.method === "session/set_config_option");
+    assert.deepEqual(
+      switchSetRpcs.map((m) => m.params),
+      [{ sessionId: sess.sessionId, configId: "model", value: "claude-opus-5-5" }],
+    );
+    assert.equal(switched.modelState.model, "claude-opus-5-5");
+    assert.equal(switched.modelState.effort, "low");
+    assert.equal(store.get(sess.sessionId).effort, "low");
+
+    const explicitRpcStart = sentToChild.length;
+    const explicit = await bridge.setSessionModelState(sess.sessionId, {
+      model: "claude-opus-5-5",
+      effort: "high",
+    });
+    const explicitSetRpcs = sentToChild
+      .slice(explicitRpcStart)
+      .filter((m) => m.method === "session/set_config_option");
+    assert.deepEqual(
+      explicitSetRpcs.map((m) => m.params),
+      [{ sessionId: sess.sessionId, configId: "thought_level", value: "high" }],
+    );
+    assert.equal(explicit.modelState.effort, "high");
+    assert.equal(store.get(sess.sessionId).effort, "high");
+  } finally {
+    await bridge.shutdown();
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge protects ephemeral /usage replies from being wiped by prior disk turns", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-1531-usage-cfg-"));
+  const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-1531-usage-gem-"));
+  const { child } = createFake1531AcpChild();
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: false,
+    sandbox: false,
+    defaultCwd: "/home/dev/Projects/agyremote",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    geminiRoot,
+    idleSessionTtlMs: 0,
+  });
+
+  try {
+    const sess = await bridge.createSession({ cwd: cfg.defaultCwd });
+    const sid = sess.sessionId;
+    const logDir = path.join(geminiRoot, "brain", sid, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logDir, "transcript_full.jsonl"),
+      [
+        { type: "USER_INPUT", content: "<USER_REQUEST>\nEarlier real turn\n</USER_REQUEST>" },
+        { type: "CODE_ACTION", name: "run_command", command: "npm test", exit_code: 0, output: "ok" },
+        {
+          type: "CHECKPOINT",
+          input_tokens: 140000,
+          cache_read_tokens: 0,
+          output_tokens: 1000,
+          created_at: "2026-12-15T09:00:00Z",
+          content: "Prior compaction",
+        },
+        {
+          type: "PLANNER_RESPONSE",
+          model: "gemini-4-neon",
+          input_tokens: 150000,
+          cache_read_tokens: 0,
+          output_tokens: 500,
+          content: "Earlier answer",
+        },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join("\n") + "\n",
+    );
+
+    const events = [];
+    bridge.on("session_event", (ev) => events.push(ev));
+    const turnDoneP = new Promise((resolve) => {
+      const h = (ev) => {
+        if (ev.type === "turn_done" && ev.sessionId === sid) {
+          bridge.off("session_event", h);
+          resolve(ev);
+        }
+      };
+      bridge.on("session_event", h);
+    });
+
+    await bridge.sendPrompt(sid, { text: "/usage" });
+    const doneEv = await turnDoneP;
+    assert.equal(doneEv.messagesReconciled, false);
+    assert.equal(doneEv.usage?.used, 42000);
+    assert.equal(
+      doneEv.tailMessage?.blocks?.some((b) => b.type === "prose" && b.markdown.includes("Context: 42k / 1M")),
+      true,
+    );
+
+    await new Promise((r) => setTimeout(r, 500));
+    const lateClobbers = events.filter(
+      (e) => e.type === "session_update" && (e.updateKind === "disk_sync" || e.updateKind === "compaction"),
+    );
+    assert.equal(lateClobbers.length, 0);
+    const loaded = bridge.loadedSessions.get(sid);
+    assert.equal(loaded.transcript.usage.used, 42000);
+    assert.equal(loaded.transcript.messages[loaded.transcript.messages.length - 1].id, doneEv.tailMessage.id);
+  } finally {
+    await bridge.shutdown();
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge closeSession({ cancelIfBusy: true }) clears queue, cancels turn & interactions, closes RPC, and ignores late prompt completion", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-1531-close-"));
+  const { child, sentToChild, resolvePendingPrompt } = createFake1531AcpChild();
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: false,
+    sandbox: false,
+    defaultCwd: "/home/dev/Projects/agyremote",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    idleSessionTtlMs: 0,
+  });
+
+  try {
+    const events = [];
+    bridge.on("session_event", (ev) => events.push(ev));
+
+    const sess = await bridge.createSession({ cwd: cfg.defaultCwd });
+    const sid = sess.sessionId;
+    const bothAskedP = new Promise((resolve) => {
+      let sawPerm = false;
+      let sawQ = false;
+      const h = (ev) => {
+        if (ev.type === "permission_request") sawPerm = true;
+        if (ev.type === "question_request") sawQ = true;
+        if (sawPerm && sawQ) {
+          bridge.off("session_event", h);
+          resolve();
+        }
+      };
+      bridge.on("session_event", h);
+    });
+
+    await bridge.sendPrompt(sid, { text: "BusyAll: test" });
+    await bothAskedP;
+    const queued = await bridge.sendPrompt(sid, { text: "Follow-up queued", queueIfBusy: true });
+    assert.equal(queued.queued, true);
+
+    await bridge.closeSession(sid, { cancelIfBusy: true });
+
+    assert.equal(bridge.loadedSessions.has(sid), false);
+    assert.equal(bridge.pendingPermissions.size, 0);
+    assert.equal(bridge.pendingQuestions.size, 0);
+    assert.equal(sentToChild.some((m) => m.method === "session/cancel" && m.params?.sessionId === sid), true);
+    assert.equal(sentToChild.some((m) => m.method === "session/close" && m.params?.sessionId === sid), true);
+    assert.equal(events.some((e) => e.type === "queue_updated" && e.queuedMessages.length === 0), true);
+    assert.equal(events.some((e) => e.type === "permission_resolved" && e.decision === "Denied"), true);
+    assert.equal(events.some((e) => e.type === "question_resolved"), true);
+    assert.equal(events.some((e) => e.type === "session_detached" && e.sessionId === sid && e.reason === "closed"), true);
+
+    const countBeforeLate = events.length;
+    assert.equal(resolvePendingPrompt("cancelled"), true);
+    await new Promise((r) => setTimeout(r, 30));
+    const lateEvents = events.slice(countBeforeLate).filter((e) => e.type === "turn_done" || e.type === "turn_error");
+    assert.equal(lateEvents.length, 0);
+  } finally {
+    await bridge.shutdown();
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge includes toolName and formatted toolArgsText on non-ask_question elicitation/create while omitting ask_question", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-1531-toolargs-"));
+  const { child } = createFake1531AcpChild();
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: false,
+    sandbox: false,
+    defaultCwd: "/home/dev/Projects/agyremote",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    idleSessionTtlMs: 0,
+  });
+
+  try {
+    const sess = await bridge.createSession({ cwd: cfg.defaultCwd });
+
+    const waitNext = (type, pred = () => true) =>
+      new Promise((resolve) => {
+        const h = (ev) => {
+          if (ev.type === type && pred(ev)) {
+            bridge.off("session_event", h);
+            resolve(ev);
+          }
+        };
+        bridge.on("session_event", h);
+      });
+
+    const qReq1P = waitNext("question_request");
+    const done1P = waitNext("turn_done");
+    await bridge.sendPrompt(sess.sessionId, { text: "McpElicit: create issue" });
+    const req1 = (await qReq1P).request;
+    assert.equal(req1.toolName, "mcp__github__create_issue");
+    assert.deepEqual(JSON.parse(req1.toolArgsText), { repo: "a/b", title: "Bug" });
+    bridge.resolveQuestion(req1.requestId, { action: "accept", content: { ok: "y" } });
+    await done1P;
+
+    const qReq2P = waitNext("question_request");
+    const done2P = waitNext("turn_done");
+    await bridge.sendPrompt(sess.sessionId, { text: "AskQOnly: ask question" });
+    const req2 = (await qReq2P).request;
+    assert.equal(req2.toolName, "ask_question");
+    assert.equal(req2.toolArgsText, undefined);
+    bridge.resolveQuestion(req2.requestId, { action: "accept", content: { q1: "yes" } });
+    await done2P;
+  } finally {
+    await bridge.shutdown();
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+  }
+});

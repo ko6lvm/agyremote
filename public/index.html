@@ -575,7 +575,7 @@
 
               <div class="composer-controls-right">
                 <!-- Model Picker Dropdown -->
-                <div class="dropdown-wrap">
+                <div class="dropdown-wrap model-dropdown-wrap">
                   <button
                     id="model-trigger"
                     class="composer-pill-btn"
@@ -596,7 +596,7 @@
                 </div>
 
                 <!-- Thinking / Effort Dropdown -->
-                <div class="dropdown-wrap">
+                <div class="dropdown-wrap effort-dropdown-wrap">
                   <button
                     id="effort-trigger"
                     class="composer-pill-btn"
@@ -1154,6 +1154,7 @@
 
       <div class="settings-layout">
         <nav id="settings-nav" class="settings-nav" aria-label="Settings categories">
+          <span id="settings-nav-indicator" class="settings-nav-indicator" aria-hidden="true"></span>
           <button type="button" class="settings-nav-btn" aria-current="page" data-panel="general">
             <svg class="ui-icon settings-nav-icon" width="16" height="16" aria-hidden="true"><use href="#ms-tune"/></svg>
             <span>General</span>
@@ -1202,72 +1203,92 @@
               </div>
             </div>
 
-            <div class="setting-row setting-row-palette">
-              <div class="setting-info">
-                <span class="setting-label">Accent color</span>
-                <span class="setting-desc">Highlight color for buttons, active states, and badges (saved on this device).</span>
-              </div>
-              <div class="appearance-palette-controls">
-                <div class="appearance-swatches" role="radiogroup" aria-label="Accent color presets">
-                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="true" data-accent-preset="violet">
-                    <span class="appearance-swatch-dot" style="background: light-dark(#6d4eb3, #a78bfa)" aria-hidden="true"></span>Iris
-                  </button>
-                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="terracotta">
-                    <span class="appearance-swatch-dot" style="background: light-dark(#c96442, #d97757)" aria-hidden="true"></span>Terracotta
-                  </button>
-                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="blue">
-                    <span class="appearance-swatch-dot" style="background: light-dark(#2b6cb0, #63a4f5)" aria-hidden="true"></span>Cobalt
-                  </button>
-                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="emerald">
-                    <span class="appearance-swatch-dot" style="background: light-dark(#2c7a4b, #5bb981)" aria-hidden="true"></span>Sage
-                  </button>
-                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="rose">
-                    <span class="appearance-swatch-dot" style="background: light-dark(#be3e5b, #e8758e)" aria-hidden="true"></span>Rose
-                  </button>
-                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="amber">
-                    <span class="appearance-swatch-dot" style="background: light-dark(#a66418, #e2a84b)" aria-hidden="true"></span>Ochre
-                  </button>
-                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="mono">
-                    <span class="appearance-swatch-dot" style="background: light-dark(#2f2e2b, #e6e4de)" aria-hidden="true"></span>Monochrome
-                  </button>
+            <details id="settings-subpanel-colors" class="setting-subpanel">
+              <summary class="setting-subpanel-summary">
+                <div class="setting-info">
+                  <span class="setting-label">Colors &amp; palette</span>
+                  <span class="setting-desc">Accent and background surface tones (saved on this device).</span>
                 </div>
-                <div class="appearance-custom-row">
-                  <label class="appearance-custom-label" for="set-accent-custom-hex">Custom</label>
-                  <input id="set-accent-custom-picker" type="color" class="appearance-color-input" value="#a78bfa" aria-label="Custom accent color picker">
-                  <input id="set-accent-custom-hex" type="text" class="ui-input appearance-hex-input" maxlength="7" placeholder="#a78bfa" spellcheck="false" autocomplete="off" aria-label="Custom accent hex color">
-                  <button id="btn-accent-reset" type="button" class="secondary-btn" hidden>Reset</button>
+                <div class="setting-subpanel-meta">
+                  <span id="settings-summary-colors" class="setting-subpanel-pill">
+                    <span id="settings-summary-accent-dot" class="appearance-swatch-dot" style="background: light-dark(#6d4eb3, #a78bfa)" aria-hidden="true"></span>
+                    <span id="settings-summary-accent-label">Iris</span>
+                    <span class="setting-subpanel-sep" aria-hidden="true">·</span>
+                    <span id="settings-summary-bg-dot" class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#ffffff, #0b0b0c)" aria-hidden="true"></span>
+                    <span id="settings-summary-bg-label">Pure</span>
+                  </span>
+                  <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
                 </div>
-              </div>
-            </div>
+              </summary>
+              <div class="setting-subpanel-body">
+                <div class="setting-subpanel-section">
+                  <div class="setting-info">
+                    <span class="setting-label">Accent color</span>
+                    <span class="setting-desc">Highlight color for buttons, active states, and badges (saved on this device).</span>
+                  </div>
+                  <div class="appearance-palette-controls">
+                    <div class="appearance-swatches" role="radiogroup" aria-label="Accent color presets">
+                      <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="true" data-accent-preset="violet">
+                        <span class="appearance-swatch-dot" style="background: light-dark(#6d4eb3, #a78bfa)" aria-hidden="true"></span>Iris
+                      </button>
+                      <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="terracotta">
+                        <span class="appearance-swatch-dot" style="background: light-dark(#c96442, #d97757)" aria-hidden="true"></span>Terracotta
+                      </button>
+                      <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="blue">
+                        <span class="appearance-swatch-dot" style="background: light-dark(#2b6cb0, #63a4f5)" aria-hidden="true"></span>Cobalt
+                      </button>
+                      <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="emerald">
+                        <span class="appearance-swatch-dot" style="background: light-dark(#2c7a4b, #5bb981)" aria-hidden="true"></span>Sage
+                      </button>
+                      <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="rose">
+                        <span class="appearance-swatch-dot" style="background: light-dark(#be3e5b, #e8758e)" aria-hidden="true"></span>Rose
+                      </button>
+                      <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="amber">
+                        <span class="appearance-swatch-dot" style="background: light-dark(#a66418, #e2a84b)" aria-hidden="true"></span>Ochre
+                      </button>
+                      <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-accent-preset="mono">
+                        <span class="appearance-swatch-dot" style="background: light-dark(#2f2e2b, #e6e4de)" aria-hidden="true"></span>Monochrome
+                      </button>
+                    </div>
+                    <div class="appearance-custom-row">
+                      <label class="appearance-custom-label" for="set-accent-custom-hex">Custom</label>
+                      <input id="set-accent-custom-picker" type="color" class="appearance-color-input" value="#a78bfa" aria-label="Custom accent color picker">
+                      <input id="set-accent-custom-hex" type="text" class="ui-input appearance-hex-input" maxlength="7" placeholder="#a78bfa" spellcheck="false" autocomplete="off" aria-label="Custom accent hex color">
+                      <button id="btn-accent-reset" type="button" class="secondary-btn" hidden>Reset</button>
+                    </div>
+                  </div>
+                </div>
 
-            <div class="setting-row setting-row-palette">
-              <div class="setting-info">
-                <span class="setting-label">Background</span>
-                <span class="setting-desc">Canvas, sidebar, and surface palette tone (saved on this device).</span>
-              </div>
-              <div class="appearance-palette-controls">
-                <div class="appearance-swatches" role="radiogroup" aria-label="Background tone presets">
-                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="true" data-bg-preset="neutral">
-                    <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#ffffff, #0b0b0c)" aria-hidden="true"></span>Pure
-                  </button>
-                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-bg-preset="warm">
-                    <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#faf9f5, #191918)" aria-hidden="true"></span>Warm
-                  </button>
-                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-bg-preset="slate">
-                    <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#f6f8fb, #12161e)" aria-hidden="true"></span>Slate
-                  </button>
-                  <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-bg-preset="sepia">
-                    <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#f5efe4, #1b1714)" aria-hidden="true"></span>Sepia
-                  </button>
+                <div class="setting-subpanel-section">
+                  <div class="setting-info">
+                    <span class="setting-label">Background</span>
+                    <span class="setting-desc">Canvas, sidebar, and surface palette tone (saved on this device).</span>
+                  </div>
+                  <div class="appearance-palette-controls">
+                    <div class="appearance-swatches" role="radiogroup" aria-label="Background tone presets">
+                      <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="true" data-bg-preset="neutral">
+                        <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#ffffff, #0b0b0c)" aria-hidden="true"></span>Pure
+                      </button>
+                      <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-bg-preset="warm">
+                        <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#faf9f5, #191918)" aria-hidden="true"></span>Warm
+                      </button>
+                      <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-bg-preset="slate">
+                        <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#f6f8fb, #12161e)" aria-hidden="true"></span>Slate
+                      </button>
+                      <button type="button" class="appearance-swatch-btn" role="radio" aria-checked="false" data-bg-preset="sepia">
+                        <span class="appearance-swatch-dot appearance-swatch-dot-canvas" style="background: light-dark(#f5efe4, #1b1714)" aria-hidden="true"></span>Sepia
+                      </button>
+                    </div>
+                    <div class="appearance-custom-row">
+                      <label class="appearance-custom-label" for="set-bg-custom-hex">Custom</label>
+                      <input id="set-bg-custom-picker" type="color" class="appearance-color-input" value="#0b0b0c" aria-label="Custom background color picker">
+                      <input id="set-bg-custom-hex" type="text" class="ui-input appearance-hex-input" maxlength="7" placeholder="#0b0b0c" spellcheck="false" autocomplete="off" aria-label="Custom background hex color">
+                      <button id="btn-bg-reset" type="button" class="secondary-btn" hidden>Reset</button>
+                    </div>
+                  </div>
                 </div>
-                <div class="appearance-custom-row">
-                  <label class="appearance-custom-label" for="set-bg-custom-hex">Custom</label>
-                  <input id="set-bg-custom-picker" type="color" class="appearance-color-input" value="#0b0b0c" aria-label="Custom background color picker">
-                  <input id="set-bg-custom-hex" type="text" class="ui-input appearance-hex-input" maxlength="7" placeholder="#0b0b0c" spellcheck="false" autocomplete="off" aria-label="Custom background hex color">
-                  <button id="btn-bg-reset" type="button" class="secondary-btn" hidden>Reset</button>
-                </div>
               </div>
-            </div>
+            </details>
 
             <div class="setting-row">
               <div class="setting-info">
@@ -1276,17 +1297,6 @@
               </div>
               <input id="set-default-cwd" class="ui-input" type="text" list="workspace-datalist" placeholder="~/Projects/agyremote">
               <datalist id="workspace-datalist"></datalist>
-            </div>
-
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-density">Prose density</label>
-                <span class="setting-desc">Spacing between messages and code blocks.</span>
-              </div>
-              <select id="set-density" class="ui-select">
-                <option value="comfortable">Comfortable</option>
-                <option value="compact">Compact</option>
-              </select>
             </div>
 
             <div class="setting-row">
@@ -1313,21 +1323,46 @@
               </div>
             </div>
 
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-expand-thinking">Expand thinking blocks by default</label>
-                <span class="setting-desc">Open reasoning blocks automatically during turns.</span>
-              </div>
-              <input id="set-expand-thinking" class="ui-switch" type="checkbox">
-            </div>
+            <details id="settings-subpanel-interface" class="setting-subpanel">
+              <summary class="setting-subpanel-summary">
+                <div class="setting-info">
+                  <span class="setting-label">Reading &amp; composer</span>
+                  <span class="setting-desc">Prose spacing, reasoning blocks, and send shortcut.</span>
+                </div>
+                <div class="setting-subpanel-meta">
+                  <span id="settings-summary-interface" class="setting-subpanel-pill">Comfortable · Enter sends</span>
+                  <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
+                </div>
+              </summary>
+              <div class="setting-subpanel-body">
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-density">Prose density</label>
+                    <span class="setting-desc">Spacing between messages and code blocks.</span>
+                  </div>
+                  <select id="set-density" class="ui-select">
+                    <option value="comfortable">Comfortable</option>
+                    <option value="compact">Compact</option>
+                  </select>
+                </div>
 
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-enter-send">Enter to send message</label>
-                <span class="setting-desc">Use Shift + Enter for a newline.</span>
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-expand-thinking">Expand thinking blocks by default</label>
+                    <span class="setting-desc">Open reasoning blocks automatically during turns.</span>
+                  </div>
+                  <input id="set-expand-thinking" class="ui-switch" type="checkbox">
+                </div>
+
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-enter-send">Enter to send message</label>
+                    <span class="setting-desc">Use Shift + Enter for a newline.</span>
+                  </div>
+                  <input id="set-enter-send" class="ui-switch" type="checkbox" checked>
+                </div>
               </div>
-              <input id="set-enter-send" class="ui-switch" type="checkbox" checked>
-            </div>
+            </details>
           </div>
 
           <!-- Models & Agent -->
@@ -1410,41 +1445,65 @@
               <input id="set-sandbox" class="ui-switch" type="checkbox">
             </div>
 
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-nonworkspace-files">Non-workspace file access</label>
-                <span class="setting-desc">Policy for file access outside the active workspace.</span>
-              </div>
-              <select id="set-nonworkspace-files" class="ui-select">
-                <option value="ask">Ask</option>
-                <option value="allow">Allow</option>
-                <option value="deny">Deny</option>
-              </select>
-            </div>
+            <details id="settings-subpanel-access" class="setting-subpanel">
+              <summary class="setting-subpanel-summary">
+                <div class="setting-info">
+                  <span class="setting-label">Access boundaries</span>
+                  <span class="setting-desc">File access outside workspace and outbound internet policy.</span>
+                </div>
+                <div class="setting-subpanel-meta">
+                  <span id="settings-summary-access" class="setting-subpanel-pill">Files: Ask · Web: Allow</span>
+                  <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
+                </div>
+              </summary>
+              <div class="setting-subpanel-body">
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-nonworkspace-files">Non-workspace file access</label>
+                    <span class="setting-desc">Policy for file access outside the active workspace.</span>
+                  </div>
+                  <select id="set-nonworkspace-files" class="ui-select">
+                    <option value="ask">Ask</option>
+                    <option value="allow">Allow</option>
+                    <option value="deny">Deny</option>
+                  </select>
+                </div>
 
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-internet-policy">Internet access policy</label>
-                <span class="setting-desc">Control outbound network requests from tools.</span>
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-internet-policy">Internet access policy</label>
+                    <span class="setting-desc">Control outbound network requests from tools.</span>
+                  </div>
+                  <select id="set-internet-policy" class="ui-select">
+                    <option value="ask">Ask</option>
+                    <option value="allow" selected>Allow</option>
+                    <option value="deny">Deny</option>
+                  </select>
+                </div>
               </div>
-              <select id="set-internet-policy" class="ui-select">
-                <option value="ask">Ask</option>
-                <option value="allow" selected>Allow</option>
-                <option value="deny">Deny</option>
-              </select>
-            </div>
+            </details>
 
-            <div class="setting-block">
-              <div class="setting-info">
-                <span class="setting-label">Command &amp; read allowlist</span>
-                <span class="setting-desc">Auto-approves matching tool requests with allow-once.</span>
+            <details id="settings-subpanel-allowlist" class="setting-subpanel">
+              <summary class="setting-subpanel-summary">
+                <div class="setting-info">
+                  <span class="setting-label">Command &amp; read allowlist</span>
+                  <span class="setting-desc">Auto-approves matching tool requests with allow-once.</span>
+                </div>
+                <div class="setting-subpanel-meta">
+                  <span id="settings-summary-allowlist" class="setting-subpanel-pill">No rules</span>
+                  <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
+                </div>
+              </summary>
+              <div class="setting-subpanel-body">
+                <div class="setting-subrow-stack">
+                  <div id="allowlist-chips" class="chip-list"></div>
+                  <form id="allowlist-form" class="inline-add-form">
+                    <input id="allowlist-input" type="text" placeholder="e.g. command(npm test)">
+                    <button type="submit" class="secondary-btn">Add rule</button>
+                  </form>
+                </div>
               </div>
-              <div id="allowlist-chips" class="chip-list"></div>
-              <form id="allowlist-form" class="inline-add-form">
-                <input id="allowlist-input" type="text" placeholder="e.g. command(npm test)">
-                <button type="submit" class="secondary-btn">Add rule</button>
-              </form>
-            </div>
+            </details>
           </div>
 
           <!-- ACP & Quota -->
@@ -1454,34 +1513,10 @@
 
             <div class="setting-row">
               <div class="setting-info">
-                <label class="setting-label" for="set-agy-bin"><code>agy</code> binary path</label>
-                <span class="setting-desc">Path to the official Antigravity CLI binary.</span>
-              </div>
-              <input id="set-agy-bin" class="ui-input" type="text" value="agy">
-            </div>
-
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-per-session">Isolate worker processes</label>
-                <span class="setting-desc">Run each active session in its own worker process.</span>
-              </div>
-              <input id="set-per-session" class="ui-switch" type="checkbox" checked>
-            </div>
-
-            <div class="setting-row">
-              <div class="setting-info">
                 <label class="setting-label" for="set-use-g1-credits">Use Google One AI credits</label>
                 <span class="setting-desc">Allow <code>agy</code> to spend Google One credits when quota runs out.</span>
               </div>
               <input id="set-use-g1-credits" class="ui-switch" type="checkbox">
-            </div>
-
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-disable-telemetry">Disable CLI telemetry</label>
-                <span class="setting-desc">Pass <code>--disable-telemetry</code> to <code>agy acp</code> sessions.</span>
-              </div>
-              <input id="set-disable-telemetry" class="ui-switch" type="checkbox">
             </div>
 
             <div class="setting-row">
@@ -1499,22 +1534,24 @@
 
             <div class="setting-row">
               <div class="setting-info">
-                <label class="setting-label" for="set-pricing-mode">Pricing schedule</label>
-                <span class="setting-desc">Auto applies date-aware intro/standard pricing rules.</span>
+                <label class="setting-label" for="set-agy-auto-update">Auto-update <code>agy</code> CLI</label>
+                <span id="agy-update-status-desc" class="setting-desc">Automatically runs <code>agy update</code> and reloads ACP when idle.</span>
               </div>
-              <select id="set-pricing-mode" class="ui-select">
-                <option value="auto">Auto (date-aware intro/standard)</option>
-                <option value="intro">Force intro pricing</option>
-                <option value="standard">Force standard pricing</option>
+              <select id="set-agy-auto-update" class="ui-select">
+                <option value="1">Every hour</option>
+                <option value="6" selected>Every 6 hours</option>
+                <option value="12">Every 12 hours</option>
+                <option value="24">Daily</option>
+                <option value="0">Manual only</option>
               </select>
             </div>
 
             <div class="setting-row">
               <div class="setting-info">
-                <span class="setting-label">Usage &amp; collapse rules</span>
-                <span class="setting-desc">Configure quota caps and collapsed project rules.</span>
+                <span class="setting-label">Check &amp; update <code>agy</code> CLI</span>
+                <span id="agy-update-action-desc" class="setting-desc">Checks official releases and reloads <code>agy acp</code> between turns.</span>
               </div>
-              <button id="btn-settings-open-usage-config" type="button" class="secondary-btn">Configure caps &amp; rules</button>
+              <button id="btn-check-agy-update" type="button" class="secondary-btn">Check &amp; update</button>
             </div>
 
             <div class="setting-row">
@@ -1525,32 +1562,115 @@
               <button id="btn-restart-local-acp" type="button" class="secondary-btn">Restart ACP</button>
             </div>
 
-            <div class="setting-divider" aria-hidden="true"></div>
-            <h3 class="settings-subheading">OpenCode ACP</h3>
+            <details id="settings-subpanel-quota-pricing" class="setting-subpanel">
+              <summary class="setting-subpanel-summary">
+                <div class="setting-info">
+                  <span class="setting-label">Quota &amp; pricing</span>
+                  <span class="setting-desc">Cost calculation schedule, fallback caps, and collapsed project rules.</span>
+                </div>
+                <div class="setting-subpanel-meta">
+                  <span id="settings-summary-quota-pricing" class="setting-subpanel-pill">Auto pricing</span>
+                  <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
+                </div>
+              </summary>
+              <div class="setting-subpanel-body">
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-pricing-mode">Pricing schedule</label>
+                    <span class="setting-desc">Auto applies date-aware intro/standard pricing rules.</span>
+                  </div>
+                  <select id="set-pricing-mode" class="ui-select">
+                    <option value="auto">Auto (date-aware intro/standard)</option>
+                    <option value="intro">Force intro pricing</option>
+                    <option value="standard">Force standard pricing</option>
+                  </select>
+                </div>
 
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-opencode-enabled">Enable OpenCode ACP</label>
-                <span class="setting-desc">Enable OpenCode for OpenRouter, xAI, and OpenCode models.</span>
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <span class="setting-label">Usage &amp; collapse rules</span>
+                    <span class="setting-desc">Configure quota caps and collapsed project rules.</span>
+                  </div>
+                  <button id="btn-settings-open-usage-config" type="button" class="secondary-btn">Configure caps &amp; rules</button>
+                </div>
               </div>
-              <input id="set-opencode-enabled" class="ui-switch" type="checkbox">
-            </div>
+            </details>
 
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-opencode-bin"><code>opencode</code> binary path</label>
-                <span class="setting-desc">Detected from <code>$PATH</code> or <code>~/.opencode/bin/opencode</code>.</span>
-              </div>
-              <input id="set-opencode-bin" class="ui-input" type="text" value="opencode">
-            </div>
+            <details id="settings-subpanel-opencode" class="setting-subpanel">
+              <summary class="setting-subpanel-summary">
+                <div class="setting-info">
+                  <span class="setting-label">OpenCode ACP</span>
+                  <span class="setting-desc">Secondary ACP backend for OpenRouter, xAI, and OpenCode models.</span>
+                </div>
+                <div class="setting-subpanel-meta">
+                  <span id="settings-summary-opencode" class="setting-subpanel-pill">Off</span>
+                  <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
+                </div>
+              </summary>
+              <div class="setting-subpanel-body">
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-opencode-enabled">Enable OpenCode ACP</label>
+                    <span class="setting-desc">Enable OpenCode for OpenRouter, xAI, and OpenCode models.</span>
+                  </div>
+                  <input id="set-opencode-enabled" class="ui-switch" type="checkbox">
+                </div>
 
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-opencode-default-model">Default OpenCode model</label>
-                <span class="setting-desc">Optional provider/model ID for new OpenCode chats.</span>
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-opencode-bin"><code>opencode</code> binary path</label>
+                    <span class="setting-desc">Detected from <code>$PATH</code> or <code>~/.opencode/bin/opencode</code>.</span>
+                  </div>
+                  <input id="set-opencode-bin" class="ui-input" type="text" value="opencode">
+                </div>
+
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-opencode-default-model">Default OpenCode model</label>
+                    <span class="setting-desc">Optional provider/model ID for new OpenCode chats.</span>
+                  </div>
+                  <input id="set-opencode-default-model" class="ui-input" type="text" placeholder="Auto (remember last used)">
+                </div>
               </div>
-              <input id="set-opencode-default-model" class="ui-input" type="text" placeholder="Auto (remember last used)">
-            </div>
+            </details>
+
+            <details id="settings-subpanel-cli-advanced" class="setting-subpanel">
+              <summary class="setting-subpanel-summary">
+                <div class="setting-info">
+                  <span class="setting-label">Advanced CLI &amp; daemon</span>
+                  <span class="setting-desc">Binary path, worker process isolation, and telemetry flags.</span>
+                </div>
+                <div class="setting-subpanel-meta">
+                  <span id="settings-summary-cli-advanced" class="setting-subpanel-pill">agy · Isolated</span>
+                  <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
+                </div>
+              </summary>
+              <div class="setting-subpanel-body">
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-agy-bin"><code>agy</code> binary path</label>
+                    <span class="setting-desc">Path to the official Antigravity CLI binary.</span>
+                  </div>
+                  <input id="set-agy-bin" class="ui-input" type="text" value="agy">
+                </div>
+
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-per-session">Isolate worker processes</label>
+                    <span class="setting-desc">Run each active session in its own worker process.</span>
+                  </div>
+                  <input id="set-per-session" class="ui-switch" type="checkbox" checked>
+                </div>
+
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-disable-telemetry">Disable CLI telemetry</label>
+                    <span class="setting-desc">Pass <code>--disable-telemetry</code> to <code>agy acp</code> sessions.</span>
+                  </div>
+                  <input id="set-disable-telemetry" class="ui-switch" type="checkbox">
+                </div>
+              </div>
+            </details>
           </div>
 
           <!-- Storage & Retention -->
@@ -1578,100 +1698,127 @@
               <input id="set-default-projects-dir" class="ui-input" type="text" placeholder="~/Projects">
             </div>
 
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-auto-archive-days">Auto-archive inactive chats after</label>
-                <span class="setting-desc">Move idle chats to Archived without deleting files.</span>
-              </div>
-              <select id="set-auto-archive-days" class="ui-select">
-                <option value="0" selected>Off</option>
-                <option value="14">14 days</option>
-                <option value="30">30 days</option>
-                <option value="60">60 days</option>
-                <option value="90">90 days</option>
-              </select>
-            </div>
-
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-scratch-retention-days">Prune idle brain scratch directories after</label>
-                <span class="setting-desc">Clear old <code>brain/&lt;cid&gt;/scratch/</code> files while keeping logs.</span>
-              </div>
-              <select id="set-scratch-retention-days" class="ui-select">
-                <option value="0" selected>Off</option>
-                <option value="7">7 days</option>
-                <option value="14">14 days</option>
-                <option value="30">30 days</option>
-                <option value="60">60 days</option>
-                <option value="90">90 days</option>
-              </select>
-            </div>
-
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-chat-clean-retention-days">Clean old Antigravity conversations after</label>
-                <span class="setting-desc">Clean old conversations only after committing to SQLite.</span>
-              </div>
-              <select id="set-chat-clean-retention-days" class="ui-select">
-                <option value="0" selected>Off</option>
-                <option value="30">30 days</option>
-                <option value="60">60 days</option>
-                <option value="90">90 days</option>
-                <option value="180">180 days</option>
-              </select>
-            </div>
-
-            <div class="setting-row">
-              <div class="setting-info">
-                <label class="setting-label" for="set-protect-unarchived-clean">Never clean unarchived chats</label>
-                <span class="setting-desc">Exclude unarchived chats from automatic cleanup.</span>
-              </div>
-              <input id="set-protect-unarchived-clean" class="ui-switch" type="checkbox" checked>
-            </div>
-
-            <div class="setting-divider" aria-hidden="true"></div>
-
-            <div class="setting-row">
-              <div class="setting-info">
-                <span class="setting-label">Usage ledger snapshot</span>
-                <span class="setting-desc">Commit scanned transcripts and monitor logs to <code>state.sqlite</code>.</span>
-              </div>
-              <button id="btn-storage-snapshot" type="button" class="secondary-btn">Snapshot Ledger Now</button>
-            </div>
-
-            <div class="setting-row">
-              <div class="setting-info">
-                <span class="setting-label">On-demand cleanup</span>
-                <span class="setting-desc">Preview eligible scratch files and chats before cleaning.</span>
-              </div>
-              <div class="inline-input-pair">
-                <button id="btn-storage-preview-clean" type="button" class="secondary-btn">Preview Cleanup</button>
-                <button id="btn-storage-run-clean" type="button" class="danger-btn" disabled>Run Cleanup Now</button>
-              </div>
-            </div>
-
-            <div id="storage-cleanup-preview" class="storage-preview-box" hidden></div>
-
-            <div class="setting-block">
-              <div class="setting-row">
+            <details id="settings-subpanel-retention" class="setting-subpanel">
+              <summary class="setting-subpanel-summary">
                 <div class="setting-info">
-                  <span class="setting-label">Database compaction (<code>agy conversations compact</code>)</span>
-                  <span class="setting-desc">VACUUM idle conversation databases to reclaim space.</span>
+                  <span class="setting-label">Retention policies</span>
+                  <span class="setting-desc">Automatic archiving, scratch pruning, and conversation cleanup.</span>
                 </div>
-                <div class="inline-input-pair">
-                  <button id="btn-storage-compact-preview" type="button" class="secondary-btn">Check Reclaimable</button>
-                  <button id="btn-storage-compact-run" type="button" class="secondary-btn">Compact Idle DBs</button>
+                <div class="setting-subpanel-meta">
+                  <span id="settings-summary-retention" class="setting-subpanel-pill">All off</span>
+                  <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
+                </div>
+              </summary>
+              <div class="setting-subpanel-body">
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-auto-archive-days">Auto-archive inactive chats after</label>
+                    <span class="setting-desc">Move idle chats to Archived without deleting files.</span>
+                  </div>
+                  <select id="set-auto-archive-days" class="ui-select">
+                    <option value="0" selected>Off</option>
+                    <option value="14">14 days</option>
+                    <option value="30">30 days</option>
+                    <option value="60">60 days</option>
+                    <option value="90">90 days</option>
+                  </select>
+                </div>
+
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-scratch-retention-days">Prune idle brain scratch directories after</label>
+                    <span class="setting-desc">Clear old <code>brain/&lt;cid&gt;/scratch/</code> files while keeping logs.</span>
+                  </div>
+                  <select id="set-scratch-retention-days" class="ui-select">
+                    <option value="0" selected>Off</option>
+                    <option value="7">7 days</option>
+                    <option value="14">14 days</option>
+                    <option value="30">30 days</option>
+                    <option value="60">60 days</option>
+                    <option value="90">90 days</option>
+                  </select>
+                </div>
+
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-chat-clean-retention-days">Clean old Antigravity conversations after</label>
+                    <span class="setting-desc">Clean old conversations only after committing to SQLite.</span>
+                  </div>
+                  <select id="set-chat-clean-retention-days" class="ui-select">
+                    <option value="0" selected>Off</option>
+                    <option value="30">30 days</option>
+                    <option value="60">60 days</option>
+                    <option value="90">90 days</option>
+                    <option value="180">180 days</option>
+                  </select>
+                </div>
+
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="set-protect-unarchived-clean">Never clean unarchived chats</label>
+                    <span class="setting-desc">Exclude unarchived chats from automatic cleanup.</span>
+                  </div>
+                  <input id="set-protect-unarchived-clean" class="ui-switch" type="checkbox" checked>
                 </div>
               </div>
-              <label class="dialog-switch-row" for="set-compact-delete-backups">
-                <span class="dialog-switch-copy">
-                  <span class="dialog-switch-label">Delete <code>.db.bak</code> backups after compaction</span>
-                  <span class="dialog-switch-desc">Passes <code>--delete-backups</code> during live compaction.</span>
-                </span>
-                <input id="set-compact-delete-backups" class="ui-switch" type="checkbox">
-              </label>
-              <pre id="storage-compact-output" class="pair-cmd-pre mono" hidden></pre>
-            </div>
+            </details>
+
+            <details id="settings-subpanel-maintenance" class="setting-subpanel">
+              <summary class="setting-subpanel-summary">
+                <div class="setting-info">
+                  <span class="setting-label">Maintenance &amp; cleanup</span>
+                  <span class="setting-desc">SQLite usage ledger snapshot, dry-run cleanup, and DB compaction.</span>
+                </div>
+                <div class="setting-subpanel-meta">
+                  <span class="setting-subpanel-pill">Ledger · Cleanup · Compact</span>
+                  <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
+                </div>
+              </summary>
+              <div class="setting-subpanel-body">
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <span class="setting-label">Usage ledger snapshot</span>
+                    <span class="setting-desc">Commit scanned transcripts and monitor logs to <code>state.sqlite</code>.</span>
+                  </div>
+                  <button id="btn-storage-snapshot" type="button" class="secondary-btn">Snapshot Ledger Now</button>
+                </div>
+
+                <div class="setting-subrow-stack">
+                  <div class="setting-subrow setting-subrow-plain">
+                    <div class="setting-info">
+                      <span class="setting-label">On-demand cleanup</span>
+                      <span class="setting-desc">Preview eligible scratch files and chats before cleaning.</span>
+                    </div>
+                    <div class="inline-input-pair">
+                      <button id="btn-storage-preview-clean" type="button" class="secondary-btn">Preview Cleanup</button>
+                      <button id="btn-storage-run-clean" type="button" class="danger-btn" disabled>Run Cleanup Now</button>
+                    </div>
+                  </div>
+                  <div id="storage-cleanup-preview" class="storage-preview-box" hidden></div>
+                </div>
+
+                <div class="setting-subrow-stack">
+                  <div class="setting-subrow setting-subrow-plain">
+                    <div class="setting-info">
+                      <span class="setting-label">Database compaction (<code>agy conversations compact</code>)</span>
+                      <span class="setting-desc">VACUUM idle conversation databases to reclaim space.</span>
+                    </div>
+                    <div class="inline-input-pair">
+                      <button id="btn-storage-compact-preview" type="button" class="secondary-btn">Check Reclaimable</button>
+                      <button id="btn-storage-compact-run" type="button" class="secondary-btn">Compact Idle DBs</button>
+                    </div>
+                  </div>
+                  <label class="dialog-switch-row" for="set-compact-delete-backups">
+                    <span class="dialog-switch-copy">
+                      <span class="dialog-switch-label">Delete <code>.db.bak</code> backups after compaction</span>
+                      <span class="dialog-switch-desc">Passes <code>--delete-backups</code> during live compaction.</span>
+                    </span>
+                    <input id="set-compact-delete-backups" class="ui-switch" type="checkbox">
+                  </label>
+                  <pre id="storage-compact-output" class="pair-cmd-pre mono" hidden></pre>
+                </div>
+              </div>
+            </details>
           </div>
 
           <!-- Devices -->
@@ -1779,26 +1926,44 @@
               <input id="set-bind-addr" class="ui-input tabular" type="text" value="127.0.0.1:5003" readonly>
             </div>
 
-            <form id="password-form" class="setting-block">
-              <div class="setting-info">
-                <span class="setting-label">Access password</span>
-                <span class="setting-desc">Updating signs out all other active sessions.</span>
+            <details id="settings-subpanel-password" class="setting-subpanel">
+              <summary class="setting-subpanel-summary">
+                <div class="setting-info">
+                  <span class="setting-label">Access password</span>
+                  <span class="setting-desc">Updating signs out all other active sessions.</span>
+                </div>
+                <div class="setting-subpanel-meta">
+                  <span id="settings-summary-password" class="setting-subpanel-pill">Configured</span>
+                  <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
+                </div>
+              </summary>
+              <div class="setting-subpanel-body">
+                <form id="password-form" class="setting-subpanel-form">
+                  <div class="pw-grid">
+                    <input id="set-pw-current" class="ui-input" type="password" autocomplete="current-password" placeholder="Current password" required>
+                    <input id="set-pw-next" class="ui-input" type="password" autocomplete="new-password" placeholder="New password (min 4 chars)" required>
+                    <button type="submit" class="secondary-btn">Update password</button>
+                  </div>
+                  <p id="pw-form-status" class="setting-desc" role="alert" hidden></p>
+                </form>
               </div>
-              <div class="pw-grid">
-                <input id="set-pw-current" class="ui-input" type="password" autocomplete="current-password" placeholder="Current password" required>
-                <input id="set-pw-next" class="ui-input" type="password" autocomplete="new-password" placeholder="New password (min 4 chars)" required>
-                <button type="submit" class="secondary-btn">Update password</button>
-              </div>
-              <p id="pw-form-status" class="setting-desc" role="alert" hidden></p>
-            </form>
+            </details>
 
-            <div class="setting-block">
-              <div class="setting-info">
-                <span class="setting-label">Active browser sessions</span>
-                <span class="setting-desc">Signed cookie sessions active on this host.</span>
+            <details id="settings-subpanel-sessions" class="setting-subpanel">
+              <summary class="setting-subpanel-summary">
+                <div class="setting-info">
+                  <span class="setting-label">Active browser sessions</span>
+                  <span class="setting-desc">Signed cookie sessions active on this host.</span>
+                </div>
+                <div class="setting-subpanel-meta">
+                  <span id="settings-summary-sessions" class="setting-subpanel-pill tabular">0 active</span>
+                  <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
+                </div>
+              </summary>
+              <div class="setting-subpanel-body">
+                <div id="active-sessions-list" class="session-rows"></div>
               </div>
-              <div id="active-sessions-list" class="session-rows"></div>
-            </div>
+            </details>
           </div>
         </div>
       </div>

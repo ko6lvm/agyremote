@@ -1879,3 +1879,74 @@ test("listWorkspaces stops auto-scanning ~/Projects and honors registeredPaths/h
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("readWorkspaceFile resolves file:// URIs containing #, ?, literal %20, #L ranges, and #heading anchors", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-ws-special-"));
+  const ws = path.join(tmp, "repo");
+  const outside = path.join(tmp, "outside");
+  try {
+    fs.mkdirSync(path.join(ws, "c#"), { recursive: true });
+    fs.mkdirSync(path.join(ws, "q?1"), { recursive: true });
+    fs.mkdirSync(path.join(ws, "dir%20lit"), { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+
+    fs.writeFileSync(path.join(ws, "c#", "SKILL.md"), "# CSharp\nLine2\nLine3\n", "utf8");
+    fs.writeFileSync(path.join(ws, "q?1", "SKILL.md"), "Query dir content\n", "utf8");
+    fs.writeFileSync(path.join(ws, "dir%20lit", "SKILL.md"), "Literal percent content\n", "utf8");
+    fs.writeFileSync(path.join(ws, "README.md"), "# Overview\nDocs\n", "utf8");
+    fs.writeFileSync(path.join(outside, "secret.txt"), "top-secret\n", "utf8");
+
+    const rawHash = readWorkspaceFile(ws, "s1", `file://${ws}/c#/SKILL.md`, "workspace", {
+      allowExternal: false,
+    });
+    assert.equal(rawHash.path, "c#/SKILL.md");
+    assert.match(rawHash.content, /^# CSharp/);
+
+    const rawHashLines = readWorkspaceFile(ws, "s1", `file://${ws}/c#/SKILL.md#L1-L2`, "workspace", {
+      allowExternal: false,
+    });
+    assert.equal(rawHashLines.path, "c#/SKILL.md");
+
+    const encHash = readWorkspaceFile(ws, "s1", `file://${ws}/c%23/SKILL.md`, "workspace", {
+      allowExternal: false,
+    });
+    assert.equal(encHash.path, "c#/SKILL.md");
+
+    const rawQuery = readWorkspaceFile(ws, "s1", `file://${ws}/q?1/SKILL.md`, "workspace", {
+      allowExternal: false,
+    });
+    assert.equal(rawQuery.path, "q?1/SKILL.md");
+
+    const encQuery = readWorkspaceFile(ws, "s1", `file://${ws}/q%3F1/SKILL.md`, "workspace", {
+      allowExternal: false,
+    });
+    assert.equal(encQuery.path, "q?1/SKILL.md");
+
+    const litPct = readWorkspaceFile(ws, "s1", `file://${ws}/dir%20lit/SKILL.md`, "workspace", {
+      allowExternal: false,
+    });
+    assert.equal(litPct.path, "dir%20lit/SKILL.md");
+    assert.equal(litPct.content, "Literal percent content\n");
+
+    const encPct = readWorkspaceFile(ws, "s1", `file://${ws}/dir%2520lit/SKILL.md`, "workspace", {
+      allowExternal: false,
+    });
+    assert.equal(encPct.path, "dir%20lit/SKILL.md");
+
+    const headingFallback = readWorkspaceFile(ws, "s1", "README.md#overview", "workspace", {
+      allowExternal: false,
+    });
+    assert.equal(headingFallback.path, "README.md");
+
+    assert.throws(
+      () => readWorkspaceFile(ws, "s1", `file://${ws}/c#/../../outside/secret.txt`, "workspace", { allowExternal: false }),
+      (err) => err.statusCode === 403,
+    );
+    assert.throws(
+      () => readWorkspaceFile(ws, "s1", `file://${outside}/secret.txt`, "workspace", { allowExternal: false }),
+      (err) => err.statusCode === 403,
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

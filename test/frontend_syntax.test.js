@@ -1184,8 +1184,24 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
             counts: { hasGeminiMd: true, ruleFiles: 1, skills: 2, skillNames: ["s1", "s2"], files: 4 },
           },
         };
-      } else if (/^\/api\/nodes\/([^/]+)\/(?:update|acp\/restart)$/.test(url.split("?")[0]) && method === "POST") {
+      } else if (/^\/api\/nodes\/([^/]+)\/(?:update|agy-update|acp\/restart)$/.test(url.split("?")[0]) && method === "POST") {
         payload = { ok: true, nodeId: decodeURIComponent(url.split("/")[3]) };
+      } else if (url.split("?")[0] === "/api/acp/agy-update") {
+        payload = {
+          ok: true,
+          started: method === "POST",
+          agyCliUpdate: {
+            status: method === "POST" ? "checking" : "up_to_date",
+            enabled: true,
+            intervalHours: 6,
+            locked: false,
+            envDisabled: false,
+            runningVersion: "1.5.31",
+            diskVersion: "1.5.31",
+            latestVersion: "1.5.31",
+            updateAvailable: false,
+          },
+        };
       } else if (/^\/api\/nodes\/([^/]+)$/.test(url.split("?")[0]) && method === "PATCH") {
         const nid = decodeURIComponent(/^\/api\/nodes\/([^/]+)$/.exec(url.split("?")[0])[1]);
         payload = { ok: true, node: { id: nid, ...(reqBody || {}) } };
@@ -1222,7 +1238,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
 
   try {
     vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, mergeDiskPageIntoSession, mergeSessionMeta, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, copyDetailsOpenState, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseMarkdownToComposerFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, loadStoragePanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey, getModelBrand, isMissingRoute404, wireAnimatedDetails, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, activateSettingsPanel, animateCollapsiblePanel, renderPlanModeBlock, renderChecklistCard, toggleArchiveSession, animateArchiveChatRow, attachLocalFile, renderAttachmentChips, extractFilesFromDataTransfer, beginBottomScrollAnchor, openCommandPalette, closeCommandPalette, formatModelShortName, getEffectiveConfigOptions, getValidEffortsForModel, getAgyCatalogForNode, cacheAgyConfigOptions, buildDraftProjectOptions, resolveDefaultDraftProject, findPreferredLinuxNodeId, selectDraftProject, renderDraftProjectMenu, syncDraftProjectControl, readLastDraftProject, saveLastDraftProject };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, FALLBACK_SLASH_COMMANDS, mergeDiskPageIntoSession, mergeSessionMeta, mergePendingModelPatch, getDefaultEffortForModelClient, parseFileHref, renderLiveQuestionCard, applyChatMetaEvent, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, copyDetailsOpenState, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseMarkdownToComposerFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, loadStoragePanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey, getModelBrand, isMissingRoute404, wireAnimatedDetails, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, activateSettingsPanel, animateCollapsiblePanel, renderPlanModeBlock, renderChecklistCard, toggleArchiveSession, animateArchiveChatRow, attachLocalFile, renderAttachmentChips, extractFilesFromDataTransfer, beginBottomScrollAnchor, openCommandPalette, closeCommandPalette, formatModelShortName, formatOpenCodeModelDisplay, formatOpenCodeModelPillLabel, getModelTriggerTooltipData, getEffectiveConfigOptions, getValidEffortsForModel, getAgyCatalogForNode, cacheAgyConfigOptions, buildDraftProjectOptions, resolveDefaultDraftProject, findPreferredLinuxNodeId, selectDraftProject, renderDraftProjectMenu, syncDraftProjectControl, readLastDraftProject, saveLastDraftProject };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
     const draftProjMenuEl = getEl("draft-project-menu");
@@ -2680,6 +2696,19 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(/\.plan-mode-banner\.is-enter\b/.test(stylesCss), false);
     assert.match(stylesCss, /\.composer-bar\s*\{[^}]*flex-wrap:\s*wrap/);
     assert.match(stylesCss, /\.composer-controls-right\s*\{[^}]*flex-wrap:\s*nowrap[^}]*margin-inline-start:\s*auto/);
+    assert.match(stylesCss, /\.composer-card\s*\{[^}]*container-type:\s*inline-size[^}]*container-name:\s*composer/);
+    assert.match(
+      stylesCss,
+      /@container\s+composer\s*\(inline-size\s*>=\s*560px\)\s*\{[\s\S]*?\.composer-bar:not\(:has\(#draft-project-dropdown-wrap:not\(\[hidden\]\)\)\)\s*\{\s*flex-wrap:\s*nowrap/,
+    );
+    assert.match(
+      stylesCss,
+      /@container\s+composer\s*\(inline-size\s*>=\s*700px\)\s*\{[\s\S]*?\.composer-bar:has\(#draft-project-dropdown-wrap:not\(\[hidden\]\)\)\s*\{\s*flex-wrap:\s*nowrap/,
+    );
+    assert.match(stylesCss, /\.composer-controls-right\s*>\s*\.model-dropdown-wrap\s*\{[^}]*min-width:\s*0/);
+    assert.match(stylesCss, /\.composer-controls-right\s*>\s*\.effort-dropdown-wrap\s*\{\s*flex:\s*none;/);
+    assert.match(stylesCss, /\.model-row-title\s*\{[^}]*-webkit-line-clamp:\s*2/);
+    assert.match(stylesCss, /\.ui-tooltip-meta\s*\{[^}]*overflow-wrap:\s*anywhere/);
     assert.match(stylesCss, /\.swarm-agent-pill\s*\{[^}]*background:\s*transparent/);
     assert.match(stylesCss, /\.inspector-action-btn\[aria-pressed="true"\]\s*\{/);
     assert.equal(stylesCss.includes(".swarm-msg-body.is-clamped"), false);
@@ -3865,6 +3894,62 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       sel === "[data-menu-kind]" ? idleModelBox : idleModelMenu.querySelectorAll(sel)[0] || null;
     assert.equal(idleModelBox.querySelectorAll(".model-picker-search").length, 1);
 
+    // OpenCode pill prefix stripping, #model-trigger #ui-tooltip metadata, and 2-line picker titles
+    const lmModelId = "lmstudio/qwen4-35b-a3b-gsq-rco-abliterated-iq3_xxs";
+    const lmModelName = "LM Studio / Qwen4 35B A3B GSQ-RCO Abliterated (IQ3_XXS)";
+    const lmModelOpt = { options: [{ value: lmModelId, name: lmModelName }] };
+    assert.equal(
+      ex.formatOpenCodeModelPillLabel(lmModelId, lmModelOpt),
+      "Qwen4 35B A3B GSQ-RCO Abliterated (IQ3_XXS)",
+    );
+    assert.equal(ex.formatOpenCodeModelDisplay(lmModelId, lmModelOpt), lmModelName);
+    assert.equal(
+      ex.formatOpenCodeModelPillLabel("openrouter/x-ai/grok-4", {
+        options: [{ value: "openrouter/x-ai/grok-4", name: "Grok 4" }],
+      }),
+      "Grok 4",
+    );
+    assert.equal(ex.formatOpenCodeModelPillLabel("openrouter/x-ai/grok-4", null), "x-ai/grok-4");
+    assert.equal(
+      ex.formatOpenCodeModelPillLabel("lmstudio/empty", {
+        options: [{ value: "lmstudio/empty", name: "LM Studio / " }],
+      }),
+      "LM Studio /",
+    );
+    assert.equal(ex.formatOpenCodeModelPillLabel("", null), "Select model");
+
+    const origOcOpts = ocIdleSess.configOptions;
+    const origOcModelId = ocIdleSess.activeModelId;
+    ocIdleSess.configOptions = [
+      {
+        id: "model",
+        category: "model",
+        currentValue: lmModelId,
+        options: [{ value: lmModelId, name: lmModelName }],
+      },
+    ];
+    ocIdleSess.activeModelId = lmModelId;
+    ex.syncComposerControls();
+    assert.equal(getEl("model-trigger-label").textContent, "Qwen4 35B A3B GSQ-RCO Abliterated (IQ3_XXS)");
+    const modelTriggerBtn = getEl("model-trigger");
+    assert.equal(modelTriggerBtn.dataset.fullModelLabel, lmModelName);
+    assert.equal(modelTriggerBtn.dataset.fullModelId, lmModelId);
+    const tipData = ex.getModelTriggerTooltipData();
+    assert.equal(tipData?.title, lmModelName);
+    assert.equal(tipData?.meta, lmModelId);
+    modelTriggerBtn.setAttribute("aria-expanded", "true");
+    assert.equal(ex.getModelTriggerTooltipData(), null);
+    modelTriggerBtn.setAttribute("aria-expanded", "false");
+    const lmRowTitle = idleModelBox.querySelectorAll(".model-row-title")[0];
+    assert.ok(lmRowTitle);
+    assert.equal(lmRowTitle.classList.contains("truncate"), false);
+    assert.equal(lmRowTitle.textContent, lmModelName);
+    const lmSelectBtn = idleModelBox.querySelectorAll(".model-select-btn")[0];
+    assert.equal(lmSelectBtn?.title, `${lmModelName}\n${lmModelId}`);
+    ocIdleSess.configOptions = origOcOpts;
+    ocIdleSess.activeModelId = origOcModelId;
+    ex.syncComposerControls();
+
     // Clicking a model on unattached OpenCode session attaches via /resume before calling /config
     win.__fetchLog.length = 0;
     const modelChoiceBtn = idleModelBox
@@ -4081,6 +4166,178 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.equal(liveDurSess.messages.length, 2);
     assert.equal(liveDurSess.messages[1].id, "turn-0-m-1");
     assert.equal(liveDurSess.messages[1].durationMs, 8400);
+
+    // 29c. agy 1.5.31 parity: /usage slash command, family default effort, file:// # links, question tool args, multi-tool indicator, archive cleanup
+    assert.equal(ex.FALLBACK_SLASH_COMMANDS.some((c) => c.name === "/usage"), true);
+
+    const switchedClaude = ex.mergePendingModelPatch(
+      { kind: "single", model: "gemini-4-neon", effort: "high", userMode: "default" },
+      { model: "claude-opus-5-5" },
+    );
+    assert.equal(switchedClaude.model, "claude-opus-5-5");
+    assert.equal(switchedClaude.effort, "low");
+
+    const prevCats1531 = ex.state.providerCatalogs;
+    try {
+      ex.state.providerCatalogs = {
+        agy: {
+          configOptions:
+            prevCats1531?.agy?.configOptions?.length
+              ? prevCats1531.agy.configOptions
+              : [{ id: "model", options: [{ value: "gemini-4-carbon", name: "Gemini 4 Carbon" }] }],
+          modelDefaultEfforts: { "gemini-4-carbon": "low" },
+        },
+      };
+      ex.state.activeChatId = "s-cat-default";
+      ex.state.activeSession = { sessionId: "s-cat-default", provider: "agy", nodeId: "local", messages: [] };
+      assert.equal(ex.getDefaultEffortForModelClient("gemini-4-carbon"), "low");
+    } finally {
+      ex.state.providerCatalogs = prevCats1531;
+      ex.state.activeChatId = null;
+      ex.state.activeSession = null;
+    }
+
+    assert.deepEqual(structuredClone(ex.parseFileHref("file:///home/u/c#/SKILL.md#L10-L20")), {
+      fileTarget: "file:///home/u/c#/SKILL.md",
+      startLine: 10,
+      endLine: 20,
+    });
+    assert.deepEqual(structuredClone(ex.parseFileHref("file:///home/u/note#2.md")), {
+      fileTarget: "file:///home/u/note#2.md",
+      startLine: null,
+      endLine: null,
+    });
+    assert.deepEqual(structuredClone(ex.parseFileHref("README.md#overview")), {
+      fileTarget: "README.md",
+      startLine: null,
+      endLine: null,
+    });
+
+    const qCardWithArgs = ex.renderLiveQuestionCard({
+      requestId: "q-args-1",
+      questions: [{ key: "ok", question: "Proceed?", options: [] }],
+      toolName: "mcp__github__create_issue",
+      toolArgsText: '{"repo":"a/b"}',
+    });
+    const argsDet = qCardWithArgs.querySelectorAll(".question-tool-args")[0];
+    assert.ok(argsDet);
+    assert.equal(argsDet.querySelectorAll(".question-tool-args-summary")[0]?.textContent.includes("Show tool arguments"), true);
+    assert.equal(argsDet.querySelectorAll(".question-tool-args-name")[0]?.textContent, "mcp__github__create_issue");
+    assert.equal(argsDet.querySelectorAll(".question-tool-args-pre")[0]?.textContent, '{"repo":"a/b"}');
+
+    const qCardPlain = ex.renderLiveQuestionCard({
+      requestId: "q-args-2",
+      questions: [{ key: "ok", question: "Proceed?", options: [] }],
+    });
+    assert.equal(qCardPlain.querySelectorAll(".question-tool-args").length, 0);
+
+    assert.deepEqual(
+      structuredClone(
+        ex.deriveWorkingPhase({
+          busy: true,
+          messages: [
+            {
+              role: "assistant",
+              blocks: [
+                { type: "tool", name: "a", status: "pending" },
+                { type: "tool", name: "b", status: "pending" },
+              ],
+            },
+          ],
+        }),
+      ),
+      { label: "Preparing tool calls", detail: "2 queued", kind: "tool" },
+    );
+    assert.deepEqual(
+      structuredClone(
+        ex.deriveWorkingPhase({
+          busy: true,
+          messages: [
+            {
+              role: "assistant",
+              blocks: [
+                { type: "tool", name: "a", status: "pending" },
+                { type: "tool", name: "b", status: "in_progress" },
+              ],
+            },
+          ],
+        }),
+      ),
+      { label: "Running tools", detail: "2 active", kind: "tool" },
+    );
+    assert.deepEqual(
+      structuredClone(
+        ex.deriveWorkingPhase({
+          busy: true,
+          messages: [
+            {
+              role: "assistant",
+              blocks: [
+                {
+                  type: "reads",
+                  items: [
+                    { file: "a.js", status: "in_progress" },
+                    { file: "b.js", status: "in_progress" },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+      { label: "Exploring files", detail: "2 active", kind: "read" },
+    );
+
+    // Archive clears busy/attached/pending/queued UI state on list item, loadedCache, and activeSession
+    const archSess = {
+      sessionId: "s-arch-ui",
+      title: "Busy Chat",
+      busy: true,
+      busyStartedAt: 12345,
+      acpAttached: true,
+      pendingPermissions: [{ requestId: "p1" }],
+      pendingQuestions: [{ requestId: "q1" }],
+      queuedMessages: [{ id: "m1", text: "queued" }],
+      messages: [],
+    };
+    const prevList = ex.state.sessions;
+    try {
+      ex.state.sessions = [
+        {
+          sessionId: "s-arch-ui",
+          title: "Busy Chat",
+          busy: true,
+          busyStartedAt: 12345,
+          pendingPermissionCount: 1,
+          pendingQuestionCount: 1,
+        },
+      ];
+      ex.state.loadedCache.set("s-arch-ui", { ...archSess });
+      ex.state.activeChatId = "s-arch-ui";
+      ex.state.activeSession = archSess;
+      ex.applyChatMetaEvent("s-arch-ui", { archived: true, archivedAt: "2026-12-15T10:00:00Z" });
+      assert.equal(ex.state.sessions[0].archived, true);
+      assert.equal(ex.state.sessions[0].busy, false);
+      assert.equal(ex.state.sessions[0].busyStartedAt, null);
+      assert.equal(ex.state.sessions[0].pendingPermissionCount, 0);
+      assert.equal(ex.state.sessions[0].pendingQuestionCount, 0);
+      const cachedArch = ex.state.loadedCache.get("s-arch-ui");
+      assert.equal(cachedArch.busy, false);
+      assert.equal(cachedArch.acpAttached, false);
+      assert.equal(cachedArch.pendingPermissions.length, 0);
+      assert.equal(cachedArch.pendingQuestions.length, 0);
+      assert.equal(cachedArch.queuedMessages.length, 0);
+      assert.equal(ex.state.activeSession.busy, false);
+      assert.equal(ex.state.activeSession.acpAttached, false);
+      assert.equal(ex.state.activeSession.pendingPermissions.length, 0);
+      assert.equal(ex.state.activeSession.pendingQuestions.length, 0);
+      assert.equal(ex.state.activeSession.queuedMessages.length, 0);
+    } finally {
+      ex.state.sessions = prevList;
+      ex.state.loadedCache.delete("s-arch-ui");
+      ex.state.activeChatId = null;
+      ex.state.activeSession = null;
+    }
 
     // 30. Safe Markdown image rendering, URL/extension filtering, and Files pane image preview
     ex.state.activeChatId = "s-img-test";
@@ -5058,6 +5315,10 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.ok(draftCss.includes(".draft-project-option {"));
     assert.ok(draftCss.includes(".composer-pill-btn.is-unavailable,"));
     assert.ok(draftCss.includes('[focusgroup~="menu"] button:disabled {'));
+    const offlineBannerRule = draftCss.match(/\.offline-spoke-banner\s*\{([^}]*)\}/);
+    assert.ok(offlineBannerRule);
+    assert.match(offlineBannerRule[1], /max-width:\s*760px;/);
+    assert.match(offlineBannerRule[1], /margin:\s*0 auto 8px;/);
 
     // Per-host OpenCode availability gating: grays out backend pill & blocks switching on hosts lacking opencode acp
     const pcNodeEntry = ex.state.nodes.find((n) => n.id === "pc");
@@ -5788,9 +6049,11 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.ok(win.__fetchLog.some((f) => f.url === "/api/nodes/pc" && f.method === "PATCH"));
     assert.equal(winCard().querySelectorAll(".device-name-text")[0].textContent, "Gaming PC");
 
-    // Machine config details expansion & .ui-switch controls survive live re-renders
+    // Machine config details expansion (wired with wireAnimatedDetails) & .ui-switch controls survive live re-renders
     const mcEl = winCard().querySelectorAll(".device-machine-config")[0];
     assert.equal(mcEl.open, false);
+    assert.equal(typeof mcEl._setExpanded, "function");
+    assert.equal(typeof mcEl._cancelAnimation, "function");
     assert.equal(mcEl.querySelectorAll(".ui-switch").length, 2);
     mcEl.open = true;
     mcEl.dispatchEvent({ type: "toggle" });
@@ -5812,6 +6075,62 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     assert.ok(win.__fetchLog.some((f) => f.url === "/api/nodes/pc?preserveUsage=1" && f.method === "DELETE"));
     assert.equal(ex.state.nodes.some((n) => n.id === "pc"), false);
     assert.equal(getEl("devices-spokes-count").textContent, "1");
+
+    // 29b. agy CLI auto-update settings, live agy_cli_update_status WS handling, and Devices panel Update agy controls
+    const agySel = getEl("set-agy-auto-update");
+    assert.ok(agySel);
+    agySel.value = "12";
+    agySel.dispatchEvent({ type: "change", target: agySel });
+    assert.equal(ex.state.settings.agyAutoUpdateIntervalHours, 12);
+
+    win.__fetchLog.length = 0;
+    getEl("btn-check-agy-update").dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(win.__fetchLog.some((f) => f.url === "/api/acp/agy-update" && f.method === "POST"));
+
+    fakeWs.emitMessage({
+      type: "agy_cli_update_status",
+      agyCliUpdate: {
+        status: "updated",
+        enabled: true,
+        intervalHours: 12,
+        locked: false,
+        envDisabled: false,
+        runningVersion: "1.5.31",
+        diskVersion: "1.5.31",
+        latestVersion: "1.5.31",
+        updatedTo: "1.5.31",
+        updateAvailable: false,
+      },
+    });
+    assert.equal(ex.state.agyCliUpdate?.status, "updated");
+    assert.match(getEl("agy-update-action-desc").textContent, /Updated to v1\.5\.31/);
+    assert.equal(getEl("btn-check-agy-update").disabled, false);
+
+    ex.state.nodes = [
+      {
+        id: "spoke-agy",
+        label: "LinuxBox",
+        online: true,
+        platform: "linux",
+        arch: "x64",
+        capabilities: { autoUpdate: false, agyCliUpdate: true, lockMachineConfig: false },
+        agyCliUpdateStatus: { status: "idle", updateAvailable: true, latestVersion: "1.5.31", diskVersion: "1.5.30" },
+        machineConfig: { agyBin: "agy" },
+      },
+    ];
+    ex.renderDevicesPanel();
+    const spokeCard = getEl("devices-list").querySelectorAll(".device-card").find((c) => c.dataset.nodeId === "spoke-agy");
+    assert.ok(spokeCard);
+    assert.ok(spokeCard.querySelectorAll(".device-cap-tag").some((b) => /1\.5\.31 available/.test(b.textContent)));
+    const actionsWrap = spokeCard.querySelector(".device-card-actions");
+    assert.ok(actionsWrap);
+    const updAgyBtn = actionsWrap.querySelectorAll("button").find((b) => /Update agy/.test(b.textContent));
+    assert.ok(updAgyBtn);
+    win.__fetchLog.length = 0;
+    updAgyBtn.dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(win.__fetchLog.some((f) => f.url === "/api/nodes/spoke-agy/agy-update" && f.method === "POST"));
 
     // 30. Chat Markdown LaTeX MathML rendering, false-positive currency/shell guards, table pipes, and copy button
     const mathHost = win.document.createElement("div");
@@ -7131,6 +7450,11 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
   assert.match(stylesCss, /\.cmd-palette-dialog\[open\]:where\(:not\(\[data-closing\]\)\)\s*\{[^}]*@starting-style\s*\{/s);
   assert.equal(/transition:\s*[^;]*\ballow-discrete\b/.test(stylesCss), false);
   assert.match(stylesCss, /\.ui-dialog\.settings-dialog\[open\]\s*\{[^}]*display:\s*flex;/);
+  assert.match(stylesCss, /\.ui-dialog\.settings-dialog\s*\{[^}]*transition-property:\s*opacity,\s*transform,\s*display,\s*overlay;[^}]*transition-behavior:\s*allow-discrete;/s);
+  assert.match(stylesCss, /\.ui-dialog\.settings-dialog::backdrop\s*\{[^}]*transition-property:\s*background-color,\s*display,\s*overlay;[^}]*transition-behavior:\s*allow-discrete;/s);
+  assert.match(stylesCss, /\.ui-dialog\.settings-dialog\[open\]:where\(:not\(\[data-closing\]\)\)\s*\{[^}]*@starting-style\s*\{/s);
+  assert.match(stylesCss, /\.settings-nav-indicator\s*\{/);
+  assert.match(stylesCss, /\.setting-subpanel\[open\]\s*>\s*\.setting-subpanel-body\s*\{[^}]*animation:\s*subpanel-body-in/s);
   assert.match(stylesCss, /\.ui-tooltip:is\(:popover-open,\s*\.is-open\)\s*\{[^}]*display:\s*flex;/);
   assert.match(stylesCss, /@supports not selector\(:popover-open\)\s*\{[^}]*\.ui-tooltip:not\(\.is-open\)\s*\{[^}]*display:\s*none;/);
   assert.match(html, /<dialog id="settings-dialog" class="ui-dialog settings-dialog" closedby="any" aria-labelledby="settings-dialog-title">/);
@@ -7632,7 +7956,7 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
     vm.runInNewContext(
       js +
-        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, sendPromptText, setView, openSettingsView, closeSettingsModal, showToast, applySidebarWidth, clampInspectorWidth, scoreFuzzyMatch, scheduleSessionPrefetch, cancelScheduledSessionPrefetch, saveScrollPositionForSession, restoreScrollPositionForSession, getOrderedVisibleSidebarSessions, refreshEnvironment, renderEnvironmentPane, reconcileCachedSession, switchInspectorTab, normalizeHexColor, getContrastingFg, computeCustomAccentVars, computeCustomBgVars, applyAppearanceColors, isEditableElement, isTextEditableElement, RECONCILE_FRESH_MS };",
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, sendPromptText, setView, openSettingsView, closeSettingsModal, activateSettingsPanel, syncSettingsNavIndicator, syncSettingsSubpanelSummaries, syncSettingsUIFromState, showToast, applySidebarWidth, clampInspectorWidth, scoreFuzzyMatch, scheduleSessionPrefetch, cancelScheduledSessionPrefetch, saveScrollPositionForSession, restoreScrollPositionForSession, getOrderedVisibleSidebarSessions, refreshEnvironment, renderEnvironmentPane, reconcileCachedSession, switchInspectorTab, normalizeHexColor, getContrastingFg, computeCustomAccentVars, computeCustomBgVars, applyAppearanceColors, isEditableElement, isTextEditableElement, RECONCILE_FRESH_MS };",
       win,
       { filename: "public/app.js" },
     );
@@ -7972,6 +8296,47 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     ex.setView("chat");
     assert.equal(settingsDialog.open, false);
 
+    // Simulate browser without top-layer exit support using [data-closing] fallback + mid-close re-open
+    allowOverlaySupport = false;
+    let releaseSettingsAnim = null;
+    settingsDialog.getAnimations = () => [{
+      finished: new Promise((r) => { releaseSettingsAnim = r; }),
+    }];
+    let settingsShowModalCalls = 0;
+    const origSettingsShowModal = settingsDialog.showModal;
+    settingsDialog.showModal = () => {
+      if (settingsDialog.open) throw new Error("InvalidStateError: dialog already open");
+      settingsShowModalCalls += 1;
+      origSettingsShowModal();
+    };
+    assert.equal(fireKey({ ctrlKey: true, key: ",", code: "Comma" }), true);
+    assert.equal(settingsDialog.open, true);
+    assert.equal(settingsShowModalCalls, 1);
+    assert.equal(fireKey({ ctrlKey: true, key: ",", code: "Comma" }), true);
+    assert.equal(settingsDialog.hasAttribute("data-closing"), true);
+    assert.equal(settingsDialog.open, true);
+    assert.equal(ex.state.inSettings, false);
+    // Re-open mid-close via Ctrl+, clears [data-closing] without calling showModal again
+    assert.equal(fireKey({ ctrlKey: true, key: ",", code: "Comma" }), true);
+    assert.equal(settingsDialog.hasAttribute("data-closing"), false);
+    assert.equal(settingsDialog.open, true);
+    assert.equal(settingsShowModalCalls, 1);
+    assert.equal(ex.state.inSettings, true);
+    releaseSettingsAnim?.();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(settingsDialog.open, true);
+
+    // Close via close button -> awaits fallback animation then closes cleanly
+    getEl("btn-close-settings").click();
+    assert.equal(settingsDialog.hasAttribute("data-closing"), true);
+    releaseSettingsAnim?.();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(settingsDialog.hasAttribute("data-closing"), false);
+    assert.equal(settingsDialog.open, false);
+    allowOverlaySupport = true;
+    settingsDialog.getAnimations = () => [];
+    settingsDialog.showModal = origSettingsShowModal;
+
     // 8. Rapid cycling across uncached/cached chats: zero aborted GET /history, coalescing, cache warming, and reconcile freshness/dedupe
     const cycleSessions = [
       { sessionId: "cycle-a", cwd: "/home/u/proj-a", title: "Cycle A", updatedAt: "2026-12-06T12:00:00Z", archived: false },
@@ -8156,18 +8521,43 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.equal(ex.state.activeInspectorTab, "files");
     activeStartViewTransition = null;
 
-    // 11. Settings navigation highlights active tab with aria-current="page" and clears inactive tabs
+    // 11. Settings navigation highlights active tab with aria-current="page" and slides #settings-nav-indicator
     const navBtns63 = settingsPanels.map((p) => p.navBtn);
     const settingsNav = getEl("settings-nav");
+    const navIndicator = getEl("settings-nav-indicator");
+    ex.syncSettingsNavIndicator({ animate: false });
+    assert.equal(settingsNav.classList.contains("has-indicator"), false);
+
+    navBtns63[0].offsetLeft = 10;
+    navBtns63[0].offsetTop = 12;
+    navBtns63[0].offsetWidth = 184;
+    navBtns63[0].offsetHeight = 34;
+    navBtns63[1].offsetLeft = 10;
+    navBtns63[1].offsetTop = 49;
+    navBtns63[1].offsetWidth = 184;
+    navBtns63[1].offsetHeight = 34;
+
     settingsNav.dispatchEvent({ type: "click", target: { closest: () => navBtns63[0] } });
     assert.equal(navBtns63[0].getAttribute("aria-current"), "page");
+    assert.equal(settingsNav.classList.contains("has-indicator"), true);
+    assert.equal(navIndicator.style.transform, "translate3d(10px, 12px, 0)");
+    assert.equal(navIndicator.style.width, "184px");
+    assert.equal(navIndicator.style.height, "34px");
+
     settingsNav.dispatchEvent({ type: "click", target: { closest: () => navBtns63[1] } });
     assert.equal(navBtns63[0].getAttribute("aria-current"), null);
     assert.equal(navBtns63[1].getAttribute("aria-current"), "page");
     assert.equal(settingsPanels[1].panelEl.hidden, false);
     assert.equal(settingsPanels[0].panelEl.hidden, true);
+    assert.equal(settingsNav.classList.contains("is-indicator-animated"), true);
+    assert.equal(navIndicator.style.transform, "translate3d(10px, 49px, 0)");
 
-    // 12. Accent color & Background color appearance presets + custom hex derivation (Iris + Pure defaults)
+    navBtns63[1].offsetWidth = 0;
+    ex.syncSettingsNavIndicator({ animate: false });
+    assert.equal(settingsNav.classList.contains("has-indicator"), false);
+    assert.equal(settingsNav.classList.contains("is-indicator-animated"), false);
+
+    // 12. Accent color & Background color appearance presets + custom hex derivation (Iris + Pure defaults) + summary pill
     assert.match(stylesCss, /--bg-canvas:\s*light-dark\(#ffffff,\s*#0b0b0c\)/);
     assert.match(stylesCss, /--accent:\s*light-dark\(#6d4eb3,\s*#a78bfa\)/);
     assert.match(stylesCss, /--accent-fg:\s*light-dark\(#ffffff,\s*#1a1917\)/);
@@ -8176,6 +8566,10 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.match(stylesCss, /:root\[data-bg-theme="warm"\]/);
     assert.equal(ex.state.settings.accentPreset, "violet");
     assert.equal(ex.state.settings.bgPreset, "neutral");
+    assert.equal(getEl("settings-summary-accent-label").textContent, "Iris");
+    assert.equal(getEl("settings-summary-bg-label").textContent, "Pure");
+    assert.equal(getEl("settings-summary-accent-dot").style.background, "#6D4EB3");
+    assert.equal(getEl("settings-summary-bg-dot").style.background, "#FFFFFF");
 
     assert.equal(ex.normalizeHexColor("#3a7bd5"), "#3A7BD5");
     assert.equal(ex.normalizeHexColor("  c96442 "), "#C96442");
@@ -8188,6 +8582,10 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.equal(docEl.dataset.bgTheme, "warm");
     assert.equal(localStore.get("agyremote-accent-preset"), "terracotta");
     assert.equal(localStore.get("agyremote-bg-preset"), "warm");
+    assert.equal(getEl("settings-summary-accent-label").textContent, "Terracotta");
+    assert.equal(getEl("settings-summary-bg-label").textContent, "Warm");
+    assert.equal(getEl("settings-summary-accent-dot").style.background, "#C96442");
+    assert.equal(getEl("settings-summary-bg-dot").style.background, "#FAF9F5");
 
     ex.applyAppearanceColors({ accentPreset: "blue", accentCustom: "", bgPreset: "slate", bgCustom: "" });
     assert.equal(docEl.dataset.accent, "blue");
@@ -8204,6 +8602,8 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.equal(docEl.style.getPropertyValue("color-scheme"), "dark");
     assert.equal(localStore.get("agyremote-custom-color-scheme"), "dark");
     assert.ok(localStore.has("agyremote-custom-theme-vars"));
+    assert.equal(getEl("settings-summary-accent-label").textContent, "#e6e4de");
+    assert.equal(getEl("settings-summary-bg-label").textContent, "#05070a");
 
     ex.applyAppearanceColors({ accentPreset: "default", accentCustom: "", bgPreset: "default", bgCustom: "" });
     assert.equal(ex.state.settings.accentPreset, "violet");
@@ -8214,6 +8614,112 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.equal(docEl.style.getPropertyValue("--bg-canvas"), "");
     assert.equal(localStore.has("agyremote-custom-color-scheme"), false);
     assert.equal(localStore.has("agyremote-custom-theme-vars"), false);
+    assert.equal(getEl("settings-summary-accent-label").textContent, "Iris");
+    assert.equal(getEl("settings-summary-bg-label").textContent, "Pure");
+
+    // 13. Expandable .setting-subpanel markup contract & live summary pills
+    const subpanelMatches = [...html.matchAll(/<details\s+id="(settings-subpanel-[^"]+)"\s+class="setting-subpanel"([^>]*)>/g)];
+    assert.equal(subpanelMatches.length, 11);
+    for (const m of subpanelMatches) {
+      assert.equal(/\bopen\b/.test(m[2]), false, `${m[1]} should start collapsed`);
+    }
+    const subpanelSummaries = [...html.matchAll(/<summary\s+class="setting-subpanel-summary">([\s\S]*?)<\/summary>/g)];
+    assert.equal(subpanelSummaries.length, 11);
+    for (const m of subpanelSummaries) {
+      assert.equal(/<h[1-6]\b/i.test(m[1]), false, "summary must not contain heading tags");
+    }
+    for (const preservedId of [
+      "set-accent-custom-picker",
+      "set-accent-custom-hex",
+      "btn-accent-reset",
+      "set-bg-custom-picker",
+      "set-bg-custom-hex",
+      "btn-bg-reset",
+      "set-density",
+      "set-expand-thinking",
+      "set-enter-send",
+      "set-nonworkspace-files",
+      "set-internet-policy",
+      "allowlist-chips",
+      "allowlist-form",
+      "allowlist-input",
+      "set-pricing-mode",
+      "btn-settings-open-usage-config",
+      "set-opencode-enabled",
+      "set-opencode-bin",
+      "set-opencode-default-model",
+      "set-agy-bin",
+      "set-per-session",
+      "set-disable-telemetry",
+      "set-auto-archive-days",
+      "set-scratch-retention-days",
+      "set-chat-clean-retention-days",
+      "set-protect-unarchived-clean",
+      "btn-storage-snapshot",
+      "btn-storage-preview-clean",
+      "btn-storage-run-clean",
+      "storage-cleanup-preview",
+      "btn-storage-compact-preview",
+      "btn-storage-compact-run",
+      "set-compact-delete-backups",
+      "storage-compact-output",
+      "password-form",
+      "set-pw-current",
+      "set-pw-next",
+      "pw-form-status",
+      "active-sessions-list",
+    ]) {
+      assert.equal(htmlIds.has(preservedId), true, `Missing preserved id ${preservedId}`);
+    }
+
+    ex.state.settings.density = "compact";
+    ex.state.settings.expandThinking = true;
+    ex.state.settings.enterToSend = false;
+    ex.state.settings.nonWorkspaceFiles = "deny";
+    ex.state.settings.internetPolicy = "ask";
+    ex.state.settings.allowlist = ["command(npm test)", "read(/etc)"];
+    ex.state.settings.pricingMode = "intro";
+    ex.state.settings.opencodeEnabled = true;
+    ex.state.settings.opencodeDefaultModel = "anthropic/claude";
+    ex.state.settings.agyBin = "agy-dev";
+    ex.state.settings.processPerSession = false;
+    ex.state.settings.disableTelemetry = true;
+    ex.state.settings.autoArchiveDays = 30;
+    ex.state.settings.scratchRetentionDays = 7;
+    ex.state.settings.chatCleanRetentionDays = 90;
+    ex.state.usingDefaultPassword = true;
+    ex.state.authSessions = [{}, {}];
+    ex.syncSettingsSubpanelSummaries();
+
+    assert.equal(getEl("settings-summary-interface").textContent, "Compact · Expand thinking · Ctrl/Cmd+Enter");
+    assert.equal(getEl("settings-summary-access").textContent, "Files: Deny · Web: Ask");
+    assert.equal(getEl("settings-summary-allowlist").textContent, "2 rules");
+    assert.equal(getEl("settings-summary-quota-pricing").textContent, "Intro pricing");
+    assert.equal(getEl("settings-summary-opencode").textContent, "On · anthropic/claude");
+    assert.equal(getEl("settings-summary-cli-advanced").textContent, "agy-dev · Shared · No telemetry");
+    assert.equal(getEl("settings-summary-retention").textContent, "Archive 30d · Scratch 7d · Clean 90d");
+    assert.equal(getEl("settings-summary-password").textContent, "Default active");
+    assert.equal(getEl("settings-summary-password").classList.contains("is-warn"), true);
+    assert.equal(getEl("settings-subpanel-password").open, true);
+    assert.equal(getEl("settings-summary-sessions").textContent, "2 active");
+
+    ex.state.settings.allowlist = ["command(npm test)"];
+    ex.state.settings.pricingMode = "standard";
+    ex.state.settings.opencodeDefaultModel = "";
+    ex.state.settings.autoArchiveDays = 0;
+    ex.state.settings.scratchRetentionDays = 0;
+    ex.state.settings.chatCleanRetentionDays = 0;
+    ex.state.usingDefaultPassword = false;
+    ex.state.authSessions = [];
+    ex.syncSettingsSubpanelSummaries();
+
+    assert.equal(getEl("settings-summary-allowlist").textContent, "1 rule");
+    assert.equal(getEl("settings-summary-quota-pricing").textContent, "Standard pricing");
+    assert.equal(getEl("settings-summary-opencode").textContent, "Enabled");
+    assert.equal(getEl("settings-summary-retention").textContent, "All off");
+    assert.equal(getEl("settings-summary-password").textContent, "Configured");
+    assert.equal(getEl("settings-summary-password").classList.contains("is-warn"), false);
+    assert.equal(getEl("settings-summary-sessions").textContent, "0 active");
   } finally {
     for (const id of timers) clearTimeout(id);
   }

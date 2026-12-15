@@ -13,6 +13,7 @@ import { StateStore } from "../lib/state_store.js";
 import {
   AntigravityProjectStore,
   extractProjectFolderUris,
+  fsPathToFileUri,
   isEphemeralTempPath,
   isGenericSessionTitle,
   parseWorkspaceUris,
@@ -1327,4 +1328,24 @@ test("NodeRegistry.listRemoteInventory emits SQL projects including folderless e
     stateStore?.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("uriToFsPath normalizes legacy two-slash Windows URIs and preserves #, ?, and % in file:// URIs", () => {
+  for (const platform of ["win32", "linux"]) {
+    assert.equal(uriToFsPath("file://C:/Users/foo", { platform }), "C:\\Users\\foo");
+    assert.equal(uriToFsPath("file://c:/Users/foo", { platform }), "c:\\Users\\foo");
+    assert.equal(uriToFsPath("file://C%3A/Users/foo", { platform }), "C:\\Users\\foo");
+    assert.equal(uriToFsPath("file://C:", { platform }), "C:\\");
+    assert.equal(uriToFsPath("file:///C:", { platform }), "C:\\");
+  }
+
+  assert.equal(
+    uriToFsPath("file:///home/u/c#/100%/q?1/SKILL.md", { platform: "linux" }),
+    "/home/u/c#/100%/q?1/SKILL.md",
+  );
+  assert.equal(
+    uriToFsPath("file:///home/u/c%23/q%3F1/foo%2520bar/SKILL.md", { platform: "linux" }),
+    "/home/u/c#/q?1/foo%20bar/SKILL.md",
+  );
+  assert.equal(fsPathToFileUri("/home/u/c#/q?1/SKILL.md", { platform: "linux" }), "file:///home/u/c%23/q%3F1/SKILL.md");
 });

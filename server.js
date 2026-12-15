@@ -40,6 +40,7 @@ import {
 import { NodeRegistry } from "./lib/node_registry.js";
 import { formatNodeScopedId, parseNodeScopedId } from "./lib/node_tunnel.js";
 import { installSpokeAutostart, uninstallSpokeAutostart } from "./lib/autostart.js";
+import { AgyCliUpdater } from "./lib/agy_cli_updater.js";
 import { runPairCli, runSpokeCli } from "./lib/spoke_agent.js";
 import { AntigravityProjectStore, isGenericSessionTitle, isWithinDir, pathLookupKey } from "./lib/projects.js";
 import { createDefaultProviderRegistry } from "./lib/provider_registry.js";
@@ -376,6 +377,24 @@ export function createAppServer(opts = {}) {
       configDir: getConfigDir(configOpts),
     });
   const acp = registry.getPrimary();
+  const agyCliUpdater =
+    opts.agyCliUpdater ||
+    new AgyCliUpdater({
+      getConfig: () => currentConfig,
+      acpBridge: acp,
+      restartAgyAcp: async ({ force = false } = {}) => {
+        await registry.restartIfNeeded(currentConfig, {
+          provider: "agy",
+          force: true,
+          deferIfBusy: !force,
+        });
+      },
+      configDir: getConfigDir(configOpts),
+      homeDir: opts.homeDir,
+      lockMachineConfig,
+      disableTimer: Boolean(opts.disableAgyAutoUpdateTimer || (opts.acpBridge && !opts.agyCliUpdater)),
+      initialDelayMs: opts.agyUpdateInitialDelayMs ?? (spokeMode ? 25_000 : 45_000),
+    });
   const nodeRegistry = spokeMode
     ? null
     : opts.nodeRegistry ||
@@ -387,6 +406,7 @@ export function createAppServer(opts = {}) {
         onBeforeRevokeArchive: (nodeId, nodeLabel, cache) =>
           stateStore.promoteSpokeUsageToHub(nodeId, nodeLabel, cache),
         getSharedSettings: () => extractSharedSettings(currentConfig),
+        getLatestAgyVersionFn: () => agyCliUpdater.getStatus().latestVersion,
         isLocalSessionFn: (sid) => isLocalSessionId(sid),
       });
   const usageStore =
@@ -2000,6 +2020,7 @@ export function createAppServer(opts = {}) {
   registry.on("status", ({ primary, providers }) => {
     const providerCatalogs =
       typeof registry.getCachedCatalogsMap === "function" ? registry.getCachedCatalogsMap() : {};
+    const agyCliUpdate = agyCliUpdater.getStatus();
     for (const client of acpClients) {
       if (!client.ws.closed && !client.notificationsOnly) {
         client.ws.sendJson({
@@ -2007,11 +2028,33 @@ export function createAppServer(opts = {}) {
           status: primary,
           providers,
           providerCatalogs,
+          agyCliUpdate,
           server: serverInfo,
         });
       }
     }
   });
+
+  agyCliUpdater.on("status", (agyCliUpdate) => {
+    for (const client of acpClients) {
+      if (!client.ws.closed && !client.notificationsOnly) {
+        client.ws.sendJson({
+          type: "agy_cli_update_status",
+          agyCliUpdate,
+        });
+      }
+    }
+  });
+
+  if (!spokeMode && nodeRegistry) {
+    agyCliUpdater.on("update_available", ({ latestVersion }) => {
+      if (Number(currentConfig.agyAutoUpdateIntervalHours || 0) > 0 && latestVersion) {
+        nodeRegistry.broadcastAgyCliUpdateCheck({ latestVersion });
+      }
+    });
+  }
+
+  agyCliUpdater.start();
 
   swarmWatcher.on("swarm_update", ({ sessionId, swarm }) => {
     const thread = threadStore.getThread(sessionId);
@@ -2478,6 +2521,7 @@ export function createAppServer(opts = {}) {
             bindAddr: `${host}:${effectivePort}`,
             acp: registry.getPrimaryStatus(),
             providers: registry.getProvidersStatusMap(),
+            agyCliUpdate: agyCliUpdater.getStatus(),
             providerCatalogs:
               typeof registry.getCachedCatalogsMap === "function" ? registry.getCachedCatalogsMap() : {},
             usingDefaultPassword: isUsingDefaultPassword(),
@@ -2629,6 +2673,40 @@ export function createAppServer(opts = {}) {
         }
         if (meta.customTitle) {
           registry.setSessionLocalTitle(sessionId, meta.customTitle);
+        }
+        if (patch.archived === true) {
+          const thread = threadStore.getThread(sessionId);
+          const idsToClose = new Set([sessionId]);
+          if (thread) {
+            if (thread.activeSessionId) idsToClose.add(thread.activeSessionId);
+            for (const seg of thread.segments || []) {
+              if (seg?.sessionId) idsToClose.add(seg.sessionId);
+            }
+          }
+          for (const sid of idsToClose) {
+            clearTitleWatch(sid);
+          }
+          if (reqNodeId === "local") {
+            for (const sid of idsToClose) {
+              const loaded = registry.getLoadedSession(sid);
+              if (loaded) {
+                await registry
+                  .closeSession(sid, loaded.provider || null, { cancelIfBusy: true })
+                  .catch(() => {});
+              }
+            }
+          } else if (nodeRegistry?.liveSockets?.has?.(reqNodeId)) {
+            for (const sid of idsToClose) {
+              await nodeRegistry
+                .forwardJsonRequest(reqNodeId, {
+                  method: "POST",
+                  path: `/api/sessions/${encodeURIComponent(sid)}/close`,
+                  body: { cancelIfBusy: true },
+                  timeoutMs: 5000,
+                })
+                .catch(() => {});
+            }
+          }
         }
         for (const client of acpClients) {
           if (!client.ws.closed && !client.notificationsOnly) {
@@ -3824,7 +3902,10 @@ export function createAppServer(opts = {}) {
           return;
         }
         if (action === "close") {
-          const result = await registry.closeSession(sessionId, target.activeProvider || null);
+          const body = await readJsonBody(req).catch(() => ({}));
+          const result = await registry.closeSession(sessionId, target.activeProvider || null, {
+            cancelIfBusy: Boolean(body?.cancelIfBusy),
+          });
           sendJson(res, 200, result);
           return;
         }
@@ -5073,6 +5154,7 @@ export function createAppServer(opts = {}) {
       if (method === "GET" && pathname === "/api/settings") {
         sendJson(res, 200, {
           ...toPublicConfig(currentConfig, configOpts),
+          agyCliUpdate: agyCliUpdater.getStatus(),
           usingDefaultPassword: isUsingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
         });
@@ -5083,6 +5165,7 @@ export function createAppServer(opts = {}) {
         const body = await readJsonBody(req);
         if (spokeMode && lockMachineConfig && body && typeof body === "object") {
           delete body.agyBin;
+          delete body.agyAutoUpdateIntervalHours;
           delete body.opencodeBin;
           delete body.defaultCwd;
           delete body.sandbox;
@@ -5094,6 +5177,7 @@ export function createAppServer(opts = {}) {
         }
         const prevSyncCustom = Boolean(currentConfig.syncGlobalCustomizations);
         currentConfig = saveConfig(body, configOpts);
+        agyCliUpdater.syncSchedule();
         const cliSettingsSync =
           !spokeMode || !lockMachineConfig
             ? syncCliSettingsFile(currentConfig, configOpts)
@@ -5113,6 +5197,7 @@ export function createAppServer(opts = {}) {
         sendJson(res, 200, {
           ...toPublicConfig(currentConfig, configOpts),
           cliSettingsSync,
+          agyCliUpdate: agyCliUpdater.getStatus(),
           usingDefaultPassword: isUsingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
           acp: registry.getPrimaryStatus(),
@@ -5124,6 +5209,7 @@ export function createAppServer(opts = {}) {
       if (method === "POST" && pathname === "/api/settings/reset") {
         const prevSyncCustom = Boolean(currentConfig.syncGlobalCustomizations);
         currentConfig = resetConfig(configOpts);
+        agyCliUpdater.syncSchedule();
         await registry.restartIfNeeded(currentConfig, { deferIfBusy: true }).catch(() => {});
         if (!spokeMode && nodeRegistry) {
           nodeRegistry.broadcastSharedSettings(extractSharedSettings(currentConfig));
@@ -5133,6 +5219,7 @@ export function createAppServer(opts = {}) {
         }
         sendJson(res, 200, {
           ...toPublicConfig(currentConfig, configOpts),
+          agyCliUpdate: agyCliUpdater.getStatus(),
           usingDefaultPassword: isUsingDefaultPassword(),
           bindAddr: `${host}:${effectivePort}`,
           acp: registry.getPrimaryStatus(),
@@ -5158,6 +5245,55 @@ export function createAppServer(opts = {}) {
           providers: registry.getProvidersStatusMap(),
         });
         return;
+      }
+
+      if (pathname === "/api/acp/agy-update") {
+        if (method === "GET") {
+          sendJson(res, 200, {
+            ok: true,
+            agyCliUpdate: agyCliUpdater.getStatus(),
+            acp: registry.getPrimaryStatus(),
+          });
+          return;
+        }
+        if (method === "POST") {
+          if (spokeMode && lockMachineConfig) {
+            sendJson(res, 403, { error: "agy CLI updates are disabled (--lock-machine-config)" });
+            return;
+          }
+          const body = await readJsonBody(req).catch(() => ({}));
+          const apply = body?.apply !== false;
+          const forceRestart = Boolean(body?.forceRestart);
+          if (body?.wait === true) {
+            const result = await agyCliUpdater.checkAndUpdate({
+              manual: true,
+              apply,
+              forceRestart,
+              reason: "manual_api",
+            });
+            sendJson(res, 200, {
+              ok: Boolean(result?.ok),
+              result,
+              agyCliUpdate: agyCliUpdater.getStatus(),
+              acp: registry.getPrimaryStatus(),
+            });
+            return;
+          }
+          void agyCliUpdater
+            .checkAndUpdate({
+              manual: true,
+              apply,
+              forceRestart,
+              reason: "manual_api",
+            })
+            .catch(() => {});
+          sendJson(res, 202, {
+            ok: true,
+            started: true,
+            agyCliUpdate: agyCliUpdater.getStatus(),
+          });
+          return;
+        }
       }
 
       // Paired Nodes (Hub Devices) routes
@@ -5223,6 +5359,17 @@ export function createAppServer(opts = {}) {
         const result = nodeRegistry.restartNodeAcp(targetNodeId, {
           provider: typeof body?.provider === "string" ? body.provider : "all",
           force: Boolean(body?.force),
+        });
+        sendJson(res, 202, result);
+        return;
+      }
+
+      const nodeAgyUpdateMatch = /^\/api\/nodes\/([^/]+)\/agy-update$/.exec(pathname);
+      if (nodeRegistry && nodeAgyUpdateMatch && method === "POST") {
+        const targetNodeId = decodeURIComponent(nodeAgyUpdateMatch[1]);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const result = nodeRegistry.triggerNodeAgyUpdate(targetNodeId, {
+          forceRestart: Boolean(body?.forceRestart),
         });
         sendJson(res, 202, result);
         return;
@@ -5570,6 +5717,7 @@ export function createAppServer(opts = {}) {
             providers: registry.getProvidersStatusMap(),
             providerCatalogs:
               typeof registry.getCachedCatalogsMap === "function" ? registry.getCachedCatalogsMap() : {},
+            agyCliUpdate: agyCliUpdater.getStatus(),
             server: serverInfo,
           });
         }
@@ -5895,7 +6043,8 @@ export function createAppServer(opts = {}) {
         (key === "cliToolPermission" ||
           key === "useG1Credits" ||
           key === "disableTelemetry" ||
-          key === "dangerouslySkipPermissions")
+          key === "dangerouslySkipPermissions" ||
+          key === "agyAutoUpdateIntervalHours")
       ) {
         continue;
       }
@@ -5907,6 +6056,7 @@ export function createAppServer(opts = {}) {
       const prevSkip = Boolean(currentConfig.dangerouslySkipPermissions);
       const prevDisableTelemetry = Boolean(currentConfig.disableTelemetry);
       currentConfig = saveConfig(patch, configOpts);
+      agyCliUpdater.syncSchedule();
       const nextSkip = Boolean(currentConfig.dangerouslySkipPermissions);
       const nextDisableTelemetry = Boolean(currentConfig.disableTelemetry);
       if (!lockMachineConfig) {
@@ -6012,6 +6162,7 @@ export function createAppServer(opts = {}) {
 
   async function shutdown() {
     serverShuttingDown = true;
+    agyCliUpdater.stop();
     if (bootSnapshotTimer) {
       clearTimeout(bootSnapshotTimer);
       bootSnapshotTimer = null;
@@ -6060,6 +6211,9 @@ export function createAppServer(opts = {}) {
     auth,
     stateStore,
     nodeRegistry,
+    agyCliUpdater,
+    getAgyCliUpdateStatus: () => agyCliUpdater.getStatus(),
+    triggerAgyCliUpdate: (p) => agyCliUpdater.checkAndUpdate(p),
     terminals,
     usageStore,
     liveQuotaStore,

@@ -60,6 +60,16 @@ const FALLBACK_MODEL_EFFORTS = {
   "gpt-oss-120b-medium": [],
 };
 
+const FALLBACK_MODEL_DEFAULT_EFFORTS = {
+  "gemini-4-neon": "high",
+  "gemini-4-hydrogen": "high",
+  "gemini-4-carbon": "medium",
+  "gemini-4-argon": "high",
+  "gemini-3.8-flash": "medium",
+  "claude-opus-5-5": "low",
+  "claude-sonnet-5-5": "low",
+};
+
 const LEGACY_MODEL_LABELS = {
   "gemini-4-argon": "Gemini 4 Argon",
   "gemini-3.8-flash": "Gemini 3.8 Flash",
@@ -86,6 +96,7 @@ const AGY_CLIENT_SLASH_COMMANDS = [
 const FALLBACK_SLASH_COMMANDS = [
   { name: "/plan", desc: "Enter planning mode before editing" },
   { name: "/compact", desc: "Compact conversation history" },
+  { name: "/usage", desc: "Show live session context usage, cumulative tokens, and refreshed quota" },
   { name: "/swarm", desc: "Coordinate parallel worker agents" },
   { name: "/goal", desc: "Run until goal is verified" },
   { name: "/boost", desc: "Deep multi-perspective pass" },
@@ -226,6 +237,7 @@ function saveCollapsedProjects() {
 
 const state = {
   acpStatus: { connected: false, version: null, lastError: null },
+  agyCliUpdate: null,
   providers: {},
   providerFilter: "all",
   draftProvider: "agy",
@@ -368,6 +380,7 @@ const state = {
     internetPolicy: "allow",
     allowlist: [],
     agyBin: "agy",
+    agyAutoUpdateIntervalHours: 6,
     processPerSession: true,
     opencodeEnabled: false,
     opencodeBin: "opencode",
@@ -589,6 +602,7 @@ const providerMenuEl = document.getElementById("provider-menu");
 const providerMenuGroup = document.getElementById("provider-menu-group");
 const modeTriggerLabel = document.getElementById("mode-trigger-label");
 const modeMenuContainer = document.getElementById("mode-menu-container");
+const modelTriggerEl = document.getElementById("model-trigger");
 const modelTriggerLabel = document.getElementById("model-trigger-label");
 const modelMenuContainer = document.getElementById("model-menu-container");
 const effortTriggerLabel = document.getElementById("effort-trigger-label");
@@ -613,6 +627,8 @@ const inspectorEl = document.getElementById("inspector");
 const viewChatEl = document.getElementById("view-chat");
 const viewUsageEl = document.getElementById("view-usage");
 const settingsDialogEl = document.getElementById("settings-dialog");
+const settingsNavEl = document.getElementById("settings-nav");
+const settingsNavIndicatorEl = document.getElementById("settings-nav-indicator");
 const settingsBodyEl = document.getElementById("settings-body");
 const btnOpenSettingsEl = document.getElementById("btn-open-settings");
 const btnCloseSettingsEl = document.getElementById("btn-close-settings");
@@ -1413,6 +1429,38 @@ function formatOpenCodeModelDisplay(val, modelOpt = null) {
   return hit?.name || val;
 }
 
+function formatOpenCodeModelPillLabel(val, modelOpt = null) {
+  if (!val) return "Select model";
+  const hit = modelOpt?.options?.find((o) => o.value === val);
+  if (hit?.name) {
+    const trimmed = String(hit.name).trim();
+    const sepIdx = trimmed.indexOf(" / ");
+    if (sepIdx > 0) {
+      const rest = trimmed.slice(sepIdx + 3).trim();
+      if (rest) return rest;
+    }
+    return trimmed || String(val);
+  }
+  const raw = String(val).trim();
+  const slashIdx = raw.indexOf("/");
+  if (slashIdx > 0) {
+    const rest = raw.slice(slashIdx + 1).trim();
+    if (rest) return rest;
+  }
+  return raw || "Select model";
+}
+
+function getModelTriggerTooltipData() {
+  if (!modelTriggerEl) return null;
+  if (modelTriggerEl.getAttribute?.("aria-expanded") === "true") return null;
+  const fullLabel = String(modelTriggerEl.dataset?.fullModelLabel || "").trim();
+  const rawId = String(modelTriggerEl.dataset?.fullModelId || "").trim();
+  if (!fullLabel && !rawId) return null;
+  const title = fullLabel || rawId;
+  const meta = rawId && rawId !== title ? rawId : "";
+  return meta ? { title, meta } : { title };
+}
+
 function recordOpenCodeModelLocal(modelId) {
   const clean = String(modelId || "").trim();
   if (!clean) return;
@@ -1496,6 +1544,93 @@ function renderSidebarNodesStatus() {
   nodesStatusListEl.replaceChildren(frag);
 }
 
+function formatAgyCliUpdateSummary(upd) {
+  if (!upd || typeof upd !== "object") {
+    return "Checks official releases and reloads agy acp between turns.";
+  }
+  const activeVer = upd.diskVersion || upd.runningVersion || "";
+  switch (upd.status) {
+    case "checking":
+      return "Checking for agy CLI updates…";
+    case "updating":
+      return upd.latestVersion
+        ? `Updating agy CLI to v${upd.latestVersion}…`
+        : "Updating agy CLI…";
+    case "restarting":
+      return "Restarting agy acp…";
+    case "pending_idle":
+      return upd.latestVersion
+        ? `v${upd.latestVersion} ready — waiting for active turn to finish`
+        : "Update ready — waiting for active turn to finish";
+    case "pending_restart":
+      return "Updated on disk — waiting for turn to finish before reloading ACP";
+    case "updated": {
+      const target = upd.updatedTo || activeVer;
+      return target ? `Updated to v${target}` : "Updated agy CLI";
+    }
+    case "up_to_date":
+      return activeVer ? `Up to date (v${activeVer})` : "Up to date";
+    case "cooldown":
+      return upd.error ? `Retry cooldown: ${upd.error}` : "Recent update error (in cooldown)";
+    case "locked":
+      return "Disabled by --lock-machine-config";
+    case "not_installed":
+      return upd.error || "agy CLI binary not found";
+    case "error":
+      return upd.error || "Update check failed";
+    default:
+      if (upd.updateAvailable && upd.latestVersion) {
+        return activeVer
+          ? `Update available: v${activeVer} -> v${upd.latestVersion}`
+          : `Update available: v${upd.latestVersion}`;
+      }
+      return activeVer
+        ? `Running v${activeVer}${upd.checkedAt ? ` · checked ${formatRelativeTime(upd.checkedAt)}` : ""}`
+        : "Checks official releases and reloads agy acp between turns.";
+  }
+}
+
+function syncAgyCliUpdateUI() {
+  const upd = state.agyCliUpdate;
+  const statusDescEl = document.getElementById("agy-update-status-desc");
+  const actionDescEl = document.getElementById("agy-update-action-desc");
+  const checkBtnEl = document.getElementById("btn-check-agy-update");
+
+  if (statusDescEl) {
+    if (upd?.locked) {
+      statusDescEl.textContent = "Disabled on this host by --lock-machine-config.";
+    } else if (upd?.envDisabled) {
+      statusDescEl.textContent = "Background checks paused by AGY_CLI_DISABLE_AUTO_UPDATE.";
+    } else {
+      const ver = upd?.runningVersion || upd?.diskVersion || state.acpStatus?.version || "";
+      const parts = ["Automatically runs agy update and reloads ACP when idle."];
+      if (ver) parts.push(`Current: v${ver}`);
+      if (upd?.checkedAt) parts.push(`Checked ${formatRelativeTime(upd.checkedAt)}`);
+      statusDescEl.textContent = parts.join(" · ");
+    }
+  }
+
+  if (actionDescEl) {
+    actionDescEl.className =
+      upd?.status === "error" ? "setting-desc text-danger" : "setting-desc";
+    actionDescEl.textContent = formatAgyCliUpdateSummary(upd);
+  }
+
+  if (checkBtnEl) {
+    const st = upd?.status || "";
+    const busy = st === "checking" || st === "updating" || st === "restarting";
+    checkBtnEl.disabled = Boolean(busy || upd?.locked);
+    checkBtnEl.textContent =
+      st === "checking"
+        ? "Checking…"
+        : st === "updating"
+          ? "Updating…"
+          : st === "restarting"
+            ? "Restarting…"
+            : "Check & update";
+  }
+}
+
 function renderAcpStatus() {
   const st = state.acpStatus || {};
   if (acpStatusDotEl) {
@@ -1509,6 +1644,16 @@ function renderAcpStatus() {
       acpStatusTextEl.textContent = `ACP error: ${st.lastError}`;
     } else {
       acpStatusTextEl.textContent = "Connecting to agy acp...";
+    }
+    const upd = state.agyCliUpdate;
+    if (upd && typeof upd === "object") {
+      const tipParts = [acpStatusTextEl.textContent];
+      if (upd.updateAvailable && upd.latestVersion) {
+        tipParts.push(`v${upd.latestVersion} available`);
+      } else if (upd.status && upd.status !== "idle") {
+        tipParts.push(formatAgyCliUpdateSummary(upd));
+      }
+      acpStatusTextEl.title = tipParts.join(" · ");
     }
   }
   const oc = state.providers?.opencode || {};
@@ -1595,6 +1740,23 @@ function getStoredTheme() {
 
 const DEFAULT_ACCENT_PRESET = "violet";
 const DEFAULT_BG_PRESET = "neutral";
+
+const ACCENT_PRESET_LABELS = Object.freeze({
+  violet: "Iris",
+  terracotta: "Terracotta",
+  blue: "Cobalt",
+  emerald: "Sage",
+  rose: "Rose",
+  amber: "Ochre",
+  mono: "Monochrome",
+});
+
+const BG_PRESET_LABELS = Object.freeze({
+  neutral: "Pure",
+  warm: "Warm",
+  slate: "Slate",
+  sepia: "Sepia",
+});
 
 const ACCENT_PRESET_COLORS = Object.freeze({
   violet: { light: "#6d4eb3", dark: "#a78bfa" },
@@ -1812,6 +1974,23 @@ function syncAppearanceColorUI() {
   }
   if (bgResetBtn) {
     bgResetBtn.hidden = !s.bgCustom && s.bgPreset === DEFAULT_BG_PRESET;
+  }
+
+  const summaryAccentDot = document.getElementById("settings-summary-accent-dot");
+  const summaryAccentLabel = document.getElementById("settings-summary-accent-label");
+  const summaryBgDot = document.getElementById("settings-summary-bg-dot");
+  const summaryBgLabel = document.getElementById("settings-summary-bg-label");
+  if (summaryAccentDot) summaryAccentDot.style.background = activeAccentHex || "";
+  if (summaryAccentLabel) {
+    summaryAccentLabel.textContent = s.accentCustom
+      ? s.accentCustom.toLowerCase()
+      : ACCENT_PRESET_LABELS[s.accentPreset] || "Iris";
+  }
+  if (summaryBgDot) summaryBgDot.style.background = activeBgHex || "";
+  if (summaryBgLabel) {
+    summaryBgLabel.textContent = s.bgCustom
+      ? s.bgCustom.toLowerCase()
+      : BG_PRESET_LABELS[s.bgPreset] || "Pure";
   }
 }
 
@@ -2212,10 +2391,12 @@ function isCoarseTouchDevice() {
 
 function getOpenModalDialogs() {
   const open = new Set(
-    Array.from(document.querySelectorAll?.("dialog") || []).filter((d) => Boolean(d?.open)),
+    Array.from(document.querySelectorAll?.("dialog") || []).filter(
+      (d) => Boolean(d?.open) && !d.hasAttribute?.("data-closing"),
+    ),
   );
-  if (settingsDialogEl?.open) open.add(settingsDialogEl);
-  if (cmdPaletteDialogEl?.open) open.add(cmdPaletteDialogEl);
+  if (settingsDialogEl?.open && !settingsDialogEl.hasAttribute?.("data-closing")) open.add(settingsDialogEl);
+  if (cmdPaletteDialogEl?.open && !cmdPaletteDialogEl.hasAttribute?.("data-closing")) open.add(cmdPaletteDialogEl);
   return [...open];
 }
 
@@ -3246,6 +3427,11 @@ bindUiTooltipTrigger(
   { delayMs: 220, preferSide: "bottom" },
 );
 
+bindUiTooltipTrigger(modelTriggerEl, getModelTriggerTooltipData, {
+  delayMs: 220,
+  preferSide: "top",
+});
+
 // Command Palette (Cmd/Ctrl+K)
 const cmdPaletteState = {
   items: [],
@@ -4000,7 +4186,10 @@ function handleGlobalKeydown(e) {
     const otherModalOpen = [...openDialogs].some((d) => d !== settingsDialogEl);
     if (otherModalOpen) return;
     e.preventDefault();
-    if (settingsDialogEl?.open || state.inSettings) closeSettingsModal();
+    const settingsOpen = Boolean(
+      (settingsDialogEl?.open || state.inSettings) && !settingsDialogEl?.hasAttribute?.("data-closing"),
+    );
+    if (settingsOpen) void closeSettingsModal();
     else openSettingsView();
     return;
   }
@@ -4592,7 +4781,10 @@ function animateCollapsiblePanel(hostEl, panelEl, expand, { anchorTarget = hostE
 
 const MAX_ANIMATED_DETAILS_DELTA_PX = 1200;
 
-function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
+function wireAnimatedDetails(
+  det,
+  { hydrate, onToggle, openDuration = 170, closeDuration = 145, onOpenSettled } = {},
+) {
   if (!det) return det;
   if (typeof hydrate === "function") {
     det._hydrate = hydrate;
@@ -4652,9 +4844,13 @@ function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
       det.open = targetOpen;
       onToggle?.(det.open);
       if (typeof window.requestAnimationFrame === "function") {
-        window.requestAnimationFrame(() => anchor.snap(det.open ? "open" : "close"));
+        window.requestAnimationFrame(() => {
+          anchor.snap(det.open ? "open" : "close");
+          if (targetOpen) onOpenSettled?.();
+        });
       } else {
         anchor.snap(det.open ? "open" : "close");
+        if (targetOpen) onOpenSettled?.();
       }
       return;
     }
@@ -4680,12 +4876,13 @@ function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
       const endH = Math.max(naturalOpenH, startH);
       if (endH <= startH + 1 || endH - startH > MAX_ANIMATED_DETAILS_DELTA_PX) {
         anchor.snap("open");
+        onOpenSettled?.();
         return;
       }
       det.style.overflow = "hidden";
       const anim = det.animate(
         [{ height: `${startH}px` }, { height: `${endH}px` }],
-        { duration: 170, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+        { duration: openDuration, easing: "cubic-bezier(0.2, 0, 0, 1)" },
       );
       det._anim = anim;
       const stopAnchor = anchor.track(anim, "open");
@@ -4695,6 +4892,7 @@ function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
         if (det._stopAnchor === stopAnchor) det._stopAnchor = null;
         det.style.overflow = "";
         stopAnchor(true);
+        onOpenSettled?.();
       };
       anim.onfinish = finishOpen;
       anim.oncancel = () => {
@@ -4716,7 +4914,7 @@ function wireAnimatedDetails(det, { hydrate, onToggle } = {}) {
       det.style.overflow = "hidden";
       const anim = det.animate(
         [{ height: `${startH}px` }, { height: `${endH}px` }],
-        { duration: 145, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+        { duration: closeDuration, easing: "cubic-bezier(0.2, 0, 0, 1)" },
       );
       det._anim = anim;
       const stopAnchor = anchor.track(anim, "close");
@@ -4768,6 +4966,17 @@ function clampEffortClient(modelId, effort) {
   if (effort && valid.includes(effort)) return effort;
   if (effort === "xhigh" && valid.includes("high")) return "high";
   return valid.includes("high") ? "high" : valid[0];
+}
+
+function getDefaultEffortForModelClient(modelId) {
+  const id = String(modelId || "").trim();
+  const valid = getValidEffortsForModel(id);
+  if (!valid.length) return null;
+  const catDefault = getAgyCatalogForNode()?.modelDefaultEfforts?.[id];
+  if (catDefault && valid.includes(catDefault)) return catDefault;
+  const mapDefault = FALLBACK_MODEL_DEFAULT_EFFORTS[id];
+  if (mapDefault && valid.includes(mapDefault)) return mapDefault;
+  return clampEffortClient(id, state.settings.defaultEffort);
 }
 
 function normalizeClientModelState(ms) {
@@ -4870,10 +5079,17 @@ function mergePendingModelPatch(current, patch) {
   }
   if (patch.kind === "single" || (typeof patch.model === "string" && patch.model)) {
     const nextModel = patch.model || current.model;
+    const isModelSwitch = Boolean(patch.model && patch.model !== current.model);
+    const seedEffort =
+      patch.effort !== undefined
+        ? patch.effort
+        : isModelSwitch
+          ? getDefaultEffortForModelClient(nextModel)
+          : current.effort ?? getDefaultEffortForModelClient(nextModel);
     return {
       kind: "single",
       model: nextModel,
-      effort: clampEffortClient(nextModel, patch.effort ?? current.effort ?? state.settings.defaultEffort),
+      effort: clampEffortClient(nextModel, seedEffort),
       userMode: patch.userMode ?? current.userMode ?? state.settings.defaultMode,
     };
   }
@@ -5895,11 +6111,12 @@ function renderOpenCodeModelMenu(modelOpt, activeModelVal) {
       selectBtn.setAttribute("role", "menuitemradio");
       selectBtn.setAttribute("aria-checked", String(o.value === activeModelVal));
       selectBtn.dataset.value = o.value;
+      selectBtn.title = o.name && o.name !== o.value ? `${o.name}\n${o.value}` : String(o.name || o.value || "");
 
       const col = document.createElement("span");
       col.className = "menu-item-col";
       const t = document.createElement("span");
-      t.className = "menu-item-title truncate";
+      t.className = "menu-item-title model-row-title";
       t.textContent = o.name || o.value;
       const d = document.createElement("span");
       d.className = "menu-item-desc model-row-sub truncate";
@@ -6062,7 +6279,13 @@ function syncOpenCodeComposerControls() {
   }
   modeMenuContainer.replaceChildren(modeGrp);
 
-  modelTriggerLabel.textContent = formatOpenCodeModelDisplay(vals.model, modelOpt);
+  const fullModelLabel = formatOpenCodeModelDisplay(vals.model, modelOpt);
+  modelTriggerLabel.textContent = formatOpenCodeModelPillLabel(vals.model, modelOpt);
+  if (modelTriggerEl) {
+    modelTriggerEl.dataset.fullModelLabel = fullModelLabel;
+    modelTriggerEl.dataset.fullModelId = vals.model || "";
+    modelTriggerEl.removeAttribute?.("title");
+  }
   renderOpenCodeModelMenu(modelOpt, vals.model);
 
   const effortWrap = document.getElementById("effort-trigger")?.closest(".dropdown-wrap");
@@ -6132,9 +6355,15 @@ function syncComposerControls() {
     modeTriggerEl.title = getAgyModeDescription(activeUserMode, curMode?.description || "");
   }
 
-  renderModelNameWithBrand(modelTriggerLabel, formatModelShortName(ms.model, modelOpt), ms.model, {
+  const agyModelLabel = formatModelShortName(ms.model, modelOpt);
+  renderModelNameWithBrand(modelTriggerLabel, agyModelLabel, ms.model, {
     provider: "agy",
   });
+  if (modelTriggerEl) {
+    modelTriggerEl.dataset.fullModelLabel = agyModelLabel;
+    modelTriggerEl.dataset.fullModelId = ms.model || "";
+    modelTriggerEl.removeAttribute?.("title");
+  }
 
   // Build Mode menu (showing userMode)
   const modeGrp = document.createElement("div");
@@ -6557,13 +6786,20 @@ function applyChatMetaEvent(sessionId, meta, opts = {}) {
   if (!sessionId || !meta || typeof meta !== "object") return;
   const shouldRefreshProjects =
     Object.hasOwn(meta, "projectOverrideId") || Boolean(opts?.projectUpdated);
+  const isArchivedNow = Boolean(meta.archived);
   const listItem = state.sessions.find((s) => s.sessionId === sessionId);
   if (listItem) {
     if (!listItem.acpTitle && listItem.title) listItem.acpTitle = listItem.title;
     listItem.title = meta.customTitle || listItem.acpTitle || listItem.title;
     listItem.hasCustomTitle = Boolean(meta.customTitle);
-    listItem.archived = Boolean(meta.archived);
+    listItem.archived = isArchivedNow;
     listItem.archivedAt = meta.archivedAt || null;
+    if (isArchivedNow) {
+      listItem.busy = false;
+      listItem.busyStartedAt = null;
+      listItem.pendingPermissionCount = 0;
+      listItem.pendingQuestionCount = 0;
+    }
   }
   if (shouldRefreshProjects) {
     scheduleRemoteInventoryRefresh(60);
@@ -6573,8 +6809,16 @@ function applyChatMetaEvent(sessionId, meta, opts = {}) {
     if (!cached.acpTitle && cached.title) cached.acpTitle = cached.title;
     cached.title = meta.customTitle || cached.acpTitle || cached.title;
     cached.hasCustomTitle = Boolean(meta.customTitle);
-    cached.archived = Boolean(meta.archived);
+    cached.archived = isArchivedNow;
     cached.archivedAt = meta.archivedAt || null;
+    if (isArchivedNow) {
+      cached.busy = false;
+      cached.busyStartedAt = null;
+      cached.acpAttached = false;
+      cached.pendingPermissions = [];
+      cached.pendingQuestions = [];
+      cached.queuedMessages = [];
+    }
   }
   if (state.activeChatId === sessionId && state.activeSession) {
     if (!state.activeSession.acpTitle && state.activeSession.title) {
@@ -6582,8 +6826,19 @@ function applyChatMetaEvent(sessionId, meta, opts = {}) {
     }
     state.activeSession.title = meta.customTitle || state.activeSession.acpTitle || state.activeSession.title;
     state.activeSession.hasCustomTitle = Boolean(meta.customTitle);
-    state.activeSession.archived = Boolean(meta.archived);
+    state.activeSession.archived = isArchivedNow;
     state.activeSession.archivedAt = meta.archivedAt || null;
+    if (isArchivedNow) {
+      state.activeSession.busy = false;
+      state.activeSession.busyStartedAt = null;
+      state.activeSession.acpAttached = false;
+      state.activeSession.pendingPermissions = [];
+      state.activeSession.pendingQuestions = [];
+      state.activeSession.queuedMessages = [];
+      renderQueuedMessagesBar();
+      syncSendButtonState();
+      renderMessages({ preserveScroll: true });
+    }
     activeChatTitleEl.textContent = state.activeSession.title || "Conversation";
     syncActiveChatHeaderControls();
   }
@@ -9777,6 +10032,56 @@ function deriveWorkingPhase(sess) {
     }
   }
   const blocks = tailAsst?.blocks || [];
+  let activeSubagents = 0;
+  let activeCommands = 0;
+  let activeReads = 0;
+  let activeEdits = 0;
+  let activeTools = 0;
+  let pendingOnlyTools = 0;
+  for (const blk of blocks) {
+    if (!blk) continue;
+    if (blk.type === "question" && !blk.resolved) {
+      return { label: "Waiting for your answer", detail: "", kind: "waiting" };
+    }
+    if (blk.type === "subagents" && Array.isArray(blk.items)) {
+      for (const it of blk.items) {
+        if (it?.status === "running") activeSubagents += 1;
+      }
+    } else if (blk.type === "commands" && Array.isArray(blk.items)) {
+      for (const it of blk.items) {
+        if (it?.exitCode === null) activeCommands += 1;
+      }
+    } else if (blk.type === "reads" && Array.isArray(blk.items)) {
+      for (const it of blk.items) {
+        if (it?.status === "in_progress") activeReads += 1;
+      }
+    } else if (
+      blk.type === "edit" &&
+      blk.status &&
+      blk.status !== "completed" &&
+      blk.status !== "failed"
+    ) {
+      activeEdits += 1;
+    } else if (blk.type === "tool" && (blk.status === "pending" || blk.status === "in_progress")) {
+      activeTools += 1;
+      if (blk.status === "pending") pendingOnlyTools += 1;
+    }
+  }
+  const totalActive =
+    activeSubagents + activeCommands + activeReads + activeEdits + activeTools;
+  if (totalActive >= 2) {
+    if (activeSubagents === totalActive) {
+      return { label: "Coordinating subagents", detail: `${activeSubagents} active`, kind: "subagents" };
+    }
+    if (activeReads === totalActive) {
+      return { label: "Exploring files", detail: `${activeReads} active`, kind: "read" };
+    }
+    if (activeTools === totalActive && pendingOnlyTools === totalActive) {
+      return { label: "Preparing tool calls", detail: `${totalActive} queued`, kind: "tool" };
+    }
+    return { label: "Running tools", detail: `${totalActive} active`, kind: "tool" };
+  }
+
   for (let i = blocks.length - 1; i >= 0; i--) {
     const blk = blocks[i];
     if (!blk) continue;
@@ -11504,18 +11809,23 @@ function renderDockedChecklist() {
   dockedChecklistEl.replaceChildren();
 }
 
+function safeDecodeUriComponent(rawStr) {
+  const s = String(rawStr || "");
+  try {
+    return decodeURIComponent(s.replace(/%(?![0-9a-fA-F]{2})/g, "%25"));
+  } catch {
+    return s;
+  }
+}
+
 function isExternalFilePath(rawPath) {
-  let clean = String(rawPath || "").trim();
+  let clean = parseFileHref(String(rawPath || "").trim()).fileTarget;
   if (!clean || clean.startsWith("artifacts/")) return false;
   if (clean.startsWith("file://")) {
-    try {
-      clean = decodeURIComponent(clean.slice(7));
-    } catch {
-      clean = clean.slice(7);
-    }
+    let rest = safeDecodeUriComponent(clean.slice(7));
+    if (/^\/[a-zA-Z]:/.test(rest)) rest = rest.slice(1);
+    clean = rest;
   }
-  const hashIdx = clean.indexOf("#");
-  if (hashIdx !== -1) clean = clean.slice(0, hashIdx);
   if (clean === ".." || clean.startsWith("../")) return true;
   if (clean.includes("/.gemini/antigravity-cli/brain/")) return false;
   const cwd = getActiveCwd().replace(/\/+$/, "");
@@ -12073,6 +12383,39 @@ function renderLiveQuestionCard(req) {
   const bodyWrap = document.createElement("div");
   bodyWrap.className = "question-body";
   card.appendChild(bodyWrap);
+
+  const rawToolArgs =
+    typeof req?.toolArgsText === "string" && req.toolArgsText.trim()
+      ? req.toolArgsText.trim()
+      : req?.toolArgs && typeof req.toolArgs === "object" && Object.keys(req.toolArgs).length
+        ? JSON.stringify(req.toolArgs, null, 2)
+        : "";
+  if (rawToolArgs) {
+    const toolArgsDet = document.createElement("details");
+    toolArgsDet.className = "question-tool-args";
+    const toolArgsSum = document.createElement("summary");
+    toolArgsSum.className = "question-tool-args-summary";
+    const toolArgsLbl = document.createElement("span");
+    toolArgsLbl.textContent = "Show tool arguments";
+    toolArgsSum.appendChild(toolArgsLbl);
+    if (req.toolName) {
+      const toolNameEl = document.createElement("code");
+      toolNameEl.className = "question-tool-args-name";
+      toolNameEl.textContent = req.toolName;
+      toolArgsSum.appendChild(toolNameEl);
+    }
+    const toolArgsBody = document.createElement("div");
+    toolArgsBody.className = "question-tool-args-body";
+    const pre = document.createElement("pre");
+    pre.className = "question-tool-args-pre";
+    const code = document.createElement("code");
+    code.textContent = rawToolArgs;
+    pre.appendChild(code);
+    toolArgsBody.appendChild(pre);
+    toolArgsDet.append(toolArgsSum, toolArgsBody);
+    wireAnimatedDetails(toolArgsDet);
+    card.appendChild(toolArgsDet);
+  }
 
   const actions = document.createElement("div");
   actions.className = "question-actions question-actions-split";
@@ -12675,7 +13018,7 @@ function renderPermissionCard(perm) {
 
 // Safe DOM-Built GFM Markdown Renderer (recursive inline formatting + working file:// & web links)
 function parseFileHref(rawHref) {
-  let clean = rawHref;
+  let clean = String(rawHref || "");
   let startLine = null;
   let endLine = null;
   const hashMatch = /#L(\d+)(?:-L?(\d+))?$/i.exec(clean);
@@ -12684,8 +13027,15 @@ function parseFileHref(rawHref) {
     endLine = hashMatch[2] ? Number(hashMatch[2]) : startLine;
     clean = clean.slice(0, hashMatch.index);
   } else {
-    const hashPos = clean.indexOf("#");
-    if (hashPos !== -1) clean = clean.slice(0, hashPos);
+    const lastSep = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+    const lastHash = clean.lastIndexOf("#");
+    if (lastHash > lastSep) {
+      const beforeHash = clean.slice(0, lastHash);
+      const frag = clean.slice(lastHash + 1);
+      if (/\.[a-z0-9]{1,10}$/i.test(beforeHash) && !/\//.test(frag)) {
+        clean = beforeHash;
+      }
+    }
   }
   return { fileTarget: clean, startLine, endLine };
 }
@@ -12749,10 +13099,10 @@ function resolveMarkdownImageSrc(rawSrc, opts = null) {
   }
 
   let localPath = clean;
-  const hashIdx = localPath.indexOf("#");
-  if (hashIdx !== -1) localPath = localPath.slice(0, hashIdx);
-  const qIdx = localPath.indexOf("?");
-  if (qIdx !== -1) localPath = localPath.slice(0, qIdx);
+  const imgTrimMatch = /^(.+\.(?:png|jpe?g|gif|webp|avif|svg|bmp|ico))(?:[?#].*)?$/i.exec(localPath);
+  if (imgTrimMatch) {
+    localPath = imgTrimMatch[1];
+  }
   localPath = localPath.trim();
   if (!localPath || !MD_IMAGE_EXT_RE.test(localPath)) return null;
 
@@ -12970,7 +13320,9 @@ function buildLinkNode(labelText, rawHref, depth, opts = null) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "md-file-link";
-    btn.title = href.replace(/^file:\/\//, "");
+    btn.title = href.startsWith("file://")
+      ? safeDecodeUriComponent(href.replace(/^file:\/\//, ""))
+      : href;
     appendInlineText(btn, labelText, depth + 1, opts);
     if (startLine && !/#L\d+|:\d+/.test(labelText)) {
       const ln = document.createElement("span");
@@ -14189,6 +14541,9 @@ function renderEnvironmentPane() {
     lbl.textContent = k;
     const val = document.createElement("span");
     val.className = "context-row-val truncate";
+    if (k === "Active model" && v) {
+      val.title = v;
+    }
     if (k === "Active model" && activeProv !== "opencode") {
       renderModelNameWithBrand(val, v, rawActiveModelId || v, { provider: activeProv });
     } else {
@@ -19203,6 +19558,7 @@ if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElemen
     dialog.addEventListener("pointerup", (e) => {
       if (pressedOutside && isOutsideDialog(e, dialog)) {
         if (dialog === cmdPaletteDialogEl) void closeCommandPalette();
+        else if (dialog === settingsDialogEl) void closeSettingsModal();
         else dialog.close();
       }
     });
@@ -19214,6 +19570,10 @@ document.querySelectorAll("[data-dialog-close]").forEach((btn) => {
     const targetId = btn.dataset.dialogClose;
     if (targetId === "command-palette-dialog") {
       void closeCommandPalette();
+      return;
+    }
+    if (targetId === "settings-dialog") {
+      void closeSettingsModal();
       return;
     }
     document.getElementById(targetId)?.close();
@@ -22321,6 +22681,10 @@ let remoteInventoryRefreshTimer = null;
 async function refreshRemoteInventoryState() {
   try {
     const boot = await apiFetch("/api/bootstrap");
+    if (boot.agyCliUpdate && typeof boot.agyCliUpdate === "object") {
+      state.agyCliUpdate = boot.agyCliUpdate;
+      syncAgyCliUpdateUI();
+    }
     if (Array.isArray(boot.nodes)) state.nodes = boot.nodes;
     if (typeof boot.localNodeLabel === "string") state.localNodeLabel = boot.localNodeLabel;
     if (boot.nodeDefaults && typeof boot.nodeDefaults === "object") {
@@ -22882,6 +23246,10 @@ function connectAcpWebSocket() {
           }
         }
       }
+      if (evt.agyCliUpdate && typeof evt.agyCliUpdate === "object") {
+        state.agyCliUpdate = evt.agyCliUpdate;
+        syncAgyCliUpdateUI();
+      }
       const prevConnected = Boolean(state.acpStatus?.connected);
       state.acpStatus = evt.status;
       if (evt.server && typeof evt.server === "object") {
@@ -22946,6 +23314,20 @@ function connectAcpWebSocket() {
         reconcileCachedSession(state.activeSession.sessionId, state.activeSession.cwd);
       } else if (clearedBusy && state.activeSession && getActiveNodeId() === "local") {
         scheduleTailPatch({ immediate: true });
+      }
+      return;
+    }
+
+    if (evt.type === "agy_cli_update_status" && evt.agyCliUpdate && typeof evt.agyCliUpdate === "object") {
+      const prevStatus = state.agyCliUpdate?.status || "";
+      state.agyCliUpdate = evt.agyCliUpdate;
+      syncAgyCliUpdateUI();
+      renderAcpStatus();
+      if (evt.agyCliUpdate.status === "updated" && prevStatus !== "updated") {
+        const ver = evt.agyCliUpdate.updatedTo || evt.agyCliUpdate.diskVersion || "";
+        showToast(ver ? `agy CLI updated to v${ver}` : "agy CLI updated");
+      } else if (evt.agyCliUpdate.status === "pending_idle" && prevStatus !== "pending_idle") {
+        showToast("agy CLI update queued (waiting for active turn to finish)");
       }
       return;
     }
@@ -23033,6 +23415,12 @@ function connectAcpWebSocket() {
               ? evt.updateStatus
               : idx >= 0
                 ? nodes[idx].updateStatus ?? null
+                : null,
+          agyCliUpdateStatus:
+            evt.agyCliUpdateStatus !== undefined
+              ? evt.agyCliUpdateStatus
+              : idx >= 0
+                ? nodes[idx].agyCliUpdateStatus ?? null
                 : null,
           customizationsStatus:
             evt.customizationsStatus !== undefined
@@ -24772,14 +25160,39 @@ chatSearchEl.addEventListener("input", () => {
 let settingsOpenEpoch = 0;
 let settingsUserEdited = false;
 
-function closeSettingsModal() {
+async function closeSettingsModal() {
   hideUiTooltip({ immediate: true });
   settingsOpenEpoch++;
+  state.inSettings = false;
+  btnOpenSettingsEl?.setAttribute?.("aria-expanded", "false");
+  if (!settingsDialogEl?.open) {
+    syncAndroidBackState();
+    return;
+  }
+  if (
+    prefersReducedMotion() ||
+    supportsTopLayerExit() ||
+    typeof settingsDialogEl.getAnimations !== "function"
+  ) {
+    settingsDialogEl.removeAttribute?.("data-closing");
+    settingsDialogEl.close?.();
+    syncAndroidBackState();
+    return;
+  }
+  settingsDialogEl.setAttribute("data-closing", "");
+  syncAndroidBackState();
+  const animations = settingsDialogEl.getAnimations({ subtree: true });
+  if (animations.length > 0) {
+    await Promise.race([
+      Promise.allSettled(animations.map((a) => a.finished)),
+      new Promise((r) => window.setTimeout(r, 240)),
+    ]);
+  }
+  if (!settingsDialogEl.hasAttribute("data-closing")) return;
+  settingsDialogEl.removeAttribute("data-closing");
   if (settingsDialogEl?.open) {
     settingsDialogEl.close?.();
   }
-  state.inSettings = false;
-  btnOpenSettingsEl?.setAttribute?.("aria-expanded", "false");
   syncAndroidBackState();
 }
 
@@ -24826,13 +25239,63 @@ function setView(view) {
   }
 }
 
+function syncSettingsNavIndicator({ animate = false } = {}) {
+  const activeBtn = Array.from(document.querySelectorAll("#settings-nav [data-panel]") || []).find(
+    (b) => b.dataset?.panel === state.activeSettingsPanel,
+  );
+  const w = activeBtn?.offsetWidth || 0;
+  const h = activeBtn?.offsetHeight || 0;
+  const x = activeBtn?.offsetLeft || 0;
+  const y = activeBtn?.offsetTop || 0;
+  if (!settingsNavEl || !settingsNavIndicatorEl || !activeBtn || w <= 0 || h <= 0) {
+    settingsNavEl?.classList?.remove?.("has-indicator", "is-indicator-animated");
+    return;
+  }
+  const canAnim = animate && !prefersReducedMotion() && settingsNavEl.classList.contains("has-indicator");
+  settingsNavEl.classList.toggle("is-indicator-animated", canAnim);
+  settingsNavIndicatorEl.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+  settingsNavIndicatorEl.style.width = `${w}px`;
+  settingsNavIndicatorEl.style.height = `${h}px`;
+  settingsNavEl.classList.add("has-indicator");
+}
+
+function ensureSettingsSubpanelVisible(det) {
+  if (!settingsBodyEl || !det?.open) return;
+  if (
+    typeof det.getBoundingClientRect !== "function" ||
+    typeof settingsBodyEl.getBoundingClientRect !== "function"
+  ) {
+    return;
+  }
+  const detRect = det.getBoundingClientRect();
+  const bodyRect = settingsBodyEl.getBoundingClientRect();
+  if (!detRect || !bodyRect || bodyRect.height <= 0) return;
+  if (detRect.bottom > bodyRect.bottom) {
+    const overflow = detRect.bottom - bodyRect.bottom + 14;
+    const maxTopShift = Math.max(0, detRect.top - bodyRect.top - 12);
+    const delta = Math.min(overflow, maxTopShift);
+    if (delta > 1) {
+      if (typeof settingsBodyEl.scrollBy === "function") {
+        settingsBodyEl.scrollBy({
+          top: delta,
+          behavior: prefersReducedMotion() ? "auto" : "smooth",
+        });
+      } else {
+        settingsBodyEl.scrollTop = (settingsBodyEl.scrollTop || 0) + delta;
+      }
+    }
+  }
+}
+
 function activateSettingsPanel(nextPanel) {
   const prevIdx = SETTINGS_PANEL_ORDER.indexOf(state.activeSettingsPanel);
   const nextIdx = SETTINGS_PANEL_ORDER.indexOf(nextPanel);
   state.activeSettingsPanel = nextPanel;
+  let activeBtn = null;
   document.querySelectorAll("#settings-nav [data-panel]").forEach((b) => {
     if (b.dataset.panel === state.activeSettingsPanel) {
       b.setAttribute("aria-current", "page");
+      activeBtn = b;
     } else {
       b.removeAttribute("aria-current");
     }
@@ -24845,6 +25308,14 @@ function activateSettingsPanel(nextPanel) {
   });
   if (prevIdx !== nextIdx && settingsBodyEl) {
     settingsBodyEl.scrollTop = 0;
+  }
+  syncSettingsNavIndicator({ animate: prevIdx !== nextIdx });
+  if (activeBtn && window.innerWidth <= 780) {
+    activeBtn.scrollIntoView?.({
+      block: "nearest",
+      inline: "nearest",
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    });
   }
   if (activePanelEl && prevIdx !== nextIdx) {
     replayAnimClass(
@@ -24873,15 +25344,18 @@ function openSettingsView(panel = null) {
   settingsUserEdited = false;
   closeOpenPopovers();
   hideUiTooltip({ immediate: true });
+  settingsDialogEl.removeAttribute?.("data-closing");
   if (panel && SETTINGS_PANEL_ORDER.includes(panel)) {
     activateSettingsPanel(panel);
   }
   syncSettingsUIFromState();
   state.inSettings = true;
   btnOpenSettingsEl?.setAttribute?.("aria-expanded", "true");
-  if (!settingsDialogEl.open) {
+  const wasOpen = Boolean(settingsDialogEl.open);
+  if (!wasOpen) {
     settingsDialogEl.showModal?.();
     settingsDialogEl.querySelector?.("h1")?.focus?.({ preventScroll: true });
+    syncSettingsNavIndicator({ animate: false });
   }
   syncAndroidBackState();
   loadSecurityPanelData();
@@ -24910,6 +25384,7 @@ btnOpenSettingsEl?.addEventListener("click", () => {
 settingsDialogEl?.addEventListener("close", () => {
   settingsOpenEpoch++;
   state.inSettings = false;
+  settingsDialogEl?.removeAttribute?.("data-closing");
   state.activeDeviceMenuNodeId = null;
   state.editingDeviceLabelId = null;
   state.editingDeviceLabelDraft = "";
@@ -24921,6 +25396,7 @@ settingsDialogEl?.addEventListener("close", () => {
   }
   btnOpenSettingsEl?.setAttribute?.("aria-expanded", "false");
   hideUiTooltip({ immediate: true });
+  syncAndroidBackState();
 });
 
 settingsDialogEl?.addEventListener("cancel", (e) => {
@@ -24935,6 +25411,15 @@ settingsDialogEl?.addEventListener("cancel", (e) => {
     e.preventDefault();
     state.pendingRevokeDeviceId = null;
     renderDevicesPanel();
+    return;
+  }
+  if (
+    !prefersReducedMotion() &&
+    !supportsTopLayerExit() &&
+    typeof settingsDialogEl.getAnimations === "function"
+  ) {
+    e.preventDefault();
+    void closeSettingsModal();
   }
 });
 
@@ -24957,6 +25442,31 @@ document.getElementById("settings-nav").addEventListener("click", (e) => {
   if (nextPanel === "storage") loadStoragePanelData();
   if (nextPanel === "devices") loadDevicesPanelData();
 });
+
+if (settingsNavEl && typeof window.ResizeObserver === "function") {
+  let navResizeRaf = 0;
+  const navResizeObserver = new window.ResizeObserver(() => {
+    if (!settingsDialogEl?.open) return;
+    if (typeof window.requestAnimationFrame === "function") {
+      if (navResizeRaf) window.cancelAnimationFrame?.(navResizeRaf);
+      navResizeRaf = window.requestAnimationFrame(() => {
+        navResizeRaf = 0;
+        if (settingsDialogEl?.open) syncSettingsNavIndicator({ animate: false });
+      });
+    } else {
+      syncSettingsNavIndicator({ animate: false });
+    }
+  });
+  navResizeObserver.observe(settingsNavEl);
+}
+
+for (const det of Array.from(document.querySelectorAll(".setting-subpanel"))) {
+  wireAnimatedDetails(det, {
+    openDuration: 200,
+    closeDuration: 165,
+    onOpenSettled: () => ensureSettingsSubpanelVisible(det),
+  });
+}
 
 document.querySelectorAll(".seg-btn[data-theme]").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -25143,6 +25653,7 @@ function renderAllowlistChips() {
     }
     container.replaceChildren(frag);
   });
+  syncSettingsSubpanelSummaries();
 }
 
 async function loadSecurityPanelData() {
@@ -25202,6 +25713,7 @@ function renderActiveSessions() {
     }
     el.replaceChildren(frag);
   });
+  syncSettingsSubpanelSummaries();
 }
 
 let activePairPayload = null;
@@ -25638,6 +26150,16 @@ function renderDevicesPanelContent() {
     const updStatus = upd?.status || "";
     const updBusy = updStatus === "checking" || updStatus === "restarting";
     const canUpdate = Boolean(n.capabilities?.autoUpdate) && !locked;
+    const agyUpd =
+      n.agyCliUpdateStatus && typeof n.agyCliUpdateStatus === "object"
+        ? n.agyCliUpdateStatus
+        : null;
+    const agyUpdStatus = agyUpd?.status || "";
+    const agyUpdBusy =
+      agyUpdStatus === "checking" ||
+      agyUpdStatus === "updating" ||
+      agyUpdStatus === "restarting";
+    const canUpdateAgy = Boolean(n.capabilities?.agyCliUpdate) && !locked;
 
     const restartAcpBtn = document.createElement("button");
     restartAcpBtn.type = "button";
@@ -25704,6 +26226,51 @@ function renderDevicesPanelContent() {
       body: "Pull latest fast-forward commits on this spoke when idle.",
     }));
 
+    const updateAgyBtn = document.createElement("button");
+    updateAgyBtn.type = "button";
+    updateAgyBtn.className = "secondary-btn btn-xs btn-with-icon";
+    const updateAgyLbl = document.createElement("span");
+    updateAgyLbl.textContent =
+      agyUpdStatus === "checking"
+        ? "Checking agy…"
+        : agyUpdStatus === "updating"
+          ? "Updating agy…"
+          : agyUpdStatus === "restarting"
+            ? "Restarting ACP…"
+            : "Update agy";
+    updateAgyBtn.append(createUiIcon("ms-download-update", { size: 13 }), updateAgyLbl);
+    updateAgyBtn.disabled = !n.online || agyUpdBusy;
+    updateAgyBtn.addEventListener("click", async () => {
+      updateAgyBtn.disabled = true;
+      try {
+        await apiFetch(`/api/nodes/${encodeURIComponent(n.id)}/agy-update`, {
+          method: "POST",
+          body: {},
+        });
+        const idx = state.nodes.findIndex((x) => x.id === n.id);
+        if (idx >= 0) {
+          state.nodes[idx] = {
+            ...state.nodes[idx],
+            agyCliUpdateStatus: {
+              ...(state.nodes[idx].agyCliUpdateStatus || {}),
+              status: "checking",
+              checkedAt: new Date().toISOString(),
+              error: null,
+            },
+          };
+        }
+        renderDevicesPanel();
+        showToast(`agy CLI update check triggered for ${n.label || n.id}`);
+      } catch (err) {
+        showToast(err.message);
+        renderDevicesPanel();
+      }
+    });
+    bindUiTooltipTrigger(updateAgyBtn, () => ({
+      title: "Update agy CLI",
+      body: "Run agy update and reload agy acp on this spoke when idle.",
+    }));
+
     const moreBtn = document.createElement("button");
     moreBtn.type = "button";
     moreBtn.className = "icon-btn device-more-btn";
@@ -25719,6 +26286,7 @@ function renderDevicesPanelContent() {
 
     actions.append(restartAcpBtn);
     if (canUpdate) actions.append(updateBtn);
+    if (canUpdateAgy) actions.append(updateAgyBtn);
     actions.append(moreBtn);
     head.append(identity, actions);
 
@@ -25816,6 +26384,30 @@ function renderDevicesPanelContent() {
         appendBadge(upd.error ? `Update ${updStatus}: ${upd.error}` : `Update ${updStatus}`, "is-warn", "ms-warning");
       }
     }
+    if (agyUpdStatus) {
+      if (agyUpdStatus === "checking") {
+        appendBadge("Checking agy CLI…", "is-warn", "ms-download-update");
+      } else if (agyUpdStatus === "updating") {
+        appendBadge("Updating agy CLI…", "is-warn", "ms-download-update");
+      } else if (agyUpdStatus === "restarting") {
+        appendBadge("Restarting agy acp…", "is-warn", "ms-restart");
+      } else if (agyUpdStatus === "pending_idle") {
+        appendBadge("agy update waiting for idle", "is-warn", "ms-clock");
+      } else if (agyUpdStatus === "pending_restart") {
+        appendBadge("agy updated (ACP reload pending)", "is-warn", "ms-restart");
+      } else if (agyUpdStatus === "updated") {
+        const toVer = agyUpd.updatedTo || agyUpd.diskVersion || "latest";
+        appendBadge(`agy updated -> v${toVer}`, "is-good", "ms-check-circle");
+      } else if (agyUpdStatus === "error" || agyUpdStatus === "cooldown") {
+        appendBadge(
+          agyUpd.error ? `agy update ${agyUpdStatus}: ${agyUpd.error}` : `agy update ${agyUpdStatus}`,
+          "is-error",
+          "ms-error",
+        );
+      } else if (agyUpd?.updateAvailable && agyUpd?.latestVersion) {
+        appendBadge(`agy v${agyUpd.latestVersion} available`, "is-warn", "ms-download-update");
+      }
+    }
 
     const diag = document.createElement("div");
     let diagText = "Usage, quota & live sessions synced";
@@ -25847,10 +26439,6 @@ function renderDevicesPanelContent() {
     const mcDetails = document.createElement("details");
     mcDetails.className = "device-machine-config";
     mcDetails.open = state.openDeviceConfigIds.has(n.id);
-    mcDetails.addEventListener("toggle", () => {
-      if (mcDetails.open) state.openDeviceConfigIds.add(n.id);
-      else state.openDeviceConfigIds.delete(n.id);
-    });
 
     const mcSummary = document.createElement("summary");
     mcSummary.className = "device-mc-toggle";
@@ -25880,6 +26468,14 @@ function renderDevicesPanelContent() {
     }
     mcSummary.append(mcLeft, createUiIcon("ms-chevron-right", { size: 14, className: "device-mc-chevron" }));
     mcDetails.appendChild(mcSummary);
+    wireAnimatedDetails(mcDetails, {
+      openDuration: 190,
+      closeDuration: 155,
+      onToggle: (isOpen) => {
+        if (isOpen) state.openDeviceConfigIds.add(n.id);
+        else state.openDeviceConfigIds.delete(n.id);
+      },
+    });
 
     const mcGrid = document.createElement("div");
     mcGrid.className = "device-mc-grid";
@@ -26179,9 +26775,96 @@ function applySettingsPayload(payload) {
   document.body.classList.toggle("density-compact", state.settings.density === "compact");
 }
 
+function capitalizeSettingWord(raw, fallback = "Ask") {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return fallback;
+  return s[0].toUpperCase() + s.slice(1);
+}
+
+function syncSettingsSubpanelSummaries() {
+  const s = state.settings;
+
+  const ifaceEl = document.getElementById("settings-summary-interface");
+  if (ifaceEl) {
+    const parts = [s.density === "compact" ? "Compact" : "Comfortable"];
+    if (s.expandThinking) parts.push("Expand thinking");
+    parts.push(s.enterToSend !== false ? "Enter sends" : "Ctrl/Cmd+Enter");
+    ifaceEl.textContent = parts.join(" · ");
+  }
+
+  const accessEl = document.getElementById("settings-summary-access");
+  if (accessEl) {
+    const files = capitalizeSettingWord(s.nonWorkspaceFiles, "Ask");
+    const web = capitalizeSettingWord(s.internetPolicy, "Allow");
+    accessEl.textContent = `Files: ${files} · Web: ${web}`;
+  }
+
+  const allowEl = document.getElementById("settings-summary-allowlist");
+  if (allowEl) {
+    const n = Array.isArray(s.allowlist) ? s.allowlist.length : 0;
+    allowEl.textContent = n === 0 ? "No rules" : n === 1 ? "1 rule" : `${n} rules`;
+  }
+
+  const quotaEl = document.getElementById("settings-summary-quota-pricing");
+  if (quotaEl) {
+    quotaEl.textContent =
+      s.pricingMode === "intro"
+        ? "Intro pricing"
+        : s.pricingMode === "standard"
+          ? "Standard pricing"
+          : "Auto pricing";
+  }
+
+  const ocEl = document.getElementById("settings-summary-opencode");
+  if (ocEl) {
+    const ocModel = String(s.opencodeDefaultModel || "").trim();
+    ocEl.textContent = !s.opencodeEnabled ? "Off" : ocModel ? `On · ${ocModel}` : "Enabled";
+  }
+
+  const cliEl = document.getElementById("settings-summary-cli-advanced");
+  if (cliEl) {
+    const bin = String(s.agyBin || "agy").trim() || "agy";
+    const parts = [bin, s.processPerSession !== false ? "Isolated" : "Shared"];
+    if (s.disableTelemetry) parts.push("No telemetry");
+    cliEl.textContent = parts.join(" · ");
+  }
+
+  const retEl = document.getElementById("settings-summary-retention");
+  if (retEl) {
+    const parts = [];
+    const archDays = Number(s.autoArchiveDays || 0);
+    const scratchDays = Number(s.scratchRetentionDays || 0);
+    const cleanDays = Number(s.chatCleanRetentionDays || 0);
+    if (archDays > 0) parts.push(`Archive ${archDays}d`);
+    if (scratchDays > 0) parts.push(`Scratch ${scratchDays}d`);
+    if (cleanDays > 0) parts.push(`Clean ${cleanDays}d`);
+    retEl.textContent = parts.length ? parts.join(" · ") : "All off";
+  }
+
+  const pwEl = document.getElementById("settings-summary-password");
+  const pwDetailsEl = document.getElementById("settings-subpanel-password");
+  if (pwEl) {
+    if (state.usingDefaultPassword) {
+      pwEl.textContent = "Default active";
+      pwEl.classList?.add?.("is-warn");
+      if (pwDetailsEl) pwDetailsEl.open = true;
+    } else {
+      pwEl.textContent = "Configured";
+      pwEl.classList?.remove?.("is-warn");
+    }
+  }
+
+  const sessEl = document.getElementById("settings-summary-sessions");
+  if (sessEl) {
+    const count = Array.isArray(state.authSessions) ? state.authSessions.length : 0;
+    sessEl.textContent = `${count} active`;
+  }
+}
+
 function syncSettingsUIFromState() {
   const s = state.settings;
   syncThemeControlUI();
+  syncAppearanceColorUI();
   syncVerbosityControlUI();
   document.getElementById("set-default-cwd").value = s.defaultCwdDisplay || contractPath(s.defaultCwd);
   document.getElementById("set-density").value = s.density;
@@ -26235,6 +26918,24 @@ function syncSettingsUIFromState() {
   const ocDefModelEl = document.getElementById("set-opencode-default-model");
   if (ocDefModelEl) ocDefModelEl.value = s.opencodeDefaultModel || "";
   document.getElementById("set-quota-ttl").value = String(s.quotaTtl);
+  const agyAutoUpdEl = document.getElementById("set-agy-auto-update");
+  if (agyAutoUpdEl) {
+    const hrs = Number.isFinite(Number(s.agyAutoUpdateIntervalHours))
+      ? Math.max(0, Math.floor(Number(s.agyAutoUpdateIntervalHours)))
+      : 6;
+    const hrsStr = String(hrs);
+    if (
+      agyAutoUpdEl.options &&
+      !Array.from(agyAutoUpdEl.options).some((o) => String(o.value) === hrsStr)
+    ) {
+      const customOpt = document.createElement("option");
+      customOpt.value = hrsStr;
+      customOpt.textContent = `Every ${hrs} hours`;
+      agyAutoUpdEl.appendChild(customOpt);
+    }
+    agyAutoUpdEl.value = hrsStr;
+  }
+  syncAgyCliUpdateUI();
   const pricingModeEl = document.getElementById("set-pricing-mode");
   if (pricingModeEl) pricingModeEl.value = s.pricingMode || "auto";
   const defProjDirEl = document.getElementById("set-default-projects-dir");
@@ -26256,6 +26957,7 @@ function syncSettingsUIFromState() {
   renderActiveSessions();
   renderDevicesPanel();
   syncAndroidSettingsUI();
+  syncSettingsSubpanelSummaries();
 }
 
 document.getElementById("set-default-cwd").addEventListener("input", (e) => {
@@ -26264,16 +26966,23 @@ document.getElementById("set-default-cwd").addEventListener("input", (e) => {
 document.getElementById("set-density").addEventListener("change", (e) => {
   state.settings.density = e.target.value;
   document.body.classList.toggle("density-compact", e.target.value === "compact");
+  syncSettingsSubpanelSummaries();
 });
 document.getElementById("set-expand-thinking").addEventListener("change", (e) => {
   state.settings.expandThinking = e.target.checked;
+  syncSettingsSubpanelSummaries();
   renderMessages();
 });
 document.getElementById("set-enter-send").addEventListener("change", (e) => {
   state.settings.enterToSend = e.target.checked;
+  syncSettingsSubpanelSummaries();
 });
 document.getElementById("set-default-model").addEventListener("change", (e) => {
   state.settings.defaultModel = e.target.value;
+  if (!isNativePresetModel(e.target.value)) {
+    const nextDef = getDefaultEffortForModelClient(e.target.value);
+    if (nextDef) state.settings.defaultEffort = nextDef;
+  }
   syncSettingsModelAndEffortOptions();
 });
 document.getElementById("set-default-effort").addEventListener("change", (e) => {
@@ -26297,48 +27006,65 @@ document.getElementById("set-sandbox").addEventListener("change", (e) => {
 });
 document.getElementById("set-nonworkspace-files").addEventListener("change", (e) => {
   state.settings.nonWorkspaceFiles = e.target.value;
+  syncSettingsSubpanelSummaries();
 });
 document.getElementById("set-internet-policy").addEventListener("change", (e) => {
   state.settings.internetPolicy = e.target.value;
+  syncSettingsSubpanelSummaries();
 });
 document.getElementById("set-agy-bin").addEventListener("input", (e) => {
   state.settings.agyBin = e.target.value;
+  syncSettingsSubpanelSummaries();
 });
 document.getElementById("set-per-session").addEventListener("change", (e) => {
   state.settings.processPerSession = e.target.checked;
+  syncSettingsSubpanelSummaries();
 });
 document.getElementById("set-use-g1-credits")?.addEventListener("change", (e) => {
   state.settings.useG1Credits = e.target.checked;
 });
 document.getElementById("set-disable-telemetry")?.addEventListener("change", (e) => {
   state.settings.disableTelemetry = e.target.checked;
+  syncSettingsSubpanelSummaries();
 });
 document.getElementById("set-opencode-enabled")?.addEventListener("change", (e) => {
   state.settings.opencodeEnabled = e.target.checked;
+  syncSettingsSubpanelSummaries();
 });
 document.getElementById("set-opencode-bin")?.addEventListener("input", (e) => {
   state.settings.opencodeBin = e.target.value;
 });
 document.getElementById("set-opencode-default-model")?.addEventListener("input", (e) => {
   state.settings.opencodeDefaultModel = e.target.value;
+  syncSettingsSubpanelSummaries();
 });
 document.getElementById("set-quota-ttl").addEventListener("change", (e) => {
   state.settings.quotaTtl = e.target.value;
 });
+document.getElementById("set-agy-auto-update")?.addEventListener("change", (e) => {
+  const n = Number(e.target.value);
+  if (Number.isFinite(n) && n >= 0) {
+    state.settings.agyAutoUpdateIntervalHours = Math.floor(n);
+  }
+});
 document.getElementById("set-pricing-mode")?.addEventListener("change", (e) => {
   state.settings.pricingMode = e.target.value;
+  syncSettingsSubpanelSummaries();
 });
 document.getElementById("set-default-projects-dir")?.addEventListener("input", (e) => {
   state.settings.defaultProjectsDir = e.target.value;
 });
 document.getElementById("set-auto-archive-days")?.addEventListener("change", (e) => {
   state.settings.autoArchiveDays = Number(e.target.value || 0);
+  syncSettingsSubpanelSummaries();
 });
 document.getElementById("set-scratch-retention-days")?.addEventListener("change", (e) => {
   state.settings.scratchRetentionDays = Number(e.target.value || 0);
+  syncSettingsSubpanelSummaries();
 });
 document.getElementById("set-chat-clean-retention-days")?.addEventListener("change", (e) => {
   state.settings.chatCleanRetentionDays = Number(e.target.value || 0);
+  syncSettingsSubpanelSummaries();
 });
 document.getElementById("set-protect-unarchived-clean")?.addEventListener("change", (e) => {
   state.settings.protectUnarchivedOnClean = e.target.checked;
@@ -26684,6 +27410,28 @@ pwFormEl.addEventListener("submit", async (e) => {
   }
 });
 
+document.getElementById("btn-check-agy-update")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Checking…";
+  }
+  try {
+    const res = await apiFetch("/api/acp/agy-update", {
+      method: "POST",
+      body: {},
+    });
+    if (res?.agyCliUpdate && typeof res.agyCliUpdate === "object") {
+      state.agyCliUpdate = res.agyCliUpdate;
+    }
+    syncAgyCliUpdateUI();
+    showToast("Checking for agy CLI updates…");
+  } catch (err) {
+    syncAgyCliUpdateUI();
+    showToast(err.message || "Could not check for agy CLI updates");
+  }
+});
+
 document.getElementById("btn-restart-local-acp")?.addEventListener("click", async (e) => {
   const btn = e.currentTarget;
   if (btn) btn.disabled = true;
@@ -26731,6 +27479,9 @@ document.getElementById("btn-settings-reset").addEventListener("click", async ()
     if (reset.acp) {
       state.acpStatus = reset.acp;
     }
+    if (reset.agyCliUpdate && typeof reset.agyCliUpdate === "object") {
+      state.agyCliUpdate = reset.agyCliUpdate;
+    }
     state.providerCatalogs = {};
     renderAcpStatus();
     syncSettingsUIFromState();
@@ -26765,6 +27516,9 @@ document.getElementById("btn-settings-save").addEventListener("click", async () 
     internetPolicy: s.internetPolicy,
     allowlist: s.allowlist,
     agyBin: s.agyBin,
+    agyAutoUpdateIntervalHours: Number.isFinite(Number(s.agyAutoUpdateIntervalHours))
+      ? Math.max(0, Math.floor(Number(s.agyAutoUpdateIntervalHours)))
+      : 6,
     processPerSession: s.processPerSession,
     opencodeEnabled: Boolean(s.opencodeEnabled),
     opencodeBin: String(s.opencodeBin || "").trim() || "opencode",
@@ -26790,6 +27544,9 @@ document.getElementById("btn-settings-save").addEventListener("click", async () 
     }
     if (saved.acp) {
       state.acpStatus = saved.acp;
+    }
+    if (saved.agyCliUpdate && typeof saved.agyCliUpdate === "object") {
+      state.agyCliUpdate = saved.agyCliUpdate;
     }
     state.providerCatalogs = {};
     renderAcpStatus();
@@ -26912,6 +27669,9 @@ async function initApp() {
   try {
     const boot = await apiFetch("/api/bootstrap");
     state.acpStatus = boot.acp || state.acpStatus;
+    if (boot.agyCliUpdate && typeof boot.agyCliUpdate === "object") {
+      state.agyCliUpdate = boot.agyCliUpdate;
+    }
     state.providers = boot.providers && typeof boot.providers === "object" ? boot.providers : {};
     if (boot.providerCatalogs && typeof boot.providerCatalogs === "object") {
       for (const [provKey, cat] of Object.entries(boot.providerCatalogs)) {

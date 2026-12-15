@@ -5,7 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import {
   ChatModelStore,
+  MODEL_DEFAULT_EFFORT_MAP,
   computeEffectiveAcpTarget,
+  getDefaultEffortForModel,
   inferModelStateFromDisk,
   normalizeModelState,
   parseAgyModelsOutput,
@@ -400,12 +402,48 @@ test("parseAgyModelsOutput parses agy models stdout into base configOptions and 
     "claude-opus-5-5": ["low", "high"],
     "gpt-oss-120b-medium": [],
   });
+  assert.deepEqual(parsed.modelDefaultEfforts, {
+    "gemini-4-neon": "high",
+    "gemini-4-carbon": "medium",
+    "claude-opus-5-5": "low",
+  });
   const thoughtOpt = parsed.configOptions.find((o) => o.id === "thought_level");
   assert.deepEqual(
     thoughtOpt.options.map((o) => o.value),
     ["low", "medium", "high", "xhigh"],
   );
+  assert.equal(thoughtOpt.currentValue, "high");
 
   assert.equal(parseAgyModelsOutput("Error: not authenticated\n"), null);
   assert.equal(parseAgyModelsOutput(""), null);
+});
+
+test("getDefaultEffortForModel and normalizeModelState respect per-family defaults and catalog overrides", () => {
+  assert.equal(MODEL_DEFAULT_EFFORT_MAP["gemini-4-carbon"], "medium");
+  assert.equal(MODEL_DEFAULT_EFFORT_MAP["claude-opus-5-5"], "low");
+  assert.equal(getDefaultEffortForModel("claude-opus-5-5"), "low");
+  assert.equal(getDefaultEffortForModel("claude-opus-5-5", { "claude-opus-5-5": "high" }), "high");
+  assert.equal(getDefaultEffortForModel("gemini-pro-orchestrator-neon"), null);
+  assert.equal(getDefaultEffortForModel("gpt-oss-120b-medium"), null);
+
+  const defaultCfg = { defaultModel: "gemini-4-neon", defaultEffort: "high", defaultMode: "default" };
+  const switchedOther = normalizeModelState(
+    { kind: "single", model: "claude-opus-5-5" },
+    { defaultCfg },
+  );
+  assert.equal(switchedOther.kind, "single");
+  assert.equal(switchedOther.model, "claude-opus-5-5");
+  assert.equal(switchedOther.effort, "low");
+
+  const switchedCatalogOverride = normalizeModelState(
+    { kind: "single", model: "gemini-4-carbon" },
+    { defaultCfg, modelDefaultEfforts: { "gemini-4-carbon": "low" } },
+  );
+  assert.equal(switchedCatalogOverride.effort, "low");
+
+  const keptDefault = normalizeModelState(
+    { kind: "single", model: "gemini-4-neon" },
+    { defaultCfg },
+  );
+  assert.equal(keptDefault.effort, "high");
 });

@@ -546,3 +546,89 @@ test("createAppServer enforces /ws/acp mode=notifications, session-scoped filter
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("PATCH /api/sessions/:id/meta with archived:true cancels and closes loaded sessions without failing on unloaded sessions", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-arch-close-"));
+  let app = null;
+  try {
+    const auth = new AuthStore({ configDir: dir, envPassword: "secret" });
+    const { token } = auth.createSession({ ip: "127.0.0.1", userAgent: "node-test" });
+    const chatMetaStore = new ChatMetaStore({ configDir: dir });
+
+    const loadedSessions = new Map([
+      ["s-loaded", { sessionId: "s-loaded", provider: "agy", busy: true, cwd: "/tmp/p1" }],
+    ]);
+    const closeCalls = [];
+
+    const fakeAcp = new EventEmitter();
+    fakeAcp.getStatus = () => ({ connected: true, version: "1.5.31", name: "Mock ACP" });
+    fakeAcp.listSessions = async () => [
+      { sessionId: "s-loaded", cwd: "/tmp/p1", title: "Loaded Busy Chat", updatedAt: "2026-12-15T10:00:00Z" },
+      { sessionId: "s-unloaded", cwd: "/tmp/p2", title: "Unloaded Chat", updatedAt: "2026-12-15T09:00:00Z" },
+    ];
+    fakeAcp.getSessionPage = () => null;
+    fakeAcp.getLoadedSession = (sid) => loadedSessions.get(sid) || null;
+    fakeAcp.closeSession = async (sid, opts = {}) => {
+      closeCalls.push({ sid, opts });
+      loadedSessions.delete(sid);
+      return { ok: true };
+    };
+    fakeAcp.syncTranscriptFromDiskPage = () => false;
+    fakeAcp.setSessionLocalTitle = () => true;
+    fakeAcp.chatModelStore = { resolve: () => ({ kind: "single", model: "gemini-4-neon", effort: "high", userMode: "default" }) };
+    fakeAcp.shutdown = async () => {};
+
+    const fakeWatcher = new EventEmitter();
+    fakeWatcher.subscribe = () => {};
+    fakeWatcher.unsubscribe = () => {};
+    fakeWatcher.closeAll = () => {};
+
+    app = createAppServer({
+      host: "127.0.0.1",
+      port: 0,
+      configDir: dir,
+      auth,
+      chatMetaStore,
+      acpBridge: fakeAcp,
+      transcriptWatcher: fakeWatcher,
+      terminalManager: { shutdownAll() {} },
+    });
+
+    await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+    const headers = {
+      "Content-Type": "application/json",
+      Origin: base,
+      Cookie: `${COOKIE_NAME}=${token}`,
+    };
+
+    const archLoadedRes = await fetch(`${base}/api/sessions/s-loaded/meta`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ archived: true }),
+    });
+    assert.equal(archLoadedRes.status, 200);
+    assert.equal(loadedSessions.has("s-loaded"), false);
+    assert.deepEqual(closeCalls, [{ sid: "s-loaded", opts: { cancelIfBusy: true } }]);
+
+    const archUnloadedRes = await fetch(`${base}/api/sessions/s-unloaded/meta`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ archived: true }),
+    });
+    assert.equal(archUnloadedRes.status, 200);
+    assert.equal(closeCalls.length, 1);
+
+    const closeRes = await fetch(`${base}/api/sessions/s-unloaded/close`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ cancelIfBusy: true }),
+    });
+    assert.equal(closeRes.status, 200);
+    assert.deepEqual(closeCalls[1], { sid: "s-unloaded", opts: { cancelIfBusy: true } });
+  } finally {
+    if (app) await app.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
