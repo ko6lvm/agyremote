@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isVersionBelow } from "../lib/node_registry.js";
 import { LoginRateLimiter, getClientIp } from "../lib/auth.js";
 import {
   atomicWriteFileSync,
@@ -3643,6 +3645,290 @@ test("Hub advertises hubCapabilities.tailPatch, Spoke negotiates internal deltas
     else process.env.AGYREMOTE_PAIR_CODE = prevEnv;
     await agent?.shutdown();
     await hubApp.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Milestone 7: Per-device MCP federation, suffixed version comparison, lockMachineConfig enforcement, and Hub->Spoke OAuth relay", async () => {
+  assert.equal(isVersionBelow("0.4.14.a", "0.4.14"), true);
+  assert.equal(isVersionBelow("0.4.14", "0.4.14.a"), false);
+  assert.equal(isVersionBelow("0.4.13", "0.4.14.a"), true);
+
+  const root = makeTempDir("agyremote-fed-mcp-");
+  const hubCfg = path.join(root, "hub-cfg");
+  const hubGemini = path.join(root, "hub-dot-gemini", "antigravity-cli");
+  const spokeCfg = path.join(root, "spoke-cfg");
+  const spokeDotGemini = path.join(root, "spoke-dot-gemini");
+  const spokeGemini = path.join(spokeDotGemini, "antigravity-cli");
+  const lockedCfg = path.join(root, "locked-cfg");
+  const lockedGemini = path.join(root, "locked-dot-gemini", "antigravity-cli");
+  fs.mkdirSync(path.join(spokeDotGemini, "config"), { recursive: true });
+  fs.writeFileSync(
+    path.join(spokeDotGemini, "config", "mcp_config.json"),
+    JSON.stringify({ mcpServers: { spoke_native: { command: "native-tool" } } }),
+  );
+
+  // Start local mock OAuth AS + MCP resource server on 127.0.0.1 for spoke OAuth callback test
+  const mockAuthSrv = http.createServer(async (req, res) => {
+    const addr = mockAuthSrv.address();
+    const base = `http://127.0.0.1:${addr.port}`;
+    const u = new URL(req.url, base);
+    if (req.method === "GET" && u.pathname === "/.well-known/oauth-protected-resource/mcp") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ resource: `${base}/mcp`, authorization_servers: [base], scopes_supported: ["tools"] }));
+      return;
+    }
+    if (req.method === "GET" && u.pathname === "/.well-known/oauth-authorization-server") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          issuer: base,
+          authorization_endpoint: `${base}/authorize`,
+          token_endpoint: `${base}/token`,
+          registration_endpoint: `${base}/register`,
+        }),
+      );
+      return;
+    }
+    if (req.method === "POST" && u.pathname === "/register") {
+      res.writeHead(201, { "content-type": "application/json" });
+      res.end(JSON.stringify({ client_id: "spoke-dcr-cid" }));
+      return;
+    }
+    if (req.method === "POST" && u.pathname === "/token") {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+      assert.equal(body.get("code"), "spoke-auth-code-1");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ access_token: "spoke-tok-1", refresh_token: "spoke-ref-1", expires_in: 3600 }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => mockAuthSrv.listen(0, "127.0.0.1", resolve));
+  const oauthMockBase = `http://127.0.0.1:${mockAuthSrv.address().port}`;
+
+  const makeMockAcp = () => {
+    const m = new EventEmitter();
+    m.getStatus = () => ({ connected: true, enabled: true, version: "1.5.31", name: "Mock ACP" });
+    m.listSessions = async () => [];
+    m.getLoadedSession = () => null;
+    m.getSessionPage = () => null;
+    m.shutdown = async () => {};
+    return m;
+  };
+
+  const hubApp = createAppServer({
+    host: "127.0.0.1",
+    port: 0,
+    configDir: hubCfg,
+    homeDir: root,
+    geminiRoot: hubGemini,
+    statuslinePaths: [],
+    acpBridge: makeMockAcp(),
+    terminalManager: { shutdownAll() {} },
+  });
+
+  let spokeAgent = null;
+  let lockedAgent = null;
+  const prevEnv = process.env.AGYREMOTE_PAIR_CODE;
+  try {
+    await new Promise((resolve) => hubApp.server.listen(0, "127.0.0.1", resolve));
+    const hubPort = hubApp.server.address().port;
+    const hubUrl = `http://127.0.0.1:${hubPort}`;
+
+    const loginRes = await fetch(`${hubUrl}/api/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "admin" }),
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = (loginRes.headers.get("set-cookie") || "").split(";")[0];
+
+    const pair1 = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "McpSpoke" }),
+      })
+    ).json();
+    process.env.AGYREMOTE_PAIR_CODE = pair1.code;
+    await runPairCli(["--pair", "--hub", hubUrl, "--label", "McpSpoke"], { configDir: spokeCfg });
+
+    const pair2 = await (
+      await fetch(`${hubUrl}/api/nodes/pair-code`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "LockedMcpSpoke" }),
+      })
+    ).json();
+    process.env.AGYREMOTE_PAIR_CODE = pair2.code;
+    await runPairCli(["--pair", "--hub", hubUrl, "--label", "LockedMcpSpoke"], { configDir: lockedCfg });
+
+    spokeAgent = new SpokeAgent({
+      configDir: spokeCfg,
+      geminiRoot: spokeGemini,
+      homeDir: root,
+      statuslinePaths: [],
+      syncIntervalMs: 0,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      appVersion: PKG_VERSION,
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: makeMockAcp(),
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+    lockedAgent = new SpokeAgent({
+      configDir: lockedCfg,
+      geminiRoot: lockedGemini,
+      homeDir: root,
+      statuslinePaths: [],
+      syncIntervalMs: 0,
+      lockMachineConfig: true,
+      wsOptions: { pingIntervalMs: 0, sleepCheckIntervalMs: 0 },
+      appVersion: PKG_VERSION,
+      createServerFn: (innerOpts) =>
+        createAppServer({
+          ...innerOpts,
+          acpBridge: makeMockAcp(),
+          terminalManager: { shutdownAll() {} },
+        }),
+    });
+
+    await Promise.all([spokeAgent.start(), lockedAgent.start()]);
+    await waitFor(
+      () =>
+        hubApp.nodeRegistry.listNodes().filter((n) => n.online && n.capabilities?.mcpManagement === true).length === 2,
+    );
+
+    const nodes = await (await fetch(`${hubUrl}/api/nodes`, { headers: { Cookie: cookie } })).json();
+    const unlockedNode = nodes.nodes.find((n) => n.id === pair1.nodeId);
+    assert.equal(unlockedNode.capabilities.mcpManagement, true);
+
+    // 1. Spoke CRUD + project override + discover stay strictly isolated to spoke
+    const createRes = await fetch(`${hubUrl}/api/mcp/servers/demo?nodeId=${encodeURIComponent(pair1.nodeId)}`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enabled: true,
+        transport: { type: "stdio", command: "npx", args: ["-y", "demo-mcp"], env: [] },
+      }),
+    });
+    assert.equal(createRes.status, 201);
+
+    const spokeList = await (
+      await fetch(`${hubUrl}/api/mcp?nodeId=${encodeURIComponent(pair1.nodeId)}`, { headers: { Cookie: cookie } })
+    ).json();
+    assert.ok(spokeList.servers.demo);
+    assert.equal(spokeList.locked, false);
+
+    // Hub stays empty (per-device isolation)
+    const hubList = await (await fetch(`${hubUrl}/api/mcp`, { headers: { Cookie: cookie } })).json();
+    assert.deepEqual(hubList.servers, {});
+
+    const toggleRes = await fetch(
+      `${hubUrl}/api/mcp/servers/demo/enabled?nodeId=${encodeURIComponent(pair1.nodeId)}`,
+      {
+        method: "PATCH",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: false }),
+      },
+    );
+    assert.equal(toggleRes.status, 200);
+    assert.equal((await toggleRes.json()).server.enabled, false);
+
+    const ovRes = await fetch(
+      `${hubUrl}/api/mcp/projects/p1/servers/demo?nodeId=${encodeURIComponent(pair1.nodeId)}`,
+      {
+        method: "PUT",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: true }),
+      },
+    );
+    assert.equal(ovRes.status, 200);
+    assert.equal((await ovRes.json()).state.projectOverrides.p1.demo.enabled, true);
+
+    const gwRes = await fetch(`${hubUrl}/api/mcp/settings?nodeId=${encodeURIComponent(pair1.nodeId)}`, {
+      method: "PUT",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ gatewayEnabled: true }),
+    });
+    assert.equal(gwRes.status, 200);
+
+    const discRes = await (
+      await fetch(`${hubUrl}/api/mcp/discover?nodeId=${encodeURIComponent(pair1.nodeId)}`, {
+        headers: { Cookie: cookie },
+      })
+    ).json();
+    assert.equal(discRes.discovered.some((d) => d.name === "spoke_native"), true);
+
+    const delRes = await fetch(`${hubUrl}/api/mcp/servers/demo?nodeId=${encodeURIComponent(pair1.nodeId)}`, {
+      method: "DELETE",
+      headers: { Cookie: cookie },
+    });
+    assert.equal(delRes.status, 200);
+
+    // 2. Locked spoke returns locked: true on GET and 403 on mutations
+    const lockedGet = await (
+      await fetch(`${hubUrl}/api/mcp?nodeId=${encodeURIComponent(pair2.nodeId)}`, { headers: { Cookie: cookie } })
+    ).json();
+    assert.equal(lockedGet.locked, true);
+    const lockedPost = await fetch(`${hubUrl}/api/mcp/servers/foo?nodeId=${encodeURIComponent(pair2.nodeId)}`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true, transport: { type: "stdio", command: "x", args: [], env: [] } }),
+    });
+    assert.equal(lockedPost.status, 403);
+
+    // 3. Hub -> Spoke OAuth start + GET /mcp/oauth/callback relay keeps tokens exclusively on spoke
+    const createOAuthSrv = await fetch(
+      `${hubUrl}/api/mcp/servers/oauthsrv?nodeId=${encodeURIComponent(pair1.nodeId)}`,
+      {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: true,
+          transport: { type: "http", url: `${oauthMockBase}/mcp`, headers: [], oauth: { enabled: true } },
+        }),
+      },
+    );
+    assert.equal(createOAuthSrv.status, 201);
+
+    const startRes = await (
+      await fetch(`${hubUrl}/api/mcp/servers/oauthsrv/oauth/start?nodeId=${encodeURIComponent(pair1.nodeId)}`, {
+        method: "POST",
+        headers: { Cookie: cookie, Origin: hubUrl, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      })
+    ).json();
+    assert.equal(startRes.redirectUri, `${hubUrl}/mcp/oauth/callback`);
+    assert.ok(startRes.state);
+
+    const cbRes = await fetch(
+      `${hubUrl}/mcp/oauth/callback?code=spoke-auth-code-1&state=${encodeURIComponent(startRes.state)}`,
+      { headers: { Cookie: cookie } },
+    );
+    assert.equal(cbRes.status, 200);
+    const cbHtml = await cbRes.text();
+    assert.match(cbHtml, /Signed in to oauthsrv/);
+
+    const afterOAuth = await (
+      await fetch(`${hubUrl}/api/mcp?nodeId=${encodeURIComponent(pair1.nodeId)}`, { headers: { Cookie: cookie } })
+    ).json();
+    assert.equal(afterOAuth.servers.oauthsrv.oauthStatus, "signed_in");
+    assert.equal(fs.existsSync(path.join(hubCfg, "mcp_secrets.json")), false);
+    const spokeSecrets = fs.readFileSync(path.join(spokeCfg, "mcp_secrets.json"), "utf8");
+    assert.match(spokeSecrets, /spoke-tok-1/);
+  } finally {
+    if (prevEnv === undefined) delete process.env.AGYREMOTE_PAIR_CODE;
+    else process.env.AGYREMOTE_PAIR_CODE = prevEnv;
+    await Promise.all([spokeAgent?.shutdown(), lockedAgent?.shutdown()]);
+    await hubApp.shutdown();
+    await new Promise((resolve) => mockAuthSrv.close(() => resolve()));
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

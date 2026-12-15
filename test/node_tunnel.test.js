@@ -238,3 +238,33 @@ test("PriorityWsSender 3-lane scheduler fair-interleaves laneTerm with lane1 whi
     ],
   );
 });
+
+test("isAllowedSpokeHttpRoute allows per-device MCP management routes and blocks Hub-only gateway/callback paths", () => {
+  for (const [method, allowed] of [
+    ["GET", "/api/mcp"],
+    ["GET", "/api/mcp/discover"],
+    ["PUT", "/api/mcp/settings"],
+    ["POST", "/api/mcp/servers/linear"],
+    ["PUT", "/api/mcp/servers/linear"],
+    ["DELETE", "/api/mcp/servers/linear"],
+    ["PATCH", "/api/mcp/servers/linear/enabled"],
+    ["PUT", "/api/mcp/projects/proj_1/servers/linear"],
+    ["POST", "/api/mcp/servers/linear/oauth/start"],
+    ["POST", "/api/mcp/servers/linear/oauth/complete"],
+    ["POST", "/api/mcp/servers/linear/oauth/sign-out"],
+    ["GET", "/api/mcp/servers/linear/oauth/status"],
+  ]) {
+    assert.equal(isAllowedSpokeHttpRoute(method, allowed), true, `Expected allowed route: ${method} ${allowed}`);
+  }
+
+  for (const [method, blocked] of [
+    ["POST", "/mcp/up/linear"],
+    ["GET", "/mcp/oauth/callback"],
+    ["GET", "/api/mcp/settings"],
+    ["DELETE", "/api/mcp"],
+    ["GET", "/api/mcp/servers/linear/extra/segment"],
+    ["POST", "/api/mcp/servers/linear/oauth/unknown"],
+  ]) {
+    assert.equal(isAllowedSpokeHttpRoute(method, blocked), false, `Expected blocked route: ${method} ${blocked}`);
+  }
+});

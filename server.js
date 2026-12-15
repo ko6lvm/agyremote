@@ -38,6 +38,9 @@ import {
   collectGlobalCustomizationsSnapshot,
 } from "./lib/customizations_sync.js";
 import { NodeRegistry } from "./lib/node_registry.js";
+import { McpStore } from "./lib/mcp_store.js";
+import { McpOAuthManager } from "./lib/mcp_oauth.js";
+import { McpGateway } from "./lib/mcp_gateway.js";
 import { formatNodeScopedId, parseNodeScopedId } from "./lib/node_tunnel.js";
 import { installSpokeAutostart, uninstallSpokeAutostart } from "./lib/autostart.js";
 import { AgyCliUpdater } from "./lib/agy_cli_updater.js";
@@ -370,11 +373,43 @@ export function createAppServer(opts = {}) {
       stateStore: spokeMode ? null : stateStore,
       localLabel: opts.localLabel || os.hostname(),
     });
+  let httpServerRef = null;
+  const getLoopbackBaseUrl = () => {
+    const addr = httpServerRef?.address?.();
+    const listenPort = (addr && typeof addr === "object" && addr.port) || port || 5003;
+    return `http://127.0.0.1:${listenPort}`;
+  };
+  let mcpGateway = null;
+  const mcpStore =
+    opts.mcpStore ||
+    new McpStore({
+      configDir: getConfigDir(configOpts),
+      homeDir: opts.homeDir,
+      geminiRoot: opts.geminiRoot,
+    });
+  const mcpOAuth =
+    opts.mcpOAuth ||
+    new McpOAuthManager({
+      mcpStore,
+      ...(opts.oauthFetchFn ? { fetchFn: opts.oauthFetchFn } : {}),
+      onTokenChanged: (serverName) => {
+        mcpGateway?.serverChanged?.(serverName);
+      },
+    });
+  mcpGateway =
+    opts.mcpGateway ||
+    new McpGateway({
+      mcpStore,
+      mcpOAuth,
+      getLoopbackBaseUrl,
+      ...(opts.gatewayFetchFn ? { fetchFn: opts.gatewayFetchFn } : {}),
+    });
   const registry =
     opts.providerRegistry ||
     createDefaultProviderRegistry(() => currentConfig, {
       ...opts,
       configDir: getConfigDir(configOpts),
+      mcpResolver: mcpGateway,
     });
   const acp = registry.getPrimary();
   const agyCliUpdater =
@@ -980,9 +1015,15 @@ export function createAppServer(opts = {}) {
     }
     if (loadIfMissing) {
       try {
+        const segProj = resolveSessionProject({
+          sessionId: seg.sessionId,
+          cwd: seg.cwd || "",
+          provider: seg.provider,
+        });
         const loadedPage = await registry.loadSession({
           sessionId: seg.sessionId,
           cwd: seg.cwd || currentConfig.defaultCwd,
+          projectId: segProj?.projectId || null,
           provider: seg.provider,
           limit,
         });
@@ -1035,6 +1076,7 @@ export function createAppServer(opts = {}) {
     priorTargetSeg = null,
     targetProv,
     switchCwd,
+    projectId = null,
     extraDirs = [],
     targetModel = "",
     targetEffort = "",
@@ -1045,7 +1087,7 @@ export function createAppServer(opts = {}) {
       try {
         const sid = priorTargetSeg.sessionId;
         if (targetProv === "agy") {
-          let meta = await registry.resumeSession({ sessionId: sid, cwd: switchCwd, provider: "agy" });
+          let meta = await registry.resumeSession({ sessionId: sid, cwd: switchCwd, projectId, provider: "agy" });
           if (targetModelState && typeof targetModelState === "object") {
             const msRes = await registry.setSessionModelState(sid, targetModelState, "agy").catch(() => null);
             if (msRes) {
@@ -1116,6 +1158,7 @@ export function createAppServer(opts = {}) {
         const loadedPage = await registry.loadSession({
           sessionId: sid,
           cwd: switchCwd,
+          projectId,
           provider: targetProv,
           limit: MAX_PAGE_LIMIT,
         });
@@ -1167,6 +1210,7 @@ export function createAppServer(opts = {}) {
     const created = await registry.createSession({
       provider: targetProv,
       cwd: switchCwd,
+      projectId,
       additionalDirectories: extraDirs,
       model: targetModel || undefined,
       effort: targetEffort || undefined,
@@ -2261,6 +2305,158 @@ export function createAppServer(opts = {}) {
     syncCustomizationsWatcherState({ pushIfEnabled: false });
   }
 
+  const pendingSpokeOAuth = new Map();
+  const SPOKE_OAUTH_TTL_MS = 10 * 60 * 1000;
+  function prunePendingSpokeOAuth() {
+    const now = Date.now();
+    for (const [st, entry] of pendingSpokeOAuth.entries()) {
+      if (now - entry.createdAt > SPOKE_OAUTH_TTL_MS) {
+        pendingSpokeOAuth.delete(st);
+      }
+    }
+    while (pendingSpokeOAuth.size >= 32) {
+      const oldest = pendingSpokeOAuth.keys().next().value;
+      if (oldest === undefined) break;
+      pendingSpokeOAuth.delete(oldest);
+    }
+  }
+
+  function escapeHtmlText(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function resolveHubRequestOrigin(req, currentEffectivePort) {
+    const rawOrigin = typeof req?.headers?.origin === "string" ? req.headers.origin.trim() : "";
+    if (rawOrigin && isOriginAllowed(req)) {
+      try {
+        return new URL(rawOrigin).origin;
+      } catch {
+        // Fall through
+      }
+    }
+    const xfProto = String(req?.headers?.["x-forwarded-proto"] || "")
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    const xfHost = String(req?.headers?.["x-forwarded-host"] || "")
+      .split(",")[0]
+      .trim();
+    const hdrHost = xfHost || String(req?.headers?.host || `${host}:${currentEffectivePort}`).trim();
+    const proto = xfProto === "https" || xfProto === "http" ? xfProto : "http";
+    return `${proto}://${hdrHost}`;
+  }
+
+  function buildMcpPublicState() {
+    const snap = mcpStore.getPublicSnapshot();
+    const signInReq = mcpGateway.getSignInRequiredMap();
+    const enrichedServers = {};
+    for (const [name, srv] of Object.entries(snap.servers)) {
+      if (srv.transport?.type === "http") {
+        const tok = mcpStore.getOAuthToken(name);
+        const now = Date.now();
+        let oauthStatus = "signed_out";
+        if (tok && tok.accessToken && tok.serverUrl === srv.transport.url) {
+          const expired = Boolean(tok.expiresAt && tok.expiresAt <= now);
+          oauthStatus = !expired || tok.refreshToken ? "signed_in" : "expired";
+        }
+        enrichedServers[name] = {
+          ...srv,
+          oauthStatus,
+          oauthExpiresAt: tok?.expiresAt ?? null,
+          oauthHasRefresh: Boolean(tok?.refreshToken),
+          signInRequired: Boolean(signInReq[name]),
+        };
+      } else {
+        enrichedServers[name] = srv;
+      }
+    }
+    return {
+      ...snap,
+      servers: enrichedServers,
+      locked: Boolean(lockMachineConfig),
+    };
+  }
+
+  function buildMcpOAuthCallbackHtml({
+    ok = false,
+    title = "",
+    detail = "",
+    nodeId = "local",
+    serverName = "",
+    error = "",
+    manualCallbackUrl = "",
+  } = {}) {
+    const payloadJson = JSON.stringify({
+      type: "agyremote:mcp_oauth_complete",
+      ok: Boolean(ok),
+      nodeId: String(nodeId || "local"),
+      serverName: String(serverName || ""),
+      error: String(error || ""),
+    }).replace(/</g, "\\u003c");
+    const safeTitle = escapeHtmlText(title || (ok ? "OAuth sign-in complete" : "OAuth sign-in error"));
+    const safeDetail = escapeHtmlText(detail || error || "");
+    const manualHtml = manualCallbackUrl
+      ? `<p class="hint">Copy this callback URL and paste it into AgyRemote's OAuth sign-in dialog:</p><input id="cb-url" type="text" readonly value="${escapeHtmlText(manualCallbackUrl)}">`
+      : "";
+    return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${safeTitle}</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 32px 20px; background: #141413; color: #f4f2ee; display: flex; justify-content: center; }
+  .card { max-width: 440px; width: 100%; border: 1px solid #2e2d2a; border-radius: 12px; padding: 20px 22px; background: #1c1b19; }
+  h1 { font-size: 16px; font-weight: 500; margin: 0 0 8px; color: ${ok ? "#79c087" : "#e57373"}; }
+  p { font-size: 13px; line-height: 1.5; margin: 0 0 12px; color: #c7c3ba; }
+  .hint { font-size: 12px; color: #9c978d; }
+  input { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; border: 1px solid #35332f; background: #121210; color: #f4f2ee; font-family: monospace; font-size: 12px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>${safeTitle}</h1>
+    <p>${safeDetail}</p>
+    ${manualHtml}
+  </div>
+  <script>
+    (function(){
+      var data = ${payloadJson};
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage(data, window.location.origin);
+          if (data.ok) { setTimeout(function(){ window.close(); }, 350); }
+        }
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>`;
+  }
+
+  if (typeof mcpGateway?.on === "function") {
+    mcpGateway.on("sign_in_required", ({ sessionId, provider, serverName }) => {
+      if (serverShuttingDown || !sessionId) return;
+      const thread = threadStore.getThread(sessionId);
+      const mappedId = thread?.threadId || sessionId;
+      broadcastSessionEvent(
+        {
+          type: "mcp_sign_in_required",
+          sessionId: mappedId,
+          segmentSessionId: sessionId,
+          provider: provider || "agy",
+          serverName: serverName || "",
+        },
+        { rawSessionId: sessionId },
+      );
+    });
+  }
+
   const server = http.createServer(async (req, res) => {
     const method = (req.method || "GET").toUpperCase();
     const reqHost = req.headers.host || `${host}:${port}`;
@@ -2283,6 +2479,11 @@ export function createAppServer(opts = {}) {
         acp: registry.getPrimaryStatus(),
         providers: registry.getProvidersStatusMap(),
       });
+      return;
+    }
+
+    if (pathname.startsWith("/mcp/up/")) {
+      await mcpGateway.handleHttpRequest(req, res, urlObj);
       return;
     }
 
@@ -2428,6 +2629,106 @@ export function createAppServer(opts = {}) {
     }
 
     const authRes = spokeMode ? verifyInternalRequest(req) : auth.verifyRequest(req);
+
+    if (!spokeMode && method === "GET" && pathname === "/mcp/oauth/callback") {
+      const sendCallbackPage = (statusCode, htmlOpts) => {
+        res.writeHead(statusCode, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+        });
+        res.end(buildMcpOAuthCallbackHtml(htmlOpts));
+      };
+      if (!authRes.authenticated) {
+        sendCallbackPage(401, {
+          ok: false,
+          title: "AgyRemote sign-in required",
+          detail: "Sign in to AgyRemote in this browser first, or paste the callback URL below into the OAuth dialog.",
+          error: "Authentication required",
+          manualCallbackUrl: urlObj.toString(),
+        });
+        return;
+      }
+      const state = urlObj.searchParams.get("state")?.trim() || "";
+      const code = urlObj.searchParams.get("code")?.trim() || "";
+      const oauthErr = urlObj.searchParams.get("error")?.trim() || "";
+      prunePendingSpokeOAuth();
+      if (state && mcpOAuth.hasPendingState(state)) {
+        try {
+          const result = await mcpOAuth.completeSignIn({
+            code,
+            state,
+            callbackUrl: urlObj.toString(),
+          });
+          mcpGateway.serverChanged(result.serverName);
+          sendCallbackPage(200, {
+            ok: true,
+            nodeId: "local",
+            serverName: result.serverName,
+            title: `Signed in to ${result.serverName}`,
+            detail: "You can return to AgyRemote now.",
+          });
+        } catch (err) {
+          sendCallbackPage(err?.statusCode || 400, {
+            ok: false,
+            nodeId: "local",
+            title: "OAuth sign-in failed",
+            error: err?.message || "OAuth sign-in failed",
+          });
+        }
+        return;
+      }
+      if (state && pendingSpokeOAuth.has(state)) {
+        const entry = pendingSpokeOAuth.get(state);
+        pendingSpokeOAuth.delete(state);
+        try {
+          const forwarded = await nodeRegistry.forwardJsonRequest(entry.nodeId, {
+            method: "POST",
+            path: `/api/mcp/servers/${encodeURIComponent(entry.serverName)}/oauth/complete`,
+            body: {
+              code,
+              state,
+              callbackUrl: urlObj.toString(),
+            },
+          });
+          if (forwarded.status >= 200 && forwarded.status < 300) {
+            sendCallbackPage(200, {
+              ok: true,
+              nodeId: entry.nodeId,
+              serverName: entry.serverName,
+              title: `Signed in to ${entry.serverName}`,
+              detail: "You can return to AgyRemote now.",
+            });
+          } else {
+            sendCallbackPage(forwarded.status || 400, {
+              ok: false,
+              nodeId: entry.nodeId,
+              serverName: entry.serverName,
+              title: "OAuth sign-in failed",
+              error: forwarded.data?.error || "Spoke OAuth completion failed",
+            });
+          }
+        } catch (err) {
+          sendCallbackPage(err?.statusCode || 502, {
+            ok: false,
+            nodeId: entry.nodeId,
+            serverName: entry.serverName,
+            title: "OAuth sign-in failed",
+            error: err?.message || "Failed to relay OAuth completion to spoke",
+          });
+        }
+        return;
+      }
+      sendCallbackPage(400, {
+        ok: false,
+        title: "OAuth sign-in failed",
+        error: oauthErr
+          ? `Authorization rejected (${oauthErr}).`
+          : "OAuth sign-in state is invalid or expired. Start sign-in again in AgyRemote.",
+      });
+      return;
+    }
 
     if (method === "POST" && pathname === "/api/logout") {
       if (spokeMode) {
@@ -2812,6 +3113,7 @@ export function createAppServer(opts = {}) {
         const session = await registry.createSession({
           provider,
           cwd: rawCwd,
+          projectId: validSqlProj?.id || null,
           additionalDirectories: rawExtraDirs,
           model: body.model,
           effort: body.effort,
@@ -3300,10 +3602,17 @@ export function createAppServer(opts = {}) {
           const body = await readJsonBody(req);
           const resolvedProv = target.activeProvider || body.provider || registry.resolveProviderId(sessionId, null);
           const resumeCwd = resolveActionCwd(body.cwd, target, resolvedProv);
+          const resumeProjId =
+            resolveSessionProject({
+              sessionId: target.threadId,
+              cwd: target.thread?.cwd || resumeCwd || "",
+              provider: resolvedProv,
+            })?.projectId || null;
           if (resolvedProv !== "agy" && !registry.getLoadedSession(sessionId, resolvedProv)) {
             await registry.loadSession({
               sessionId,
               cwd: resumeCwd,
+              projectId: resumeProjId,
               limit: MAX_PAGE_LIMIT,
               provider: resolvedProv,
             });
@@ -3311,6 +3620,7 @@ export function createAppServer(opts = {}) {
           const meta = await registry.resumeSession({
             sessionId,
             cwd: resumeCwd,
+            projectId: resumeProjId,
             provider: resolvedProv,
           });
           const outMeta = applyChatMetaToSession({
@@ -3325,9 +3635,16 @@ export function createAppServer(opts = {}) {
           const body = await readJsonBody(req);
           const resolvedProv = target.activeProvider || body.provider || null;
           const loadCwd = resolveActionCwd(body.cwd, target, resolvedProv || "agy");
+          const loadProjId =
+            resolveSessionProject({
+              sessionId: target.threadId,
+              cwd: target.thread?.cwd || loadCwd || "",
+              provider: resolvedProv || "agy",
+            })?.projectId || null;
           const session = await registry.loadSession({
             sessionId,
             cwd: loadCwd,
+            projectId: loadProjId,
             force: Boolean(body.force),
             limit: Number(body.limit || DEFAULT_PAGE_LIMIT),
             provider: resolvedProv,
@@ -3347,9 +3664,17 @@ export function createAppServer(opts = {}) {
           const body = await readJsonBody(req);
           const resolvedProv = target.activeProvider || body.provider || registry.resolveProviderId(sessionId, null);
           if (resolvedProv !== "agy" && !registry.getLoadedSession(sessionId, resolvedProv)) {
+            const cfgCwd = resolveActionCwd(body.cwd, target, resolvedProv);
+            const cfgProjId =
+              resolveSessionProject({
+                sessionId: target.threadId,
+                cwd: target.thread?.cwd || cfgCwd || "",
+                provider: resolvedProv,
+              })?.projectId || null;
             await registry.loadSession({
               sessionId,
-              cwd: resolveActionCwd(body.cwd, target, resolvedProv),
+              cwd: cfgCwd,
+              projectId: cfgProjId,
               limit: MAX_PAGE_LIMIT,
               provider: resolvedProv,
             });
@@ -3467,6 +3792,7 @@ export function createAppServer(opts = {}) {
               priorTargetSeg,
               targetProv,
               switchCwd,
+              projectId: rootProj?.projectId || null,
               extraDirs,
               targetModel,
               targetEffort,
@@ -3728,6 +4054,7 @@ export function createAppServer(opts = {}) {
             const forked = await registry.forkSession({
               sessionId,
               cwd: spawnForkCwd,
+              projectId: forkSqlProj?.id || proj?.projectId || null,
               provider: sourceProv,
             });
             chatMetaStore.update(forked.sessionId, forkMetaPatch);
@@ -3854,6 +4181,7 @@ export function createAppServer(opts = {}) {
           const created = await registry.createSession({
             provider: sourceProv,
             cwd: spawnForkCwd,
+            projectId: forkSqlProj?.id || proj?.projectId || null,
             additionalDirectories: extraDirs,
             modelState: sourceModelState,
             model: sourceOpenCodeModel,
@@ -5024,13 +5352,14 @@ export function createAppServer(opts = {}) {
           noWorkspace = !effectiveCwd;
         }
         const providerBridge = registry.getProvider(provider);
+        const loadedSession = registry.getLoadedSession(sessionId, provider);
         const env = await getEnvironmentInfo({
           sessionId,
           cwd: effectiveCwd,
           noWorkspace,
           projectLabel,
           acpStatus: providerBridge?.getStatus?.() || registry.getPrimaryStatus(),
-          session: registry.getLoadedSession(sessionId, provider),
+          session: loadedSession,
           cfg: currentConfig,
           geminiRoot: opts.geminiRoot,
           homeDir: opts.homeDir,
@@ -5038,6 +5367,7 @@ export function createAppServer(opts = {}) {
           provider,
           threadSummary: target.thread ? threadStore.serializePublicThread(target.thread) : null,
           forkInfo: target.threadId ? threadStore.getFork(target.threadId) : null,
+          managedMcpServers: loadedSession?.mcpAppliedServers || [],
         });
         env.usageSummary =
           sessionId && provider === "agy"
@@ -5467,6 +5797,267 @@ export function createAppServer(opts = {}) {
         sendJson(res, 200, { ok: true, revokedCurrent: targetSid === authRes.sid });
         return;
       }
+
+      // Per-Device Self-Managed MCP Server & OAuth Gateway routes
+      if (pathname === "/api/mcp" || pathname.startsWith("/api/mcp/")) {
+        const ensureNodeSupportsMcp = (nodeId) => {
+          const node = nodeRegistry?.listNodes?.().find((n) => n.id === nodeId) || null;
+          if (!node) {
+            const err = new Error(`Node not found: ${nodeId}`);
+            err.statusCode = 404;
+            throw err;
+          }
+          if (!node.online) {
+            const err = new Error(`${node.label || nodeId} is offline — reconnects automatically when awake`);
+            err.statusCode = 503;
+            err.offline = true;
+            err.nodeId = nodeId;
+            throw err;
+          }
+          if (!node.capabilities?.mcpManagement) {
+            sendJson(res, 400, {
+              error: `Update ${node.label || nodeId} to v0.4.14.a+ to manage MCP servers on this device`,
+              unsupported: true,
+              nodeId,
+            });
+            return false;
+          }
+          return true;
+        };
+
+        const forwardMcpToSpoke = async (nodeId, forwardMethod, forwardBody = undefined) => {
+          if (!ensureNodeSupportsMcp(nodeId)) return null;
+          return nodeRegistry.forwardJsonRequest(nodeId, {
+            method: forwardMethod,
+            path: stripNodeIdFromQuery(urlObj),
+            ...(forwardBody !== undefined ? { body: forwardBody } : {}),
+          });
+        };
+
+        const assertUnlockedMcp = () => {
+          if (lockMachineConfig) {
+            const err = new Error("MCP configuration is locked on this device (--lock-machine-config)");
+            err.statusCode = 403;
+            throw err;
+          }
+        };
+
+        const decodeMcpPathParam = (raw) => {
+          try {
+            return decodeURIComponent(raw);
+          } catch {
+            const err = new Error("Invalid URL encoding");
+            err.statusCode = 400;
+            throw err;
+          }
+        };
+
+        if (method === "GET" && pathname === "/api/mcp") {
+          const targetNodeId = resolveTargetNodeId(req, urlObj);
+          if (targetNodeId) {
+            const forwarded = await forwardMcpToSpoke(targetNodeId, "GET");
+            if (forwarded) sendJson(res, forwarded.status, forwarded.data, {}, req);
+            return;
+          }
+          sendJson(res, 200, buildMcpPublicState(), {}, req);
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/mcp/discover") {
+          const targetNodeId = resolveTargetNodeId(req, urlObj);
+          if (targetNodeId) {
+            const forwarded = await forwardMcpToSpoke(targetNodeId, "GET");
+            if (forwarded) sendJson(res, forwarded.status, forwarded.data, {}, req);
+            return;
+          }
+          sendJson(res, 200, { discovered: mcpStore.discoverNativeServers() }, {}, req);
+          return;
+        }
+
+        if (method === "PUT" && pathname === "/api/mcp/settings") {
+          const body = await readJsonBody(req);
+          const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body?.nodeId });
+          if (targetNodeId) {
+            const forwarded = await forwardMcpToSpoke(targetNodeId, "PUT", {
+              gatewayEnabled: Boolean(body?.gatewayEnabled),
+            });
+            if (forwarded) sendJson(res, forwarded.status, forwarded.data, {}, req);
+            return;
+          }
+          assertUnlockedMcp();
+          mcpStore.setGatewayEnabled(Boolean(body?.gatewayEnabled));
+          mcpGateway.policyChanged();
+          sendJson(res, 200, buildMcpPublicState(), {}, req);
+          return;
+        }
+
+        const mcpProjMatch = /^\/api\/mcp\/projects\/([^/]+)\/servers\/([^/]+)$/.exec(pathname);
+        if (mcpProjMatch && method === "PUT") {
+          const projKey = decodeMcpPathParam(mcpProjMatch[1]);
+          const srvName = decodeMcpPathParam(mcpProjMatch[2]);
+          const body = await readJsonBody(req);
+          const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body?.nodeId });
+          if (targetNodeId) {
+            const forwarded = await forwardMcpToSpoke(targetNodeId, "PUT", {
+              enabled: body?.enabled ?? null,
+            });
+            if (forwarded) sendJson(res, forwarded.status, forwarded.data, {}, req);
+            return;
+          }
+          assertUnlockedMcp();
+          const nextEnabled =
+            body?.enabled === null || body?.enabled === undefined ? null : Boolean(body.enabled);
+          mcpStore.setProjectOverride(projKey, srvName, nextEnabled);
+          mcpGateway.policyChanged();
+          sendJson(res, 200, { ok: true, state: buildMcpPublicState() }, {}, req);
+          return;
+        }
+
+        const mcpEnabledMatch = /^\/api\/mcp\/servers\/([^/]+)\/enabled$/.exec(pathname);
+        if (mcpEnabledMatch && method === "PATCH") {
+          const srvName = decodeMcpPathParam(mcpEnabledMatch[1]);
+          const body = await readJsonBody(req);
+          const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body?.nodeId });
+          if (targetNodeId) {
+            const forwarded = await forwardMcpToSpoke(targetNodeId, "PATCH", {
+              enabled: Boolean(body?.enabled),
+            });
+            if (forwarded) sendJson(res, forwarded.status, forwarded.data, {}, req);
+            return;
+          }
+          assertUnlockedMcp();
+          const serverEntry = mcpStore.setServerEnabled(srvName, Boolean(body?.enabled));
+          mcpGateway.serverChanged(srvName);
+          mcpGateway.policyChanged();
+          sendJson(res, 200, { ok: true, server: serverEntry, state: buildMcpPublicState() }, {}, req);
+          return;
+        }
+
+        const mcpOAuthStatusMatch = /^\/api\/mcp\/servers\/([^/]+)\/oauth\/status$/.exec(pathname);
+        if (mcpOAuthStatusMatch && method === "GET") {
+          const srvName = decodeMcpPathParam(mcpOAuthStatusMatch[1]);
+          const targetNodeId = resolveTargetNodeId(req, urlObj);
+          if (targetNodeId) {
+            const forwarded = await forwardMcpToSpoke(targetNodeId, "GET");
+            if (forwarded) sendJson(res, forwarded.status, forwarded.data, {}, req);
+            return;
+          }
+          const probe = urlObj.searchParams.get("probe") === "1";
+          const status = await mcpOAuth.getStatus(srvName, { probe });
+          sendJson(res, 200, status, {}, req);
+          return;
+        }
+
+        const mcpOAuthActionMatch = /^\/api\/mcp\/servers\/([^/]+)\/oauth\/(start|complete|sign-out)$/.exec(
+          pathname,
+        );
+        if (mcpOAuthActionMatch && method === "POST") {
+          const srvName = decodeMcpPathParam(mcpOAuthActionMatch[1]);
+          const oauthAction = mcpOAuthActionMatch[2];
+          const body = await readJsonBody(req).catch(() => ({}));
+          const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body?.nodeId });
+          const defaultCallback = `${resolveHubRequestOrigin(req, effectivePort)}/mcp/oauth/callback`;
+          if (targetNodeId) {
+            if (oauthAction === "start") {
+              const forwarded = await forwardMcpToSpoke(targetNodeId, "POST", {
+                ...(body && typeof body === "object" ? body : {}),
+                redirectUri: body?.redirectUri || defaultCallback,
+              });
+              if (!forwarded) return;
+              if (forwarded.status >= 200 && forwarded.status < 300 && forwarded.data?.state) {
+                prunePendingSpokeOAuth();
+                pendingSpokeOAuth.set(forwarded.data.state, {
+                  nodeId: targetNodeId,
+                  serverName: srvName,
+                  createdAt: Date.now(),
+                });
+              }
+              sendJson(res, forwarded.status, forwarded.data, {}, req);
+              return;
+            }
+            if (oauthAction === "complete" && typeof body?.state === "string" && body.state) {
+              pendingSpokeOAuth.delete(body.state);
+            }
+            const forwarded = await forwardMcpToSpoke(targetNodeId, "POST", body || {});
+            if (forwarded) sendJson(res, forwarded.status, forwarded.data, {}, req);
+            return;
+          }
+          assertUnlockedMcp();
+          if (oauthAction === "start") {
+            const started = await mcpOAuth.startSignIn({
+              serverName: srvName,
+              redirectUri: body?.redirectUri || defaultCallback,
+            });
+            sendJson(res, 200, started, {}, req);
+            return;
+          }
+          if (oauthAction === "complete") {
+            const completed = await mcpOAuth.completeSignIn({
+              serverName: srvName,
+              callbackUrl: body?.callbackUrl || "",
+              code: body?.code || "",
+              state: body?.state || "",
+            });
+            mcpGateway.serverChanged(srvName);
+            sendJson(res, 200, { ...completed, state: buildMcpPublicState() }, {}, req);
+            return;
+          }
+          if (oauthAction === "sign-out") {
+            mcpOAuth.signOut(srvName);
+            mcpGateway.serverChanged(srvName);
+            mcpGateway.policyChanged();
+            sendJson(res, 200, { ok: true, state: buildMcpPublicState() }, {}, req);
+            return;
+          }
+        }
+
+        const mcpServerMatch = /^\/api\/mcp\/servers\/([^/]+)$/.exec(pathname);
+        if (mcpServerMatch) {
+          const srvName = decodeMcpPathParam(mcpServerMatch[1]);
+          if (method === "POST" || method === "PUT") {
+            const body = await readJsonBody(req);
+            const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body?.nodeId });
+            if (targetNodeId) {
+              const forwarded = await forwardMcpToSpoke(targetNodeId, method, body);
+              if (forwarded) sendJson(res, forwarded.status, forwarded.data, {}, req);
+              return;
+            }
+            assertUnlockedMcp();
+            const saved = mcpStore.saveServer(srvName, body, {
+              renameFrom: typeof body?.renameFrom === "string" ? body.renameFrom : "",
+              requireNew: method === "POST",
+            });
+            mcpGateway.serverChanged(srvName);
+            if (body?.renameFrom && body.renameFrom !== srvName) {
+              mcpGateway.serverChanged(body.renameFrom);
+            }
+            mcpGateway.policyChanged();
+            sendJson(
+              res,
+              method === "POST" ? 201 : 200,
+              { ok: true, server: saved, state: buildMcpPublicState() },
+              {},
+              req,
+            );
+            return;
+          }
+          if (method === "DELETE") {
+            const targetNodeId = resolveTargetNodeId(req, urlObj);
+            if (targetNodeId) {
+              const forwarded = await forwardMcpToSpoke(targetNodeId, "DELETE");
+              if (forwarded) sendJson(res, forwarded.status, forwarded.data, {}, req);
+              return;
+            }
+            assertUnlockedMcp();
+            mcpOAuth.signOut(srvName);
+            mcpStore.deleteServer(srvName);
+            mcpGateway.serverChanged(srvName);
+            mcpGateway.policyChanged();
+            sendJson(res, 200, { ok: true, state: buildMcpPublicState() }, {}, req);
+            return;
+          }
+        }
+      }
     } catch (err) {
       if (res.headersSent || res.writableEnded) {
         if (!res.destroyed) res.destroy();
@@ -5497,6 +6088,7 @@ export function createAppServer(opts = {}) {
 
     servePublicFile(req, res, pathname);
   });
+  httpServerRef = server;
 
   function updateClientSubscription(client, nextSessionId, nextCwd, nextProvider = null) {
     releaseRemoteSub(client);
@@ -6178,6 +6770,7 @@ export function createAppServer(opts = {}) {
     customizationsWatcher = null;
     nodeRegistry?.closeAll();
     wsHub.closeAll();
+    mcpGateway.revokeAll();
     terminalClients.clear();
     terminals.shutdownAll();
     await registry.shutdownAll();
@@ -6218,6 +6811,9 @@ export function createAppServer(opts = {}) {
     usageStore,
     liveQuotaStore,
     threadStore,
+    mcpStore,
+    mcpOAuth,
+    mcpGateway,
     getSpokeInventory,
     hasAnyBusySession,
     restartAcpProviders,

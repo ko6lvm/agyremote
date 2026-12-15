@@ -1171,6 +1171,10 @@
             <svg class="ui-icon settings-nav-icon" width="16" height="16" aria-hidden="true"><use href="#ms-bolt"/></svg>
             <span>ACP &amp; Quota</span>
           </button>
+          <button type="button" class="settings-nav-btn" data-panel="mcp">
+            <svg class="ui-icon settings-nav-icon" width="16" height="16" aria-hidden="true"><use href="#ms-hub"/></svg>
+            <span>MCP Servers</span>
+          </button>
           <button type="button" class="settings-nav-btn" data-panel="storage">
             <svg class="ui-icon settings-nav-icon" width="16" height="16" aria-hidden="true"><use href="#ms-database"/></svg>
             <span>Storage &amp; Retention</span>
@@ -1673,6 +1677,77 @@
             </details>
           </div>
 
+          <!-- MCP Servers -->
+          <div class="settings-panel" data-panel="mcp" hidden>
+            <h2>MCP Servers</h2>
+            <p class="panel-lead">Per-device MCP servers injected at session start for Antigravity and OpenCode.</p>
+
+            <div class="setting-row mcp-toolbar">
+              <div id="mcp-device-field" class="storage-device-bar" hidden>
+                <label class="setting-label" for="mcp-device-select">Target device</label>
+                <select id="mcp-device-select" class="ui-select"></select>
+              </div>
+              <div class="inline-input-pair mcp-toolbar-actions">
+                <button id="btn-mcp-refresh" type="button" class="secondary-btn">Refresh</button>
+                <button id="btn-mcp-add" type="button" class="primary-btn btn-with-icon">
+                  <svg class="ui-icon" width="15" height="15" aria-hidden="true"><use href="#ms-add"/></svg>
+                  <span>Add server</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="mcp-notice" class="callout warning" hidden></div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <label class="setting-label" for="set-mcp-gateway-enabled">Local OAuth gateway</label>
+                <span class="setting-desc">Proxy OAuth HTTP MCPs through <code>/mcp/up/&lt;name&gt;</code> with automatic token refresh.</span>
+              </div>
+              <input id="set-mcp-gateway-enabled" class="ui-switch" type="checkbox" checked>
+            </div>
+
+            <div id="mcp-servers-list" class="mcp-servers-list"></div>
+
+            <details id="settings-subpanel-mcp-projects" class="setting-subpanel">
+              <summary class="setting-subpanel-summary">
+                <div class="setting-info">
+                  <span class="setting-label">Per-project overrides</span>
+                  <span class="setting-desc">Enable or disable configured MCP servers for a single project.</span>
+                </div>
+                <div class="setting-subpanel-meta">
+                  <span id="settings-summary-mcp-projects" class="setting-subpanel-pill">0 overrides</span>
+                  <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
+                </div>
+              </summary>
+              <div class="setting-subpanel-body">
+                <div class="setting-subrow">
+                  <div class="setting-info">
+                    <label class="setting-label" for="mcp-project-select">Project</label>
+                    <span class="setting-desc">Choose a project on the selected device.</span>
+                  </div>
+                  <select id="mcp-project-select" class="ui-select"></select>
+                </div>
+                <div id="mcp-project-overrides-list" class="mcp-project-overrides-list"></div>
+              </div>
+            </details>
+
+            <details id="settings-subpanel-mcp-discovered" class="setting-subpanel">
+              <summary class="setting-subpanel-summary">
+                <div class="setting-info">
+                  <span class="setting-label">Found in your agents</span>
+                  <span class="setting-desc">Read-only scan of native Antigravity, plugin, and OpenCode configs.</span>
+                </div>
+                <div class="setting-subpanel-meta">
+                  <span id="settings-summary-mcp-discovered" class="setting-subpanel-pill">0 found</span>
+                  <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
+                </div>
+              </summary>
+              <div class="setting-subpanel-body">
+                <div id="mcp-discovered-list" class="mcp-discovered-list"></div>
+              </div>
+            </details>
+          </div>
+
           <!-- Storage & Retention -->
           <div class="settings-panel" data-panel="storage" hidden>
             <h2>Storage &amp; Retention</h2>
@@ -2165,6 +2240,166 @@
       <div class="dialog-footer">
         <button id="btn-cancel-pair-device" type="button" class="secondary-btn">Cancel</button>
         <button id="btn-generate-pair-code" type="submit" class="primary-btn">Generate code</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MCP Server Editor Dialog -->
+  <dialog id="mcp-server-dialog" class="ui-dialog ui-dialog-medium" closedby="any" aria-labelledby="mcp-server-dialog-title">
+    <form id="mcp-server-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="mcp-server-dialog-title">Add MCP server</h2>
+        <button type="button" class="icon-btn" data-dialog-close="mcp-server-dialog" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body dialog-body-scroll">
+        <div class="dialog-field">
+          <label class="dialog-field-label" for="mcp-form-name">Server name</label>
+          <input id="mcp-form-name" class="ui-input mono" type="text" maxlength="48" autocomplete="off" spellcheck="false" placeholder="playwright" required autofocus>
+          <span class="setting-desc">Lowercase letters, digits, <code>-</code>, and <code>_</code> (1–48 chars).</span>
+        </div>
+
+        <div class="dialog-field">
+          <span class="dialog-field-label">Transport</span>
+          <div class="segmented" role="radiogroup" aria-label="MCP transport type">
+            <button id="mcp-form-type-stdio" type="button" class="seg-btn" role="radio" aria-checked="true">Command (stdio)</button>
+            <button id="mcp-form-type-http" type="button" class="seg-btn" role="radio" aria-checked="false">HTTP (Streamable)</button>
+          </div>
+        </div>
+
+        <div id="mcp-form-stdio-fields" class="mcp-form-section">
+          <div class="dialog-field">
+            <label class="dialog-field-label" for="mcp-form-command">Command</label>
+            <input id="mcp-form-command" class="ui-input mono" type="text" autocomplete="off" spellcheck="false" placeholder="npx">
+          </div>
+          <div class="dialog-field">
+            <label class="dialog-field-label" for="mcp-form-args">Arguments (one per line)</label>
+            <textarea id="mcp-form-args" class="ui-input mono mcp-args-textarea" rows="3" spellcheck="false" placeholder="-y&#10;@playwright/mcp@latest"></textarea>
+          </div>
+          <div class="dialog-field">
+            <div class="mcp-kv-head">
+              <span class="dialog-field-label">Environment variables</span>
+              <button id="btn-mcp-add-env-row" type="button" class="secondary-btn btn-xs">Add variable</button>
+            </div>
+            <div id="mcp-form-env-rows" class="mcp-kv-list"></div>
+          </div>
+        </div>
+
+        <div id="mcp-form-http-fields" class="mcp-form-section" hidden>
+          <div class="dialog-field">
+            <label class="dialog-field-label" for="mcp-form-url">Server URL</label>
+            <input id="mcp-form-url" class="ui-input mono" type="url" autocomplete="off" spellcheck="false" placeholder="https://mcp.example.com/mcp">
+          </div>
+          <div class="dialog-field">
+            <div class="mcp-kv-head">
+              <span class="dialog-field-label">HTTP headers</span>
+              <button id="btn-mcp-add-header-row" type="button" class="secondary-btn btn-xs">Add header</button>
+            </div>
+            <div id="mcp-form-header-rows" class="mcp-kv-list"></div>
+          </div>
+          <label class="dialog-switch-row" for="mcp-form-oauth-enabled">
+            <span class="dialog-switch-copy">
+              <span class="dialog-switch-label">OAuth 2.1 authentication</span>
+              <span class="dialog-switch-desc">Route through AgyRemote's local gateway so you can sign in via browser.</span>
+            </span>
+            <input id="mcp-form-oauth-enabled" class="ui-switch" type="checkbox">
+          </label>
+          <details id="mcp-form-oauth-advanced" class="setting-subpanel">
+            <summary class="setting-subpanel-summary">
+              <div class="setting-info">
+                <span class="setting-label">Custom OAuth client (optional)</span>
+                <span class="setting-desc">Leave blank for Dynamic Client Registration (DCR).</span>
+              </div>
+              <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
+            </summary>
+            <div class="setting-subpanel-body">
+              <div class="dialog-field">
+                <label class="dialog-field-label" for="mcp-form-oauth-client-id">Client ID</label>
+                <input id="mcp-form-oauth-client-id" class="ui-input mono" type="text" autocomplete="off" spellcheck="false" placeholder="Optional pre-registered client ID">
+              </div>
+              <div class="dialog-field">
+                <label class="dialog-field-label" for="mcp-form-oauth-client-secret">Client secret</label>
+                <input id="mcp-form-oauth-client-secret" class="ui-input mono" type="password" autocomplete="off" spellcheck="false" placeholder="Optional client secret">
+              </div>
+              <div class="dialog-field">
+                <label class="dialog-field-label" for="mcp-form-oauth-scopes">Scopes (space-separated)</label>
+                <input id="mcp-form-oauth-scopes" class="ui-input mono" type="text" autocomplete="off" spellcheck="false" placeholder="Optional scopes override">
+              </div>
+              <div class="dialog-field">
+                <label class="dialog-field-label" for="mcp-form-oauth-redirect-uri">Redirect URI override</label>
+                <input id="mcp-form-oauth-redirect-uri" class="ui-input mono" type="url" autocomplete="off" spellcheck="false" placeholder="Defaults to Hub /mcp/oauth/callback">
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <p id="mcp-form-error" class="dialog-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer">
+        <button id="btn-mcp-form-cancel" type="button" class="secondary-btn" data-dialog-close="mcp-server-dialog">Cancel</button>
+        <button id="btn-mcp-form-save" type="submit" class="primary-btn">Save server</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MCP OAuth Sign-In Dialog -->
+  <dialog id="mcp-oauth-dialog" class="ui-dialog ui-dialog-medium" closedby="any" aria-labelledby="mcp-oauth-dialog-title">
+    <form id="mcp-oauth-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="mcp-oauth-dialog-title">Sign in to MCP server</h2>
+        <button type="button" class="icon-btn" data-dialog-close="mcp-oauth-dialog" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body dialog-body-scroll">
+        <p id="mcp-oauth-desc" class="dialog-hint"></p>
+        <div class="mcp-oauth-open-row">
+          <a id="mcp-oauth-open-link" class="primary-btn mcp-oauth-link" href="#" target="_blank" rel="noopener noreferrer">Open authorization page</a>
+        </div>
+        <div class="dialog-field">
+          <span class="dialog-field-label">Callback redirect URI</span>
+          <span id="mcp-oauth-redirect-info" class="setting-desc mono"></span>
+        </div>
+        <div class="dialog-field">
+          <label class="dialog-field-label" for="mcp-oauth-callback-input">Manual callback URL (if popup didn't close automatically)</label>
+          <input id="mcp-oauth-callback-input" class="ui-input mono" type="text" autocomplete="off" spellcheck="false" placeholder="https://.../mcp/oauth/callback?code=...&state=...">
+        </div>
+        <p id="mcp-oauth-error" class="dialog-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer">
+        <button id="btn-mcp-oauth-cancel" type="button" class="secondary-btn" data-dialog-close="mcp-oauth-dialog">Cancel</button>
+        <button id="btn-mcp-oauth-complete" type="submit" class="primary-btn">Complete sign-in</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Copy MCP Server to Device Dialog -->
+  <dialog id="mcp-copy-dialog" class="ui-dialog ui-dialog-medium" closedby="any" aria-labelledby="mcp-copy-dialog-title">
+    <form id="mcp-copy-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="mcp-copy-dialog-title">Copy MCP server to device</h2>
+        <button type="button" class="icon-btn" data-dialog-close="mcp-copy-dialog" aria-label="Close dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <p id="mcp-copy-desc" class="dialog-hint"></p>
+        <div class="dialog-field">
+          <label class="dialog-field-label" for="mcp-copy-target-select">Target device</label>
+          <select id="mcp-copy-target-select" class="ui-select"></select>
+        </div>
+        <p id="mcp-copy-error" class="dialog-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer">
+        <button id="btn-mcp-copy-cancel" type="button" class="secondary-btn" data-dialog-close="mcp-copy-dialog">Cancel</button>
+        <button id="btn-mcp-copy-submit" type="submit" class="primary-btn">Copy configuration</button>
       </div>
     </form>
   </dialog>

@@ -278,6 +278,20 @@ const state = {
   storageStatsCache: null,
   storageCleanupPreview: null,
   storageTargetNodeId: "local",
+  mcpTargetNodeId: "local",
+  mcpData: null,
+  mcpDiscovered: [],
+  mcpSelectedProjectKey: "",
+  mcpEditingName: null,
+  mcpFormTransport: "stdio",
+  mcpFormEnvRows: [],
+  mcpFormHeaderRows: [],
+  mcpFormOAuthSecretRedacted: false,
+  mcpOAuthContext: null,
+  mcpCopySource: null,
+  mcpPendingDeleteName: null,
+  mcpLoading: false,
+  mcpError: "",
   revokePreserveUsage: true,
   activeDeviceMenuNodeId: null,
   openDeviceConfigIds: new Set(),
@@ -408,7 +422,7 @@ if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
 
 // Animation helpers & capabilities
 const INSPECTOR_TAB_ORDER = ["environment", "changes", "swarm", "terminal", "files"];
-const SETTINGS_PANEL_ORDER = ["general", "models", "permissions", "acp", "storage", "devices", "security"];
+const SETTINGS_PANEL_ORDER = ["general", "models", "permissions", "acp", "mcp", "storage", "devices", "security"];
 
 function prefersReducedMotion() {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -3600,12 +3614,24 @@ function getCommandPaletteCommands() {
       kind: "command",
       section: "Commands",
       title: "Settings",
-      subtitle: "Models, permissions, devices & security",
-      tooltipBody: "Configure models, execution modes, paired spoke devices, and authentication.",
+      subtitle: "Models, permissions, MCP servers, devices & security",
+      tooltipBody: "Configure models, execution modes, MCP servers, paired spoke devices, and authentication.",
       keywords: "preferences config devices",
       shortcut: formatShortcutLabel("Mod+,"),
       managesFocus: true,
       run: () => openSettingsView(),
+    },
+    {
+      id: "cmd:mcp-servers",
+      kind: "command",
+      section: "Commands",
+      title: "Settings: MCP Servers",
+      subtitle: "Configure per-device MCP servers & OAuth",
+      tooltipBody: "Manage stdio and HTTP MCP servers, OAuth sign-ins, and native discovery per device.",
+      keywords: "mcp tools servers oauth stdio http",
+      shortcut: "",
+      managesFocus: true,
+      run: () => openSettingsView("mcp"),
     },
     {
       id: "cmd:focus-composer",
@@ -23332,6 +23358,16 @@ function connectAcpWebSocket() {
       return;
     }
 
+    if (evt.type === "mcp_sign_in_required") {
+      const srv = evt.serverName || "MCP server";
+      const devLabel = evt.nodeLabel ? ` on ${evt.nodeLabel}` : "";
+      showToast(`Sign in required for ${srv}${devLabel} (Settings → MCP Servers)`);
+      if (state.inSettings && state.activeSettingsPanel === "mcp") {
+        void loadMcpPanelData();
+      }
+      return;
+    }
+
     if (evt.type === "inventory_updated") {
       scheduleRemoteInventoryRefresh(200);
       return;
@@ -23538,6 +23574,9 @@ function connectAcpWebSocket() {
       }
       if (state.inSettings && state.activeSettingsPanel === "devices") {
         renderDevicesPanel();
+      }
+      if (state.inSettings && state.activeSettingsPanel === "mcp") {
+        void loadMcpPanelData();
       }
       return;
     }
@@ -25361,6 +25400,8 @@ function openSettingsView(panel = null) {
   loadSecurityPanelData();
   if (state.activeSettingsPanel === "storage") {
     loadStoragePanelData();
+  } else if (state.activeSettingsPanel === "mcp") {
+    loadMcpPanelData();
   } else if (state.activeSettingsPanel === "devices") {
     loadDevicesPanelData();
   }
@@ -25389,6 +25430,7 @@ settingsDialogEl?.addEventListener("close", () => {
   state.editingDeviceLabelId = null;
   state.editingDeviceLabelDraft = "";
   state.pendingRevokeDeviceId = null;
+  state.mcpPendingDeleteName = null;
   try {
     if (deviceItemMenuEl?.matches?.(":popover-open")) deviceItemMenuEl.hidePopover();
   } catch {
@@ -25439,6 +25481,7 @@ document.getElementById("settings-nav").addEventListener("click", (e) => {
   triggerHaptic("tick");
   activateSettingsPanel(nextPanel);
   if (nextPanel === "security") loadSecurityPanelData();
+  if (nextPanel === "mcp") loadMcpPanelData();
   if (nextPanel === "storage") loadStoragePanelData();
   if (nextPanel === "devices") loadDevicesPanelData();
 });
@@ -27350,6 +27393,1080 @@ document.getElementById("btn-storage-compact-run")?.addEventListener("click", ()
 });
 document.getElementById("btn-settings-open-usage-config")?.addEventListener("click", () => {
   usageController?.openCalibrationDialog();
+});
+
+// Per-Device MCP Servers & OAuth Gateway UI
+function getMcpTargetNodeId() {
+  const sel = document.getElementById("mcp-device-select");
+  return sel?.value || state.mcpTargetNodeId || "local";
+}
+
+function getMcpCopyEligibleTargets(excludeNodeId) {
+  const out = [];
+  if (excludeNodeId !== "local") {
+    out.push({ id: "local", label: getLocalNodeLabel() });
+  }
+  for (const n of Array.isArray(state.nodes) ? state.nodes : []) {
+    if (!n?.id || n.id === excludeNodeId) continue;
+    if (!n.online || !n.capabilities?.mcpManagement || n.capabilities?.lockMachineConfig) continue;
+    out.push({ id: n.id, label: n.label || n.id });
+  }
+  return out;
+}
+
+function isMcpTargetMutable(targetNodeId) {
+  if (state.mcpData?.locked) return false;
+  if (!targetNodeId || targetNodeId === "local") return true;
+  const node = getNodeById(targetNodeId);
+  return Boolean(node?.online && node?.capabilities?.mcpManagement && !node?.capabilities?.lockMachineConfig);
+}
+
+function formatMcpOAuthBadge(srv) {
+  const st = srv?.oauthStatus || "signed_out";
+  if (srv?.signInRequired) return { text: "Sign-in required", tone: "warn" };
+  if (st === "signed_in") return { text: "Signed in", tone: "ok" };
+  if (st === "expired") return { text: "Session expired", tone: "warn" };
+  if (srv?.transport?.oauth?.enabled) return { text: "OAuth · Signed out", tone: "muted" };
+  return null;
+}
+
+function renderMcpDeviceSelector() {
+  const devField = document.getElementById("mcp-device-field");
+  const devSel = document.getElementById("mcp-device-select");
+  const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+  if (!devField || !devSel) return;
+  if (nodes.length === 0) {
+    devField.hidden = true;
+    state.mcpTargetNodeId = "local";
+    return;
+  }
+  devField.hidden = false;
+  const frag = document.createDocumentFragment();
+  const loc = document.createElement("option");
+  loc.value = "local";
+  loc.textContent = getLocalNodeLabel();
+  frag.appendChild(loc);
+  for (const n of nodes) {
+    const opt = document.createElement("option");
+    opt.value = n.id;
+    const supported = Boolean(n.capabilities?.mcpManagement);
+    opt.disabled = !n.online || !supported;
+    opt.textContent = !n.online
+      ? `${n.label || n.id} (offline)`
+      : !supported
+        ? `${n.label || n.id} (update required)`
+        : n.label || n.id;
+    frag.appendChild(opt);
+  }
+  devSel.replaceChildren(frag);
+  const valid =
+    state.mcpTargetNodeId === "local" ||
+    nodes.some((n) => n.id === state.mcpTargetNodeId && n.online && n.capabilities?.mcpManagement);
+  devSel.value = valid ? state.mcpTargetNodeId : "local";
+  state.mcpTargetNodeId = devSel.value;
+}
+
+function buildMcpProjectListForNode(targetNodeId) {
+  const nodeKey = targetNodeId && targetNodeId !== "local" ? targetNodeId : "local";
+  const out = [];
+  const seen = new Set();
+  for (const p of Array.isArray(state.projects) ? state.projects : []) {
+    const pNode = p?.nodeId || "local";
+    if (pNode !== nodeKey) continue;
+    const key = p.id || p.projectKey || p.cwd;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      key,
+      label: p.name || p.projectName || contractPath(p.cwd || "") || key,
+    });
+  }
+  for (const key of Object.keys(state.mcpData?.projectOverrides || {})) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ key, label: contractPath(key) || key });
+  }
+  return out;
+}
+
+function renderMcpProjectOverrides() {
+  const projSel = document.getElementById("mcp-project-select");
+  const listEl = document.getElementById("mcp-project-overrides-list");
+  const pillEl = document.getElementById("settings-summary-mcp-projects");
+  const overridesMap = state.mcpData?.projectOverrides || {};
+
+  let totalOverrides = 0;
+  for (const ovMap of Object.values(overridesMap)) {
+    if (ovMap && typeof ovMap === "object") totalOverrides += Object.keys(ovMap).length;
+  }
+  if (pillEl) {
+    pillEl.textContent = `${totalOverrides} override${totalOverrides === 1 ? "" : "s"}`;
+  }
+
+  if (!projSel || !listEl) return;
+  const targetNodeId = getMcpTargetNodeId();
+  const mutable = isMcpTargetMutable(targetNodeId);
+  const projects = buildMcpProjectListForNode(targetNodeId);
+
+  if (projects.length === 0) {
+    const emptyOpt = document.createElement("option");
+    emptyOpt.value = "";
+    emptyOpt.textContent = "No projects on this device";
+    projSel.replaceChildren(emptyOpt);
+    projSel.disabled = true;
+    state.mcpSelectedProjectKey = "";
+    const msg = document.createElement("div");
+    msg.className = "mcp-empty-state";
+    msg.textContent = "Open or create a project on this device to configure per-project MCP overrides.";
+    listEl.replaceChildren(msg);
+    return;
+  }
+
+  projSel.disabled = false;
+  const frag = document.createDocumentFragment();
+  for (const p of projects) {
+    const opt = document.createElement("option");
+    opt.value = p.key;
+    opt.textContent = p.label;
+    frag.appendChild(opt);
+  }
+  projSel.replaceChildren(frag);
+  if (!projects.some((p) => p.key === state.mcpSelectedProjectKey)) {
+    state.mcpSelectedProjectKey = projects[0].key;
+  }
+  projSel.value = state.mcpSelectedProjectKey;
+
+  const servers = state.mcpData?.servers || {};
+  const serverNames = Object.keys(servers).sort();
+  if (serverNames.length === 0) {
+    const msg = document.createElement("div");
+    msg.className = "mcp-empty-state";
+    msg.textContent = "Add an MCP server above to set project-level overrides.";
+    listEl.replaceChildren(msg);
+    return;
+  }
+
+  const activeOverrides = overridesMap[state.mcpSelectedProjectKey] || {};
+  const rowsFrag = document.createDocumentFragment();
+  for (const srvName of serverNames) {
+    const srv = servers[srvName];
+    const row = document.createElement("div");
+    row.className = "mcp-project-row";
+
+    const info = document.createElement("div");
+    info.className = "mcp-project-info";
+    const title = document.createElement("span");
+    title.className = "setting-label mono";
+    title.textContent = srvName;
+    const sub = document.createElement("span");
+    sub.className = "setting-desc";
+    sub.textContent = `Device default: ${srv.enabled !== false ? "On" : "Off"}`;
+    info.append(title, sub);
+
+    const sel = document.createElement("select");
+    sel.className = "ui-select mcp-project-select-mode";
+    sel.disabled = !mutable;
+    const opts = [
+      { value: "default", label: `Default (${srv.enabled !== false ? "On" : "Off"})` },
+      { value: "on", label: "Force On" },
+      { value: "off", label: "Force Off" },
+    ];
+    for (const o of opts) {
+      const opt = document.createElement("option");
+      opt.value = o.value;
+      opt.textContent = o.label;
+      sel.appendChild(opt);
+    }
+    const curOv = activeOverrides[srvName];
+    sel.value = curOv && typeof curOv.enabled === "boolean" ? (curOv.enabled ? "on" : "off") : "default";
+    sel.addEventListener("change", async () => {
+      const val = sel.value === "on" ? true : sel.value === "off" ? false : null;
+      sel.disabled = true;
+      try {
+        const res = await apiFetch(
+          appendNodeIdQuery(
+            `/api/mcp/projects/${encodeURIComponent(state.mcpSelectedProjectKey)}/servers/${encodeURIComponent(srvName)}`,
+            targetNodeId,
+          ),
+          { method: "PUT", body: { enabled: val } },
+        );
+        if (res?.state) state.mcpData = res.state;
+        renderMcpPanel();
+        showToast(`Updated ${srvName} project override`);
+      } catch (err) {
+        showToast(err?.message || "Failed to update project override");
+        renderMcpPanel();
+      }
+    });
+
+    row.append(info, sel);
+    rowsFrag.appendChild(row);
+  }
+  listEl.replaceChildren(rowsFrag);
+}
+
+function renderMcpDiscoveredList() {
+  const listEl = document.getElementById("mcp-discovered-list");
+  const pillEl = document.getElementById("settings-summary-mcp-discovered");
+  const items = Array.isArray(state.mcpDiscovered) ? state.mcpDiscovered : [];
+  if (pillEl) {
+    pillEl.textContent = `${items.length} found`;
+  }
+  if (!listEl) return;
+  if (items.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "mcp-empty-state";
+    empty.textContent = "No native MCP servers found in Antigravity or OpenCode configs on this device.";
+    listEl.replaceChildren(empty);
+    return;
+  }
+
+  const targetNodeId = getMcpTargetNodeId();
+  const mutable = isMcpTargetMutable(targetNodeId);
+  const existing = state.mcpData?.servers || {};
+  const frag = document.createDocumentFragment();
+  for (const item of items) {
+    const card = document.createElement("div");
+    card.className = "mcp-discovered-row";
+
+    const info = document.createElement("div");
+    info.className = "mcp-discovered-info";
+    const head = document.createElement("div");
+    head.className = "mcp-server-head";
+    const nameEl = document.createElement("span");
+    nameEl.className = "setting-label mono";
+    nameEl.textContent = item.name;
+    const badge = document.createElement("span");
+    badge.className = "mcp-badge";
+    badge.textContent = item.agent || item.provider || "Native";
+    head.append(nameEl, badge);
+    if (item.disabled) {
+      const disBadge = document.createElement("span");
+      disBadge.className = "mcp-badge";
+      disBadge.textContent = "Disabled natively";
+      head.appendChild(disBadge);
+    }
+
+    const detail = document.createElement("span");
+    detail.className = "setting-desc mono truncate";
+    if (item.unsupported) {
+      detail.textContent = `Unsupported transport (${item.unsupported})`;
+    } else if (item.transport?.type === "stdio") {
+      detail.textContent = [item.transport.command, ...(item.transport.args || [])].join(" ");
+    } else {
+      detail.textContent = item.transport?.url || "";
+    }
+    info.append(head, detail);
+
+    if (Array.isArray(item.valuesToEnter) && item.valuesToEnter.length > 0) {
+      const warn = document.createElement("span");
+      warn.className = "setting-desc";
+      warn.textContent = `Literal secrets stripped on import (re-enter: ${item.valuesToEnter.join(", ")})`;
+      info.appendChild(warn);
+    }
+
+    const actionWrap = document.createElement("div");
+    actionWrap.className = "mcp-card-actions";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "secondary-btn btn-xs";
+    const alreadyAdded = Boolean(existing[item.suggestedName || item.name]);
+    btn.textContent = item.unsupported ? "Unsupported" : alreadyAdded ? "Copy / Edit" : "Import";
+    btn.disabled = Boolean(item.unsupported) || !mutable;
+    btn.addEventListener("click", () => {
+      openMcpServerDialog({
+        importItem: item,
+      });
+    });
+    actionWrap.appendChild(btn);
+
+    card.append(info, actionWrap);
+    frag.appendChild(card);
+  }
+  listEl.replaceChildren(frag);
+}
+
+function renderMcpPanel() {
+  renderMcpDeviceSelector();
+  const targetNodeId = getMcpTargetNodeId();
+  const mutable = isMcpTargetMutable(targetNodeId);
+  const noticeEl = document.getElementById("mcp-notice");
+  const addBtn = document.getElementById("btn-mcp-add");
+  const gwToggle = document.getElementById("set-mcp-gateway-enabled");
+  const listEl = document.getElementById("mcp-servers-list");
+
+  if (addBtn) addBtn.disabled = !mutable;
+  if (gwToggle) {
+    gwToggle.checked = state.mcpData?.gatewayEnabled !== false;
+    gwToggle.disabled = !mutable;
+  }
+
+  if (noticeEl) {
+    if (state.mcpError) {
+      noticeEl.hidden = false;
+      noticeEl.className = "callout warning";
+      noticeEl.textContent = state.mcpError;
+    } else if (state.mcpData?.locked) {
+      noticeEl.hidden = false;
+      noticeEl.className = "callout info";
+      noticeEl.textContent = "MCP configuration is locked on this device (--lock-machine-config). Read-only view.";
+    } else {
+      noticeEl.hidden = true;
+      noticeEl.textContent = "";
+    }
+  }
+
+  if (listEl) {
+    const serversObj = state.mcpData?.servers || {};
+    const names = Object.keys(serversObj).sort();
+    if (state.mcpLoading && !state.mcpData) {
+      const loadingEl = document.createElement("div");
+      loadingEl.className = "mcp-empty-state";
+      loadingEl.textContent = "Loading MCP servers…";
+      listEl.replaceChildren(loadingEl);
+    } else if (names.length === 0) {
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "mcp-empty-state";
+      emptyEl.textContent =
+        "No AgyRemote-managed MCP servers configured on this device yet. Add one or import from native configs below.";
+      listEl.replaceChildren(emptyEl);
+    } else {
+      const copyTargets = getMcpCopyEligibleTargets(targetNodeId);
+      const frag = document.createDocumentFragment();
+      for (const name of names) {
+        const srv = serversObj[name];
+        const card = document.createElement("div");
+        card.className = "mcp-server-card";
+
+        const head = document.createElement("div");
+        head.className = "mcp-server-head";
+
+        const titleWrap = document.createElement("div");
+        titleWrap.className = "mcp-server-title-row";
+        const nameEl = document.createElement("span");
+        nameEl.className = "setting-label mono";
+        nameEl.textContent = name;
+
+        const typeBadge = document.createElement("span");
+        typeBadge.className = "mcp-badge";
+        typeBadge.textContent = srv.transport?.type === "http" ? "HTTP" : "stdio";
+        titleWrap.append(nameEl, typeBadge);
+
+        if (
+          srv.transport?.type === "http" &&
+          state.mcpData?.gatewayEnabled !== false &&
+          (srv.oauthStatus === "signed_in" || srv.transport?.oauth?.enabled)
+        ) {
+          const gwBadge = document.createElement("span");
+          gwBadge.className = "mcp-badge";
+          gwBadge.textContent = "Gateway";
+          titleWrap.appendChild(gwBadge);
+        }
+
+        const oauthBadge = srv.transport?.type === "http" ? formatMcpOAuthBadge(srv) : null;
+        if (oauthBadge) {
+          const ob = document.createElement("span");
+          ob.className = `mcp-badge${oauthBadge.tone === "ok" ? " is-ok" : oauthBadge.tone === "warn" ? " is-warn" : ""}`;
+          ob.textContent = oauthBadge.text;
+          titleWrap.appendChild(ob);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "mcp-card-actions";
+
+        if (srv.transport?.type === "http" && (srv.transport?.oauth?.enabled || srv.oauthStatus !== "signed_out")) {
+          if (srv.oauthStatus === "signed_in" && !srv.signInRequired) {
+            const signOutBtn = document.createElement("button");
+            signOutBtn.type = "button";
+            signOutBtn.className = "secondary-btn btn-xs";
+            signOutBtn.textContent = "Sign out";
+            signOutBtn.disabled = !mutable;
+            signOutBtn.addEventListener("click", () => void signOutMcpOAuth(name));
+            actions.appendChild(signOutBtn);
+          } else {
+            const signInBtn = document.createElement("button");
+            signInBtn.type = "button";
+            signInBtn.className = "primary-btn btn-xs";
+            signInBtn.textContent = srv.oauthStatus === "expired" ? "Re-sign in" : "Sign in";
+            signInBtn.disabled = !mutable;
+            signInBtn.addEventListener("click", () => void startMcpOAuthFlow(name));
+            actions.appendChild(signInBtn);
+          }
+        }
+
+        if (copyTargets.length > 0) {
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "secondary-btn btn-xs";
+          copyBtn.textContent = "Copy to…";
+          copyBtn.addEventListener("click", () => openMcpCopyDialog(name, srv));
+          actions.appendChild(copyBtn);
+        }
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "secondary-btn btn-xs";
+        editBtn.textContent = "Edit";
+        editBtn.disabled = !mutable;
+        editBtn.addEventListener("click", () => openMcpServerDialog({ name, server: srv }));
+        actions.appendChild(editBtn);
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "secondary-btn btn-xs";
+        delBtn.textContent = "Delete";
+        delBtn.disabled = !mutable;
+        delBtn.addEventListener("click", () => {
+          state.mcpPendingDeleteName = state.mcpPendingDeleteName === name ? null : name;
+          renderMcpPanel();
+        });
+        actions.appendChild(delBtn);
+
+        const toggle = document.createElement("input");
+        toggle.type = "checkbox";
+        toggle.className = "ui-switch";
+        toggle.checked = srv.enabled !== false;
+        toggle.disabled = !mutable;
+        toggle.setAttribute("aria-label", `Enable ${name}`);
+        toggle.addEventListener("change", async () => {
+          const nextEnabled = toggle.checked;
+          toggle.disabled = true;
+          try {
+            const res = await apiFetch(
+              appendNodeIdQuery(`/api/mcp/servers/${encodeURIComponent(name)}/enabled`, targetNodeId),
+              { method: "PATCH", body: { enabled: nextEnabled } },
+            );
+            if (res?.state) state.mcpData = res.state;
+            renderMcpPanel();
+          } catch (err) {
+            showToast(err?.message || "Failed to update server");
+            renderMcpPanel();
+          }
+        });
+        actions.appendChild(toggle);
+
+        head.append(titleWrap, actions);
+
+        const meta = document.createElement("div");
+        meta.className = "mcp-server-meta mono";
+        if (srv.transport?.type === "stdio") {
+          meta.textContent = [srv.transport.command, ...(srv.transport.args || [])].join(" ");
+        } else {
+          meta.textContent = srv.transport?.url || "";
+        }
+
+        card.append(head, meta);
+
+        if (state.mcpPendingDeleteName === name) {
+          const confirmRow = document.createElement("div");
+          confirmRow.className = "device-revoke-confirm";
+          const msg = document.createElement("span");
+          msg.className = "device-revoke-confirm-msg";
+          msg.textContent = `Delete "${name}" and any stored secrets/OAuth tokens on this device?`;
+          const btns = document.createElement("div");
+          btns.className = "device-revoke-confirm-actions";
+          const cancelBtn = document.createElement("button");
+          cancelBtn.type = "button";
+          cancelBtn.className = "secondary-btn btn-xs";
+          cancelBtn.textContent = "Cancel";
+          cancelBtn.addEventListener("click", () => {
+            state.mcpPendingDeleteName = null;
+            renderMcpPanel();
+          });
+          const confirmBtn = document.createElement("button");
+          confirmBtn.type = "button";
+          confirmBtn.className = "danger-btn";
+          confirmBtn.textContent = "Delete server";
+          confirmBtn.addEventListener("click", async () => {
+            confirmBtn.disabled = true;
+            try {
+              const res = await apiFetch(
+                appendNodeIdQuery(`/api/mcp/servers/${encodeURIComponent(name)}`, targetNodeId),
+                { method: "DELETE" },
+              );
+              state.mcpPendingDeleteName = null;
+              if (res?.state) state.mcpData = res.state;
+              renderMcpPanel();
+              showToast(`Deleted MCP server "${name}"`);
+            } catch (err) {
+              showToast(err?.message || "Failed to delete server");
+              confirmBtn.disabled = false;
+            }
+          });
+          btns.append(cancelBtn, confirmBtn);
+          confirmRow.append(msg, btns);
+          card.appendChild(confirmRow);
+        }
+
+        frag.appendChild(card);
+      }
+      listEl.replaceChildren(frag);
+    }
+  }
+
+  renderMcpProjectOverrides();
+  renderMcpDiscoveredList();
+}
+
+async function loadMcpPanelData() {
+  renderMcpDeviceSelector();
+  const targetNodeId = getMcpTargetNodeId();
+  state.mcpLoading = true;
+  state.mcpError = "";
+  renderMcpPanel();
+
+  try {
+    const [mcpState, discRes] = await Promise.all([
+      apiFetch(appendNodeIdQuery("/api/mcp", targetNodeId)),
+      apiFetch(appendNodeIdQuery("/api/mcp/discover", targetNodeId)).catch(() => ({ discovered: [] })),
+    ]);
+    state.mcpData = mcpState;
+    state.mcpDiscovered = Array.isArray(discRes?.discovered) ? discRes.discovered : [];
+    state.mcpError = "";
+  } catch (err) {
+    state.mcpData = null;
+    state.mcpDiscovered = [];
+    state.mcpError = isMissingRoute404(err)
+      ? "Restart agyremote.service to enable MCP Servers endpoints."
+      : err?.message || "Failed to load MCP configuration";
+  } finally {
+    state.mcpLoading = false;
+    renderMcpPanel();
+  }
+}
+
+function setMcpFormTransport(transportType) {
+  const next = transportType === "http" ? "http" : "stdio";
+  state.mcpFormTransport = next;
+  const stdioBtn = document.getElementById("mcp-form-type-stdio");
+  const httpBtn = document.getElementById("mcp-form-type-http");
+  const stdioFields = document.getElementById("mcp-form-stdio-fields");
+  const httpFields = document.getElementById("mcp-form-http-fields");
+  stdioBtn?.setAttribute("aria-checked", next === "stdio" ? "true" : "false");
+  httpBtn?.setAttribute("aria-checked", next === "http" ? "true" : "false");
+  if (stdioFields) stdioFields.hidden = next !== "stdio";
+  if (httpFields) httpFields.hidden = next !== "http";
+}
+
+function renderMcpFormKvRows(containerId, rowsList, keyPlaceholder) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  const frag = document.createDocumentFragment();
+  rowsList.forEach((row, idx) => {
+    const line = document.createElement("div");
+    line.className = "mcp-kv-row";
+
+    const keyInp = document.createElement("input");
+    keyInp.type = "text";
+    keyInp.className = "ui-input mono mcp-kv-key";
+    keyInp.placeholder = keyPlaceholder;
+    keyInp.value = row.name || "";
+    keyInp.addEventListener("input", () => {
+      row.name = keyInp.value;
+      if (row.valueRedacted) {
+        row.valueRedacted = false;
+      }
+    });
+
+    const valInp = document.createElement("input");
+    valInp.type = row.sensitive ? "password" : "text";
+    valInp.className = "ui-input mono mcp-kv-val";
+    valInp.placeholder = row.valueRedacted ? "Stored (leave blank to keep)" : "Value or ${ENV_VAR}";
+    valInp.value = row.value || "";
+    valInp.addEventListener("input", () => {
+      row.value = valInp.value;
+      if (valInp.value.length > 0) {
+        row.valueRedacted = false;
+      }
+    });
+
+    const secLabel = document.createElement("label");
+    secLabel.className = "mcp-kv-secret";
+    const secCb = document.createElement("input");
+    secCb.type = "checkbox";
+    secCb.checked = Boolean(row.sensitive);
+    secCb.addEventListener("change", () => {
+      row.sensitive = secCb.checked;
+      if (!row.sensitive) row.valueRedacted = false;
+      valInp.type = row.sensitive ? "password" : "text";
+      valInp.placeholder = row.valueRedacted ? "Stored (leave blank to keep)" : "Value or ${ENV_VAR}";
+    });
+    const secTxt = document.createElement("span");
+    secTxt.textContent = "Secret";
+    secLabel.append(secCb, secTxt);
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "icon-btn";
+    rmBtn.setAttribute("aria-label", "Remove entry");
+    rmBtn.textContent = "×";
+    rmBtn.addEventListener("click", () => {
+      rowsList.splice(idx, 1);
+      renderMcpFormKvRows(containerId, rowsList, keyPlaceholder);
+    });
+
+    line.append(keyInp, valInp, secLabel, rmBtn);
+    frag.appendChild(line);
+  });
+  container.replaceChildren(frag);
+}
+
+function openMcpServerDialog({ name = "", server = null, importItem = null } = {}) {
+  const dlg = document.getElementById("mcp-server-dialog");
+  const titleEl = document.getElementById("mcp-server-dialog-title");
+  const nameInp = document.getElementById("mcp-form-name");
+  const cmdInp = document.getElementById("mcp-form-command");
+  const argsInp = document.getElementById("mcp-form-args");
+  const urlInp = document.getElementById("mcp-form-url");
+  const oauthToggle = document.getElementById("mcp-form-oauth-enabled");
+  const oauthCidInp = document.getElementById("mcp-form-oauth-client-id");
+  const oauthSecretInp = document.getElementById("mcp-form-oauth-client-secret");
+  const oauthScopesInp = document.getElementById("mcp-form-oauth-scopes");
+  const oauthRedirectInp = document.getElementById("mcp-form-oauth-redirect-uri");
+  const errEl = document.getElementById("mcp-form-error");
+  if (!dlg) return;
+
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
+
+  const src = importItem || server;
+  const isEdit = Boolean(name && server);
+  state.mcpEditingName = isEdit ? name : null;
+  if (titleEl) {
+    titleEl.textContent = isEdit
+      ? `Edit MCP server "${name}"`
+      : importItem
+        ? `Import MCP server "${importItem.name}"`
+        : "Add MCP server";
+  }
+
+  if (nameInp) {
+    nameInp.value = isEdit ? name : importItem?.suggestedName || "";
+  }
+
+  const tr = src?.transport || { type: "stdio", command: "", args: [], env: [] };
+  setMcpFormTransport(tr.type === "http" ? "http" : "stdio");
+
+  if (tr.type === "http") {
+    if (cmdInp) cmdInp.value = "";
+    if (argsInp) argsInp.value = "";
+    if (urlInp) urlInp.value = tr.url || "";
+    state.mcpFormEnvRows = [];
+    state.mcpFormHeaderRows = (tr.headers || []).map((h) => ({
+      name: h.name || "",
+      value: h.value || "",
+      sensitive: Boolean(h.sensitive),
+      valueRedacted: Boolean(h.valueRedacted),
+    }));
+    if (oauthToggle) oauthToggle.checked = Boolean(tr.oauth?.enabled);
+    if (oauthCidInp) oauthCidInp.value = tr.oauth?.clientId || "";
+    state.mcpFormOAuthSecretRedacted = Boolean(tr.oauth?.clientSecret?.valueRedacted);
+    if (oauthSecretInp) {
+      oauthSecretInp.value = "";
+      oauthSecretInp.placeholder = state.mcpFormOAuthSecretRedacted
+        ? "Stored (leave blank to keep)"
+        : "Optional client secret";
+    }
+    if (oauthScopesInp) {
+      oauthScopesInp.value = Array.isArray(tr.oauth?.scopes) ? tr.oauth.scopes.join(" ") : "";
+    }
+    if (oauthRedirectInp) oauthRedirectInp.value = tr.oauth?.redirectUri || "";
+  } else {
+    if (cmdInp) cmdInp.value = tr.command || "";
+    if (argsInp) argsInp.value = Array.isArray(tr.args) ? tr.args.join("\n") : "";
+    if (urlInp) urlInp.value = "";
+    state.mcpFormEnvRows = (tr.env || []).map((v) => ({
+      name: v.name || "",
+      value: v.value || "",
+      sensitive: Boolean(v.sensitive),
+      valueRedacted: Boolean(v.valueRedacted),
+    }));
+    state.mcpFormHeaderRows = [];
+    if (oauthToggle) oauthToggle.checked = false;
+    if (oauthCidInp) oauthCidInp.value = "";
+    state.mcpFormOAuthSecretRedacted = false;
+    if (oauthSecretInp) {
+      oauthSecretInp.value = "";
+      oauthSecretInp.placeholder = "Optional client secret";
+    }
+    if (oauthScopesInp) oauthScopesInp.value = "";
+    if (oauthRedirectInp) oauthRedirectInp.value = "";
+  }
+
+  renderMcpFormKvRows("mcp-form-env-rows", state.mcpFormEnvRows, "VAR_NAME");
+  renderMcpFormKvRows("mcp-form-header-rows", state.mcpFormHeaderRows, "Authorization");
+  dlg.showModal?.();
+}
+
+async function startMcpOAuthFlow(serverName) {
+  const targetNodeId = getMcpTargetNodeId();
+  const dlg = document.getElementById("mcp-oauth-dialog");
+  const titleEl = document.getElementById("mcp-oauth-dialog-title");
+  const descEl = document.getElementById("mcp-oauth-desc");
+  const linkEl = document.getElementById("mcp-oauth-open-link");
+  const redirEl = document.getElementById("mcp-oauth-redirect-info");
+  const cbInp = document.getElementById("mcp-oauth-callback-input");
+  const errEl = document.getElementById("mcp-oauth-error");
+
+  try {
+    const res = await apiFetch(
+      appendNodeIdQuery(`/api/mcp/servers/${encodeURIComponent(serverName)}/oauth/start`, targetNodeId),
+      {
+        method: "POST",
+        body: { redirectUri: `${window.location.origin}/mcp/oauth/callback` },
+      },
+    );
+    state.mcpOAuthContext = {
+      nodeId: targetNodeId,
+      serverName,
+      state: res.state,
+    };
+    if (titleEl) titleEl.textContent = `Sign in to "${serverName}"`;
+    if (descEl) {
+      descEl.textContent =
+        "Open the authorization page in a new window. Once approved, AgyRemote will complete sign-in automatically (or paste the callback URL below).";
+    }
+    if (linkEl) linkEl.href = res.authorizationUrl || "#";
+    if (redirEl) redirEl.textContent = res.redirectUri || "";
+    if (cbInp) cbInp.value = "";
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = "";
+    }
+    dlg?.showModal?.();
+    if (res.authorizationUrl && typeof window.open === "function") {
+      try {
+        window.open(res.authorizationUrl, "_blank", "noopener");
+      } catch {
+        // Popup blockers still allow clicking the link inside the dialog
+      }
+    }
+  } catch (err) {
+    showToast(err?.message || `Failed to start OAuth sign-in for ${serverName}`);
+  }
+}
+
+async function signOutMcpOAuth(serverName) {
+  const targetNodeId = getMcpTargetNodeId();
+  try {
+    const res = await apiFetch(
+      appendNodeIdQuery(`/api/mcp/servers/${encodeURIComponent(serverName)}/oauth/sign-out`, targetNodeId),
+      { method: "POST", body: {} },
+    );
+    if (res?.state) state.mcpData = res.state;
+    renderMcpPanel();
+    showToast(`Signed out of "${serverName}"`);
+  } catch (err) {
+    showToast(err?.message || "Failed to sign out");
+  }
+}
+
+function openMcpCopyDialog(serverName, server) {
+  const dlg = document.getElementById("mcp-copy-dialog");
+  const descEl = document.getElementById("mcp-copy-desc");
+  const selEl = document.getElementById("mcp-copy-target-select");
+  const errEl = document.getElementById("mcp-copy-error");
+  if (!dlg || !selEl) return;
+
+  const sourceNodeId = getMcpTargetNodeId();
+  const targets = getMcpCopyEligibleTargets(sourceNodeId);
+  if (targets.length === 0) {
+    showToast("No other unlocked online devices available");
+    return;
+  }
+  state.mcpCopySource = { name: serverName, server };
+  if (descEl) {
+    descEl.textContent = `Copies "${serverName}" configuration to the selected device. Stored secrets and OAuth tokens are not copied and must be entered on that device.`;
+  }
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
+  const frag = document.createDocumentFragment();
+  for (const t of targets) {
+    const opt = document.createElement("option");
+    opt.value = t.id;
+    opt.textContent = t.label;
+    frag.appendChild(opt);
+  }
+  selEl.replaceChildren(frag);
+  dlg.showModal?.();
+}
+
+document.getElementById("mcp-device-select")?.addEventListener("change", (e) => {
+  state.mcpTargetNodeId = e.target.value || "local";
+  state.mcpPendingDeleteName = null;
+  void loadMcpPanelData();
+});
+
+document.getElementById("btn-mcp-refresh")?.addEventListener("click", () => {
+  void loadMcpPanelData();
+});
+
+document.getElementById("btn-mcp-add")?.addEventListener("click", () => {
+  openMcpServerDialog();
+});
+
+document.getElementById("set-mcp-gateway-enabled")?.addEventListener("change", async (e) => {
+  const cb = e.target;
+  const targetNodeId = getMcpTargetNodeId();
+  cb.disabled = true;
+  try {
+    const res = await apiFetch(appendNodeIdQuery("/api/mcp/settings", targetNodeId), {
+      method: "PUT",
+      body: { gatewayEnabled: Boolean(cb.checked) },
+    });
+    state.mcpData = res;
+    renderMcpPanel();
+  } catch (err) {
+    showToast(err?.message || "Failed to update gateway setting");
+    renderMcpPanel();
+  }
+});
+
+document.getElementById("mcp-project-select")?.addEventListener("change", (e) => {
+  state.mcpSelectedProjectKey = e.target.value || "";
+  renderMcpProjectOverrides();
+});
+
+document.getElementById("mcp-form-type-stdio")?.addEventListener("click", () => {
+  setMcpFormTransport("stdio");
+});
+
+document.getElementById("mcp-form-type-http")?.addEventListener("click", () => {
+  setMcpFormTransport("http");
+});
+
+document.getElementById("btn-mcp-add-env-row")?.addEventListener("click", () => {
+  state.mcpFormEnvRows.push({ name: "", value: "", sensitive: false, valueRedacted: false });
+  renderMcpFormKvRows("mcp-form-env-rows", state.mcpFormEnvRows, "VAR_NAME");
+});
+
+document.getElementById("btn-mcp-add-header-row")?.addEventListener("click", () => {
+  state.mcpFormHeaderRows.push({ name: "", value: "", sensitive: true, valueRedacted: false });
+  renderMcpFormKvRows("mcp-form-header-rows", state.mcpFormHeaderRows, "Authorization");
+});
+
+document.getElementById("mcp-server-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const targetNodeId = getMcpTargetNodeId();
+  const nameInp = document.getElementById("mcp-form-name");
+  const cmdInp = document.getElementById("mcp-form-command");
+  const argsInp = document.getElementById("mcp-form-args");
+  const urlInp = document.getElementById("mcp-form-url");
+  const oauthToggle = document.getElementById("mcp-form-oauth-enabled");
+  const oauthCidInp = document.getElementById("mcp-form-oauth-client-id");
+  const oauthSecretInp = document.getElementById("mcp-form-oauth-client-secret");
+  const oauthScopesInp = document.getElementById("mcp-form-oauth-scopes");
+  const oauthRedirectInp = document.getElementById("mcp-form-oauth-redirect-uri");
+  const errEl = document.getElementById("mcp-form-error");
+  const saveBtn = document.getElementById("btn-mcp-form-save");
+
+  const name = String(nameInp?.value || "").trim();
+  const isHttp = state.mcpFormTransport === "http";
+  let payload;
+
+  if (!isHttp) {
+    payload = {
+      enabled: state.mcpEditingName ? state.mcpData?.servers?.[state.mcpEditingName]?.enabled !== false : true,
+      ...(state.mcpEditingName && state.mcpEditingName !== name ? { renameFrom: state.mcpEditingName } : {}),
+      transport: {
+        type: "stdio",
+        command: String(cmdInp?.value || "").trim(),
+        args: String(argsInp?.value || "")
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        env: state.mcpFormEnvRows
+          .filter((r) => r.name && r.name.trim())
+          .map((r) => ({
+            name: r.name.trim(),
+            value: r.value || "",
+            sensitive: Boolean(r.sensitive),
+            ...(r.sensitive && r.valueRedacted ? { valueRedacted: true } : {}),
+          })),
+      },
+    };
+  } else {
+    const csVal = String(oauthSecretInp?.value || "");
+    const oauthEnabled = Boolean(oauthToggle?.checked);
+    const clientId = String(oauthCidInp?.value || "").trim();
+    const scopes = String(oauthScopesInp?.value || "")
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const redirectUri = String(oauthRedirectInp?.value || "").trim();
+    const hasOAuth = oauthEnabled || clientId || csVal || state.mcpFormOAuthSecretRedacted || scopes.length || redirectUri;
+    payload = {
+      enabled: state.mcpEditingName ? state.mcpData?.servers?.[state.mcpEditingName]?.enabled !== false : true,
+      ...(state.mcpEditingName && state.mcpEditingName !== name ? { renameFrom: state.mcpEditingName } : {}),
+      transport: {
+        type: "http",
+        url: String(urlInp?.value || "").trim(),
+        headers: state.mcpFormHeaderRows
+          .filter((r) => r.name && r.name.trim())
+          .map((r) => ({
+            name: r.name.trim(),
+            value: r.value || "",
+            sensitive: Boolean(r.sensitive),
+            ...(r.sensitive && r.valueRedacted ? { valueRedacted: true } : {}),
+          })),
+        ...(hasOAuth
+          ? {
+              oauth: {
+                enabled: oauthEnabled,
+                ...(clientId ? { clientId } : {}),
+                ...(csVal
+                  ? { clientSecret: { value: csVal, sensitive: true } }
+                  : state.mcpFormOAuthSecretRedacted
+                    ? { clientSecret: { value: "", sensitive: true, valueRedacted: true } }
+                    : {}),
+                ...(scopes.length ? { scopes } : {}),
+                ...(redirectUri ? { redirectUri } : {}),
+              },
+            }
+          : {}),
+      },
+    };
+  }
+
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
+  if (saveBtn) saveBtn.disabled = true;
+  try {
+    const res = await apiFetch(
+      appendNodeIdQuery(`/api/mcp/servers/${encodeURIComponent(name)}`, targetNodeId),
+      {
+        method: state.mcpEditingName ? "PUT" : "POST",
+        body: payload,
+      },
+    );
+    if (res?.state) state.mcpData = res.state;
+    document.getElementById("mcp-server-dialog")?.close?.();
+    renderMcpPanel();
+    showToast(`Saved MCP server "${name}"`);
+  } catch (err) {
+    if (errEl) {
+      errEl.hidden = false;
+      errEl.textContent = err?.message || "Failed to save MCP server";
+    }
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+  }
+});
+
+document.getElementById("mcp-oauth-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const ctx = state.mcpOAuthContext;
+  const cbInp = document.getElementById("mcp-oauth-callback-input");
+  const errEl = document.getElementById("mcp-oauth-error");
+  const btn = document.getElementById("btn-mcp-oauth-complete");
+  if (!ctx?.serverName) return;
+
+  const callbackUrl = String(cbInp?.value || "").trim();
+  if (!callbackUrl) {
+    if (errEl) {
+      errEl.hidden = false;
+      errEl.textContent = "Paste the callback URL returned by the authorization page.";
+    }
+    return;
+  }
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiFetch(
+      appendNodeIdQuery(`/api/mcp/servers/${encodeURIComponent(ctx.serverName)}/oauth/complete`, ctx.nodeId),
+      {
+        method: "POST",
+        body: { callbackUrl },
+      },
+    );
+    if (res?.state) state.mcpData = res.state;
+    state.mcpOAuthContext = null;
+    document.getElementById("mcp-oauth-dialog")?.close?.();
+    renderMcpPanel();
+    showToast(`Signed in to "${ctx.serverName}"`);
+  } catch (err) {
+    if (errEl) {
+      errEl.hidden = false;
+      errEl.textContent = err?.message || "OAuth completion failed";
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById("mcp-copy-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const src = state.mcpCopySource;
+  const selEl = document.getElementById("mcp-copy-target-select");
+  const errEl = document.getElementById("mcp-copy-error");
+  const btn = document.getElementById("btn-mcp-copy-submit");
+  const dstNodeId = selEl?.value || "";
+  if (!src?.name || !src?.server || !dstNodeId) return;
+
+  const cleanServer = structuredClone(src.server);
+  if (cleanServer.transport?.type === "stdio") {
+    cleanServer.transport.env = (cleanServer.transport.env || []).map((v) =>
+      v.sensitive ? { name: v.name, value: "", sensitive: true } : v,
+    );
+  } else if (cleanServer.transport?.type === "http") {
+    cleanServer.transport.headers = (cleanServer.transport.headers || []).map((h) =>
+      h.sensitive ? { name: h.name, value: "", sensitive: true } : h,
+    );
+    if (cleanServer.transport.oauth?.clientSecret) {
+      cleanServer.transport.oauth.clientSecret = { value: "", sensitive: true };
+    }
+  }
+
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
+  if (btn) btn.disabled = true;
+  try {
+    await apiFetch(
+      appendNodeIdQuery(`/api/mcp/servers/${encodeURIComponent(src.name)}`, dstNodeId),
+      { method: "PUT", body: cleanServer },
+    );
+    document.getElementById("mcp-copy-dialog")?.close?.();
+    state.mcpCopySource = null;
+    showToast(`Copied "${src.name}" to ${getNodeById(dstNodeId)?.label || getLocalNodeLabel()}`);
+  } catch (err) {
+    if (errEl) {
+      errEl.hidden = false;
+      errEl.textContent = err?.message || "Failed to copy MCP configuration";
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+window.addEventListener("message", (e) => {
+  if (e.origin !== window.location.origin) return;
+  if (e.data?.type !== "agyremote:mcp_oauth_complete") return;
+  if (e.data.ok) {
+    state.mcpOAuthContext = null;
+    document.getElementById("mcp-oauth-dialog")?.close?.();
+    if (state.inSettings && state.activeSettingsPanel === "mcp") {
+      void loadMcpPanelData();
+    }
+    showToast(`Signed in to "${e.data.serverName || "MCP server"}"`);
+  } else {
+    const errEl = document.getElementById("mcp-oauth-error");
+    if (errEl) {
+      errEl.hidden = false;
+      errEl.textContent = e.data.error || "OAuth sign-in failed";
+    }
+    showToast(e.data.error || "OAuth sign-in failed");
+  }
 });
 
 document.getElementById("allowlist-form").addEventListener("submit", (e) => {

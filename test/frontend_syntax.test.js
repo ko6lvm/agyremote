@@ -7730,6 +7730,7 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
   };
 
   const timers = [];
+  const wsInstances = [];
   const fetchLog = [];
   const localStore = new Map();
   const sessionStore = new Map();
@@ -7749,7 +7750,7 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     { sessionId: "chat-prefetch", cwd: "/home/u/proj-b", title: "Prefetch Target", updatedAt: "2026-12-05T10:00:00Z", archived: false },
   ];
 
-  const settingsPanels = ["general", "models", "permissions", "acp", "storage", "devices", "security"].map((name) => {
+  const settingsPanels = ["general", "models", "permissions", "acp", "mcp", "storage", "devices", "security"].map((name) => {
     const navBtn = makeEl("BUTTON");
     navBtn.dataset.panel = name;
     if (name === "general") navBtn.setAttribute("aria-current", "page");
@@ -7826,8 +7827,14 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     ResizeObserver: class { observe() {} disconnect() {} },
     WebSocket: class {
       static OPEN = 1;
-      constructor() { this.readyState = 1; }
-      addEventListener() {}
+      constructor(url = "") {
+        this.url = String(url);
+        this.readyState = 1;
+        this._h = {};
+        wsInstances.push(this);
+      }
+      addEventListener(t, fn) { (this._h[t] ||= []).push(fn); }
+      emitMessage(obj) { (this._h.message || []).forEach((fn) => fn({ data: JSON.stringify(obj) })); }
       send() {}
       close() {}
     },
@@ -7936,6 +7943,51 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
       if (clean === "/api/auth/sessions") {
         return { ok: true, status: 200, text: async () => JSON.stringify({ sessions: [] }) };
       }
+      if (clean === "/api/mcp") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              gatewayEnabled: true,
+              locked: false,
+              servers: {
+                demo_stdio: {
+                  enabled: true,
+                  transport: { type: "stdio", command: "npx", args: ["-y", "demo-mcp"], env: [] },
+                },
+                demo_oauth: {
+                  enabled: true,
+                  transport: { type: "http", url: "https://mcp.linear.app/mcp", headers: [], oauth: { enabled: true } },
+                  oauthStatus: "signed_out",
+                  signInRequired: true,
+                },
+              },
+              projectOverrides: { p1: { demo_stdio: { enabled: false } } },
+            }),
+        };
+      }
+      if (clean === "/api/mcp/discover") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              discovered: [
+                {
+                  name: "native_demo",
+                  suggestedName: "native_demo",
+                  agent: "Antigravity",
+                  provider: "agy",
+                  file: "/home/u/.gemini/config/mcp_config.json",
+                  disabled: false,
+                  transport: { type: "stdio", command: "npx", args: [], env: [] },
+                  valuesToEnter: ["API_TOKEN"],
+                },
+              ],
+            }),
+        };
+      }
       if (/^\/api\/sessions\/([^/]+)\/prompt$/.test(clean)) {
         return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, busy: true }) };
       }
@@ -7956,7 +8008,7 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
     vm.runInNewContext(
       js +
-        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, sendPromptText, setView, openSettingsView, closeSettingsModal, activateSettingsPanel, syncSettingsNavIndicator, syncSettingsSubpanelSummaries, syncSettingsUIFromState, showToast, applySidebarWidth, clampInspectorWidth, scoreFuzzyMatch, scheduleSessionPrefetch, cancelScheduledSessionPrefetch, saveScrollPositionForSession, restoreScrollPositionForSession, getOrderedVisibleSidebarSessions, refreshEnvironment, renderEnvironmentPane, reconcileCachedSession, switchInspectorTab, normalizeHexColor, getContrastingFg, computeCustomAccentVars, computeCustomBgVars, applyAppearanceColors, isEditableElement, isTextEditableElement, RECONCILE_FRESH_MS };",
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, sendPromptText, setView, openSettingsView, closeSettingsModal, activateSettingsPanel, syncSettingsNavIndicator, syncSettingsSubpanelSummaries, syncSettingsUIFromState, showToast, applySidebarWidth, clampInspectorWidth, scoreFuzzyMatch, scheduleSessionPrefetch, cancelScheduledSessionPrefetch, saveScrollPositionForSession, restoreScrollPositionForSession, getOrderedVisibleSidebarSessions, refreshEnvironment, renderEnvironmentPane, reconcileCachedSession, switchInspectorTab, normalizeHexColor, getContrastingFg, computeCustomAccentVars, computeCustomBgVars, applyAppearanceColors, isEditableElement, isTextEditableElement, loadMcpPanelData, renderMcpPanel, openMcpServerDialog, openMcpCopyDialog, RECONCILE_FRESH_MS };",
       win,
       { filename: "public/app.js" },
     );
@@ -8619,12 +8671,12 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
 
     // 13. Expandable .setting-subpanel markup contract & live summary pills
     const subpanelMatches = [...html.matchAll(/<details\s+id="(settings-subpanel-[^"]+)"\s+class="setting-subpanel"([^>]*)>/g)];
-    assert.equal(subpanelMatches.length, 11);
+    assert.equal(subpanelMatches.length, 13);
     for (const m of subpanelMatches) {
       assert.equal(/\bopen\b/.test(m[2]), false, `${m[1]} should start collapsed`);
     }
     const subpanelSummaries = [...html.matchAll(/<summary\s+class="setting-subpanel-summary">([\s\S]*?)<\/summary>/g)];
-    assert.equal(subpanelSummaries.length, 11);
+    assert.equal(subpanelSummaries.length, 14); // 13 settings subpanels + 1 #mcp-form-oauth-advanced
     for (const m of subpanelSummaries) {
       assert.equal(/<h[1-6]\b/i.test(m[1]), false, "summary must not contain heading tags");
     }
@@ -8651,6 +8703,14 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
       "set-agy-bin",
       "set-per-session",
       "set-disable-telemetry",
+      "mcp-device-select",
+      "set-mcp-gateway-enabled",
+      "mcp-servers-list",
+      "mcp-project-select",
+      "mcp-project-overrides-list",
+      "mcp-discovered-list",
+      "settings-summary-mcp-projects",
+      "settings-summary-mcp-discovered",
       "set-auto-archive-days",
       "set-scratch-retention-days",
       "set-chat-clean-retention-days",
@@ -8720,6 +8780,33 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.equal(getEl("settings-summary-password").textContent, "Configured");
     assert.equal(getEl("settings-summary-password").classList.contains("is-warn"), false);
     assert.equal(getEl("settings-summary-sessions").textContent, "0 active");
+
+    // 14. Settings -> MCP Servers panel, native import dialog, and mcp_sign_in_required WS toast
+    ex.state.projects = [{ projectId: "p1", name: "Proj One", primaryCwd: "/home/u/proj-a" }];
+    ex.openSettingsView("mcp");
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(ex.state.activeSettingsPanel, "mcp");
+    assert.equal(getEl("settings-summary-mcp-projects").textContent, "1 override");
+    assert.equal(getEl("settings-summary-mcp-discovered").textContent, "1 found");
+    assert.match(getEl("mcp-servers-list").textContent, /demo_stdio/);
+    assert.match(getEl("mcp-servers-list").textContent, /demo_oauth/);
+    assert.match(getEl("mcp-servers-list").textContent, /Sign-in required/);
+    assert.match(getEl("mcp-discovered-list").textContent, /native_demo/);
+
+    ex.openMcpServerDialog({ importItem: ex.state.mcpDiscovered[0] });
+    assert.equal(getEl("mcp-server-dialog").open, true);
+    assert.equal(getEl("mcp-form-name").value, "native_demo");
+    assert.equal(getEl("mcp-form-command").value, "npx");
+    getEl("mcp-server-dialog").close();
+
+    assert.ok(wsInstances.length >= 1);
+    wsInstances[0].emitMessage({
+      type: "mcp_sign_in_required",
+      sessionId: "chat-a",
+      serverName: "demo_oauth",
+      nodeLabel: "Linux",
+    });
+    assert.match(getEl("toast-region").textContent, /Sign in required for demo_oauth on Linux/);
   } finally {
     for (const id of timers) clearTimeout(id);
   }
@@ -9511,7 +9598,7 @@ test("public/app.js preserves scroll positions across sidebar, chat feed, all in
   const bodyEl = makeEl("BODY", "body");
   const localStore = new Map();
   const sessionStore = new Map();
-  const settingsPanels = ["general", "models", "permissions", "acp", "storage", "devices", "security"].map((name) => {
+  const settingsPanels = ["general", "models", "permissions", "acp", "mcp", "storage", "devices", "security"].map((name) => {
     const navBtn = makeEl("BUTTON");
     navBtn.dataset.panel = name;
     if (name === "general") navBtn.setAttribute("aria-current", "page");

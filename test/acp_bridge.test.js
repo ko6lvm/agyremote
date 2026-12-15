@@ -13,6 +13,9 @@ import {
   parseElicitationForm,
 } from "../lib/acp_bridge.js";
 import { ChatModelStore } from "../lib/model_state.js";
+import { McpStore } from "../lib/mcp_store.js";
+import { McpOAuthManager } from "../lib/mcp_oauth.js";
+import { McpGateway } from "../lib/mcp_gateway.js";
 import { makeLiveMessageId } from "../lib/event_normalizer.js";
 import { readTranscriptPageFromDisk } from "../lib/transcript_reader.js";
 
@@ -4040,5 +4043,222 @@ test("AcpBridge includes toolName and formatted toolArgsText on non-ask_question
   } finally {
     await bridge.shutdown();
     fs.rmSync(cfgDir, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge injects per-device MCPs across new/resume/load/fork, dedupes native Antigravity names, bridges non-HTTP ACP via stdio, keeps getCatalog probe empty, and revokes on close/shutdown", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acp-mcp-"));
+  const homeDir = path.join(tmpDir, "home");
+  const cfgDir = path.join(tmpDir, "cfg");
+  const agyRepo = path.join(tmpDir, "repo");
+  fs.mkdirSync(path.join(homeDir, ".gemini", "config"), { recursive: true });
+  fs.mkdirSync(agyRepo, { recursive: true });
+  fs.writeFileSync(
+    path.join(homeDir, ".gemini", "config", "mcp_config.json"),
+    JSON.stringify({ mcpServers: { native_one: { command: "native-bin" } } }),
+  );
+
+  const store = new McpStore({ configDir: cfgDir, homeDir });
+  store.saveServer("native_one", {
+    enabled: true,
+    transport: { type: "stdio", command: "dup-cmd", args: [], env: [] },
+  });
+  store.saveServer("local_tool", {
+    enabled: true,
+    transport: {
+      type: "stdio",
+      command: process.execPath,
+      args: ["-e", "process.exit(0)"],
+      env: [{ name: "DEMO_KEY", value: "demo-val", sensitive: false }],
+    },
+  });
+  store.saveServer("remote_oauth", {
+    enabled: true,
+    transport: {
+      type: "http",
+      url: "https://mcp.example.com/mcp",
+      headers: [],
+      oauth: { enabled: true },
+    },
+  });
+  store.setOAuthToken("remote_oauth", {
+    serverUrl: "https://mcp.example.com/mcp",
+    accessToken: "tok-1",
+  });
+
+  const oauth = new McpOAuthManager({ mcpStore: store });
+  const gateway = new McpGateway({
+    mcpStore: store,
+    mcpOAuth: oauth,
+    getLoopbackBaseUrl: () => "http://127.0.0.1:5999",
+  });
+
+  const makeMockChild = ({ supportsHttp }) => {
+    const child = new EventEmitter();
+    child.pid = supportsHttp ? 61001 : 61002;
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    const sent = [];
+    let seq = 1;
+    const rl = readline.createInterface({ input: child.stdin });
+    child.kill = () => {
+      rl.close();
+      child.emit("exit", 0, "SIGTERM");
+    };
+    rl.on("line", (line) => {
+      if (!line.trim()) return;
+      const msg = JSON.parse(line);
+      sent.push(msg);
+      if (msg.method === "initialize") {
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              protocolVersion: 1,
+              agentInfo: { name: supportsHttp ? "MockAgy" : "MockNoHttp", version: "1.5.31" },
+              agentCapabilities: {
+                loadSession: true,
+                mcpCapabilities: { http: supportsHttp },
+                sessionCapabilities: { list: {}, resume: {}, fork: {}, delete: {} },
+              },
+            },
+          }) + "\n",
+        );
+      } else if (msg.method === "session/new") {
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              sessionId: `mcp-sess-${seq++}`,
+              configOptions: [{ id: "model", category: "model", currentValue: "m1", options: [{ value: "m1", name: "M1" }] }],
+            },
+          }) + "\n",
+        );
+      } else if (msg.method === "session/resume" || msg.method === "session/load") {
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { sessionId: msg.params.sessionId, configOptions: [] },
+          }) + "\n",
+        );
+      } else if (msg.method === "session/fork") {
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { sessionId: "mcp-forked-1", configOptions: [] },
+          }) + "\n",
+        );
+      } else if (msg.method === "session/list") {
+        child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessions: [] } }) + "\n");
+      } else if (msg.method === "session/set_config_option") {
+        child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [] } }) + "\n");
+      } else if (msg.method === "session/close" || msg.method === "session/delete") {
+        child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\n");
+      }
+    });
+    return { child, sent };
+  };
+
+  try {
+    // 1. Antigravity bridge with http capability + profile dedupe
+    const agyMock = makeMockChild({ supportsHttp: true });
+    const agyBridge = new AcpBridge(
+      () => ({
+        agyBin: "agy",
+        processPerSession: false,
+        sandbox: false,
+        defaultCwd: agyRepo,
+        defaultModel: "gemini-4-neon",
+        defaultEffort: "high",
+        defaultMode: "default",
+        allowlist: [],
+      }),
+      {
+        spawnFn: () => agyMock.child,
+        useDiskTranscripts: false,
+        chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+        mcpResolver: gateway,
+        idleSessionTtlMs: 0,
+      },
+    );
+
+    const created = await agyBridge.createSession({ cwd: agyRepo });
+    const newRpc = agyMock.sent.find((m) => m.method === "session/new");
+    assert.ok(Array.isArray(newRpc.params.mcpServers));
+    assert.deepEqual(
+      newRpc.params.mcpServers.map((s) => s.name),
+      ["local_tool", "remote_oauth"],
+    );
+    assert.equal(newRpc.params.mcpServers[0].type, undefined);
+    assert.equal(newRpc.params.mcpServers[0].command, process.execPath);
+    assert.equal(newRpc.params.mcpServers[1].type, "http");
+    assert.equal(newRpc.params.mcpServers[1].url, "http://127.0.0.1:5999/mcp/up/remote_oauth");
+    assert.match(newRpc.params.mcpServers[1].headers[0].value, /^Bearer /);
+    assert.equal(gateway._bySessionKey.has(`agy:${created.sessionId}`), true);
+
+    await agyBridge.resumeSession({ sessionId: "res-sid-1", cwd: agyRepo });
+    const resRpc = agyMock.sent.find((m) => m.method === "session/resume" && m.params.sessionId === "res-sid-1");
+    assert.equal(resRpc.params.mcpServers.length, 2);
+
+    await agyBridge.loadSession({ sessionId: "load-sid-1", cwd: agyRepo, force: true });
+    const loadRpc = agyMock.sent.find((m) => m.method === "session/load" && m.params.sessionId === "load-sid-1");
+    assert.equal(loadRpc.params.mcpServers.length, 2);
+
+    await agyBridge.closeSession(created.sessionId, { cancelIfBusy: true });
+    assert.equal(gateway._bySessionKey.has(`agy:${created.sessionId}`), false);
+    await agyBridge.shutdown();
+    assert.equal(gateway._bySessionKey.has("agy:res-sid-1"), false);
+    assert.equal(gateway._bySessionKey.has("agy:load-sid-1"), false);
+
+    // 2. Non-HTTP ACP provider: probe getCatalog keeps mcpServers: [], fork passes bridged stdio entry, shutdown revokes
+    const ocMock = makeMockChild({ supportsHttp: false });
+    const ocBridge = new AcpBridge(
+      () => ({
+        defaultCwd: agyRepo,
+        opencodeEnabled: true,
+        opencodeBin: "opencode",
+        allowlist: [],
+      }),
+      {
+        spawnFn: () => ocMock.child,
+        providerId: "opencode",
+        displayName: "OpenCode",
+        useDiskTranscripts: false,
+        useAntigravityModelState: false,
+        isEnabledFn: (c) => Boolean(c.opencodeEnabled),
+        buildLaunchSpecFn: () => ({ bin: "opencode", args: ["acp"], fingerprint: "opencode" }),
+        mcpResolver: gateway,
+        idleSessionTtlMs: 0,
+      },
+    );
+
+    await ocBridge.getCatalog(agyRepo);
+    const catalogProbeNew = ocMock.sent.find((m) => m.method === "session/new");
+    assert.deepEqual(catalogProbeNew.params.mcpServers, []);
+
+    await ocBridge.forkSession({ sessionId: "orig-oc", cwd: agyRepo });
+    const forkRpc = ocMock.sent.find((m) => m.method === "session/fork");
+    assert.deepEqual(
+      forkRpc.params.mcpServers.map((s) => s.name),
+      ["local_tool", "native_one", "remote_oauth"],
+    );
+    const bridged = forkRpc.params.mcpServers.find((s) => s.name === "remote_oauth");
+    assert.equal(bridged.type, undefined);
+    assert.equal(bridged.command, process.execPath);
+    assert.match(bridged.args[0], /mcp_stdio_bridge\.js$/);
+    const envObj = Object.fromEntries(bridged.env.map((e) => [e.name, e.value]));
+    assert.equal(envObj.AGYREMOTE_MCP_ENDPOINT, "http://127.0.0.1:5999/mcp/up/remote_oauth");
+    assert.match(JSON.parse(envObj.AGYREMOTE_MCP_HEADERS_JSON).Authorization, /^Bearer /);
+
+    assert.equal(gateway._bySessionKey.has("opencode:mcp-forked-1"), true);
+    await ocBridge.shutdown();
+    assert.equal(gateway._bySessionKey.size, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
