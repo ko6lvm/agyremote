@@ -7063,7 +7063,7 @@ function buildProjectCandidatesForNode(targetNodeId = "local", excludeIds = new 
       excludeIds.has(val) ||
       excludeIds.has(p.key) ||
       seen.has(val) ||
-      (pathKey && seenPaths.has(pathKey))
+      (!p.id && pathKey && seenPaths.has(pathKey))
     ) {
       continue;
     }
@@ -7108,7 +7108,7 @@ function buildProjectCandidatesForNode(targetNodeId = "local", excludeIds = new 
       (resolvedId && excludeIds.has(resolvedId)) ||
       seen.has(val) ||
       (resolvedId && seen.has(resolvedId)) ||
-      (pathKey && seenPaths.has(pathKey))
+      (!resolvedId && pathKey && seenPaths.has(pathKey))
     ) {
       continue;
     }
@@ -7251,17 +7251,30 @@ async function resolveOrRegisterProjectId(candidate, fallbackFolder = null) {
   if (cleanKey.startsWith("id:")) cleanKey = cleanKey.slice(3);
   try {
     const listed = await apiFetch(`/api/projects?nodeId=${encodeURIComponent(targetNodeId)}`);
-    const found = (listed?.projects || []).find(
+    const allProjs = listed?.projects || [];
+    let found = allProjs.find(
       (p) =>
         (rawKey && (p.id === rawKey || p.externalId === rawKey)) ||
-        (cleanKey && (p.id === cleanKey || p.externalId === cleanKey)) ||
-        (cwd && (p.primaryCwd === cwd || (p.workspacePaths || []).includes(cwd))) ||
-        (!cwd &&
+        (cleanKey && (p.id === cleanKey || p.externalId === cleanKey)),
+    );
+    if (!found && cwd) {
+      const samePathProjs = allProjs.filter(
+        (p) => p.primaryCwd === cwd || (p.workspacePaths || []).includes(cwd),
+      );
+      if (name) {
+        found = samePathProjs.find((p) => String(p.name || "").toLowerCase() === name.toLowerCase());
+      } else if (samePathProjs.length === 1) {
+        found = samePathProjs[0];
+      }
+    }
+    if (!found && !cwd && name) {
+      found = allProjs.find(
+        (p) =>
           !p.primaryCwd &&
           !(p.workspacePaths?.length) &&
-          name &&
-          String(p.name || "").toLowerCase() === name.toLowerCase()),
-    );
+          String(p.name || "").toLowerCase() === name.toLowerCase(),
+      );
+    }
     if (found?.id) return found.id;
     if (cwd) {
       const reg = await apiFetch("/api/projects", {
@@ -11034,9 +11047,9 @@ function isSameDraftProject(a, b) {
   const na = getSessionNodeId(a);
   const nb = getSessionNodeId(b);
   if (na !== nb) return false;
-  if (a.id && b.id && a.id === b.id) return true;
+  if (a.id && b.id) return a.id === b.id;
   if (a.key && b.key && a.key === b.key) return true;
-  if (a.cwd && b.cwd) {
+  if (!a.id && !b.id && a.cwd && b.cwd) {
     return draftPathMatchKey(na, a.cwd) === draftPathMatchKey(nb, b.cwd);
   }
   return false;
@@ -11100,7 +11113,9 @@ function buildDraftProjectOptions({ deviceFilter = null } = {}) {
     const st =
       sessStatsByKey.get(`${nodeId}:${key}`) ||
       (p.id ? sessStatsById.get(`${nodeId}:${p.id}`) : null) ||
-      (normCwd && normCwd !== "__none__" ? sessStatsByPath.get(`${nodeId}:${normCwd}`) : null) ||
+      (!isSqlProject && normCwd && normCwd !== "__none__"
+        ? sessStatsByPath.get(`${nodeId}:${normCwd}`)
+        : null) ||
       null;
     const count = Math.max(Number(p.count || 0), st?.count || 0);
     const projUpdatedTs = Date.parse(p.updatedAt || 0) || 0;
@@ -11228,6 +11243,7 @@ function resolveDefaultDraftProject(options = null) {
       allOptions.find((o) => saved.id && o.nodeId === savedNodeId && o.id === saved.id) ||
       allOptions.find(
         (o) =>
+          !saved.id &&
           saved.cwd &&
           o.cwd &&
           o.nodeId === savedNodeId &&
@@ -19506,7 +19522,14 @@ function openCreateFolderDialog({ initialPath = "", parentDir = "", name = "", n
           renderWorkspaceFilterMenu();
         }
         dlg?.close?.();
-        showToast(`Added project "${regProj?.name || customName || uriBaseLabel(resolvedPath)}"`);
+        const toastLabel = regProj?.name || customName || uriBaseLabel(resolvedPath);
+        showToast(
+          res?.restored
+            ? `Restored project "${toastLabel}"`
+            : res?.created === false
+              ? `Project "${toastLabel}" already exists`
+              : `Added project "${toastLabel}"`,
+        );
         if (startChat && resolvedPath) {
           if (window.innerWidth <= 780) {
             document.body.classList.add("sidebar-collapsed");

@@ -3067,32 +3067,18 @@ export function createAppServer(opts = {}) {
             nodeRegistry.registerSessionIds(targetNodeId, [forwarded.data.sessionId]);
             let outData = enrichRemoteSessionPayload(targetNodeId, forwarded.data);
             if (validSqlProj) {
-              const spokePrefix = `node:${targetNodeId}:`;
-              const rawKey =
-                validSqlProj.externalId && validSqlProj.id === `${spokePrefix}${validSqlProj.externalId}`
-                  ? validSqlProj.externalId
-                  : validSqlProj.id.startsWith(spokePrefix)
-                    ? validSqlProj.id.slice(spokePrefix.length)
-                    : validSqlProj.id;
-              const expectedKey = formatNodeScopedId(targetNodeId, rawKey);
-              if (
-                isFolderlessSqlProject(validSqlProj) ||
-                validSqlProj.source === "manual" ||
-                outData?.projectKey !== expectedKey
-              ) {
-                chatMetaStore.update(forwarded.data.sessionId, {
+              chatMetaStore.update(forwarded.data.sessionId, {
+                projectId: validSqlProj.id,
+                nodeId: targetNodeId,
+              });
+              if (!chatMetaStore.stateStore && stateStore) {
+                stateStore.updateChatOverride(forwarded.data.sessionId, {
                   projectId: validSqlProj.id,
                   nodeId: targetNodeId,
                 });
-                if (!chatMetaStore.stateStore && stateStore) {
-                  stateStore.updateChatOverride(forwarded.data.sessionId, {
-                    projectId: validSqlProj.id,
-                    nodeId: targetNodeId,
-                  });
-                }
-                outData = enrichRemoteSessionPayload(targetNodeId, forwarded.data);
-                broadcastProjectsUpdated();
               }
+              outData = enrichRemoteSessionPayload(targetNodeId, forwarded.data);
+              broadcastProjectsUpdated();
               if (isFolderlessSqlProject(validSqlProj) && !body.cwd) {
                 outData.cwd = "";
                 outData.projectCwd = "";
@@ -3135,21 +3121,14 @@ export function createAppServer(opts = {}) {
           recordOpenCodeModelSelection(body.model);
         }
         if (validSqlProj) {
-          const resolvedMeta = applyChatMetaToSession(session);
-          if (
-            isFolderlessSqlProject(validSqlProj) ||
-            validSqlProj.source === "manual" ||
-            resolvedMeta?.projectId !== validSqlProj.id
-          ) {
-            chatMetaStore.update(session.sessionId, { projectId: validSqlProj.id, nodeId: "local" });
-            if (!chatMetaStore.stateStore && stateStore) {
-              stateStore.updateChatOverride(session.sessionId, {
-                projectId: validSqlProj.id,
-                nodeId: "local",
-              });
-            }
-            broadcastProjectsUpdated();
+          chatMetaStore.update(session.sessionId, { projectId: validSqlProj.id, nodeId: "local" });
+          if (!chatMetaStore.stateStore && stateStore) {
+            stateStore.updateChatOverride(session.sessionId, {
+              projectId: validSqlProj.id,
+              nodeId: "local",
+            });
           }
+          broadcastProjectsUpdated();
         }
         sendJson(res, 201, applyChatMetaToSession(session));
         return;
@@ -3570,10 +3549,29 @@ export function createAppServer(opts = {}) {
           });
           if (forwarded.status < 400 && forwarded.data && typeof forwarded.data === "object") {
             if (action === "fork") {
-              nodeRegistry.registerSessionIds(
-                targetNodeId,
-                [forwarded.data.sessionId, forwarded.data.session?.sessionId].filter(Boolean),
-              );
+              const forkedIds = [forwarded.data.sessionId, forwarded.data.session?.sessionId].filter(Boolean);
+              nodeRegistry.registerSessionIds(targetNodeId, forkedIds);
+              if (stateStore) {
+                const parentOvId =
+                  chatMetaStore.get(reqSessionId)?.projectOverrideId ||
+                  stateStore.getChatOverride(reqSessionId)?.projectOverrideId ||
+                  "";
+                const forkSqlProj = parentOvId
+                  ? resolveSqlProjectForNode(parentOvId, targetNodeId, { refreshLocal: false })
+                  : null;
+                if (forkSqlProj) {
+                  for (const fid of new Set(forkedIds)) {
+                    chatMetaStore.update(fid, { projectId: forkSqlProj.id, nodeId: targetNodeId });
+                    if (!chatMetaStore.stateStore) {
+                      stateStore.updateChatOverride(fid, {
+                        projectId: forkSqlProj.id,
+                        nodeId: targetNodeId,
+                      });
+                    }
+                  }
+                  broadcastProjectsUpdated();
+                }
+              }
             } else if (action === "load") {
               nodeRegistry.saveTranscriptCache(targetNodeId, reqSessionId, forwarded.data);
             } else if (action === "prompt" && forwarded.data.switched) {
@@ -4052,10 +4050,9 @@ export function createAppServer(opts = {}) {
               ? loadedSrc.additionalDirectories
               : [];
           const spawnForkCwd = isFolderlessParent ? getLocalHomeDir() : forkCwd || undefined;
-          const forkSqlProj =
-            isFolderlessParent && proj.projectId
-              ? resolveSqlProjectForNode(proj.projectId, "local", { refreshLocal: false })
-              : null;
+          const forkSqlProj = proj.projectId
+            ? resolveSqlProjectForNode(proj.projectId, "local", { refreshLocal: false })
+            : null;
           const forkMetaPatch = {
             title: forkTitle,
             ...(forkSqlProj ? { projectId: forkSqlProj.id, nodeId: "local" } : {}),

@@ -1349,3 +1349,178 @@ test("uriToFsPath normalizes legacy two-slash Windows URIs and preserves #, ?, a
   );
   assert.equal(fsPathToFileUri("/home/u/c#/q?1/SKILL.md", { platform: "linux" }), "file:///home/u/c%23/q%3F1/SKILL.md");
 });
+
+test("POST /api/projects allows sharing folder across ksf and ko6lvm-mcp, and POST /api/sessions + /fork pin chat_overrides", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-proj-shared-folder-"));
+  let app = null;
+  try {
+    const homeDir = path.join(tmp, "home");
+    const cfgDir = path.join(tmp, "cfg");
+    const projectsDir = path.join(tmp, "config", "projects");
+    const geminiRoot = path.join(tmp, "antigravity-cli");
+    const projectsRoot = path.join(homeDir, "Projects");
+    fs.mkdirSync(projectsRoot, { recursive: true });
+    fs.mkdirSync(cfgDir, { recursive: true });
+
+    writeProjectJson(projectsDir, "0a53cb9e-e12f-4a4c-b15e-2526849a8f7e.json", {
+      id: "0a53cb9e-e12f-4a4c-b15e-2526849a8f7e",
+      name: "ksf",
+      projectResources: { resources: [{ folderUri: pathToFileURL(projectsRoot).href }] },
+    });
+    createSyntheticSummaryDb(geminiRoot, [
+      {
+        cid: "s-ksf-existing",
+        title: "ksfgfn main",
+        projectId: "0a53cb9e-e12f-4a4c-b15e-2526849a8f7e",
+        workspaceUris: JSON.stringify([pathToFileURL(projectsRoot).href]),
+      },
+    ]);
+
+    const auth = new AuthStore({ configDir: cfgDir, envPassword: "secret" });
+    const { token } = auth.createSession({ ip: "127.0.0.1", userAgent: "node-test" });
+    let nextSeq = 1;
+    const createdById = new Map([
+      [
+        "s-ksf-existing",
+        {
+          sessionId: "s-ksf-existing",
+          cwd: projectsRoot,
+          title: "ksfgfn main",
+          updatedAt: "2026-12-01T05:40:16Z",
+        },
+      ],
+    ]);
+
+    const fakeAcp = new EventEmitter();
+    fakeAcp.getStatus = () => ({ connected: true, version: "1.5.25", name: "Mock ACP" });
+    fakeAcp.listSessions = async () => [...createdById.values()];
+    fakeAcp.createSession = async ({ cwd }) => {
+      const sess = {
+        sessionId: `s-created-${nextSeq++}`,
+        cwd,
+        title: "New conversation",
+        updatedAt: new Date(Date.UTC(2026, 11, 16, 12, nextSeq)).toISOString(),
+      };
+      createdById.set(sess.sessionId, sess);
+      return sess;
+    };
+    fakeAcp.agentCapabilities = { sessionCapabilities: { fork: {} } };
+    fakeAcp.forkSession = async ({ sessionId, cwd }) => {
+      const forked = {
+        sessionId: `${sessionId}-fork`,
+        cwd,
+        title: "Forked chat",
+        updatedAt: new Date(Date.UTC(2026, 11, 16, 13, 0)).toISOString(),
+      };
+      createdById.set(forked.sessionId, forked);
+      return forked;
+    };
+    fakeAcp.getSessionPage = () => null;
+    fakeAcp.getLoadedSession = () => null;
+    fakeAcp.syncTranscriptFromDiskPage = () => false;
+    fakeAcp.setSessionLocalTitle = () => true;
+    fakeAcp.chatModelStore = { resolve: () => ({ kind: "single", model: "gemini-4-neon", effort: "high", userMode: "default" }) };
+    fakeAcp.shutdown = async () => {};
+
+    const fakeWatcher = new EventEmitter();
+    fakeWatcher.subscribe = () => {};
+    fakeWatcher.unsubscribe = () => {};
+    fakeWatcher.closeAll = () => {};
+
+    app = createAppServer({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir,
+      configDir: cfgDir,
+      geminiRoot,
+      projectsDir,
+      auth,
+      acpBridge: fakeAcp,
+      transcriptWatcher: fakeWatcher,
+      terminalManager: { shutdownAll() {} },
+    });
+
+    await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+    const headers = {
+      "Content-Type": "application/json",
+      Origin: base,
+      Cookie: `${COOKIE_NAME}=${token}`,
+    };
+
+    // Register ko6lvm-mcp sharing projectsRoot with existing Antigravity project ksf
+    const regRes = await fetch(`${base}/api/projects`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ mode: "existing", path: projectsRoot, name: "ko6lvm-mcp" }),
+    });
+    assert.equal(regRes.status, 201);
+    const regJson = await regRes.json();
+    assert.equal(regJson.created, true);
+    const ko6lvmProj = regJson.project;
+    assert.equal(ko6lvmProj.name, "ko6lvm-mcp");
+    assert.notEqual(ko6lvmProj.id, "0a53cb9e-e12f-4a4c-b15e-2526849a8f7e");
+
+    const listedProjs = await fetch(`${base}/api/projects`, { headers }).then((r) => r.json());
+    assert.equal(listedProjs.projects.find((p) => p.id === "0a53cb9e-e12f-4a4c-b15e-2526849a8f7e")?.name, "ksf");
+    assert.equal(listedProjs.projects.find((p) => p.id === ko6lvmProj.id)?.name, "ko6lvm-mcp");
+
+    // Start a chat inside ko6lvm-mcp -> pinned in chat_overrides even after conversation_summaries writes default-cli-project
+    const mcpChatRes = await fetch(`${base}/api/sessions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ projectId: ko6lvmProj.id, cwd: projectsRoot }),
+    });
+    assert.equal(mcpChatRes.status, 201);
+    const mcpChat = await mcpChatRes.json();
+    assert.equal(mcpChat.projectId, ko6lvmProj.id);
+    assert.equal(mcpChat.projectName, "ko6lvm-mcp");
+    assert.equal(app.stateStore.getChatOverride(mcpChat.sessionId)?.projectOverrideId, ko6lvmProj.id);
+
+    const sumDb = new DatabaseSync(path.join(geminiRoot, "conversation_summaries.db"));
+    sumDb
+      .prepare(
+        "INSERT INTO conversation_summaries (conversation_id, title, parent_conversation_id, agent_name, workspace_uris, project_id) VALUES (?, ?, '', '', ?, ?)",
+      )
+      .run(mcpChat.sessionId, "Barebones Test MCP Server", JSON.stringify([pathToFileURL(projectsRoot).href]), "default-cli-project");
+    sumDb.close();
+    const bump = new Date(Date.now() + 2000);
+    fs.utimesSync(path.join(geminiRoot, "conversation_summaries.db"), bump, bump);
+
+    // Start a chat inside external project ksf -> ALSO pins chat_overrides.project_override_id
+    const ksfChatRes = await fetch(`${base}/api/sessions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ projectId: "0a53cb9e-e12f-4a4c-b15e-2526849a8f7e", cwd: projectsRoot }),
+    });
+    assert.equal(ksfChatRes.status, 201);
+    const ksfChat = await ksfChatRes.json();
+    assert.equal(ksfChat.projectId, "0a53cb9e-e12f-4a4c-b15e-2526849a8f7e");
+    assert.equal(
+      app.stateStore.getChatOverride(ksfChat.sessionId)?.projectOverrideId,
+      "0a53cb9e-e12f-4a4c-b15e-2526849a8f7e",
+    );
+
+    const sessAfterRes = await fetch(`${base}/api/sessions`, { headers }).then((r) => r.json());
+    assert.equal(sessAfterRes.sessions.find((s) => s.sessionId === mcpChat.sessionId)?.projectId, ko6lvmProj.id);
+    assert.equal(
+      sessAfterRes.sessions.find((s) => s.sessionId === "s-ksf-existing")?.projectId,
+      "0a53cb9e-e12f-4a4c-b15e-2526849a8f7e",
+    );
+
+    // Forking the ko6lvm-mcp chat also pins chat_overrides.project_override_id on the fork
+    const forkRes = await fetch(`${base}/api/sessions/${encodeURIComponent(mcpChat.sessionId)}/fork`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ cwd: projectsRoot }),
+    });
+    assert.equal(forkRes.status, 201);
+    const forked = await forkRes.json();
+    assert.equal(forked.projectId, ko6lvmProj.id);
+    assert.equal(app.stateStore.getChatOverride(forked.sessionId)?.projectOverrideId, ko6lvmProj.id);
+  } finally {
+    if (app) await app.shutdown();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

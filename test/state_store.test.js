@@ -382,3 +382,129 @@ test("StateStore read-cache invalidates across writes/rollback, returns retired 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("StateStore allows multiple distinct projects to share a folder without hijacking or leaking aliases", () => {
+  const dir = mkTempDir("agyremote-statestore-shared-");
+  try {
+    const store = new StateStore({ configDir: dir });
+
+    // 1. Registering two different names on the same folder creates two distinct rows without renaming ksf
+    const ksfReg = store.registerProject({
+      nodeId: "local",
+      nodeLabel: "Linux",
+      name: "ksf",
+      workspacePaths: ["/home/u/Projects"],
+      source: "manual",
+    });
+    assert.equal(ksfReg.created, true);
+
+    const mcpReg = store.registerProject({
+      nodeId: "local",
+      nodeLabel: "Linux",
+      name: "ko6lvm-mcp",
+      workspacePaths: ["/home/u/Projects"],
+      source: "manual",
+    });
+    assert.equal(mcpReg.created, true);
+    assert.notEqual(mcpReg.project.id, ksfReg.project.id);
+    assert.equal(store.getProject(ksfReg.project.id).name, "ksf");
+    assert.equal(store.getProject(mcpReg.project.id).name, "ko6lvm-mcp");
+
+    const pathAk = makeProjectAliasKey("local", "path", "/home/u/Projects");
+    assert.equal(
+      store.db.prepare("SELECT target_project_id FROM project_aliases WHERE alias_key = ?").get(pathAk)?.target_project_id,
+      ksfReg.project.id,
+    );
+
+    // 2. Re-registering same folder + same name deduplicates cleanly and throws 409 when allowExisting=false
+    const mcpDup = store.registerProject({
+      nodeId: "local",
+      nodeLabel: "Linux",
+      name: "ko6lvm-mcp",
+      workspacePaths: ["/home/u/Projects"],
+      source: "manual",
+    });
+    assert.equal(mcpDup.created, false);
+    assert.equal(mcpDup.project.id, mcpReg.project.id);
+    assert.throws(
+      () =>
+        store.registerProject({
+          nodeId: "local",
+          name: "ko6lvm-mcp",
+          workspacePaths: ["/home/u/Projects"],
+          allowExisting: false,
+        }),
+      (err) => err.statusCode === 409,
+    );
+
+    // 3 + 4. Ambiguous shared path returns null when 2+ active projects share it, resolves to sole remaining active, and doesn't get hidden while one is active
+    assert.equal(store.resolveProjectForLookup({ nodeId: "local", cwd: "/home/u/Projects" }), null);
+
+    store.removeProject(mcpReg.project.id);
+    assert.equal(
+      store.getHiddenWorkspacePaths("local").has("/home/u/Projects"),
+      false,
+      "hiding one shared-folder project must not hide the folder from ksf",
+    );
+    assert.equal(
+      store.resolveProjectForLookup({ nodeId: "local", cwd: "/home/u/Projects" })?.project?.id,
+      ksfReg.project.id,
+    );
+
+    store.removeProject(ksfReg.project.id);
+    assert.equal(store.getHiddenWorkspacePaths("local").has("/home/u/Projects"), true);
+    const hiddenResolved = store.resolveProjectForLookup({ nodeId: "local", cwd: "/home/u/Projects" });
+    assert.equal(hiddenResolved?.project?.hidden, true);
+    assert.equal(hiddenResolved?.project?.id, ksfReg.project.id);
+
+    // Restore both via exact name for remaining checks
+    const ksfRestored = store.registerProject({
+      nodeId: "local",
+      name: "ksf",
+      workspacePaths: ["/home/u/Projects"],
+    });
+    assert.equal(ksfRestored.restored, true);
+    assert.equal(ksfRestored.project.id, ksfReg.project.id);
+
+    // 6. Hiding ko6lvm-mcp while ksf is still active and registering third-proj creates a third row; re-registering ko6lvm-mcp restores it
+    const thirdReg = store.registerProject({
+      nodeId: "local",
+      name: "third-proj",
+      workspacePaths: ["/home/u/Projects"],
+    });
+    assert.equal(thirdReg.created, true);
+    assert.notEqual(thirdReg.project.id, mcpReg.project.id);
+    assert.notEqual(thirdReg.project.id, ksfReg.project.id);
+    assert.equal(store.getProject(mcpReg.project.id).hidden, true);
+
+    const mcpRestored = store.registerProject({
+      nodeId: "local",
+      name: "ko6lvm-mcp",
+      workspacePaths: ["/home/u/Projects"],
+    });
+    assert.equal(mcpRestored.restored, true);
+    assert.equal(mcpRestored.project.id, mcpReg.project.id);
+    assert.equal(mcpRestored.project.hidden, false);
+
+    // 5. syncExternalProjects does not collapse an external project into a differently named manual project or another external project
+    store.registerProject({
+      nodeId: "local",
+      nodeLabel: "Linux",
+      name: "manual-custom",
+      workspacePaths: ["/home/u/SharedManual"],
+      source: "manual",
+    });
+    store.syncExternalProjects("local", "Linux", [
+      { id: "uuid-ext-1", name: "ksf", workspacePaths: ["/home/u/SharedManual"] },
+      { id: "uuid-ext-2", name: "ext-two", workspacePaths: ["/home/u/SharedManual"] },
+    ]);
+    const sharedManualProjs = store.listProjects({ nodeId: "local" }).filter((p) => p.primaryCwd === "/home/u/SharedManual");
+    assert.equal(sharedManualProjs.length, 3);
+    assert.equal(store.getProject("uuid-ext-1")?.name, "ksf");
+    assert.equal(store.getProject("uuid-ext-2")?.name, "ext-two");
+
+    store.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

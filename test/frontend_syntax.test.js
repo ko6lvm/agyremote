@@ -1238,7 +1238,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
 
   try {
     vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
-    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, FALLBACK_SLASH_COMMANDS, mergeDiskPageIntoSession, mergeSessionMeta, mergePendingModelPatch, getDefaultEffortForModelClient, parseFileHref, renderLiveQuestionCard, applyChatMetaEvent, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, copyDetailsOpenState, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseMarkdownToComposerFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, loadStoragePanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey, getModelBrand, isMissingRoute404, wireAnimatedDetails, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, activateSettingsPanel, animateCollapsiblePanel, renderPlanModeBlock, renderChecklistCard, toggleArchiveSession, animateArchiveChatRow, attachLocalFile, renderAttachmentChips, extractFilesFromDataTransfer, beginBottomScrollAnchor, openCommandPalette, closeCommandPalette, formatModelShortName, formatOpenCodeModelDisplay, formatOpenCodeModelPillLabel, getModelTriggerTooltipData, getEffectiveConfigOptions, getValidEffortsForModel, getAgyCatalogForNode, cacheAgyConfigOptions, buildDraftProjectOptions, resolveDefaultDraftProject, findPreferredLinuxNodeId, selectDraftProject, renderDraftProjectMenu, syncDraftProjectControl, readLastDraftProject, saveLastDraftProject };", win, { filename: "public/app.js" });
+    vm.runInNewContext(js + "\nglobalThis.__testExports = { state, FALLBACK_SLASH_COMMANDS, mergeDiskPageIntoSession, mergeSessionMeta, mergePendingModelPatch, getDefaultEffortForModelClient, parseFileHref, renderLiveQuestionCard, applyChatMetaEvent, isGenericSessionTitle, isExternalFilePath, getUserCollapseInfo, buildUserPreviewMarkdown, buildTurnMetricsView, upsertUserMessageOnSession, buildMessageEl, patchAssistantMessageEl, copyDetailsOpenState, formatResponseDuration, buildProviderSwitchBannerEl, renderMarkdownToFragment, parseMarkdownToComposerFragment, parseTableCells, renderChatList, renderWorkspaceFilterMenu, renderEnvironmentPane, refreshEnvironment, renderChangesPane, renderFilesPane, buildWorkspaceRawUrl, renderSwarmPane, refreshSwarm, openSwarmBoard, buildSwarmGraphSnapshot, getSwarmCollapseInfo, buildSwarmPreviewMarkdown, stepSwarmPlayback, setSwarmPlaybackLive, stopSwarmPlayback, renderTerminalPane, termCacheKey, getActiveTerminalCwd, contractPath, deriveWorkingPhase, syncTailStreamingElements, scheduleTailPatch, syncComposerControls, syncSettingsModelAndEffortOptions, syncSettingsUIFromState, formatDefaultModeSummary, getAgyModeDescription, safeNodeContains, getComposerSelectionRange, getCurrentTopLineInfo, tryApplyComposerInputRules, insertComposerLineBreak, openNewChatDraft, openCreateFolderDialog, openFilePickerDialog, openFolderDialog, forkConversation, sendPromptText, startDraftChatInProject, renderMessages, selectSession, reconcileCachedSession, switchInspectorTab, renderQueuedMessagesBar, syncSendButtonState, handleSendOrCancelClick, renderAcpStatus, openChatContextMenu, renderProviderDropdown, syncProviderFilterUI, renderOpenCodeModelMenu, handleMenuSelection, ensureProviderCatalog, stageBackendSwitch, cancelPendingBackendSwitch, renderHandoffStageBar, getAvailableSlashCommands, getKnownSlashCommandSet, getSessionPendingApprovalCount, renderDevicesPanel, renderSidebarNodesStatus, formatPairCommand, formatAutostartCommand, renderPairDialogResult, loadDevicesPanelData, loadStoragePanelData, getOpenCodeAvailabilityForNode, getProviderTargetNodeId, treeCacheKey, getModelBrand, isMissingRoute404, wireAnimatedDetails, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, activateSettingsPanel, animateCollapsiblePanel, renderPlanModeBlock, renderChecklistCard, toggleArchiveSession, animateArchiveChatRow, attachLocalFile, renderAttachmentChips, extractFilesFromDataTransfer, beginBottomScrollAnchor, openCommandPalette, closeCommandPalette, formatModelShortName, formatOpenCodeModelDisplay, formatOpenCodeModelPillLabel, getModelTriggerTooltipData, getEffectiveConfigOptions, getValidEffortsForModel, getAgyCatalogForNode, cacheAgyConfigOptions, buildDraftProjectOptions, resolveDefaultDraftProject, findPreferredLinuxNodeId, selectDraftProject, renderDraftProjectMenu, syncDraftProjectControl, readLastDraftProject, saveLastDraftProject, isSameDraftProject };", win, { filename: "public/app.js" });
     await new Promise((r) => setTimeout(r, 40));
     const ex = win.__testExports;
     const draftProjMenuEl = getEl("draft-project-menu");
@@ -6329,7 +6329,7 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     ex.state.providerFilter = prevProvPf;
     ex.state.sessions = prevSessPf;
 
-    // buildProjectCandidatesForNode filters sentinel/temp/missing-ws projects, keeps folderless SQL projects, and deduplicates normalized paths
+    // buildProjectCandidatesForNode filters sentinel/temp/missing-ws projects, keeps multiple distinct SQL projects sharing a folder, and deduplicates non-SQL entries at that path
     const prevProjsCand = ex.state.projects;
     ex.state.projects = [
       { id: "outside-of-project", key: "outside-of-project", name: "outside-of-project", nodeId: "local", cwd: "/home/u/Projects/outside-of-project" },
@@ -6338,13 +6338,22 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
       { id: "proj-gen", key: "proj-gen", name: "general", nodeId: "local", cwd: "", cwdExists: false },
       { id: "", key: "ws:/home/u/missing-dir", name: "missing-dir", nodeId: "local", cwd: "/home/u/missing-dir", cwdExists: false },
       { id: "p-real-1", key: "p-real-1", name: "RealApp", nodeId: "local", cwd: "/home/u/code/app" },
-      { id: "p-real-dup", key: "p-real-dup", name: "RealAppDup", nodeId: "local", cwd: "/home/u/code/app/" },
+      { id: "p-real-2", key: "p-real-2", name: "RealAppAlt", nodeId: "local", cwd: "/home/u/code/app/" },
+      { id: "", key: "ws:/home/u/code/app/", name: "app", nodeId: "local", cwd: "/home/u/code/app/" },
     ];
     const filteredCands = ex.buildProjectCandidatesForNode("local");
     assert.equal(filteredCands.some((c) => c.id === "outside-of-project" || c.id === "default-cli-project" || c.id === "p-temp"), false);
     assert.equal(filteredCands.some((c) => c.id === "proj-gen" && c.name === "general"), true);
     assert.equal(filteredCands.some((c) => c.key === "ws:/home/u/missing-dir"), false);
-    assert.equal(filteredCands.filter((c) => c.cwd.startsWith("/home/u/code/app")).length, 1);
+    assert.equal(filteredCands.some((c) => c.key === "ws:/home/u/code/app/"), false);
+    assert.equal(filteredCands.filter((c) => c.cwd.startsWith("/home/u/code/app")).length, 2);
+    assert.equal(
+      ex.isSameDraftProject(
+        { id: "p-real-1", key: "p-real-1", nodeId: "local", cwd: "/home/u/code/app" },
+        { id: "p-real-2", key: "p-real-2", nodeId: "local", cwd: "/home/u/code/app" },
+      ),
+      false,
+    );
     ex.state.projects = prevProjsCand;
 
     // renderChecklistCard expands/collapses Turn Plan items with WAAPI animation via animateCollapsiblePanel
@@ -9515,7 +9524,7 @@ test("public/app.js Option A New Chat composer project picker exposes all SQL pr
     vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
     vm.runInNewContext(
       js +
-        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), openNewChatDraft, handleMenuSelection, selectDraftProject, sendPromptText, syncComposerControls, buildDraftProjectOptions, resolveDefaultDraftProject, readLastDraftProject, setComposerMarkdown, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, selectSession };",
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), openNewChatDraft, handleMenuSelection, selectDraftProject, sendPromptText, syncComposerControls, buildDraftProjectOptions, resolveDefaultDraftProject, readLastDraftProject, setComposerMarkdown, buildProjectCandidatesForNode, resolveOrRegisterProjectId, openMoveChatProjectDialog, refreshRemoteInventoryState, getCurrentEnvKey, selectSession, isSameDraftProject };",
       win,
       { filename: "public/app.js" },
     );
@@ -9649,6 +9658,44 @@ test("public/app.js Option A New Chat composer project picker exposes all SQL pr
     assert.equal(tab1.getEl("active-chat-cwd").textContent, "general");
     assert.notEqual(ex1.state.envCache.get(prevEnvKey), staleSentinel);
     assert.equal(tab1.fetchLog.some((r) => r.url === "/api/workspace/environment"), true);
+
+    // 9: Two distinct SQL projects sharing a folder keep independent draft counts & resolveOrRegisterProjectId registers new named project instead of hijacking
+    ex1.state.projects.push({
+      id: "proj-agy-alt",
+      key: "proj-agy-alt",
+      name: "agyremote-alt",
+      nodeId: "local",
+      nodeLabel: "Linux",
+      nodeOnline: true,
+      cwd: "/home/u/Projects/agyremote",
+      cwdExists: true,
+      workspacePaths: ["/home/u/Projects/agyremote"],
+      count: 0,
+      updatedAt: "2026-12-08T10:00:00Z",
+    });
+    const draftOptsShared = ex1.buildDraftProjectOptions({ deviceFilter: "local" });
+    const optAgy = draftOptsShared.find((o) => o.id === "proj-agy");
+    const optAlt = draftOptsShared.find((o) => o.id === "proj-agy-alt");
+    assert.ok(optAgy && optAlt);
+    assert.equal(ex1.isSameDraftProject(optAgy, optAlt), false);
+    assert.equal(optAlt.count, 0);
+
+    tab1.fetchLog.length = 0;
+    const resolvedDiffName = await ex1.resolveOrRegisterProjectId({
+      id: "",
+      key: "ws:/home/u/Projects/agyremote",
+      name: "DifferentName",
+      cwd: "/home/u/Projects/agyremote",
+      nodeId: "local",
+    });
+    assert.equal(resolvedDiffName, "proj-created");
+    const createdDiffReq = tab1.fetchLog.find((r) => r.method === "POST" && r.url === "/api/projects");
+    assert.deepEqual(createdDiffReq?.body, {
+      mode: "existing",
+      path: "/home/u/Projects/agyremote",
+      name: "DifferentName",
+      nodeId: "local",
+    });
   } finally {
     for (const ts of cleanups) {
       for (const id of ts) clearTimeout(id);
