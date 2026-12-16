@@ -7975,6 +7975,28 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
             JSON.stringify({
               discovered: [
                 {
+                  name: "chrome_devtools",
+                  displayName: "Chrome DevTools",
+                  suggestedName: "chrome_devtools",
+                  agent: "Antigravity plugin",
+                  provider: "agy",
+                  file: "/home/u/.gemini/antigravity-cli/mcp/chrome_devtools",
+                  disabled: false,
+                  readOnlyNative: true,
+                  toolCount: 33,
+                  valuesToEnter: [],
+                },
+                {
+                  name: "demo_stdio",
+                  suggestedName: "demo_stdio",
+                  agent: "Antigravity",
+                  provider: "agy",
+                  file: "/home/u/.gemini/config/mcp_config.json",
+                  disabled: false,
+                  transport: { type: "stdio", command: "npx", args: ["-y", "demo-mcp"], env: [] },
+                  valuesToEnter: [],
+                },
+                {
                   name: "native_demo",
                   suggestedName: "native_demo",
                   agent: "Antigravity",
@@ -8781,19 +8803,32 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.equal(getEl("settings-summary-password").classList.contains("is-warn"), false);
     assert.equal(getEl("settings-summary-sessions").textContent, "0 active");
 
-    // 14. Settings -> MCP Servers panel, native import dialog, and mcp_sign_in_required WS toast
+    // 14. Settings -> MCP Servers panel, native import & edit, Built-in badge, dialog fit-content sizing, and mcp_sign_in_required toast
+    assert.match(stylesCss, /\.ui-dialog-wide\[open\],\s*\.ui-dialog-medium\[open\]\s*\{[^}]*height:\s*fit-content;/s);
+    assert.equal(htmlIds.has("mcp-managed-count"), true);
+
     ex.state.projects = [{ projectId: "p1", name: "Proj One", primaryCwd: "/home/u/proj-a" }];
     ex.openSettingsView("mcp");
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(ex.state.activeSettingsPanel, "mcp");
+    assert.equal(getEl("mcp-managed-count").textContent, "2");
     assert.equal(getEl("settings-summary-mcp-projects").textContent, "1 override");
-    assert.equal(getEl("settings-summary-mcp-discovered").textContent, "1 found");
+    assert.equal(getEl("settings-summary-mcp-discovered").textContent, "3 found");
     assert.match(getEl("mcp-servers-list").textContent, /demo_stdio/);
     assert.match(getEl("mcp-servers-list").textContent, /demo_oauth/);
     assert.match(getEl("mcp-servers-list").textContent, /Sign-in required/);
+    assert.match(getEl("mcp-discovered-list").textContent, /Chrome DevTools/);
+    assert.match(getEl("mcp-discovered-list").textContent, /33 tools/);
+    assert.match(getEl("mcp-discovered-list").textContent, /Built-in/);
+    assert.match(getEl("mcp-discovered-list").textContent, /Added/);
     assert.match(getEl("mcp-discovered-list").textContent, /native_demo/);
 
-    ex.openMcpServerDialog({ importItem: ex.state.mcpDiscovered[0] });
+    // Already-added discovered item opens Edit dialog for the existing server instead of duplicate Import
+    ex.openMcpServerDialog({ name: "demo_stdio", server: ex.state.mcpData.servers.demo_stdio });
+    assert.equal(getEl("mcp-server-dialog-title").textContent, 'Edit MCP server "demo_stdio"');
+    getEl("mcp-server-dialog").close();
+
+    ex.openMcpServerDialog({ importItem: ex.state.mcpDiscovered[2] });
     assert.equal(getEl("mcp-server-dialog").open, true);
     assert.equal(getEl("mcp-form-name").value, "native_demo");
     assert.equal(getEl("mcp-form-command").value, "npx");

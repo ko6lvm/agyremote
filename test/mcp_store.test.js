@@ -315,13 +315,24 @@ test("readAntigravityProfileMcpNames and discoverNativeMcpServers scan read-only
     const opencodeDir = path.join(tmpDir, ".config", "opencode");
     fs.mkdirSync(path.join(pluginsDir, "enabled_plug"), { recursive: true });
     fs.mkdirSync(path.join(pluginsDir, "disabled_plug"), { recursive: true });
+    fs.mkdirSync(path.join(pluginsDir, "chrome-devtools-plugin"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, ".gemini", "antigravity-cli", "mcp", "chrome_devtools"), { recursive: true });
     fs.mkdirSync(opencodeDir, { recursive: true });
 
     const agyCfgPath = path.join(geminiConfig, "mcp_config.json");
     const agyRaw = JSON.stringify(
       {
         mcpServers: {
-          sqlite: { command: "mcp-sqlite", args: ["--db", "local.db"], env: { DB_PASS: "literal-pw", MODE: "ro" } },
+          sqlite: {
+            command: "mcp-sqlite",
+            args: ["--db", "local.db"],
+            env: {
+              DB_PASS: "literal-pw",
+              MODE: "ro",
+              KICAD_PYTHON: "/venv/bin/python",
+              PYTHONPATH: "/usr/lib/python3",
+            },
+          },
           turned_off: { command: "off-mcp", disabled: true },
         },
       },
@@ -336,8 +347,21 @@ test("readAntigravityProfileMcpNames and discoverNativeMcpServers scan read-only
         plugins: {
           enabled_plug: { enabled: true },
           disabled_plug: { enabled: false },
+          "chrome-devtools-plugin": { enabled: true },
         },
       }),
+    );
+    fs.writeFileSync(
+      path.join(pluginsDir, "chrome-devtools-plugin", "plugin.json"),
+      JSON.stringify({ name: "chrome-devtools-plugin", displayName: "Chrome DevTools" }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, ".gemini", "antigravity-cli", "mcp", "chrome_devtools", "click.json"),
+      "{}",
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, ".gemini", "antigravity-cli", "mcp", "chrome_devtools", "navigate.json"),
+      "{}",
     );
 
     const enabledPlugMcpPath = path.join(pluginsDir, "enabled_plug", "mcp_config.json");
@@ -390,6 +414,23 @@ test("readAntigravityProfileMcpNames and discoverNativeMcpServers scan read-only
     assert.equal(sqliteDbPass?.sensitive, true);
     assert.equal(sqliteDbPass?.value, "");
     assert.ok(byName.get("sqlite")?.valuesToEnter?.includes("DB_PASS"));
+    assert.equal(byName.get("sqlite")?.valuesToEnter?.includes("MODE"), false);
+    assert.equal(byName.get("sqlite")?.valuesToEnter?.includes("KICAD_PYTHON"), false);
+    assert.equal(byName.get("sqlite")?.valuesToEnter?.includes("PYTHONPATH"), false);
+    assert.equal(
+      byName.get("sqlite")?.transport?.env?.find((v) => v.name === "KICAD_PYTHON")?.value,
+      "/venv/bin/python",
+    );
+    assert.equal(
+      byName.get("sqlite")?.transport?.env?.find((v) => v.name === "KICAD_PYTHON")?.sensitive,
+      false,
+    );
+
+    const chromeDt = byName.get("chrome_devtools");
+    assert.equal(chromeDt?.readOnlyNative, true);
+    assert.equal(chromeDt?.displayName, "Chrome DevTools");
+    assert.equal(chromeDt?.agent, "Antigravity plugin");
+    assert.equal(chromeDt?.toolCount, 2);
 
     const plugDocs = byName.get("docs");
     assert.equal(plugDocs?.transport?.type, "http");

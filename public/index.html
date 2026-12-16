@@ -1143,7 +1143,7 @@
       <header class="settings-header">
         <div class="settings-header-left">
           <h1 id="settings-dialog-title" tabindex="-1">Settings</h1>
-          <span class="settings-note">Saved to ~/.config/agyremote/config.json · CLI updated only when opted in</span>
+          <span class="settings-note">~/.config/agyremote/config.json</span>
         </div>
         <button id="btn-close-settings" type="button" class="icon-btn settings-close-btn" data-dialog-close="settings-dialog" aria-label="Close settings">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1193,12 +1193,10 @@
           <!-- General -->
           <div class="settings-panel" data-panel="general">
             <h2>General</h2>
-            <p class="panel-lead">Appearance, default workspace, and local interface behavior.</p>
 
             <div class="setting-row">
               <div class="setting-info">
                 <span class="setting-label">Appearance</span>
-                <span class="setting-desc">Switch between System, Light, and Dark palettes.</span>
               </div>
               <div class="segmented" role="radiogroup" aria-label="Appearance theme">
                 <button type="button" class="seg-btn" role="radio" aria-checked="true" data-theme="system" id="theme-system-btn">System</button>
@@ -1211,7 +1209,6 @@
               <summary class="setting-subpanel-summary">
                 <div class="setting-info">
                   <span class="setting-label">Colors &amp; palette</span>
-                  <span class="setting-desc">Accent and background surface tones (saved on this device).</span>
                 </div>
                 <div class="setting-subpanel-meta">
                   <span id="settings-summary-colors" class="setting-subpanel-pill">
@@ -1228,7 +1225,6 @@
                 <div class="setting-subpanel-section">
                   <div class="setting-info">
                     <span class="setting-label">Accent color</span>
-                    <span class="setting-desc">Highlight color for buttons, active states, and badges (saved on this device).</span>
                   </div>
                   <div class="appearance-palette-controls">
                     <div class="appearance-swatches" role="radiogroup" aria-label="Accent color presets">
@@ -1266,7 +1262,6 @@
                 <div class="setting-subpanel-section">
                   <div class="setting-info">
                     <span class="setting-label">Background</span>
-                    <span class="setting-desc">Canvas, sidebar, and surface palette tone (saved on this device).</span>
                   </div>
                   <div class="appearance-palette-controls">
                     <div class="appearance-swatches" role="radiogroup" aria-label="Background tone presets">
@@ -1297,7 +1292,6 @@
             <div class="setting-row">
               <div class="setting-info">
                 <label class="setting-label" for="set-default-cwd">Default workspace</label>
-                <span class="setting-desc">Initial folder for new chats.</span>
               </div>
               <input id="set-default-cwd" class="ui-input" type="text" list="workspace-datalist" placeholder="~/Projects/agyremote">
               <datalist id="workspace-datalist"></datalist>
@@ -1306,7 +1300,7 @@
             <div class="setting-row">
               <div class="setting-info">
                 <span class="setting-label">Verbosity</span>
-                <span class="setting-desc">Controls grouping of thoughts, file reads, and edits.</span>
+                <span class="setting-desc">Grouping for thoughts, reads, and edits</span>
               </div>
               <div class="segmented" role="radiogroup" aria-label="Output verbosity">
                 <button type="button" class="seg-btn" role="radio" aria-checked="true" data-verbosity="low">Low</button>
@@ -1318,7 +1312,7 @@
             <div id="haptics-setting-row" class="setting-row" hidden>
               <div class="setting-info">
                 <span class="setting-label">Haptic feedback</span>
-                <span class="setting-desc">Tactile feedback for gestures, actions, and live streaming (saved on this device).</span>
+                <span class="setting-desc">Touch feedback on this device</span>
               </div>
               <div class="segmented" role="radiogroup" aria-label="Haptic feedback">
                 <button type="button" class="seg-btn" role="radio" aria-checked="false" data-haptics="off">Off</button>
@@ -1331,7 +1325,6 @@
               <summary class="setting-subpanel-summary">
                 <div class="setting-info">
                   <span class="setting-label">Reading &amp; composer</span>
-                  <span class="setting-desc">Prose spacing, reasoning blocks, and send shortcut.</span>
                 </div>
                 <div class="setting-subpanel-meta">
                   <span id="settings-summary-interface" class="setting-subpanel-pill">Comfortable · Enter sends</span>
@@ -1342,7 +1335,6 @@
                 <div class="setting-subrow">
                   <div class="setting-info">
                     <label class="setting-label" for="set-density">Prose density</label>
-                    <span class="setting-desc">Spacing between messages and code blocks.</span>
                   </div>
                   <select id="set-density" class="ui-select">
                     <option value="comfortable">Comfortable</option>
@@ -1352,16 +1344,16 @@
 
                 <div class="setting-subrow">
                   <div class="setting-info">
-                    <label class="setting-label" for="set-expand-thinking">Expand thinking blocks by default</label>
-                    <span class="setting-desc">Open reasoning blocks automatically during turns.</span>
+                    <label class="setting-label" for="set-expand-thinking">Expand thinking blocks</label>
+                    <span class="setting-desc">Auto-open reasoning blocks during turns</span>
                   </div>
                   <input id="set-expand-thinking" class="ui-switch" type="checkbox">
                 </div>
 
                 <div class="setting-subrow">
                   <div class="setting-info">
-                    <label class="setting-label" for="set-enter-send">Enter to send message</label>
-                    <span class="setting-desc">Use Shift + Enter for a newline.</span>
+                    <label class="setting-label" for="set-enter-send">Enter to send</label>
+                    <span class="setting-desc">Shift+Enter inserts a newline</span>
                   </div>
                   <input id="set-enter-send" class="ui-switch" type="checkbox" checked>
                 </div>
@@ -1372,12 +1364,10 @@
           <!-- Models & Agent -->
           <div class="settings-panel" data-panel="models" hidden>
             <h2>Models &amp; Agent</h2>
-            <p class="panel-lead">Defaults for new ACP sessions across connected devices.</p>
 
             <div class="setting-row">
               <div class="setting-info">
                 <label class="setting-label" for="set-default-model">Default model</label>
-                <span class="setting-desc">Selected model for new ACP sessions.</span>
               </div>
               <select id="set-default-model" class="ui-select"></select>
             </div>
@@ -1385,7 +1375,6 @@
             <div class="setting-row">
               <div class="setting-info">
                 <label class="setting-label" for="set-default-effort">Default thinking level</label>
-                <span class="setting-desc">Default reasoning budget for new turns.</span>
               </div>
               <select id="set-default-effort" class="ui-select"></select>
             </div>
@@ -1393,7 +1382,6 @@
             <div class="setting-row">
               <div class="setting-info">
                 <label class="setting-label" for="set-default-mode">Default execution mode</label>
-                <span class="setting-desc">Approval stance for edits and shell tools.</span>
               </div>
               <select id="set-default-mode" class="ui-select">
                 <option value="default">Default (per settings)</option>
@@ -1405,8 +1393,8 @@
 
             <div class="setting-row">
               <div class="setting-info">
-                <label class="setting-label" for="set-compact-threshold">Auto-compact warning threshold</label>
-                <span class="setting-desc">Warn when context exceeds <span id="compact-threshold-readout" class="tabular">80%</span>.</span>
+                <label class="setting-label" for="set-compact-threshold">Auto-compact warning</label>
+                <span class="setting-desc">Warn above <span id="compact-threshold-readout" class="tabular">80%</span> context</span>
               </div>
               <div class="range-wrap">
                 <input id="set-compact-threshold" type="range" min="50" max="95" step="5" value="80">
@@ -1417,12 +1405,11 @@
           <!-- Permissions & Sandbox -->
           <div class="settings-panel" data-panel="permissions" hidden>
             <h2>Permissions &amp; Sandbox</h2>
-            <p class="panel-lead">Tool approval policies for ACP sessions.</p>
 
             <div class="setting-row">
               <div class="setting-info">
                 <label class="setting-label" for="set-cli-tool-permission">Native CLI tool permission</label>
-                <span id="cli-tool-permission-desc" class="setting-desc">Syncs tool permissions across devices.</span>
+                <span id="cli-tool-permission-desc" class="setting-desc">Syncs to local settings.json</span>
               </div>
               <select id="set-cli-tool-permission" class="ui-select">
                 <option value="">Keep local settings.json unchanged</option>
@@ -1436,7 +1423,7 @@
             <div class="setting-row">
               <div class="setting-info">
                 <label class="setting-label" for="set-skip-permissions">Skip all ACP permissions</label>
-                <span class="setting-desc">Bypass all ACP permission prompts (disables Plan review gates).</span>
+                <span class="setting-desc">Bypasses prompts and Plan gates</span>
               </div>
               <input id="set-skip-permissions" class="ui-switch" type="checkbox">
             </div>
@@ -1444,7 +1431,7 @@
             <div class="setting-row">
               <div class="setting-info">
                 <label class="setting-label" for="set-sandbox">Terminal sandbox</label>
-                <span class="setting-desc">Pass <code>--sandbox</code> when launching <code>agy acp</code>.</span>
+                <span class="setting-desc">Passes <code>--sandbox</code> to <code>agy acp</code></span>
               </div>
               <input id="set-sandbox" class="ui-switch" type="checkbox">
             </div>
@@ -1453,7 +1440,6 @@
               <summary class="setting-subpanel-summary">
                 <div class="setting-info">
                   <span class="setting-label">Access boundaries</span>
-                  <span class="setting-desc">File access outside workspace and outbound internet policy.</span>
                 </div>
                 <div class="setting-subpanel-meta">
                   <span id="settings-summary-access" class="setting-subpanel-pill">Files: Ask · Web: Allow</span>
@@ -1464,7 +1450,6 @@
                 <div class="setting-subrow">
                   <div class="setting-info">
                     <label class="setting-label" for="set-nonworkspace-files">Non-workspace file access</label>
-                    <span class="setting-desc">Policy for file access outside the active workspace.</span>
                   </div>
                   <select id="set-nonworkspace-files" class="ui-select">
                     <option value="ask">Ask</option>
@@ -1476,7 +1461,6 @@
                 <div class="setting-subrow">
                   <div class="setting-info">
                     <label class="setting-label" for="set-internet-policy">Internet access policy</label>
-                    <span class="setting-desc">Control outbound network requests from tools.</span>
                   </div>
                   <select id="set-internet-policy" class="ui-select">
                     <option value="ask">Ask</option>
@@ -1491,7 +1475,6 @@
               <summary class="setting-subpanel-summary">
                 <div class="setting-info">
                   <span class="setting-label">Command &amp; read allowlist</span>
-                  <span class="setting-desc">Auto-approves matching tool requests with allow-once.</span>
                 </div>
                 <div class="setting-subpanel-meta">
                   <span id="settings-summary-allowlist" class="setting-subpanel-pill">No rules</span>
@@ -1513,20 +1496,18 @@
           <!-- ACP & Quota -->
           <div class="settings-panel" data-panel="acp" hidden>
             <h2>ACP &amp; Quota</h2>
-            <p class="panel-lead">Antigravity daemon options, <code>agy usage</code> polling, and cost calculation.</p>
 
             <div class="setting-row">
               <div class="setting-info">
                 <label class="setting-label" for="set-use-g1-credits">Use Google One AI credits</label>
-                <span class="setting-desc">Allow <code>agy</code> to spend Google One credits when quota runs out.</span>
+                <span class="setting-desc">Spend G1 credits when quota runs out</span>
               </div>
               <input id="set-use-g1-credits" class="ui-switch" type="checkbox">
             </div>
 
             <div class="setting-row">
               <div class="setting-info">
-                <label class="setting-label" for="set-quota-ttl">Background poll interval</label>
-                <span class="setting-desc">How often native quota status refreshes in the background.</span>
+                <label class="setting-label" for="set-quota-ttl">Background quota poll</label>
               </div>
               <select id="set-quota-ttl" class="ui-select">
                 <option value="300">5 minutes</option>
@@ -1539,7 +1520,7 @@
             <div class="setting-row">
               <div class="setting-info">
                 <label class="setting-label" for="set-agy-auto-update">Auto-update <code>agy</code> CLI</label>
-                <span id="agy-update-status-desc" class="setting-desc">Automatically runs <code>agy update</code> and reloads ACP when idle.</span>
+                <span id="agy-update-status-desc" class="setting-desc">Runs <code>agy update</code> between turns</span>
               </div>
               <select id="set-agy-auto-update" class="ui-select">
                 <option value="1">Every hour</option>
@@ -1552,8 +1533,8 @@
 
             <div class="setting-row">
               <div class="setting-info">
-                <span class="setting-label">Check &amp; update <code>agy</code> CLI</span>
-                <span id="agy-update-action-desc" class="setting-desc">Checks official releases and reloads <code>agy acp</code> between turns.</span>
+                <span class="setting-label">Check <code>agy</code> CLI updates</span>
+                <span id="agy-update-action-desc" class="setting-desc">Checks releases and reloads ACP</span>
               </div>
               <button id="btn-check-agy-update" type="button" class="secondary-btn">Check &amp; update</button>
             </div>
@@ -1561,7 +1542,6 @@
             <div class="setting-row">
               <div class="setting-info">
                 <span class="setting-label">Restart ACP processes</span>
-                <span class="setting-desc">Reload ACP backends safely between turns.</span>
               </div>
               <button id="btn-restart-local-acp" type="button" class="secondary-btn">Restart ACP</button>
             </div>
@@ -1570,7 +1550,6 @@
               <summary class="setting-subpanel-summary">
                 <div class="setting-info">
                   <span class="setting-label">Quota &amp; pricing</span>
-                  <span class="setting-desc">Cost calculation schedule, fallback caps, and collapsed project rules.</span>
                 </div>
                 <div class="setting-subpanel-meta">
                   <span id="settings-summary-quota-pricing" class="setting-subpanel-pill">Auto pricing</span>
@@ -1581,7 +1560,6 @@
                 <div class="setting-subrow">
                   <div class="setting-info">
                     <label class="setting-label" for="set-pricing-mode">Pricing schedule</label>
-                    <span class="setting-desc">Auto applies date-aware intro/standard pricing rules.</span>
                   </div>
                   <select id="set-pricing-mode" class="ui-select">
                     <option value="auto">Auto (date-aware intro/standard)</option>
@@ -1592,8 +1570,7 @@
 
                 <div class="setting-subrow">
                   <div class="setting-info">
-                    <span class="setting-label">Usage &amp; collapse rules</span>
-                    <span class="setting-desc">Configure quota caps and collapsed project rules.</span>
+                    <span class="setting-label">Quota caps &amp; collapse rules</span>
                   </div>
                   <button id="btn-settings-open-usage-config" type="button" class="secondary-btn">Configure caps &amp; rules</button>
                 </div>
@@ -1604,7 +1581,6 @@
               <summary class="setting-subpanel-summary">
                 <div class="setting-info">
                   <span class="setting-label">OpenCode ACP</span>
-                  <span class="setting-desc">Secondary ACP backend for OpenRouter, xAI, and OpenCode models.</span>
                 </div>
                 <div class="setting-subpanel-meta">
                   <span id="settings-summary-opencode" class="setting-subpanel-pill">Off</span>
@@ -1615,15 +1591,14 @@
                 <div class="setting-subrow">
                   <div class="setting-info">
                     <label class="setting-label" for="set-opencode-enabled">Enable OpenCode ACP</label>
-                    <span class="setting-desc">Enable OpenCode for OpenRouter, xAI, and OpenCode models.</span>
+                    <span class="setting-desc">OpenRouter, xAI, and OpenCode models</span>
                   </div>
                   <input id="set-opencode-enabled" class="ui-switch" type="checkbox">
                 </div>
 
                 <div class="setting-subrow">
                   <div class="setting-info">
-                    <label class="setting-label" for="set-opencode-bin"><code>opencode</code> binary path</label>
-                    <span class="setting-desc">Detected from <code>$PATH</code> or <code>~/.opencode/bin/opencode</code>.</span>
+                    <label class="setting-label" for="set-opencode-bin"><code>opencode</code> binary</label>
                   </div>
                   <input id="set-opencode-bin" class="ui-input" type="text" value="opencode">
                 </div>
@@ -1631,7 +1606,6 @@
                 <div class="setting-subrow">
                   <div class="setting-info">
                     <label class="setting-label" for="set-opencode-default-model">Default OpenCode model</label>
-                    <span class="setting-desc">Optional provider/model ID for new OpenCode chats.</span>
                   </div>
                   <input id="set-opencode-default-model" class="ui-input" type="text" placeholder="Auto (remember last used)">
                 </div>
@@ -1642,7 +1616,6 @@
               <summary class="setting-subpanel-summary">
                 <div class="setting-info">
                   <span class="setting-label">Advanced CLI &amp; daemon</span>
-                  <span class="setting-desc">Binary path, worker process isolation, and telemetry flags.</span>
                 </div>
                 <div class="setting-subpanel-meta">
                   <span id="settings-summary-cli-advanced" class="setting-subpanel-pill">agy · Isolated</span>
@@ -1652,8 +1625,7 @@
               <div class="setting-subpanel-body">
                 <div class="setting-subrow">
                   <div class="setting-info">
-                    <label class="setting-label" for="set-agy-bin"><code>agy</code> binary path</label>
-                    <span class="setting-desc">Path to the official Antigravity CLI binary.</span>
+                    <label class="setting-label" for="set-agy-bin"><code>agy</code> binary</label>
                   </div>
                   <input id="set-agy-bin" class="ui-input" type="text" value="agy">
                 </div>
@@ -1661,7 +1633,6 @@
                 <div class="setting-subrow">
                   <div class="setting-info">
                     <label class="setting-label" for="set-per-session">Isolate worker processes</label>
-                    <span class="setting-desc">Run each active session in its own worker process.</span>
                   </div>
                   <input id="set-per-session" class="ui-switch" type="checkbox" checked>
                 </div>
@@ -1669,7 +1640,7 @@
                 <div class="setting-subrow">
                   <div class="setting-info">
                     <label class="setting-label" for="set-disable-telemetry">Disable CLI telemetry</label>
-                    <span class="setting-desc">Pass <code>--disable-telemetry</code> to <code>agy acp</code> sessions.</span>
+                    <span class="setting-desc">Passes <code>--disable-telemetry</code></span>
                   </div>
                   <input id="set-disable-telemetry" class="ui-switch" type="checkbox">
                 </div>
@@ -1679,15 +1650,12 @@
 
           <!-- MCP Servers -->
           <div class="settings-panel" data-panel="mcp" hidden>
-            <h2>MCP Servers</h2>
-            <p class="panel-lead">Per-device MCP servers injected at session start for Antigravity and OpenCode.</p>
-
-            <div class="setting-row mcp-toolbar">
-              <div id="mcp-device-field" class="storage-device-bar" hidden>
-                <label class="setting-label" for="mcp-device-select">Target device</label>
-                <select id="mcp-device-select" class="ui-select"></select>
-              </div>
-              <div class="inline-input-pair mcp-toolbar-actions">
+            <div class="mcp-panel-head">
+              <h2>MCP Servers</h2>
+              <div class="mcp-head-controls">
+                <div id="mcp-device-field" class="mcp-device-inline" hidden>
+                  <select id="mcp-device-select" class="ui-select" aria-label="Target device"></select>
+                </div>
                 <button id="btn-mcp-refresh" type="button" class="secondary-btn">Refresh</button>
                 <button id="btn-mcp-add" type="button" class="primary-btn btn-with-icon">
                   <svg class="ui-icon" width="15" height="15" aria-hidden="true"><use href="#ms-add"/></svg>
@@ -1698,21 +1666,26 @@
 
             <div id="mcp-notice" class="callout warning" hidden></div>
 
+            <div class="setting-block mcp-managed-block">
+              <div class="mcp-block-head">
+                <span class="setting-label">Managed servers</span>
+                <span id="mcp-managed-count" class="setting-subpanel-pill tabular">0</span>
+              </div>
+              <div id="mcp-servers-list" class="mcp-servers-list"></div>
+            </div>
+
             <div class="setting-row">
               <div class="setting-info">
                 <label class="setting-label" for="set-mcp-gateway-enabled">Local OAuth gateway</label>
-                <span class="setting-desc">Proxy OAuth HTTP MCPs through <code>/mcp/up/&lt;name&gt;</code> with automatic token refresh.</span>
+                <span class="setting-desc">Proxy OAuth servers via <code>/mcp/up/&lt;name&gt;</code></span>
               </div>
               <input id="set-mcp-gateway-enabled" class="ui-switch" type="checkbox" checked>
             </div>
-
-            <div id="mcp-servers-list" class="mcp-servers-list"></div>
 
             <details id="settings-subpanel-mcp-projects" class="setting-subpanel">
               <summary class="setting-subpanel-summary">
                 <div class="setting-info">
                   <span class="setting-label">Per-project overrides</span>
-                  <span class="setting-desc">Enable or disable configured MCP servers for a single project.</span>
                 </div>
                 <div class="setting-subpanel-meta">
                   <span id="settings-summary-mcp-projects" class="setting-subpanel-pill">0 overrides</span>
@@ -1723,7 +1696,6 @@
                 <div class="setting-subrow">
                   <div class="setting-info">
                     <label class="setting-label" for="mcp-project-select">Project</label>
-                    <span class="setting-desc">Choose a project on the selected device.</span>
                   </div>
                   <select id="mcp-project-select" class="ui-select"></select>
                 </div>
@@ -1734,8 +1706,7 @@
             <details id="settings-subpanel-mcp-discovered" class="setting-subpanel">
               <summary class="setting-subpanel-summary">
                 <div class="setting-info">
-                  <span class="setting-label">Found in your agents</span>
-                  <span class="setting-desc">Read-only scan of native Antigravity, plugin, and OpenCode configs.</span>
+                  <span class="setting-label">Detected on device</span>
                 </div>
                 <div class="setting-subpanel-meta">
                   <span id="settings-summary-mcp-discovered" class="setting-subpanel-pill">0 found</span>
@@ -1751,7 +1722,6 @@
           <!-- Storage & Retention -->
           <div class="settings-panel" data-panel="storage" hidden>
             <h2>Storage &amp; Retention</h2>
-            <p class="panel-lead">Monitor local disk usage, back up usage history in SQLite, and prune idle files.</p>
 
             <div class="setting-row">
               <div id="storage-device-field" class="storage-device-bar" hidden>
@@ -1767,8 +1737,7 @@
 
             <div class="setting-row">
               <div class="setting-info">
-                <label class="setting-label" for="set-default-projects-dir">Default parent folder for new projects</label>
-                <span class="setting-desc">Default folder suggested when creating a new project.</span>
+                <label class="setting-label" for="set-default-projects-dir">Default projects folder</label>
               </div>
               <input id="set-default-projects-dir" class="ui-input" type="text" placeholder="~/Projects">
             </div>
@@ -1777,7 +1746,6 @@
               <summary class="setting-subpanel-summary">
                 <div class="setting-info">
                   <span class="setting-label">Retention policies</span>
-                  <span class="setting-desc">Automatic archiving, scratch pruning, and conversation cleanup.</span>
                 </div>
                 <div class="setting-subpanel-meta">
                   <span id="settings-summary-retention" class="setting-subpanel-pill">All off</span>
@@ -1787,8 +1755,7 @@
               <div class="setting-subpanel-body">
                 <div class="setting-subrow">
                   <div class="setting-info">
-                    <label class="setting-label" for="set-auto-archive-days">Auto-archive inactive chats after</label>
-                    <span class="setting-desc">Move idle chats to Archived without deleting files.</span>
+                    <label class="setting-label" for="set-auto-archive-days">Auto-archive inactive chats</label>
                   </div>
                   <select id="set-auto-archive-days" class="ui-select">
                     <option value="0" selected>Off</option>
@@ -1801,8 +1768,8 @@
 
                 <div class="setting-subrow">
                   <div class="setting-info">
-                    <label class="setting-label" for="set-scratch-retention-days">Prune idle brain scratch directories after</label>
-                    <span class="setting-desc">Clear old <code>brain/&lt;cid&gt;/scratch/</code> files while keeping logs.</span>
+                    <label class="setting-label" for="set-scratch-retention-days">Prune brain scratch files</label>
+                    <span class="setting-desc">Keeps transcript logs</span>
                   </div>
                   <select id="set-scratch-retention-days" class="ui-select">
                     <option value="0" selected>Off</option>
@@ -1816,8 +1783,8 @@
 
                 <div class="setting-subrow">
                   <div class="setting-info">
-                    <label class="setting-label" for="set-chat-clean-retention-days">Clean old Antigravity conversations after</label>
-                    <span class="setting-desc">Clean old conversations only after committing to SQLite.</span>
+                    <label class="setting-label" for="set-chat-clean-retention-days">Clean old conversations</label>
+                    <span class="setting-desc">Only after SQLite ledger sync</span>
                   </div>
                   <select id="set-chat-clean-retention-days" class="ui-select">
                     <option value="0" selected>Off</option>
@@ -1830,8 +1797,7 @@
 
                 <div class="setting-subrow">
                   <div class="setting-info">
-                    <label class="setting-label" for="set-protect-unarchived-clean">Never clean unarchived chats</label>
-                    <span class="setting-desc">Exclude unarchived chats from automatic cleanup.</span>
+                    <label class="setting-label" for="set-protect-unarchived-clean">Protect unarchived chats</label>
                   </div>
                   <input id="set-protect-unarchived-clean" class="ui-switch" type="checkbox" checked>
                 </div>
@@ -1842,7 +1808,6 @@
               <summary class="setting-subpanel-summary">
                 <div class="setting-info">
                   <span class="setting-label">Maintenance &amp; cleanup</span>
-                  <span class="setting-desc">SQLite usage ledger snapshot, dry-run cleanup, and DB compaction.</span>
                 </div>
                 <div class="setting-subpanel-meta">
                   <span class="setting-subpanel-pill">Ledger · Cleanup · Compact</span>
@@ -1853,7 +1818,7 @@
                 <div class="setting-subrow">
                   <div class="setting-info">
                     <span class="setting-label">Usage ledger snapshot</span>
-                    <span class="setting-desc">Commit scanned transcripts and monitor logs to <code>state.sqlite</code>.</span>
+                    <span class="setting-desc">Commit logs to <code>state.sqlite</code></span>
                   </div>
                   <button id="btn-storage-snapshot" type="button" class="secondary-btn">Snapshot Ledger Now</button>
                 </div>
@@ -1862,7 +1827,7 @@
                   <div class="setting-subrow setting-subrow-plain">
                     <div class="setting-info">
                       <span class="setting-label">On-demand cleanup</span>
-                      <span class="setting-desc">Preview eligible scratch files and chats before cleaning.</span>
+                      <span class="setting-desc">Preview eligible files before deleting</span>
                     </div>
                     <div class="inline-input-pair">
                       <button id="btn-storage-preview-clean" type="button" class="secondary-btn">Preview Cleanup</button>
@@ -1875,8 +1840,8 @@
                 <div class="setting-subrow-stack">
                   <div class="setting-subrow setting-subrow-plain">
                     <div class="setting-info">
-                      <span class="setting-label">Database compaction (<code>agy conversations compact</code>)</span>
-                      <span class="setting-desc">VACUUM idle conversation databases to reclaim space.</span>
+                      <span class="setting-label">Database compaction</span>
+                      <span class="setting-desc">Runs <code>agy conversations compact</code></span>
                     </div>
                     <div class="inline-input-pair">
                       <button id="btn-storage-compact-preview" type="button" class="secondary-btn">Check Reclaimable</button>
@@ -1885,8 +1850,8 @@
                   </div>
                   <label class="dialog-switch-row" for="set-compact-delete-backups">
                     <span class="dialog-switch-copy">
-                      <span class="dialog-switch-label">Delete <code>.db.bak</code> backups after compaction</span>
-                      <span class="dialog-switch-desc">Passes <code>--delete-backups</code> during live compaction.</span>
+                      <span class="dialog-switch-label">Delete <code>.db.bak</code> backups</span>
+                      <span class="dialog-switch-desc">Passes <code>--delete-backups</code></span>
                     </span>
                     <input id="set-compact-delete-backups" class="ui-switch" type="checkbox">
                   </label>
@@ -1899,7 +1864,6 @@
           <!-- Devices -->
           <div class="settings-panel" data-panel="devices" hidden>
             <h2>Devices</h2>
-            <p class="panel-lead">Pair remote machines to this Hub for shared chats, files, usage, and quota.</p>
 
             <div class="setting-row device-hub-card">
               <div class="device-hub-identity">
@@ -1913,7 +1877,6 @@
                     <span class="device-status-pill is-online">Hub · Online</span>
                     <span id="devices-hub-summary" class="device-summary-pill tabular">No spokes paired</span>
                   </div>
-                  <span class="setting-desc">Device name shown in Usage and device filters.</span>
                 </div>
               </div>
               <div class="device-label-edit-row">
@@ -1932,7 +1895,7 @@
                 </div>
                 <div class="setting-info">
                   <label class="setting-label" for="set-sync-global-customizations">Sync global rules &amp; skills</label>
-                  <span id="sync-customizations-desc" class="setting-desc">Syncs Hub global rules and skills to unlocked spokes.</span>
+                  <span id="sync-customizations-desc" class="setting-desc">Push rules and skills to unlocked spokes</span>
                 </div>
               </div>
               <div class="device-sync-controls">
@@ -1955,7 +1918,6 @@
                       <span class="setting-label">Paired spokes</span>
                       <span id="devices-spokes-count" class="device-count-pill tabular">0</span>
                     </div>
-                    <span class="setting-desc">Spokes connect outbound to <code>/ws/node</code> over this Hub URL.</span>
                   </div>
                 </div>
                 <button id="btn-add-device" type="button" class="primary-btn btn-with-icon">
@@ -1970,7 +1932,6 @@
           <!-- Security -->
           <div class="settings-panel" data-panel="security" hidden>
             <h2>Security</h2>
-            <p class="panel-lead">Password management, host binding, and active browser sessions.</p>
 
             <div id="default-pw-banner" class="callout warning" hidden>
               <div class="callout-title">Default password active</div>
@@ -1980,7 +1941,7 @@
             <div id="android-biometric-setting-row" class="setting-row" hidden>
               <div class="setting-info">
                 <label class="setting-label" for="set-android-biometric-lock">Biometric app lock</label>
-                <span class="setting-desc">Require fingerprint, face, or device PIN when opening AgyRemote on this device.</span>
+                <span class="setting-desc">Require device lock when opening</span>
               </div>
               <input id="set-android-biometric-lock" class="ui-switch" type="checkbox">
             </div>
@@ -1996,7 +1957,7 @@
             <div class="setting-row">
               <div class="setting-info">
                 <label class="setting-label" for="set-bind-addr">Bind address</label>
-                <span class="setting-desc">Loopback address behind Tailscale Serve or SSH.</span>
+                <span class="setting-desc">Loopback only</span>
               </div>
               <input id="set-bind-addr" class="ui-input tabular" type="text" value="127.0.0.1:5003" readonly>
             </div>
@@ -2005,7 +1966,6 @@
               <summary class="setting-subpanel-summary">
                 <div class="setting-info">
                   <span class="setting-label">Access password</span>
-                  <span class="setting-desc">Updating signs out all other active sessions.</span>
                 </div>
                 <div class="setting-subpanel-meta">
                   <span id="settings-summary-password" class="setting-subpanel-pill">Configured</span>
@@ -2028,7 +1988,6 @@
               <summary class="setting-subpanel-summary">
                 <div class="setting-info">
                   <span class="setting-label">Active browser sessions</span>
-                  <span class="setting-desc">Signed cookie sessions active on this host.</span>
                 </div>
                 <div class="setting-subpanel-meta">
                   <span id="settings-summary-sessions" class="setting-subpanel-pill tabular">0 active</span>
@@ -2259,7 +2218,7 @@
         <div class="dialog-field">
           <label class="dialog-field-label" for="mcp-form-name">Server name</label>
           <input id="mcp-form-name" class="ui-input mono" type="text" maxlength="48" autocomplete="off" spellcheck="false" placeholder="playwright" required autofocus>
-          <span class="setting-desc">Lowercase letters, digits, <code>-</code>, and <code>_</code> (1–48 chars).</span>
+          <span class="setting-desc">Lowercase letters, digits, <code>-</code>, and <code>_</code></span>
         </div>
 
         <div class="dialog-field">
@@ -2303,7 +2262,7 @@
           <label class="dialog-switch-row" for="mcp-form-oauth-enabled">
             <span class="dialog-switch-copy">
               <span class="dialog-switch-label">OAuth 2.1 authentication</span>
-              <span class="dialog-switch-desc">Route through AgyRemote's local gateway so you can sign in via browser.</span>
+              <span class="dialog-switch-desc">Browser sign-in through local gateway</span>
             </span>
             <input id="mcp-form-oauth-enabled" class="ui-switch" type="checkbox">
           </label>
@@ -2311,7 +2270,6 @@
             <summary class="setting-subpanel-summary">
               <div class="setting-info">
                 <span class="setting-label">Custom OAuth client (optional)</span>
-                <span class="setting-desc">Leave blank for Dynamic Client Registration (DCR).</span>
               </div>
               <svg class="ui-icon setting-subpanel-chevron" width="15" height="15" aria-hidden="true"><use href="#ms-chevron-right"/></svg>
             </summary>
@@ -2366,7 +2324,7 @@
           <span id="mcp-oauth-redirect-info" class="setting-desc mono"></span>
         </div>
         <div class="dialog-field">
-          <label class="dialog-field-label" for="mcp-oauth-callback-input">Manual callback URL (if popup didn't close automatically)</label>
+          <label class="dialog-field-label" for="mcp-oauth-callback-input">Manual callback URL</label>
           <input id="mcp-oauth-callback-input" class="ui-input mono" type="text" autocomplete="off" spellcheck="false" placeholder="https://.../mcp/oauth/callback?code=...&state=...">
         </div>
         <p id="mcp-oauth-error" class="dialog-error" role="alert" hidden></p>

@@ -27517,7 +27517,7 @@ function renderMcpProjectOverrides() {
     state.mcpSelectedProjectKey = "";
     const msg = document.createElement("div");
     msg.className = "mcp-empty-state";
-    msg.textContent = "Open or create a project on this device to configure per-project MCP overrides.";
+    msg.textContent = "No projects on this device.";
     listEl.replaceChildren(msg);
     return;
   }
@@ -27541,7 +27541,7 @@ function renderMcpProjectOverrides() {
   if (serverNames.length === 0) {
     const msg = document.createElement("div");
     msg.className = "mcp-empty-state";
-    msg.textContent = "Add an MCP server above to set project-level overrides.";
+    msg.textContent = "Add a server above to configure project overrides.";
     listEl.replaceChildren(msg);
     return;
   }
@@ -27616,7 +27616,7 @@ function renderMcpDiscoveredList() {
   if (items.length === 0) {
     const empty = document.createElement("div");
     empty.className = "mcp-empty-state";
-    empty.textContent = "No native MCP servers found in Antigravity or OpenCode configs on this device.";
+    empty.textContent = "No native MCP servers detected.";
     listEl.replaceChildren(empty);
     return;
   }
@@ -27631,54 +27631,104 @@ function renderMcpDiscoveredList() {
 
     const info = document.createElement("div");
     info.className = "mcp-discovered-info";
-    const head = document.createElement("div");
-    head.className = "mcp-server-head";
+    const titleRow = document.createElement("div");
+    titleRow.className = "mcp-server-title-row";
     const nameEl = document.createElement("span");
-    nameEl.className = "setting-label mono";
-    nameEl.textContent = item.name;
-    const badge = document.createElement("span");
-    badge.className = "mcp-badge";
-    badge.textContent = item.agent || item.provider || "Native";
-    head.append(nameEl, badge);
+    nameEl.className = item.displayName ? "setting-label" : "setting-label mono";
+    nameEl.textContent = item.displayName || item.name;
+    titleRow.appendChild(nameEl);
+
+    if (item.displayName && item.name && item.displayName !== item.name) {
+      const idEl = document.createElement("span");
+      idEl.className = "mcp-server-id mono";
+      idEl.textContent = item.name;
+      titleRow.appendChild(idEl);
+    }
+
+    const sourceEl = document.createElement("span");
+    sourceEl.className = "mcp-source-meta";
+    const sourceLabel = item.agent || (item.provider === "opencode" ? "OpenCode" : "Antigravity");
+    sourceEl.textContent = item.toolCount > 0 ? `${sourceLabel} · ${item.toolCount} tools` : sourceLabel;
+    titleRow.appendChild(sourceEl);
+
     if (item.disabled) {
       const disBadge = document.createElement("span");
       disBadge.className = "mcp-badge";
-      disBadge.textContent = "Disabled natively";
-      head.appendChild(disBadge);
+      disBadge.textContent = "Disabled";
+      titleRow.appendChild(disBadge);
     }
 
-    const detail = document.createElement("span");
-    detail.className = "setting-desc mono truncate";
-    if (item.unsupported) {
-      detail.textContent = `Unsupported transport (${item.unsupported})`;
-    } else if (item.transport?.type === "stdio") {
-      detail.textContent = [item.transport.command, ...(item.transport.args || [])].join(" ");
-    } else {
-      detail.textContent = item.transport?.url || "";
+    info.appendChild(titleRow);
+
+    if (!item.readOnlyNative) {
+      const detail = document.createElement("span");
+      detail.className = "mcp-server-meta mono truncate";
+      if (item.unsupported) {
+        detail.textContent = `Unsupported transport (${item.unsupported})`;
+      } else if (item.transport?.type === "stdio") {
+        detail.textContent = [item.transport.command, ...(item.transport.args || [])].join(" ");
+      } else {
+        detail.textContent = item.transport?.url || "";
+      }
+      if (detail.textContent) {
+        info.appendChild(detail);
+      }
     }
-    info.append(head, detail);
 
     if (Array.isArray(item.valuesToEnter) && item.valuesToEnter.length > 0) {
       const warn = document.createElement("span");
       warn.className = "setting-desc";
-      warn.textContent = `Literal secrets stripped on import (re-enter: ${item.valuesToEnter.join(", ")})`;
+      warn.textContent = `Re-enter secrets: ${item.valuesToEnter.join(", ")}`;
       info.appendChild(warn);
     }
 
     const actionWrap = document.createElement("div");
     actionWrap.className = "mcp-card-actions";
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "secondary-btn btn-xs";
-    const alreadyAdded = Boolean(existing[item.suggestedName || item.name]);
-    btn.textContent = item.unsupported ? "Unsupported" : alreadyAdded ? "Copy / Edit" : "Import";
-    btn.disabled = Boolean(item.unsupported) || !mutable;
-    btn.addEventListener("click", () => {
-      openMcpServerDialog({
-        importItem: item,
+    const existingKey = existing[item.name]
+      ? item.name
+      : existing[item.suggestedName]
+        ? item.suggestedName
+        : "";
+    if (item.readOnlyNative) {
+      const tag = document.createElement("span");
+      tag.className = "mcp-status-tag";
+      tag.textContent = "Built-in";
+      actionWrap.appendChild(tag);
+    } else if (item.unsupported) {
+      const tag = document.createElement("span");
+      tag.className = "mcp-status-tag";
+      tag.textContent = `Unsupported (${item.unsupported})`;
+      actionWrap.appendChild(tag);
+    } else if (existingKey) {
+      const addedTag = document.createElement("span");
+      addedTag.className = "mcp-status-tag";
+      addedTag.textContent = "Added";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "secondary-btn btn-xs";
+      btn.textContent = "Edit";
+      btn.disabled = !mutable;
+      btn.addEventListener("click", () => {
+        openMcpServerDialog({
+          name: existingKey,
+          server: existing[existingKey],
+        });
       });
-    });
-    actionWrap.appendChild(btn);
+      actionWrap.append(addedTag, btn);
+    } else {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "secondary-btn btn-xs";
+      btn.textContent = "Import";
+      btn.title = "Import into AgyRemote for per-project overrides or OpenCode";
+      btn.disabled = !mutable;
+      btn.addEventListener("click", () => {
+        openMcpServerDialog({
+          importItem: item,
+        });
+      });
+      actionWrap.appendChild(btn);
+    }
 
     card.append(info, actionWrap);
     frag.appendChild(card);
@@ -27694,6 +27744,7 @@ function renderMcpPanel() {
   const addBtn = document.getElementById("btn-mcp-add");
   const gwToggle = document.getElementById("set-mcp-gateway-enabled");
   const listEl = document.getElementById("mcp-servers-list");
+  const countEl = document.getElementById("mcp-managed-count");
 
   if (addBtn) addBtn.disabled = !mutable;
   if (gwToggle) {
@@ -27709,7 +27760,7 @@ function renderMcpPanel() {
     } else if (state.mcpData?.locked) {
       noticeEl.hidden = false;
       noticeEl.className = "callout info";
-      noticeEl.textContent = "MCP configuration is locked on this device (--lock-machine-config). Read-only view.";
+      noticeEl.textContent = "Locked on this device (--lock-machine-config). Read-only.";
     } else {
       noticeEl.hidden = true;
       noticeEl.textContent = "";
@@ -27719,16 +27770,16 @@ function renderMcpPanel() {
   if (listEl) {
     const serversObj = state.mcpData?.servers || {};
     const names = Object.keys(serversObj).sort();
+    if (countEl) countEl.textContent = String(names.length);
     if (state.mcpLoading && !state.mcpData) {
       const loadingEl = document.createElement("div");
       loadingEl.className = "mcp-empty-state";
-      loadingEl.textContent = "Loading MCP servers…";
+      loadingEl.textContent = "Loading…";
       listEl.replaceChildren(loadingEl);
     } else if (names.length === 0) {
       const emptyEl = document.createElement("div");
       emptyEl.className = "mcp-empty-state";
-      emptyEl.textContent =
-        "No AgyRemote-managed MCP servers configured on this device yet. Add one or import from native configs below.";
+      emptyEl.textContent = "No managed servers on this device.";
       listEl.replaceChildren(emptyEl);
     } else {
       const copyTargets = getMcpCopyEligibleTargets(targetNodeId);
