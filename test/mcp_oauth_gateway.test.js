@@ -6,10 +6,13 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { AuthStore } from "../lib/auth.js";
+import { saveConfig } from "../lib/config.js";
 import { McpStore } from "../lib/mcp_store.js";
 import { McpOAuthManager, validateOAuthUrl } from "../lib/mcp_oauth.js";
 import { McpGateway } from "../lib/mcp_gateway.js";
 import { runStdioBridge } from "../lib/mcp_stdio_bridge.js";
+import { createAppServer } from "../server.js";
 
 function makeTempDir(prefix = "agyremote-mcp-oauth-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -620,5 +623,179 @@ test("runStdioBridge round-trips JSON and SSE responses, forwards protocol/sessi
     assert.equal(seenRequests[2].sid, "bridge-sid-99");
   } finally {
     await srv.close();
+  }
+});
+
+test("HTTP API handles Import native takeover (disableNative), PATCH /api/mcp/native/:name, DELETE, and --lock-machine-config", async () => {
+  const tmpDir = makeTempDir("agyremote-mcp-http-");
+  let unlockedApp = null;
+  let lockedApp = null;
+  try {
+    const geminiConfig = path.join(tmpDir, ".gemini", "config");
+    const cfgDir = path.join(tmpDir, ".config", "agyremote");
+    fs.mkdirSync(geminiConfig, { recursive: true });
+    fs.mkdirSync(cfgDir, { recursive: true });
+    const agyCfgPath = path.join(geminiConfig, "mcp_config.json");
+    fs.writeFileSync(
+      agyCfgPath,
+      JSON.stringify(
+        {
+          mcpServers: {
+            kicad: { command: "node", args: ["kicad.js"] },
+            broken: { command: "node", args: ["broken.js"] },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    saveConfig({ agyBin: process.execPath }, { configDir: cfgDir, geminiRoot: path.join(tmpDir, ".gemini", "antigravity-cli") });
+
+    const execCalls = [];
+    const mockExec = async (_cmd, args) => {
+      execCalls.push(args);
+      if (args[2] === "broken") {
+        const err = new Error("exit 1");
+        err.stderr = "mock cli failure";
+        throw err;
+      }
+      const raw = JSON.parse(fs.readFileSync(agyCfgPath, "utf8"));
+      raw.mcpServers[args[2]].disabled = args[1] === "disable";
+      fs.writeFileSync(agyCfgPath, JSON.stringify(raw, null, 2));
+      return { stdout: "", stderr: "" };
+    };
+
+    const noopUpdater = {
+      start() {},
+      stop() {},
+      getStatus: () => ({ status: "idle" }),
+      on() {},
+      removeAllListeners() {},
+    };
+    const fakeAuth = new AuthStore({ configDir: cfgDir, envPassword: "pw" });
+
+    unlockedApp = createAppServer({
+      host: "127.0.0.1",
+      port: 0,
+      configDir: cfgDir,
+      homeDir: tmpDir,
+      geminiRoot: path.join(tmpDir, ".gemini", "antigravity-cli"),
+      statuslinePaths: [],
+      auth: fakeAuth,
+      enableOpenCodeInTest: false,
+      agyCliUpdater: noopUpdater,
+      terminalManager: { shutdownAll() {} },
+      mcpExecFileFn: mockExec,
+    });
+    await new Promise((resolve) => unlockedApp.server.listen(0, "127.0.0.1", resolve));
+    const baseUrl = `http://127.0.0.1:${unlockedApp.server.address().port}`;
+    const loginRes = await fetch(`${baseUrl}/api/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "pw", returnToken: true }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token } = await loginRes.json();
+    assert.ok(token);
+    const hdrs = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+    // 1. POST /api/mcp/servers/kicad with disableNative succeeds and disables native entry
+    const impRes = await fetch(`${baseUrl}/api/mcp/servers/kicad`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({
+        enabled: true,
+        transport: { type: "stdio", command: "node", args: ["kicad.js"] },
+        disableNative: { provider: "agy", name: "kicad" },
+      }),
+    });
+    assert.equal(impRes.status, 201);
+    const impJson = await impRes.json();
+    assert.equal(impJson.nativeAction?.ok, true);
+    assert.equal(impJson.nativeAction?.name, "kicad");
+    assert.equal(impJson.state?.servers?.kicad?.nativeShadow?.enabled, false);
+    assert.equal(impJson.discovered?.find((d) => d.name === "kicad")?.disabled, true);
+    assert.deepEqual(execCalls.at(-1), ["mcp", "disable", "kicad"]);
+
+    // 2. POST with failing native disable still saves server (201) and reports nativeAction.ok === false
+    const failImpRes = await fetch(`${baseUrl}/api/mcp/servers/broken`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({
+        enabled: true,
+        transport: { type: "stdio", command: "node", args: ["broken.js"] },
+        disableNative: { provider: "agy", name: "broken" },
+      }),
+    });
+    assert.equal(failImpRes.status, 201);
+    const failImpJson = await failImpRes.json();
+    assert.equal(failImpJson.nativeAction?.ok, false);
+    assert.match(failImpJson.nativeAction?.error || "", /mock cli failure/);
+    assert.equal(failImpJson.state?.servers?.broken?.nativeShadow?.enabled, true);
+
+    // 3. PATCH /api/mcp/native/kicad re-enables and disables cleanly, and rejects non-agy provider
+    const badProv = await fetch(`${baseUrl}/api/mcp/native/kicad`, {
+      method: "PATCH",
+      headers: hdrs,
+      body: JSON.stringify({ provider: "opencode", enabled: false }),
+    });
+    assert.equal(badProv.status, 400);
+
+    const enRes = await fetch(`${baseUrl}/api/mcp/native/kicad`, {
+      method: "PATCH",
+      headers: hdrs,
+      body: JSON.stringify({ provider: "agy", enabled: true }),
+    });
+    assert.equal(enRes.status, 200);
+    const enJson = await enRes.json();
+    assert.equal(enJson.native?.enabled, true);
+    assert.equal(enJson.state?.servers?.kicad?.nativeShadow?.enabled, true);
+
+    const disRes = await fetch(`${baseUrl}/api/mcp/native/kicad`, {
+      method: "PATCH",
+      headers: hdrs,
+      body: JSON.stringify({ provider: "agy", enabled: false }),
+    });
+    assert.equal(disRes.status, 200);
+    const disJson = await disRes.json();
+    assert.equal(disJson.state?.servers?.kicad?.nativeShadow?.enabled, false);
+
+    // 4. DELETE returns updated state and discovered
+    const delRes = await fetch(`${baseUrl}/api/mcp/servers/broken`, {
+      method: "DELETE",
+      headers: hdrs,
+    });
+    assert.equal(delRes.status, 200);
+    const delJson = await delRes.json();
+    assert.equal(Boolean(delJson.state?.servers?.broken), false);
+    assert.ok(Array.isArray(delJson.discovered));
+
+    // 5. --lock-machine-config blocks PATCH /api/mcp/native/:name with 403
+    lockedApp = createAppServer({
+      host: "127.0.0.1",
+      port: 0,
+      configDir: cfgDir,
+      homeDir: tmpDir,
+      geminiRoot: path.join(tmpDir, ".gemini", "antigravity-cli"),
+      statuslinePaths: [],
+      auth: fakeAuth,
+      lockMachineConfig: true,
+      enableOpenCodeInTest: false,
+      agyCliUpdater: noopUpdater,
+      terminalManager: { shutdownAll() {} },
+      mcpExecFileFn: mockExec,
+    });
+    await new Promise((resolve) => lockedApp.server.listen(0, "127.0.0.1", resolve));
+    const lockedUrl = `http://127.0.0.1:${lockedApp.server.address().port}`;
+    const lockedPatch = await fetch(`${lockedUrl}/api/mcp/native/kicad`, {
+      method: "PATCH",
+      headers: hdrs,
+      body: JSON.stringify({ provider: "agy", enabled: true }),
+    });
+    assert.equal(lockedPatch.status, 403);
+  } finally {
+    await lockedApp?.shutdown?.();
+    await unlockedApp?.shutdown?.();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

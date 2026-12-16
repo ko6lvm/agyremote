@@ -7732,6 +7732,77 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
   const timers = [];
   const wsInstances = [];
   const fetchLog = [];
+  const mcpMockState = {
+    gatewayEnabled: true,
+    locked: false,
+    servers: {
+      demo_stdio: {
+        enabled: true,
+        transport: { type: "stdio", command: "npx", args: ["-y", "demo-mcp"], env: [] },
+        nativeShadow: {
+          provider: "agy",
+          agent: "Antigravity",
+          name: "demo_stdio",
+          enabled: true,
+          canToggleNative: true,
+        },
+      },
+      demo_oauth: {
+        enabled: true,
+        transport: { type: "http", url: "https://mcp.linear.app/mcp", headers: [], oauth: { enabled: true } },
+        oauthStatus: "signed_out",
+        signInRequired: true,
+      },
+    },
+    projectOverrides: { p1: { demo_stdio: { enabled: false } } },
+  };
+  const mcpMockDiscovered = [
+    {
+      name: "chrome_devtools",
+      displayName: "Chrome DevTools",
+      suggestedName: "chrome_devtools",
+      agent: "Antigravity plugin",
+      provider: "agy",
+      file: "/home/u/.gemini/antigravity-cli/mcp/chrome_devtools",
+      disabled: false,
+      readOnlyNative: true,
+      toolCount: 33,
+      valuesToEnter: [],
+    },
+    {
+      name: "demo_stdio",
+      suggestedName: "demo_stdio",
+      agent: "Antigravity",
+      provider: "agy",
+      file: "/home/u/.gemini/config/mcp_config.json",
+      disabled: false,
+      canToggleNative: true,
+      transport: { type: "stdio", command: "npx", args: ["-y", "demo-mcp"], env: [] },
+      valuesToEnter: [],
+    },
+    {
+      name: "native_demo",
+      suggestedName: "native_demo",
+      agent: "Antigravity",
+      provider: "agy",
+      file: "/home/u/.gemini/config/mcp_config.json",
+      disabled: false,
+      canToggleNative: true,
+      transport: { type: "stdio", command: "npx", args: [], env: [] },
+      valuesToEnter: ["API_TOKEN"],
+    },
+    {
+      name: "disabled_native",
+      suggestedName: "disabled_native",
+      agent: "Antigravity",
+      provider: "agy",
+      file: "/home/u/.gemini/config/mcp_config.json",
+      disabled: true,
+      canToggleNative: true,
+      transport: { type: "stdio", command: "node", args: ["off.js"], env: [] },
+      valuesToEnter: [],
+    },
+  ];
   const localStore = new Map();
   const sessionStore = new Map();
   const docEl = makeEl("HTML", "html");
@@ -7859,7 +7930,14 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     fetch: async (url, init = {}) => {
       const clean = String(url).split("?")[0];
       const method = init.method || "GET";
-      const reqEntry = { url: clean, fullUrl: String(url), method, hasSignal: Boolean(init?.signal), signal: init?.signal || null };
+      const reqEntry = {
+        url: clean,
+        fullUrl: String(url),
+        method,
+        body: typeof init?.body === "string" ? (() => { try { return JSON.parse(init.body); } catch { return init.body; } })() : init?.body,
+        hasSignal: Boolean(init?.signal),
+        signal: init?.signal || null,
+      };
       fetchLog.push(reqEntry);
       if (clean === "/api/bootstrap") {
         return {
@@ -7947,68 +8025,79 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
         return {
           ok: true,
           status: 200,
-          text: async () =>
-            JSON.stringify({
-              gatewayEnabled: true,
-              locked: false,
-              servers: {
-                demo_stdio: {
-                  enabled: true,
-                  transport: { type: "stdio", command: "npx", args: ["-y", "demo-mcp"], env: [] },
-                },
-                demo_oauth: {
-                  enabled: true,
-                  transport: { type: "http", url: "https://mcp.linear.app/mcp", headers: [], oauth: { enabled: true } },
-                  oauthStatus: "signed_out",
-                  signInRequired: true,
-                },
-              },
-              projectOverrides: { p1: { demo_stdio: { enabled: false } } },
-            }),
+          text: async () => JSON.stringify(mcpMockState),
         };
       }
       if (clean === "/api/mcp/discover") {
         return {
           ok: true,
           status: 200,
+          text: async () => JSON.stringify({ discovered: mcpMockDiscovered }),
+        };
+      }
+      if (/^\/api\/mcp\/native\/([^/]+)$/.test(clean) && method === "PATCH") {
+        const natName = decodeURIComponent(/^\/api\/mcp\/native\/([^/]+)$/.exec(clean)[1]);
+        const nextEnabled = Boolean(reqEntry.body?.enabled);
+        for (const srv of Object.values(mcpMockState.servers)) {
+          if (srv.nativeShadow?.name === natName) srv.nativeShadow.enabled = nextEnabled;
+        }
+        const discItem = mcpMockDiscovered.find((d) => d.name === natName);
+        if (discItem) discItem.disabled = !nextEnabled;
+        return {
+          ok: true,
+          status: 200,
           text: async () =>
             JSON.stringify({
-              discovered: [
-                {
-                  name: "chrome_devtools",
-                  displayName: "Chrome DevTools",
-                  suggestedName: "chrome_devtools",
-                  agent: "Antigravity plugin",
-                  provider: "agy",
-                  file: "/home/u/.gemini/antigravity-cli/mcp/chrome_devtools",
-                  disabled: false,
-                  readOnlyNative: true,
-                  toolCount: 33,
-                  valuesToEnter: [],
-                },
-                {
-                  name: "demo_stdio",
-                  suggestedName: "demo_stdio",
-                  agent: "Antigravity",
-                  provider: "agy",
-                  file: "/home/u/.gemini/config/mcp_config.json",
-                  disabled: false,
-                  transport: { type: "stdio", command: "npx", args: ["-y", "demo-mcp"], env: [] },
-                  valuesToEnter: [],
-                },
-                {
-                  name: "native_demo",
-                  suggestedName: "native_demo",
-                  agent: "Antigravity",
-                  provider: "agy",
-                  file: "/home/u/.gemini/config/mcp_config.json",
-                  disabled: false,
-                  transport: { type: "stdio", command: "npx", args: [], env: [] },
-                  valuesToEnter: ["API_TOKEN"],
-                },
-              ],
+              ok: true,
+              native: { ok: true, name: natName, enabled: nextEnabled, disabled: !nextEnabled },
+              state: mcpMockState,
+              discovered: mcpMockDiscovered,
             }),
         };
+      }
+      if (/^\/api\/mcp\/servers\/([^/]+)$/.test(clean)) {
+        const srvName = decodeURIComponent(/^\/api\/mcp\/servers\/([^/]+)$/.exec(clean)[1]);
+        if (method === "DELETE") {
+          delete mcpMockState.servers[srvName];
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ ok: true, state: mcpMockState, discovered: mcpMockDiscovered }),
+          };
+        }
+        if (method === "POST" || method === "PUT") {
+          const shadow = mcpMockState.servers[srvName]?.nativeShadow || undefined;
+          mcpMockState.servers[srvName] = {
+            enabled: reqEntry.body?.enabled !== false,
+            transport: reqEntry.body?.transport,
+            ...(shadow ? { nativeShadow: shadow } : {}),
+          };
+          let nativeAction = null;
+          if (method === "POST" && reqEntry.body?.disableNative?.name) {
+            const natName = reqEntry.body.disableNative.name;
+            const dItem = mcpMockDiscovered.find((d) => d.name === natName);
+            if (dItem) dItem.disabled = true;
+            mcpMockState.servers[srvName].nativeShadow = {
+              provider: "agy",
+              agent: "Antigravity",
+              name: natName,
+              enabled: false,
+              canToggleNative: true,
+            };
+            nativeAction = { action: "disable", name: natName, ok: true };
+          }
+          return {
+            ok: true,
+            status: method === "POST" ? 201 : 200,
+            text: async () =>
+              JSON.stringify({
+                ok: true,
+                state: mcpMockState,
+                discovered: mcpMockDiscovered,
+                ...(nativeAction ? { nativeAction } : {}),
+              }),
+          };
+        }
       }
       if (/^\/api\/sessions\/([^/]+)\/prompt$/.test(clean)) {
         return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, busy: true }) };
@@ -8803,9 +8892,12 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.equal(getEl("settings-summary-password").classList.contains("is-warn"), false);
     assert.equal(getEl("settings-summary-sessions").textContent, "0 active");
 
-    // 14. Settings -> MCP Servers panel, native import & edit, Built-in badge, dialog fit-content sizing, and mcp_sign_in_required toast
+    // 14. Settings -> MCP Servers panel, native takeover & shadow warning, Built-in badge, dialog fit-content sizing, and mcp_sign_in_required toast
     assert.match(stylesCss, /\.ui-dialog-wide\[open\],\s*\.ui-dialog-medium\[open\]\s*\{[^}]*height:\s*fit-content;/s);
     assert.equal(htmlIds.has("mcp-managed-count"), true);
+    assert.equal(htmlIds.has("mcp-form-disable-native-row"), true);
+    assert.equal(htmlIds.has("mcp-form-disable-native"), true);
+    assert.equal(htmlIds.has("mcp-form-disable-native-desc"), true);
 
     ex.state.projects = [{ projectId: "p1", name: "Proj One", primaryCwd: "/home/u/proj-a" }];
     ex.openSettingsView("mcp");
@@ -8813,8 +8905,10 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.equal(ex.state.activeSettingsPanel, "mcp");
     assert.equal(getEl("mcp-managed-count").textContent, "2");
     assert.equal(getEl("settings-summary-mcp-projects").textContent, "1 override");
-    assert.equal(getEl("settings-summary-mcp-discovered").textContent, "3 found");
+    assert.equal(getEl("settings-summary-mcp-discovered").textContent, "4 found");
     assert.match(getEl("mcp-servers-list").textContent, /demo_stdio/);
+    assert.match(getEl("mcp-servers-list").textContent, /Also enabled natively in Antigravity/);
+    assert.match(getEl("mcp-servers-list").textContent, /Disable native/);
     assert.match(getEl("mcp-servers-list").textContent, /demo_oauth/);
     assert.match(getEl("mcp-servers-list").textContent, /Sign-in required/);
     assert.match(getEl("mcp-discovered-list").textContent, /Chrome DevTools/);
@@ -8822,17 +8916,77 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.match(getEl("mcp-discovered-list").textContent, /Built-in/);
     assert.match(getEl("mcp-discovered-list").textContent, /Added/);
     assert.match(getEl("mcp-discovered-list").textContent, /native_demo/);
+    assert.match(getEl("mcp-discovered-list").textContent, /Enable/);
 
-    // Already-added discovered item opens Edit dialog for the existing server instead of duplicate Import
-    ex.openMcpServerDialog({ name: "demo_stdio", server: ex.state.mcpData.servers.demo_stdio });
-    assert.equal(getEl("mcp-server-dialog-title").textContent, 'Edit MCP server "demo_stdio"');
+    // Clicking Disable native dispatches PATCH /api/mcp/native/demo_stdio and clears shadow warning
+    const disableNatBtn = getEl("mcp-servers-list")
+      .querySelectorAll("button")
+      .find((b) => b.textContent === "Disable native");
+    assert.ok(disableNatBtn, "Expected Disable native button on shadowed demo_stdio card");
+    disableNatBtn.click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(
+      fetchLog.some((f) => f.method === "PATCH" && f.url === "/api/mcp/native/demo_stdio" && f.body?.enabled === false),
+      true,
+    );
+    assert.doesNotMatch(getEl("mcp-servers-list").textContent, /Disable native/);
+
+    // Deleting a managed server whose native copy is disabled offers Re-enable checkbox
+    const demoCard = getEl("mcp-servers-list")
+      .querySelectorAll(".mcp-server-card")
+      .find((c) => /demo_stdio/.test(c.textContent));
+    assert.ok(demoCard, "Expected demo_stdio server card");
+    const delBtn = demoCard
+      .querySelectorAll("button")
+      .find((b) => b.textContent === "Delete");
+    assert.ok(delBtn);
+    delBtn.click();
+    assert.match(getEl("mcp-servers-list").textContent, /Re-enable "demo_stdio" in Antigravity/);
+    const reenableCb = getEl("mcp-servers-list")
+      .querySelectorAll("input")
+      .find((i) => i.type === "checkbox" && i.parentNode?.classList?.contains("mcp-delete-reenable"));
+    assert.ok(reenableCb, "Expected Re-enable checkbox in delete confirmation");
+    assert.equal(reenableCb.checked, false);
+    reenableCb.checked = true;
+    const confirmDelBtn = getEl("mcp-servers-list")
+      .querySelectorAll("button")
+      .find((b) => b.textContent === "Delete server");
+    assert.ok(confirmDelBtn);
+    confirmDelBtn.click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(
+      fetchLog.some((f) => f.method === "DELETE" && f.url === "/api/mcp/servers/demo_stdio"),
+      true,
+    );
+    assert.equal(
+      fetchLog.some((f) => f.method === "PATCH" && f.url === "/api/mcp/native/demo_stdio" && f.body?.enabled === true),
+      true,
+    );
+
+    // Edit hides Disable native row; Import on enabled native_demo shows & checks it by default
+    ex.openMcpServerDialog({ name: "demo_oauth", server: ex.state.mcpData.servers.demo_oauth });
+    assert.equal(getEl("mcp-server-dialog-title").textContent, 'Edit MCP server "demo_oauth"');
+    assert.equal(getEl("mcp-form-disable-native-row").hidden, true);
     getEl("mcp-server-dialog").close();
 
     ex.openMcpServerDialog({ importItem: ex.state.mcpDiscovered[2] });
     assert.equal(getEl("mcp-server-dialog").open, true);
     assert.equal(getEl("mcp-form-name").value, "native_demo");
     assert.equal(getEl("mcp-form-command").value, "npx");
-    getEl("mcp-server-dialog").close();
+    assert.equal(getEl("mcp-form-disable-native-row").hidden, false);
+    assert.equal(getEl("mcp-form-disable-native").checked, true);
+    assert.match(getEl("mcp-form-disable-native-desc").textContent, /agy mcp disable native_demo/);
+    getEl("mcp-server-form").dispatchEvent({ type: "submit", preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(
+      fetchLog.some(
+        (f) =>
+          f.method === "POST" &&
+          f.url === "/api/mcp/servers/native_demo" &&
+          f.body?.disableNative?.name === "native_demo",
+      ),
+      true,
+    );
 
     assert.ok(wsInstances.length >= 1);
     wsInstances[0].emitMessage({

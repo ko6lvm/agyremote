@@ -283,6 +283,7 @@ const state = {
   mcpDiscovered: [],
   mcpSelectedProjectKey: "",
   mcpEditingName: null,
+  mcpImportNative: null,
   mcpFormTransport: "stdio",
   mcpFormEnvRows: [],
   mcpFormHeaderRows: [],
@@ -27720,20 +27721,64 @@ function renderMcpDiscoveredList() {
       btn.type = "button";
       btn.className = "secondary-btn btn-xs";
       btn.textContent = "Import";
-      btn.title = "Import into AgyRemote for per-project overrides or OpenCode";
+      btn.title = "Import into AgyRemote management";
       btn.disabled = !mutable;
       btn.addEventListener("click", () => {
         openMcpServerDialog({
           importItem: item,
         });
       });
-      actionWrap.appendChild(btn);
+      if (item.canToggleNative && item.disabled) {
+        const enableBtn = document.createElement("button");
+        enableBtn.type = "button";
+        enableBtn.className = "secondary-btn btn-xs";
+        enableBtn.textContent = "Enable";
+        enableBtn.title = "Re-enable native Antigravity copy via agy mcp enable";
+        enableBtn.disabled = !mutable;
+        enableBtn.addEventListener("click", () => {
+          enableBtn.disabled = true;
+          void toggleNativeAntigravityMcp(item.name, true);
+        });
+        actionWrap.append(enableBtn, btn);
+      } else {
+        actionWrap.appendChild(btn);
+      }
     }
 
     card.append(info, actionWrap);
     frag.appendChild(card);
   }
   listEl.replaceChildren(frag);
+}
+
+async function toggleNativeAntigravityMcp(nativeName, enabled) {
+  const targetNodeId = getMcpTargetNodeId();
+  try {
+    const res = await apiFetch(
+      appendNodeIdQuery(`/api/mcp/native/${encodeURIComponent(nativeName)}`, targetNodeId),
+      {
+        method: "PATCH",
+        body: { provider: "agy", enabled: Boolean(enabled) },
+      },
+    );
+    if (res?.state) state.mcpData = res.state;
+    if (Array.isArray(res?.discovered)) state.mcpDiscovered = res.discovered;
+    renderMcpPanel();
+    showToast(
+      enabled
+        ? `Re-enabled native Antigravity copy of "${nativeName}"`
+        : `Disabled native "${nativeName}" (applies to new/reloaded sessions)`,
+    );
+    return true;
+  } catch (err) {
+    renderMcpPanel();
+    if (err?.status === 404 && isMissingRoute404(err)) {
+      showToast("Update or restart this device's AgyRemote service to toggle native MCPs.");
+    } else {
+      showToast(err?.message || "Failed to update native MCP server");
+    }
+    return false;
+  }
 }
 
 function renderMcpPanel() {
@@ -27908,12 +27953,50 @@ function renderMcpPanel() {
 
         card.append(head, meta);
 
+        if (srv.nativeShadow?.enabled === true) {
+          const shadowRow = document.createElement("div");
+          shadowRow.className = "mcp-native-shadow-row";
+          const shadowMsg = document.createElement("span");
+          shadowMsg.className = "mcp-native-shadow-msg";
+          if (srv.nativeShadow.canToggleNative) {
+            shadowMsg.textContent =
+              srv.enabled === false
+                ? "Still enabled natively in Antigravity — agent still sees it."
+                : "Also enabled natively in Antigravity — toggle and project overrides won't apply.";
+            const disBtn = document.createElement("button");
+            disBtn.type = "button";
+            disBtn.className = "secondary-btn btn-xs";
+            disBtn.textContent = "Disable native";
+            disBtn.disabled = !mutable;
+            disBtn.addEventListener("click", () => {
+              disBtn.disabled = true;
+              void toggleNativeAntigravityMcp(srv.nativeShadow.name, false);
+            });
+            shadowRow.append(shadowMsg, disBtn);
+          } else {
+            shadowMsg.textContent = `Also enabled natively in ${srv.nativeShadow.agent || "agent config"} (read-only).`;
+            shadowRow.appendChild(shadowMsg);
+          }
+          card.appendChild(shadowRow);
+        }
+
         if (state.mcpPendingDeleteName === name) {
           const confirmRow = document.createElement("div");
           confirmRow.className = "device-revoke-confirm";
           const msg = document.createElement("span");
           msg.className = "device-revoke-confirm-msg";
           msg.textContent = `Delete "${name}" and any stored secrets/OAuth tokens on this device?`;
+          let reenableCb = null;
+          let reenableLabel = null;
+          if (srv.nativeShadow?.canToggleNative && srv.nativeShadow.enabled === false) {
+            reenableLabel = document.createElement("label");
+            reenableLabel.className = "mcp-delete-reenable";
+            reenableCb = document.createElement("input");
+            reenableCb.type = "checkbox";
+            const reenableTxt = document.createElement("span");
+            reenableTxt.textContent = `Re-enable "${srv.nativeShadow.name}" in Antigravity`;
+            reenableLabel.append(reenableCb, reenableTxt);
+          }
           const btns = document.createElement("div");
           btns.className = "device-revoke-confirm-actions";
           const cancelBtn = document.createElement("button");
@@ -27929,6 +28012,7 @@ function renderMcpPanel() {
           confirmBtn.className = "danger-btn";
           confirmBtn.textContent = "Delete server";
           confirmBtn.addEventListener("click", async () => {
+            const nativeNameToReenable = reenableCb?.checked ? srv.nativeShadow.name : "";
             confirmBtn.disabled = true;
             try {
               const res = await apiFetch(
@@ -27937,15 +28021,41 @@ function renderMcpPanel() {
               );
               state.mcpPendingDeleteName = null;
               if (res?.state) state.mcpData = res.state;
-              renderMcpPanel();
-              showToast(`Deleted MCP server "${name}"`);
+              if (Array.isArray(res?.discovered)) state.mcpDiscovered = res.discovered;
+              if (nativeNameToReenable) {
+                try {
+                  const natRes = await apiFetch(
+                    appendNodeIdQuery(
+                      `/api/mcp/native/${encodeURIComponent(nativeNameToReenable)}`,
+                      targetNodeId,
+                    ),
+                    { method: "PATCH", body: { provider: "agy", enabled: true } },
+                  );
+                  if (natRes?.state) state.mcpData = natRes.state;
+                  if (Array.isArray(natRes?.discovered)) state.mcpDiscovered = natRes.discovered;
+                  renderMcpPanel();
+                  showToast(`Deleted "${name}" and re-enabled native "${nativeNameToReenable}"`);
+                } catch (natErr) {
+                  renderMcpPanel();
+                  showToast(
+                    `Deleted "${name}", but couldn't re-enable native copy: ${natErr?.message || "request failed"}`,
+                  );
+                }
+              } else {
+                renderMcpPanel();
+                showToast(`Deleted MCP server "${name}"`);
+              }
             } catch (err) {
               showToast(err?.message || "Failed to delete server");
               confirmBtn.disabled = false;
             }
           });
           btns.append(cancelBtn, confirmBtn);
-          confirmRow.append(msg, btns);
+          if (reenableLabel) {
+            confirmRow.append(msg, reenableLabel, btns);
+          } else {
+            confirmRow.append(msg, btns);
+          }
           card.appendChild(confirmRow);
         }
 
@@ -28148,6 +28258,23 @@ function openMcpServerDialog({ name = "", server = null, importItem = null } = {
 
   renderMcpFormKvRows("mcp-form-env-rows", state.mcpFormEnvRows, "VAR_NAME");
   renderMcpFormKvRows("mcp-form-header-rows", state.mcpFormHeaderRows, "Authorization");
+
+  const disableNativeRow = document.getElementById("mcp-form-disable-native-row");
+  const disableNativeCb = document.getElementById("mcp-form-disable-native");
+  const disableNativeDesc = document.getElementById("mcp-form-disable-native-desc");
+  if (!isEdit && importItem?.canToggleNative && !importItem.disabled) {
+    state.mcpImportNative = { provider: "agy", name: importItem.name };
+    if (disableNativeRow) disableNativeRow.hidden = false;
+    if (disableNativeCb) disableNativeCb.checked = true;
+    if (disableNativeDesc) {
+      disableNativeDesc.textContent = `Runs agy mcp disable ${importItem.name} so AgyRemote controls it`;
+    }
+  } else {
+    state.mcpImportNative = null;
+    if (disableNativeRow) disableNativeRow.hidden = true;
+    if (disableNativeCb) disableNativeCb.checked = false;
+  }
+
   dlg.showModal?.();
 }
 
@@ -28383,6 +28510,17 @@ document.getElementById("mcp-server-form")?.addEventListener("submit", async (e)
     };
   }
 
+  if (
+    !state.mcpEditingName &&
+    state.mcpImportNative &&
+    document.getElementById("mcp-form-disable-native")?.checked
+  ) {
+    payload.disableNative = {
+      provider: state.mcpImportNative.provider,
+      name: state.mcpImportNative.name,
+    };
+  }
+
   if (errEl) {
     errEl.hidden = true;
     errEl.textContent = "";
@@ -28397,9 +28535,17 @@ document.getElementById("mcp-server-form")?.addEventListener("submit", async (e)
       },
     );
     if (res?.state) state.mcpData = res.state;
+    if (Array.isArray(res?.discovered)) state.mcpDiscovered = res.discovered;
+    state.mcpImportNative = null;
     document.getElementById("mcp-server-dialog")?.close?.();
     renderMcpPanel();
-    showToast(`Saved MCP server "${name}"`);
+    if (res?.nativeAction?.ok === true) {
+      showToast(`Imported "${name}" and disabled native Antigravity copy`);
+    } else if (res?.nativeAction?.ok === false) {
+      showToast(`Saved "${name}", but couldn't disable native copy: ${res.nativeAction.error}`);
+    } else {
+      showToast(`Saved MCP server "${name}"`);
+    }
   } catch (err) {
     if (errEl) {
       errEl.hidden = false;

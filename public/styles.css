@@ -12817,3 +12817,27 @@ body.is-swiping-drawer .drawer-backdrop {
   text-decoration: none;
 }
 
+.mcp-native-shadow-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding-top: 8px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mcp-native-shadow-msg {
+  font-size: 12px;
+  color: var(--amber);
+  line-height: 1.4;
+}
+
+.mcp-delete-reenable {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+

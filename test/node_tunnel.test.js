@@ -248,6 +248,7 @@ test("isAllowedSpokeHttpRoute allows per-device MCP management routes and blocks
     ["PUT", "/api/mcp/servers/linear"],
     ["DELETE", "/api/mcp/servers/linear"],
     ["PATCH", "/api/mcp/servers/linear/enabled"],
+    ["PATCH", "/api/mcp/native/kicad"],
     ["PUT", "/api/mcp/projects/proj_1/servers/linear"],
     ["POST", "/api/mcp/servers/linear/oauth/start"],
     ["POST", "/api/mcp/servers/linear/oauth/complete"],
@@ -263,6 +264,8 @@ test("isAllowedSpokeHttpRoute allows per-device MCP management routes and blocks
     ["GET", "/api/mcp/settings"],
     ["DELETE", "/api/mcp"],
     ["GET", "/api/mcp/servers/linear/extra/segment"],
+    ["GET", "/api/mcp/native/kicad"],
+    ["PATCH", "/api/mcp/native/kicad/extra"],
     ["POST", "/api/mcp/servers/linear/oauth/unknown"],
   ]) {
     assert.equal(isAllowedSpokeHttpRoute(method, blocked), false, `Expected blocked route: ${method} ${blocked}`);

@@ -11,6 +11,8 @@ import {
   discoverNativeMcpServers,
   expandMcpEnvironmentReferences,
   readAntigravityProfileMcpNames,
+  readAntigravityUserMcpStatuses,
+  setNativeAntigravityMcpEnabled,
   suggestMcpServerName,
   validateMcpServerName,
   validateMcpServerUrl,
@@ -409,6 +411,10 @@ test("readAntigravityProfileMcpNames and discoverNativeMcpServers scan read-only
     const byName = new Map(discovered.map((d) => [d.name, d]));
 
     assert.equal(byName.has("hidden"), false);
+    assert.equal(byName.get("sqlite")?.canToggleNative, true);
+    assert.equal(Boolean(byName.get("chrome_devtools")?.canToggleNative), false);
+    assert.equal(Boolean(byName.get("docs")?.canToggleNative), false);
+    assert.equal(Boolean(byName.get("repo_grep")?.canToggleNative), false);
     assert.equal(byName.get("sqlite")?.transport?.command, "mcp-sqlite");
     const sqliteDbPass = byName.get("sqlite")?.transport?.env?.find((v) => v.name === "DB_PASS");
     assert.equal(sqliteDbPass?.sensitive, true);
@@ -454,6 +460,148 @@ test("readAntigravityProfileMcpNames and discoverNativeMcpServers scan read-only
     // Verify native files were never modified
     assert.equal(fs.readFileSync(agyCfgPath, "utf8"), agyRaw);
     assert.equal(fs.readFileSync(ocCfgPath, "utf8"), ocRaw);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("McpStore.getNativeShadowMap and setNativeAntigravityMcpEnabled detect shadows, validate names, and run agy mcp", async () => {
+  const tmpDir = makeTempDir();
+  try {
+    const configDir = path.join(tmpDir, ".config", "agyremote");
+    const geminiConfig = path.join(tmpDir, ".gemini", "config");
+    const pluginsDir = path.join(geminiConfig, "plugins");
+    const opencodeDir = path.join(tmpDir, ".config", "opencode");
+    fs.mkdirSync(path.join(pluginsDir, "plug_one"), { recursive: true });
+    fs.mkdirSync(opencodeDir, { recursive: true });
+
+    const agyCfgPath = path.join(geminiConfig, "mcp_config.json");
+    const writeAgyCfg = (serversMap) => {
+      fs.writeFileSync(agyCfgPath, JSON.stringify({ mcpServers: serversMap }, null, 2));
+    };
+    writeAgyCfg({
+      kicad: { command: "node", args: ["kicad.js"] },
+      "My Server!": { command: "npx", args: ["-y", "my-srv"] },
+      turned_off: { command: "off-mcp", disabled: true },
+    });
+    fs.writeFileSync(path.join(geminiConfig, "config.json"), JSON.stringify({ plugins: { plug_one: { enabled: true } } }));
+    fs.writeFileSync(
+      path.join(pluginsDir, "plug_one", "mcp_config.json"),
+      JSON.stringify({ mcpServers: { docs: { url: "https://docs.example.com/mcp" } } }),
+    );
+    fs.writeFileSync(
+      path.join(opencodeDir, "opencode.json"),
+      `{ "mcp": { "oc_only": { "type": "remote", "url": "https://oc.example.com/mcp", "enabled": true } } }`,
+    );
+
+    const calls = [];
+    const fakeExec = async (_cmd, args) => {
+      calls.push(args);
+      const raw = JSON.parse(fs.readFileSync(agyCfgPath, "utf8"));
+      if (args[0] === "mcp" && args[1] === "disable" && raw.mcpServers[args[2]]) {
+        raw.mcpServers[args[2]].disabled = true;
+      } else if (args[0] === "mcp" && args[1] === "enable" && raw.mcpServers[args[2]]) {
+        raw.mcpServers[args[2]].disabled = false;
+      } else if (args[2] === "fail_case") {
+        const err = new Error("exit 1");
+        err.stderr = "boom";
+        throw err;
+      }
+      fs.writeFileSync(agyCfgPath, JSON.stringify(raw, null, 2));
+      return { stdout: "", stderr: "" };
+    };
+
+    const store = new McpStore({
+      configDir,
+      homeDir: tmpDir,
+      getAgyBin: () => process.execPath,
+      execFileFn: fakeExec,
+    });
+    store.saveServer("kicad", { enabled: false, transport: { type: "stdio", command: "node", args: ["kicad.js"] } });
+    store.saveServer("my-server-", { enabled: true, transport: { type: "stdio", command: "npx", args: ["-y", "my-srv"] } });
+    store.saveServer("turned_off", { enabled: true, transport: { type: "stdio", command: "off-mcp" } });
+    store.saveServer("plug_one_docs", { enabled: true, transport: { type: "http", url: "https://docs.example.com/mcp" } });
+    store.saveServer("oc_only", { enabled: true, transport: { type: "http", url: "https://oc.example.com/mcp" } });
+    store.saveServer("agyremote_only", { enabled: true, transport: { type: "http", url: "https://only.example.com/mcp" } });
+
+    const statuses = readAntigravityUserMcpStatuses({ homeDir: tmpDir });
+    assert.equal(statuses.get("kicad")?.disabled, false);
+    assert.equal(statuses.get("turned_off")?.disabled, true);
+
+    const shadows = store.getNativeShadowMap();
+    assert.deepEqual(shadows.kicad, {
+      provider: "agy",
+      agent: "Antigravity",
+      name: "kicad",
+      enabled: true,
+      canToggleNative: true,
+    });
+    assert.deepEqual(shadows["my-server-"], {
+      provider: "agy",
+      agent: "Antigravity",
+      name: "My Server!",
+      enabled: true,
+      canToggleNative: true,
+    });
+    assert.deepEqual(shadows.turned_off, {
+      provider: "agy",
+      agent: "Antigravity",
+      name: "turned_off",
+      enabled: false,
+      canToggleNative: true,
+    });
+    assert.deepEqual(shadows.plug_one_docs, {
+      provider: "agy",
+      agent: "Antigravity plugin",
+      name: "plug_one_docs",
+      enabled: true,
+      canToggleNative: false,
+    });
+    assert.deepEqual(shadows.oc_only, {
+      provider: "opencode",
+      agent: "OpenCode",
+      name: "oc_only",
+      enabled: true,
+      canToggleNative: false,
+    });
+    assert.equal(shadows.agyremote_only, undefined);
+
+    // Invalid and missing names are rejected before spawning CLI
+    for (const bad of ["", "-flag", "bad;cmd", "bad&cmd"]) {
+      await assert.rejects(
+        () => store.setNativeAntigravityMcpEnabled({ name: bad, enabled: false }),
+        (err) => err?.statusCode === 400,
+      );
+    }
+    await assert.rejects(
+      () => store.setNativeAntigravityMcpEnabled({ name: "nonexistent", enabled: false }),
+      (err) => err?.statusCode === 404,
+    );
+
+    const disRes = await store.setNativeAntigravityMcpEnabled({ name: "kicad", enabled: false });
+    assert.deepEqual(disRes, { ok: true, name: "kicad", enabled: false, disabled: true });
+    assert.deepEqual(calls.at(-1), ["mcp", "disable", "kicad"]);
+    assert.equal(store.getNativeShadowMap().kicad?.enabled, false);
+
+    const enRes = await store.setNativeAntigravityMcpEnabled({ name: "kicad", enabled: true });
+    assert.deepEqual(enRes, { ok: true, name: "kicad", enabled: true, disabled: false });
+    assert.deepEqual(calls.at(-1), ["mcp", "enable", "kicad"]);
+
+    await assert.rejects(
+      () =>
+        setNativeAntigravityMcpEnabled({
+          name: "kicad",
+          enabled: false,
+          homeDir: tmpDir,
+          agyBin: process.execPath,
+          execFileFn: async () => {
+            const e = new Error("cmd failed");
+            e.stderr = "permission denied";
+            throw e;
+          },
+        }),
+      (err) => err?.statusCode === 502 && /permission denied/.test(err.message),
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

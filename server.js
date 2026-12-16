@@ -386,6 +386,10 @@ export function createAppServer(opts = {}) {
       configDir: getConfigDir(configOpts),
       homeDir: opts.homeDir,
       geminiRoot: opts.geminiRoot,
+      getAgyBin: () => currentConfig.agyBin,
+      ...(opts.mcpExecFileFn || opts.execFileFn
+        ? { execFileFn: opts.mcpExecFileFn || opts.execFileFn }
+        : {}),
     });
   const mcpOAuth =
     opts.mcpOAuth ||
@@ -2354,8 +2358,11 @@ export function createAppServer(opts = {}) {
   function buildMcpPublicState() {
     const snap = mcpStore.getPublicSnapshot();
     const signInReq = mcpGateway.getSignInRequiredMap();
+    const nativeShadows =
+      typeof mcpStore.getNativeShadowMap === "function" ? mcpStore.getNativeShadowMap() : {};
     const enrichedServers = {};
     for (const [name, srv] of Object.entries(snap.servers)) {
+      const shadowMeta = nativeShadows[name] ? { nativeShadow: nativeShadows[name] } : {};
       if (srv.transport?.type === "http") {
         const tok = mcpStore.getOAuthToken(name);
         const now = Date.now();
@@ -2370,9 +2377,13 @@ export function createAppServer(opts = {}) {
           oauthExpiresAt: tok?.expiresAt ?? null,
           oauthHasRefresh: Boolean(tok?.refreshToken),
           signInRequired: Boolean(signInReq[name]),
+          ...shadowMeta,
         };
       } else {
-        enrichedServers[name] = srv;
+        enrichedServers[name] = {
+          ...srv,
+          ...shadowMeta,
+        };
       }
     }
     return {
@@ -5913,6 +5924,53 @@ export function createAppServer(opts = {}) {
           return;
         }
 
+        const mcpNativeMatch = /^\/api\/mcp\/native\/([^/]+)$/.exec(pathname);
+        if (mcpNativeMatch && method === "PATCH") {
+          const nativeName = decodeMcpPathParam(mcpNativeMatch[1]);
+          const body = await readJsonBody(req);
+          const targetNodeId = resolveTargetNodeId(req, urlObj, { explicitNodeId: body?.nodeId });
+          if (targetNodeId) {
+            const forwarded = await forwardMcpToSpoke(targetNodeId, "PATCH", {
+              provider: body?.provider || "agy",
+              enabled: Boolean(body?.enabled),
+            });
+            if (forwarded) sendJson(res, forwarded.status, forwarded.data, {}, req);
+            return;
+          }
+          assertUnlockedMcp();
+          const provider = String(body?.provider || "agy").trim().toLowerCase();
+          if (provider !== "agy") {
+            sendJson(
+              res,
+              400,
+              { error: "Only Antigravity native MCP servers can be toggled via agy CLI" },
+              {},
+              req,
+            );
+            return;
+          }
+          const nativeResult = await mcpStore.setNativeAntigravityMcpEnabled({
+            name: nativeName,
+            enabled: Boolean(body?.enabled),
+            agyBin: currentConfig.agyBin,
+          });
+          mcpGateway.serverChanged(nativeName);
+          mcpGateway.policyChanged();
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              native: nativeResult,
+              state: buildMcpPublicState(),
+              discovered: mcpStore.discoverNativeServers(),
+            },
+            {},
+            req,
+          );
+          return;
+        }
+
         const mcpEnabledMatch = /^\/api\/mcp\/servers\/([^/]+)\/enabled$/.exec(pathname);
         if (mcpEnabledMatch && method === "PATCH") {
           const srvName = decodeMcpPathParam(mcpEnabledMatch[1]);
@@ -6032,10 +6090,44 @@ export function createAppServer(opts = {}) {
               mcpGateway.serverChanged(body.renameFrom);
             }
             mcpGateway.policyChanged();
+            let nativeAction = null;
+            if (
+              method === "POST" &&
+              body?.disableNative &&
+              typeof body.disableNative === "object" &&
+              String(body.disableNative.provider || "agy").trim().toLowerCase() === "agy" &&
+              typeof body.disableNative.name === "string" &&
+              body.disableNative.name.trim()
+            ) {
+              const targetNativeName = body.disableNative.name.trim();
+              try {
+                await mcpStore.setNativeAntigravityMcpEnabled({
+                  name: targetNativeName,
+                  enabled: false,
+                  agyBin: currentConfig.agyBin,
+                });
+                mcpGateway.serverChanged(targetNativeName);
+                mcpGateway.policyChanged();
+                nativeAction = { action: "disable", name: targetNativeName, ok: true };
+              } catch (err) {
+                nativeAction = {
+                  action: "disable",
+                  name: targetNativeName,
+                  ok: false,
+                  error: err?.message || "Failed to disable native MCP server",
+                };
+              }
+            }
             sendJson(
               res,
               method === "POST" ? 201 : 200,
-              { ok: true, server: saved, state: buildMcpPublicState() },
+              {
+                ok: true,
+                server: saved,
+                state: buildMcpPublicState(),
+                discovered: mcpStore.discoverNativeServers(),
+                ...(nativeAction ? { nativeAction } : {}),
+              },
               {},
               req,
             );
@@ -6053,7 +6145,17 @@ export function createAppServer(opts = {}) {
             mcpStore.deleteServer(srvName);
             mcpGateway.serverChanged(srvName);
             mcpGateway.policyChanged();
-            sendJson(res, 200, { ok: true, state: buildMcpPublicState() }, {}, req);
+            sendJson(
+              res,
+              200,
+              {
+                ok: true,
+                state: buildMcpPublicState(),
+                discovered: mcpStore.discoverNativeServers(),
+              },
+              {},
+              req,
+            );
             return;
           }
         }
