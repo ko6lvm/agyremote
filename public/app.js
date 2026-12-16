@@ -9178,9 +9178,14 @@ function createMessageCopyButton({ text, label = "Copy", copiedLabel = "Copied" 
   return btn;
 }
 
+function isEmptyUserPromptText(raw) {
+  const t = String(raw || "").trim();
+  return !t || t === "(Attached context)";
+}
+
 function getUserMessageCopyText(msg) {
   const txt = String(msg?.text || "").trim();
-  if (txt) return txt;
+  if (txt && txt !== "(Attached context)") return txt;
   return (msg?.chips || [])
     .map((c) => c?.label || "")
     .filter(Boolean)
@@ -9862,6 +9867,68 @@ function buildUserPreviewMarkdown(rawText) {
   return truncated ? `${preview}…` : preview;
 }
 
+function resolveUserMediaImageUrl(rawPath, { sessionId = "" } = {}) {
+  let clean = String(rawPath || "").trim();
+  if (!clean || clean.includes("\0")) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean) && !/^file:\/\//i.test(clean)) {
+    return null;
+  }
+  const trimMatch = /^(.+\.(?:png|jpe?g|gif|webp|avif|svg|bmp|ico))(?:[?#].*)?$/i.exec(clean);
+  if (trimMatch) clean = trimMatch[1].trim();
+  if (!clean || !MD_IMAGE_EXT_RE.test(clean)) return null;
+
+  const sid = sessionId || state.activeChatId || "";
+  const sessObj = sid
+    ? state.loadedCache.get(sid) ||
+      (state.activeSession?.sessionId === sid ? state.activeSession : null)
+    : state.activeSession;
+  const cwd = sessObj ? sessObj.cwd || "" : getActiveCwd();
+  const nodeId = sessObj ? getSessionNodeId(sessObj) : getActiveNodeId();
+  const source = clean.startsWith("artifacts/") ? "artifacts" : "workspace";
+  const url = appendNodeIdQuery(
+    `/api/workspace/raw?cwd=${encodeURIComponent(cwd)}&sessionId=${encodeURIComponent(sid)}&path=${encodeURIComponent(clean)}&source=${encodeURIComponent(source)}`,
+    nodeId,
+  );
+  return { src: url, openHref: url };
+}
+
+function buildUserMediaImageNode({ src, openHref = "", altText = "" } = {}) {
+  const wrap = document.createElement("span");
+  wrap.className = "md-image-wrap msg-user-media-item";
+
+  const img = document.createElement("img");
+  img.className = "md-image msg-user-media-img";
+  img.src = src;
+  img.alt = String(altText || "Uploaded image");
+  if (altText) img.title = String(altText);
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.addEventListener("error", () => {
+    wrap.classList.add("is-broken");
+    if (!wrap.querySelector(".md-image-fallback")) {
+      const fb = document.createElement("span");
+      fb.className = "md-image-fallback";
+      fb.textContent = altText ? `[Image unavailable: ${altText}]` : "[Image unavailable]";
+      wrap.appendChild(fb);
+    }
+  });
+
+  if (openHref) {
+    const link = document.createElement("a");
+    link.className = "md-image-link";
+    link.href = openHref;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.title = altText || "Open full image";
+    link.appendChild(img);
+    wrap.appendChild(link);
+  } else {
+    wrap.appendChild(img);
+  }
+
+  return wrap;
+}
+
 function buildMessageEl(msg, { sessionId = "", isLastAssistant = false, isStreaming = false, fallbackChecklist = null } = {}) {
   if (msg.role === "fork_banner") {
     return buildForkBannerEl(msg, {
@@ -9889,10 +9956,69 @@ function buildMessageEl(msg, { sessionId = "", isLastAssistant = false, isStream
     if (msg.id) div.dataset.msgId = msg.id;
     const body = document.createElement("div");
     body.className = "msg-user-body";
+
+    const rawText = String(msg.text || "");
+    const rawTrimmed = rawText.trim();
     const visibleChips = (msg.chips || []).filter(
-      (ch) => !(ch.kind === "command" && userTextContainsCommand(msg.text, ch.label)),
+      (ch) => !(ch.kind === "command" && userTextContainsCommand(rawText, ch.label)),
     );
-    if (visibleChips.length || msg.attachments?.length) {
+
+    const renderedMediaEls = [];
+    const fallbackMediaChips = [];
+    const renderedMediaNames = new Set();
+    for (const item of Array.isArray(msg.media) ? msg.media : []) {
+      if (!item || typeof item !== "object") continue;
+      const itemName = String(item.name || "").trim();
+      const rawDataUrl = typeof item.dataUrl === "string" ? item.dataUrl.trim() : "";
+      const hasSafeDataUrl = Boolean(rawDataUrl && SAFE_DATA_IMAGE_RE.test(rawDataUrl));
+      const resolvedUrl =
+        !hasSafeDataUrl && item.path
+          ? resolveUserMediaImageUrl(item.path, { sessionId })
+          : null;
+      if (hasSafeDataUrl) {
+        renderedMediaEls.push(
+          buildUserMediaImageNode({
+            src: rawDataUrl.replace(/\s+/g, ""),
+            openHref: "",
+            altText: itemName || "Uploaded image",
+          }),
+        );
+        if (itemName) renderedMediaNames.add(itemName);
+      } else if (resolvedUrl) {
+        renderedMediaEls.push(
+          buildUserMediaImageNode({
+            src: resolvedUrl.src,
+            openHref: resolvedUrl.openHref,
+            altText: itemName || "Uploaded image",
+          }),
+        );
+        if (itemName) renderedMediaNames.add(itemName);
+      } else {
+        const label = itemName || (item.mimeType ? `image (${item.mimeType})` : "Image attachment");
+        if (!fallbackMediaChips.includes(label)) fallbackMediaChips.push(label);
+      }
+    }
+
+    if (renderedMediaEls.length) {
+      const mediaWrap = document.createElement("div");
+      mediaWrap.className = renderedMediaEls.length > 1 ? "msg-user-media is-grid" : "msg-user-media";
+      for (const el of renderedMediaEls) {
+        mediaWrap.appendChild(el);
+      }
+      body.appendChild(mediaWrap);
+    }
+
+    const attachmentChips = [];
+    for (const lbl of fallbackMediaChips) {
+      if (lbl && !attachmentChips.includes(lbl)) attachmentChips.push(lbl);
+    }
+    for (const a of msg.attachments || []) {
+      const cleanA = String(a || "").trim();
+      if (!cleanA || renderedMediaNames.has(cleanA) || attachmentChips.includes(cleanA)) continue;
+      attachmentChips.push(cleanA);
+    }
+
+    if (visibleChips.length || attachmentChips.length) {
       const chipsWrap = document.createElement("div");
       chipsWrap.className = "msg-user-chips";
       for (const ch of visibleChips) {
@@ -9901,7 +10027,7 @@ function buildMessageEl(msg, { sessionId = "", isLastAssistant = false, isStream
         c.textContent = ch.label;
         chipsWrap.appendChild(c);
       }
-      for (const a of msg.attachments || []) {
+      for (const a of attachmentChips) {
         const c = document.createElement("span");
         c.className = "chip";
         c.textContent = a;
@@ -9910,52 +10036,64 @@ function buildMessageEl(msg, { sessionId = "", isLastAssistant = false, isStream
       body.appendChild(chipsWrap);
     }
 
-    const collapseInfo = getUserCollapseInfo(msg.text);
-    const collapseKey = `${sessionId || "s"}:${msg.id || String(msg.text || "").slice(0, 40)}`;
-    let isExpanded = !collapseInfo.collapsible || Boolean(state.expandedUserMessages.get(collapseKey));
-    const mdOpts = {
-      preserveLineBreaks: true,
-      highlightSlash: true,
-      allowedSlashCommands: getKnownSlashCommandSet(msg.chips),
-    };
-    const txt = document.createElement("div");
-    txt.className = "prose msg-user-prose";
-    txt.appendChild(
-      renderMarkdownToFragment(
-        isExpanded ? msg.text : buildUserPreviewMarkdown(msg.text),
-        mdOpts,
-      ),
-    );
-    body.appendChild(txt);
+    const suppressPlaceholderText =
+      rawTrimmed === "(Attached context)" &&
+      (renderedMediaEls.length > 0 || attachmentChips.length > 0 || visibleChips.length > 0);
+    const displayText = suppressPlaceholderText ? "" : rawText;
 
-    if (collapseInfo.collapsible) {
-      div.classList.add("is-collapsible");
-      div.classList.toggle("is-collapsed", !isExpanded);
-      const toggleBtn = document.createElement("button");
-      toggleBtn.type = "button";
-      toggleBtn.className = "msg-user-collapse-btn";
-      const collapsedLabel =
-        collapseInfo.lineCount >= USER_COLLAPSE_MIN_LINES
-          ? `▾ Show all · ${collapseInfo.lineCount} lines`
-          : `▾ Show more · ${formatTurnTokensCompact(collapseInfo.charCount)} chars`;
-      toggleBtn.textContent = isExpanded ? "▴ Show less" : collapsedLabel;
-      toggleBtn.setAttribute("aria-expanded", String(isExpanded));
-      toggleBtn.addEventListener("click", () => {
-        const anchor = beginBottomScrollAnchor(div);
-        isExpanded = !isExpanded;
-        state.expandedUserMessages.set(collapseKey, isExpanded);
+    if (displayText.trim()) {
+      const collapseInfo = getUserCollapseInfo(displayText);
+      const collapseKey = `${sessionId || "s"}:${msg.id || String(displayText || "").slice(0, 40)}`;
+      let isExpanded = !collapseInfo.collapsible || Boolean(state.expandedUserMessages.get(collapseKey));
+      const mdOpts = {
+        preserveLineBreaks: true,
+        highlightSlash: true,
+        allowedSlashCommands: getKnownSlashCommandSet(msg.chips),
+      };
+      const txt = document.createElement("div");
+      txt.className = "prose msg-user-prose";
+      txt.appendChild(
+        renderMarkdownToFragment(
+          isExpanded ? displayText : buildUserPreviewMarkdown(displayText),
+          mdOpts,
+        ),
+      );
+      body.appendChild(txt);
+
+      if (collapseInfo.collapsible) {
+        div.classList.add("is-collapsible");
         div.classList.toggle("is-collapsed", !isExpanded);
-        toggleBtn.setAttribute("aria-expanded", String(isExpanded));
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "msg-user-collapse-btn";
+        const collapsedLabel =
+          collapseInfo.lineCount >= USER_COLLAPSE_MIN_LINES
+            ? `▾ Show all · ${collapseInfo.lineCount} lines`
+            : `▾ Show more · ${formatTurnTokensCompact(collapseInfo.charCount)} chars`;
         toggleBtn.textContent = isExpanded ? "▴ Show less" : collapsedLabel;
-        txt.replaceChildren(
-          renderMarkdownToFragment(
-            isExpanded ? msg.text : buildUserPreviewMarkdown(msg.text),
-            mdOpts,
-          ),
-        );
-        anchor.snap(isExpanded ? "open" : "close");
-      });
-      body.appendChild(toggleBtn);
+        toggleBtn.setAttribute("aria-expanded", String(isExpanded));
+        toggleBtn.addEventListener("click", () => {
+          const anchor = beginBottomScrollAnchor(div);
+          isExpanded = !isExpanded;
+          state.expandedUserMessages.set(collapseKey, isExpanded);
+          div.classList.toggle("is-collapsed", !isExpanded);
+          toggleBtn.setAttribute("aria-expanded", String(isExpanded));
+          toggleBtn.textContent = isExpanded ? "▴ Show less" : collapsedLabel;
+          txt.replaceChildren(
+            renderMarkdownToFragment(
+              isExpanded ? displayText : buildUserPreviewMarkdown(displayText),
+              mdOpts,
+            ),
+          );
+          anchor.snap(isExpanded ? "open" : "close");
+        });
+        body.appendChild(toggleBtn);
+      }
+    } else if (!renderedMediaEls.length && !visibleChips.length && !attachmentChips.length) {
+      const fb = document.createElement("div");
+      fb.className = "prose msg-user-prose msg-user-empty-fallback";
+      fb.textContent = "(Attached context)";
+      body.appendChild(fb);
     }
 
     div.appendChild(body);
@@ -20649,33 +20787,72 @@ async function cancelActiveTurn() {
 
 const EPHEMERAL_LIVE_MSG_ID_RE = /^(?:msg-\d+|optimistic-[a-z0-9-]+)$/i;
 
+function mergeMediaPreviewOntoServerMsg(prevMsg, serverMsg) {
+  if (!prevMsg) return serverMsg;
+  if (Array.isArray(prevMsg.media) && prevMsg.media.length) {
+    const serverMedia = Array.isArray(serverMsg.media) ? serverMsg.media : [];
+    const mergedMedia = serverMedia.length
+      ? serverMedia.map((item, idx) => {
+          if (!item || typeof item !== "object") return item;
+          if (item.path || item.dataUrl) return item;
+          const prevItem =
+            prevMsg.media[idx] ||
+            prevMsg.media.find((pm) => pm?.name && item.name && pm.name === item.name);
+          return prevItem?.dataUrl ? { ...item, dataUrl: prevItem.dataUrl } : item;
+        })
+      : prevMsg.media.map((pm) => ({ ...pm }));
+    const mediaNames = new Set(
+      mergedMedia.map((m) => String(m?.name || "").trim()).filter(Boolean),
+    );
+    const filteredAtts = Array.isArray(serverMsg.attachments)
+      ? serverMsg.attachments.filter((a) => !mediaNames.has(String(a || "").trim()))
+      : prevMsg.attachments;
+    return {
+      ...serverMsg,
+      ...(isEmptyUserPromptText(serverMsg.text) ? { text: "" } : {}),
+      media: mergedMedia,
+      attachments: Array.isArray(filteredAtts) ? filteredAtts : [],
+    };
+  }
+  if (isEmptyUserPromptText(serverMsg.text) && !isEmptyUserPromptText(prevMsg.text)) {
+    return { ...serverMsg, text: prevMsg.text };
+  }
+  return serverMsg;
+}
+
 function upsertUserMessageOnSession(sess, serverMsg) {
   if (!sess || !serverMsg || serverMsg.role !== "user") return;
   if (!Array.isArray(sess.messages)) sess.messages = [];
   const normText = String(serverMsg.text || "").trim();
-  const optIdx = sess.messages.findIndex(
-    (m) => m?.role === "user" && m._optimistic && String(m.text || "").trim() === normText,
-  );
+  const serverEmpty = isEmptyUserPromptText(normText);
+  const optIdx = sess.messages.findIndex((m) => {
+    if (m?.role !== "user" || !m._optimistic) return false;
+    const optTxt = String(m.text || "").trim();
+    if (serverEmpty && isEmptyUserPromptText(optTxt)) return true;
+    return optTxt === normText;
+  });
   if (optIdx >= 0) {
-    const oldId = sess.messages[optIdx].id;
-    sess.messages[optIdx] = serverMsg;
-    if (oldId && serverMsg.id && oldId !== serverMsg.id) {
+    const prevOpt = sess.messages[optIdx];
+    const oldId = prevOpt.id;
+    const mergedServerMsg = mergeMediaPreviewOntoServerMsg(prevOpt, serverMsg);
+    sess.messages[optIdx] = mergedServerMsg;
+    if (oldId && mergedServerMsg.id && oldId !== mergedServerMsg.id) {
       const oldExpKey = `${sess.sessionId || "s"}:${oldId}`;
-      const nextExpKey = `${sess.sessionId || "s"}:${serverMsg.id}`;
+      const nextExpKey = `${sess.sessionId || "s"}:${mergedServerMsg.id}`;
       if (state.expandedUserMessages.has(oldExpKey)) {
         state.expandedUserMessages.set(nextExpKey, state.expandedUserMessages.get(oldExpKey));
         state.expandedUserMessages.delete(oldExpKey);
       }
       if (sess.sessionId === state.activeChatId && messageListEl) {
         const domNode = Array.from(messageListEl.childNodes || []).find((n) => n?.dataset?.msgId === oldId);
-        if (domNode?.dataset) domNode.dataset.msgId = serverMsg.id;
+        if (domNode?.dataset) domNode.dataset.msgId = mergedServerMsg.id;
       }
     }
     return;
   }
   const exactIdx = serverMsg.id ? sess.messages.findIndex((m) => m?.id === serverMsg.id) : -1;
   if (exactIdx >= 0) {
-    sess.messages[exactIdx] = serverMsg;
+    sess.messages[exactIdx] = mergeMediaPreviewOntoServerMsg(sess.messages[exactIdx], serverMsg);
     return;
   }
   sess.messages.push(serverMsg);
@@ -20766,17 +20943,29 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
     return;
   }
 
-  const cleanAttachments = attachments.map((att) => {
-    if (!att || typeof att !== "object") return att;
+  const cleanAttachments = [];
+  const optimisticMedia = [];
+  const optimisticAttachments = [];
+  for (const att of attachments) {
+    if (!att || typeof att !== "object") {
+      cleanAttachments.push(att);
+      continue;
+    }
     const copy = { ...att };
+    const previewUrl = typeof copy.previewUrl === "string" ? copy.previewUrl.trim() : "";
     delete copy.previewUrl;
-    return copy;
-  });
-  const displayAttachments = cleanAttachments.map((att) =>
-    att?.kind === "image"
-      ? att.name || "image.png"
-      : att?.name || (att?.path ? uriBaseLabel(att.path) : "attachment"),
-  );
+    cleanAttachments.push(copy);
+    if (att.kind === "image") {
+      optimisticMedia.push({
+        kind: "image",
+        mimeType: att.mimeType || "image/png",
+        name: att.name || "image.png",
+        ...(previewUrl && SAFE_DATA_IMAGE_RE.test(previewUrl) ? { dataUrl: previewUrl } : {}),
+      });
+    } else {
+      optimisticAttachments.push(att.name || (att.path ? uriBaseLabel(att.path) : "attachment"));
+    }
+  }
 
   let preSeededOptimistic = null;
   let sentTapFired = false;
@@ -20809,8 +20998,9 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
         id: `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         _optimistic: true,
         role: "user",
-        text: text || "(Attached context)",
-        attachments: displayAttachments,
+        text,
+        attachments: optimisticAttachments,
+        ...(optimisticMedia.length ? { media: optimisticMedia } : {}),
       };
       if (textOverride === null) {
         clearComposer();
@@ -20911,8 +21101,9 @@ async function sendPromptText(textOverride = null, sendOpts = null) {
       id: `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       _optimistic: true,
       role: "user",
-      text: text || "(Attached context)",
-      attachments: displayAttachments,
+      text,
+      attachments: optimisticAttachments,
+      ...(optimisticMedia.length ? { media: optimisticMedia } : {}),
     };
     if (!Array.isArray(sess.messages)) sess.messages = [];
     sess.messages.push(optimisticMsg);
@@ -22969,12 +23160,22 @@ function mergeDiskPageIntoSession(sess, page) {
         const lastDiskUser = diskUsers[diskUsers.length - 1];
         const liveTxt = (lastLiveUser?.text || "").trim();
         const diskTxt = (lastDiskUser?.text || "").trim();
+        const liveEmpty = isEmptyUserPromptText(liveTxt);
+        const diskEmpty = isEmptyUserPromptText(diskTxt);
+        const diskHasMediaOrAtt = Boolean(
+          (Array.isArray(lastDiskUser?.media) && lastDiskUser.media.length > 0) ||
+            (Array.isArray(lastDiskUser?.attachments) && lastDiskUser.attachments.length > 0),
+        );
         const liveUserMatchedOnDisk =
           !lastLiveUser ||
-          (Boolean(diskTxt) &&
-            (diskTxt === liveTxt ||
-              diskTxt.includes(liveTxt) ||
-              (liveTxt !== "(Attached context)" && liveTxt.includes(diskTxt))));
+          (Boolean(lastDiskUser) &&
+            (liveEmpty && diskEmpty
+              ? diskHasMediaOrAtt
+              : Boolean(diskTxt) &&
+                Boolean(liveTxt) &&
+                !liveEmpty &&
+                !diskEmpty &&
+                (diskTxt === liveTxt || diskTxt.includes(liveTxt) || liveTxt.includes(diskTxt))));
         if (incomingMaxTurn > maxCanonicalTurn && liveUserMatchedOnDisk) {
           for (let li = trailingLive.length - 1; li >= 0; li--) {
             const lm = trailingLive[li];
@@ -23006,7 +23207,16 @@ function mergeDiskPageIntoSession(sess, page) {
       const hitIdx = byId.get(m.id);
       if (hitIdx !== undefined) {
         const prev = sess.messages[hitIdx];
-        if (m.role === "assistant") {
+        if (m.role === "user") {
+          if (
+            String(prev?.text || "") !== String(m.text || "") ||
+            JSON.stringify(prev?.attachments || []) !== JSON.stringify(m.attachments || []) ||
+            JSON.stringify(prev?.media || []) !== JSON.stringify(m.media || []) ||
+            JSON.stringify(prev?.chips || []) !== JSON.stringify(m.chips || [])
+          ) {
+            changed = true;
+          }
+        } else if (m.role === "assistant") {
           const prevDur = typeof prev?.durationMs === "number" && prev.durationMs > 0 ? prev.durationMs : 0;
           const nextDur = typeof m.durationMs === "number" && m.durationMs > 0 ? m.durationMs : 0;
           if (prevDur > 0 && !(nextDur >= prevDur)) {

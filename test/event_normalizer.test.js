@@ -653,3 +653,75 @@ test("reconcileDiskSyncedBlocks rebinds live tools, claims late ACP plan_mode, a
     ["exit", "enter", "exit"],
   );
 });
+
+test("applySessionUpdate preserves user media, attachments, multi-image replay chunks, and suppresses live image echoes", () => {
+  const tr = createTurnTranscript({ sessionId: "sess-media", cwd: "/repo" });
+
+  // 1. Empty-media user_message_chunk omits media property
+  applySessionUpdate(tr, {
+    sessionUpdate: "user_message_chunk",
+    forceNew: true,
+    content: { type: "text", text: "Plain text" },
+  });
+  assert.equal(Object.hasOwn(tr.messages[0], "media"), false);
+
+  // 2. Explicit media + attachments merge cleanly onto a new user message
+  applySessionUpdate(tr, {
+    sessionUpdate: "user_message_chunk",
+    forceNew: true,
+    media: [
+      { kind: "image", mimeType: "image/png", name: "Image 1", path: "artifacts/.user_uploaded/a.png" },
+      { kind: "image", mimeType: "image/png", name: "Image 1", path: "artifacts/.user_uploaded/a.png" },
+    ],
+    attachments: ["notes.txt", "notes.txt"],
+    content: { type: "text", text: "" },
+  });
+  assert.equal(tr.messages.length, 2);
+  assert.equal(tr.messages[1].text, "");
+  assert.deepEqual(tr.messages[1].attachments, ["notes.txt"]);
+  assert.deepEqual(tr.messages[1].media, [
+    { kind: "image", mimeType: "image/png", name: "Image 1", path: "artifacts/.user_uploaded/a.png" },
+  ]);
+
+  // 3. Multiple replay { type: "image" } chunks stay distinct without collapsing to 1 chip
+  applySessionUpdate(tr, {
+    sessionUpdate: "user_message_chunk",
+    forceNew: true,
+    content: { type: "image", mimeType: "image/png" },
+  });
+  applySessionUpdate(tr, {
+    sessionUpdate: "user_message_chunk",
+    content: { type: "image", mimeType: "image/jpeg" },
+  });
+  assert.equal(tr.messages.length, 3);
+  assert.deepEqual(tr.messages[2].attachments, []);
+  assert.deepEqual(tr.messages[2].media, [
+    { kind: "image", mimeType: "image/png", name: "Image 1" },
+    { kind: "image", mimeType: "image/jpeg", name: "Image 2" },
+  ]);
+
+  // 4. _pendingUserEchoImageCount suppresses live ACP image echoes before next non-echo turn
+  tr._pendingUserEchoImageCount = 2;
+  applySessionUpdate(tr, {
+    sessionUpdate: "user_message_chunk",
+    content: { type: "image", mimeType: "image/png" },
+  });
+  applySessionUpdate(tr, {
+    sessionUpdate: "user_message_chunk",
+    content: { type: "image", mimeType: "image/png" },
+  });
+  assert.equal(tr._pendingUserEchoImageCount, 0);
+  assert.equal(tr.messages.length, 3);
+  assert.equal(tr.messages[2].media.length, 2);
+
+  // Subsequent non-echo image chunk renders normally
+  applySessionUpdate(tr, {
+    sessionUpdate: "user_message_chunk",
+    forceNew: true,
+    content: { type: "image", mimeType: "image/webp" },
+  });
+  assert.equal(tr.messages.length, 4);
+  assert.deepEqual(tr.messages[3].media, [
+    { kind: "image", mimeType: "image/webp", name: "Image 1" },
+  ]);
+});

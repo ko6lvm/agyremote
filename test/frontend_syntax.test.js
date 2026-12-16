@@ -6825,6 +6825,149 @@ test("public/app.js reconciles /compact messages without duplicates, renders com
     scrollBox.clientHeight = prevClientH2;
     scrollBox.scrollTop = prevScrollTop2;
     ex.state.settings.verbosity = prevVerbosityLong;
+
+    // 30. Empty-text image-only user messages render .msg-user-media/.is-grid, preserve optimistic previews, and merge disk history cleanly
+    ex.state.activeChatId = "s-img-only";
+    ex.state.activeSession = {
+      sessionId: "s-img-only",
+      provider: "agy",
+      cwd: "/home/u/Projects/agyremote",
+      nodeId: "",
+      messages: [],
+    };
+    ex.state.loadedCache.set("s-img-only", ex.state.activeSession);
+
+    const diskImgUserMsg = {
+      id: "turn-12-m-0",
+      role: "user",
+      text: "",
+      attachments: ["Image 1"],
+      media: [
+        { kind: "image", mimeType: "image/png", name: "Image 1", path: "artifacts/.user_uploaded/uploaded_media_0_1.png" },
+        { kind: "image", mimeType: "image/png", name: "Image 2", path: "artifacts/.user_uploaded/uploaded_media_1_1.png" },
+        { kind: "image", mimeType: "image/png", name: "Image 3", path: "artifacts/.user_uploaded/uploaded_media_2_1.png" },
+      ],
+      chips: [],
+    };
+    const imgUserEl = ex.buildMessageEl(diskImgUserMsg, { sessionId: "s-img-only" });
+    const mediaGrid = imgUserEl.querySelectorAll(".msg-user-media")[0];
+    assert.ok(mediaGrid);
+    assert.equal(mediaGrid.classList.contains("is-grid"), true);
+    const imgLinks = imgUserEl.querySelectorAll(".md-image-link");
+    assert.equal(imgLinks.length, 3);
+    assert.ok(imgLinks[0].href.includes("/api/workspace/raw?"));
+    assert.ok(imgLinks[0].href.includes("source=artifacts"));
+    assert.ok(imgLinks[0].href.includes("uploaded_media_0_1.png"));
+    const imgNodes = imgUserEl.querySelectorAll(".msg-user-media-img");
+    assert.equal(imgNodes.length, 3);
+    assert.equal(imgUserEl.querySelectorAll(".msg-user-prose").length, 0);
+    assert.equal(imgUserEl.querySelectorAll(".msg-copy-btn").length, 0);
+    assert.equal(imgUserEl.querySelectorAll(".msg-user-chips").length, 0);
+
+    // Trigger image error handler -> adds .is-broken and .md-image-fallback
+    imgNodes[0].dispatchEvent({ type: "error" });
+    const brokenWrap = imgUserEl.querySelectorAll(".msg-user-media-item")[0];
+    assert.equal(brokenWrap.classList.contains("is-broken"), true);
+    const imgFallback = brokenWrap.querySelectorAll(".md-image-fallback")[0];
+    assert.ok(imgFallback);
+    assert.match(imgFallback.textContent, /\[Image unavailable: Image 1\]/);
+
+    // Legacy "(Attached context)" with non-image attachment chips hides placeholder text and copy button
+    const legacyAttEl = ex.buildMessageEl(
+      { id: "u-legacy-att", role: "user", text: "(Attached context)", attachments: ["notes.txt"] },
+      { sessionId: "s-img-only" },
+    );
+    assert.equal(legacyAttEl.querySelectorAll(".msg-user-prose").length, 0);
+    assert.equal(legacyAttEl.querySelectorAll(".msg-copy-btn").length, 0);
+    assert.equal(legacyAttEl.querySelectorAll(".msg-user-chips").length, 1);
+    assert.equal(legacyAttEl.querySelectorAll(".chip")[0].textContent, "notes.txt");
+
+    // Completely empty user message falls back to muted .msg-user-empty-fallback
+    const completelyEmptyEl = ex.buildMessageEl(
+      { id: "u-completely-empty", role: "user", text: "", attachments: [] },
+      { sessionId: "s-img-only" },
+    );
+    const emptyFbEl = completelyEmptyEl.querySelectorAll(".msg-user-empty-fallback")[0];
+    assert.ok(emptyFbEl);
+    assert.equal(emptyFbEl.textContent, "(Attached context)");
+
+    // upsertUserMessageOnSession matches empty-text optimistic image message & preserves dataUrl across both WS and HTTP responses
+    const optPreviewUrl = "data:image/png;base64,iVBORw0KGgo=";
+    const optSess = {
+      sessionId: "s-img-only",
+      messages: [
+        {
+          id: "optimistic-img-1",
+          _optimistic: true,
+          role: "user",
+          text: "",
+          attachments: [],
+          media: [{ kind: "image", mimeType: "image/png", name: "shot.png", dataUrl: optPreviewUrl }],
+        },
+      ],
+    };
+    ex.upsertUserMessageOnSession(optSess, {
+      id: "msg-img-1",
+      role: "user",
+      text: "",
+      attachments: ["shot.png"],
+      media: [{ kind: "image", mimeType: "image/png", name: "shot.png" }],
+    });
+    assert.equal(optSess.messages.length, 1);
+    assert.equal(optSess.messages[0].id, "msg-img-1");
+    assert.equal(optSess.messages[0].media[0].dataUrl, optPreviewUrl);
+    assert.deepEqual(optSess.messages[0].attachments, []);
+
+    // Second server echo with same ID must not strip preserved dataUrl preview
+    ex.upsertUserMessageOnSession(optSess, {
+      id: "msg-img-1",
+      role: "user",
+      text: "",
+      attachments: [],
+      media: [{ kind: "image", mimeType: "image/png", name: "shot.png" }],
+    });
+    assert.equal(optSess.messages[0].media[0].dataUrl, optPreviewUrl);
+
+    // mergeDiskPageIntoSession refuses lagged turn-11 ("yes") while live has image-only msg-*, then splices cleanly once turn-12 arrives
+    const mergeImgSess = {
+      sessionId: "s-img-only",
+      busy: false,
+      messages: [
+        { id: "turn-11-m-0", role: "user", text: "yes", attachments: [] },
+        { id: "turn-11-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "ok" }] },
+        {
+          id: "msg-200",
+          role: "user",
+          text: "",
+          attachments: [],
+          media: [{ kind: "image", mimeType: "image/png", name: "shot.png", dataUrl: optPreviewUrl }],
+        },
+        { id: "msg-201", role: "assistant", blocks: [{ type: "prose", markdown: "Live image reply" }] },
+      ],
+    };
+    const laggedRes = ex.mergeDiskPageIntoSession(mergeImgSess, {
+      messages: [
+        { id: "turn-11-m-0", role: "user", text: "yes", attachments: [] },
+        { id: "turn-11-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "ok" }] },
+      ],
+    });
+    assert.equal(laggedRes.changed, false);
+    assert.equal(mergeImgSess.messages.length, 4);
+
+    const reconciledRes = ex.mergeDiskPageIntoSession(mergeImgSess, {
+      messages: [
+        { id: "turn-11-m-0", role: "user", text: "yes", attachments: [] },
+        { id: "turn-11-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "ok" }] },
+        diskImgUserMsg,
+        { id: "turn-12-m-1", role: "assistant", blocks: [{ type: "prose", markdown: "Disk image reply" }] },
+      ],
+    });
+    assert.equal(reconciledRes.changed, true);
+    assert.deepEqual(
+      mergeImgSess.messages.map((m) => m.id),
+      ["turn-11-m-0", "turn-11-m-1", "turn-12-m-0", "turn-12-m-1"],
+    );
+    assert.equal(mergeImgSess.messages.filter((m) => m.role === "assistant").length, 2);
   } finally {
     for (const id of timers) clearTimeout(id);
   }

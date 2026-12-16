@@ -4262,3 +4262,253 @@ test("AcpBridge injects per-device MCPs across new/resume/load/fork, dedupes nat
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("AcpBridge handles image-only sendPrompt, blocks stale disk sync across image-only turns, and reconciles media + durations cleanly", async () => {
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-imgonly-cfg-"));
+  const geminiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-acptest-imgonly-gem-"));
+
+  const child = new EventEmitter();
+  child.pid = 48484;
+  child.killed = false;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => {
+    child.killed = true;
+    child.emit("exit", 0, "SIGTERM");
+  };
+
+  let pendingPromptRpcId = null;
+  let activePromptSid = null;
+  const promptCalls = [];
+  const rl = readline.createInterface({ input: child.stdin });
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { protocolVersion: 1, agentInfo: { name: "Mock ACP", version: "1.5.31" } },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/new") {
+      child.stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: {
+            sessionId: "img-only-sess-1",
+            configOptions: [
+              { id: "model", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }] },
+              { id: "thought_level", currentValue: "high", options: [{ value: "high", name: "High" }] },
+              { id: "mode", currentValue: "default", options: [{ value: "default", name: "Default" }] },
+            ],
+          },
+        }) + "\n",
+      );
+    } else if (msg.method === "session/set_config_option") {
+      child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [] } }) + "\n");
+    } else if (msg.method === "session/prompt") {
+      promptCalls.push(msg.params.prompt);
+      const hasImage = msg.params.prompt.some((b) => b.type === "image");
+      if (!hasImage) {
+        child.stdout.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: msg.params.sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Ack yes" } },
+            },
+          }) + "\n",
+        );
+        child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\n");
+      } else {
+        pendingPromptRpcId = msg.id;
+        activePromptSid = msg.params.sessionId;
+      }
+    }
+  });
+
+  const cfg = {
+    agyBin: "agy",
+    processPerSession: true,
+    sandbox: false,
+    defaultCwd: "/home/dev/Projects/agyremote",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
+    defaultMode: "default",
+    allowlist: [],
+  };
+  const bridge = new AcpBridge(() => cfg, {
+    spawnFn: () => child,
+    chatModelStore: new ChatModelStore({ configDir: cfgDir }),
+    geminiRoot,
+    diskToolSyncLagMs: 0,
+  });
+
+  const waitFor = async (pred) => {
+    const start = Date.now();
+    while (!pred()) {
+      if (Date.now() - start > 2000) throw new Error("Timed out waiting for condition");
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  };
+
+  try {
+    const created = await bridge.createSession({ cwd: cfg.defaultCwd });
+    const sid = created.sessionId;
+    const brainDir = path.join(geminiRoot, "brain", sid);
+    const logDir = path.join(brainDir, ".system_generated", "logs");
+    const uploadDir = path.join(brainDir, ".user_uploaded");
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.mkdirSync(uploadDir, { recursive: true });
+    const logPath = path.join(logDir, "transcript_full.jsonl");
+
+    // 1. Complete Turn 0 ("yes") and flush to disk with commands
+    const events = [];
+    bridge.on("session_event", (e) => events.push(e));
+    await bridge.sendPrompt(sid, { text: "yes" });
+    await waitFor(() => !bridge.loadedSessions.get(sid)?.busy);
+
+    const turn0Rows = [
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        created_at: "2026-12-16T19:00:00Z",
+        content: "<USER_REQUEST>\nyes\n</USER_REQUEST>",
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-16T19:00:05Z",
+        model: "gemini-pro-orchestrator-neon",
+        tool_calls: [{ name: "run_command", args: { CommandLine: "echo prev-turn" } }],
+      },
+      {
+        step_index: 2,
+        type: "GENERIC",
+        created_at: "2026-12-16T19:00:06Z",
+        content: "Command exited with code 0\n\nCommand output:\nprev-turn",
+      },
+    ];
+    fs.writeFileSync(logPath, turn0Rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const page0 = readTranscriptPageFromDisk(sid, { cwd: cfg.defaultCwd, geminiRoot });
+    assert.equal(bridge.syncTranscriptFromDiskPage(sid, page0), true);
+
+    // 2. Send image-only Turn 1 (no text, 2 PNG attachments)
+    const imgBase64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64");
+    const sendRes = await bridge.sendPrompt(sid, {
+      text: "",
+      attachments: [
+        { kind: "image", name: "a.png", mimeType: "image/png", data: imgBase64 },
+        { kind: "image", name: "b.png", mimeType: "image/png", data: imgBase64 },
+      ],
+    });
+    assert.equal(sendRes.userMessage.text, "");
+    assert.deepEqual(sendRes.userMessage.attachments, []);
+    assert.deepEqual(sendRes.userMessage.media, [
+      { kind: "image", mimeType: "image/png", name: "a.png" },
+      { kind: "image", mimeType: "image/png", name: "b.png" },
+    ]);
+    assert.equal("data" in sendRes.userMessage.media[0], false);
+    assert.equal("dataUrl" in sendRes.userMessage.media[0], false);
+
+    // Queueing an image-only follow-up preserves image filename in queueItem.displayAttachments
+    const queued = await bridge.sendPrompt(sid, {
+      text: "",
+      queueIfBusy: true,
+      attachments: [{ kind: "image", name: "queued.png", mimeType: "image/png", data: imgBase64 }],
+    });
+    assert.equal(queued.queued, true);
+    assert.deepEqual(queued.queueItem.displayAttachments, ["queued.png"]);
+    bridge.clearQueuedMessages(sid);
+
+    await waitFor(() => Boolean(pendingPromptRpcId));
+
+    // Lagged disk sync with Turn 0 ("yes") must be REJECTED so Turn 0's blocks never bleed into Turn 1
+    assert.equal(bridge.syncLiveDiskProgress(sid, page0), false);
+    const liveSess = bridge.loadedSessions.get(sid);
+    assert.equal(liveSess.transcript.messages.filter((m) => m.role === "assistant").length, 1);
+
+    // Now disk writes Turn 1 (empty <USER_REQUEST> + 2 media entries + 1 command)
+    const img0Path = path.join(uploadDir, "uploaded_media_0_1001.png");
+    const img1Path = path.join(uploadDir, "uploaded_media_1_1001.png");
+    const turn1Rows = [
+      ...turn0Rows,
+      {
+        step_index: 3,
+        type: "USER_INPUT",
+        created_at: "2026-12-16T19:01:00Z",
+        content: `<USER_REQUEST>\n\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 2 image(s):\n- ${img0Path}\n- ${img1Path}\n</ADDITIONAL_METADATA>`,
+        media: [
+          { mime_type: "image/png", uri: img0Path },
+          { mime_type: "image/png", uri: img1Path },
+        ],
+      },
+      {
+        step_index: 4,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-16T19:01:02Z",
+        model: "gemini-pro-orchestrator-neon",
+        tool_calls: [{ name: "run_command", args: { CommandLine: "echo turn1-cmd" } }],
+      },
+      {
+        step_index: 5,
+        type: "GENERIC",
+        created_at: "2026-12-16T19:01:03Z",
+        content: "Command exited with code 0\n\nCommand output:\nturn1-cmd",
+      },
+    ];
+    fs.writeFileSync(logPath, turn1Rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const page1 = readTranscriptPageFromDisk(sid, { cwd: cfg.defaultCwd, geminiRoot });
+    assert.equal(bridge.syncLiveDiskProgress(sid, page1), true);
+    const liveTailAsst = liveSess.transcript.messages.at(-1);
+    assert.equal(liveTailAsst.role, "assistant");
+    assert.equal(liveTailAsst.blocks.some((b) => b.type === "commands" && b.items[0].command === "echo turn1-cmd"), true);
+
+    // Finish Turn 1 and verify reconciliation & live duration preservation
+    child.stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: activePromptSid,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Analyzed both images." } },
+        },
+      }) + "\n",
+    );
+    const finishRpcId = pendingPromptRpcId;
+    pendingPromptRpcId = null;
+    child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: finishRpcId, result: { stopReason: "end_turn" } }) + "\n");
+    await waitFor(() => !bridge.loadedSessions.get(sid)?.busy);
+
+    const diskReconciled = bridge.applyLiveTurnDurations(sid, page1.messages);
+    const reconciledTurn1User = diskReconciled.find((m) => m.id === "turn-1-m-0");
+    const reconciledTurn1Asst = diskReconciled.find((m) => m.id === "turn-1-m-1");
+    assert.equal(reconciledTurn1User.text, "");
+    assert.equal(reconciledTurn1User.media.length, 2);
+    assert.ok(reconciledTurn1Asst.durationMs > 0);
+
+    // 3. Consecutive image-only Turn 2 must NOT match lagged Turn 1 on disk
+    await bridge.sendPrompt(sid, {
+      text: "",
+      attachments: [{ kind: "image", name: "c.png", mimeType: "image/png", data: imgBase64 }],
+    });
+    await waitFor(() => Boolean(pendingPromptRpcId));
+    assert.equal(bridge.syncLiveDiskProgress(sid, page1), false);
+
+    // Clean up held prompt before shutdown
+    const rpc2 = pendingPromptRpcId;
+    pendingPromptRpcId = null;
+    child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: rpc2, result: { stopReason: "end_turn" } }) + "\n");
+    await waitFor(() => !bridge.loadedSessions.get(sid)?.busy);
+
+    await bridge.shutdown();
+  } finally {
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});

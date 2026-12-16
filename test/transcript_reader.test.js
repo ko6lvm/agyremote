@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseUserInput, readTranscriptPageFromDisk } from "../lib/transcript_reader.js";
+import {
+  cloneTranscriptForLive,
+  parseUserInput,
+  readTranscriptPageFromDisk,
+} from "../lib/transcript_reader.js";
 
 test("readTranscriptPageFromDisk prefers transcript_full.jsonl, paginates by turn, keeps turns separate, and parses chips", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-tr-test-"));
@@ -545,6 +549,150 @@ test("readTranscriptPageFromDisk aggregates per-turn turnMetrics across single- 
     assert.equal(m1.steps, 1);
     assert.equal(m1.cacheHitPct, 95);
     assert.equal(m1.hasToolCalls, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("readTranscriptPageFromDisk and parseUserInput handle image-only turns, multi-image media, non-image media, metadata fallback, and live cloning", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-tr-media-"));
+  try {
+    const sid = "disk-sess-media";
+    const brainDir = path.join(root, "brain", sid);
+    const logDir = path.join(brainDir, ".system_generated", "logs");
+    const uploadDir = path.join(brainDir, ".user_uploaded");
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.mkdirSync(uploadDir, { recursive: true });
+
+    const img0 = path.join(uploadDir, "uploaded_media_0_1797450165012.png");
+    const img1 = path.join(uploadDir, "uploaded_media_1_1797450165012.png");
+    const img2 = path.join(uploadDir, "uploaded_media_2_1797450165012.png");
+    const pdfPath = path.join(uploadDir, "uploaded_media_0_1797450169000.pdf");
+    const audioPath = path.join(uploadDir, "uploaded_media_1_1797450169000.webm");
+
+    const rows = [
+      // Turn 0: Empty <USER_REQUEST> with 3 uploaded PNG images
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        content: `<USER_REQUEST>\n\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 3 image(s):\n- ${img0}\n- ${img1}\n- ${img2}\nYou can embed these images in an artifact if you need the USER to review them.\n</ADDITIONAL_METADATA>`,
+        media: [
+          { mime_type: "image/png", uri: img0 },
+          { mime_type: "image/png", uri: img1 },
+          { mime_type: "image/png", uri: img2 },
+        ],
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        model: "gemini-pro-orchestrator-neon",
+        content: "Saw all 3 screenshots.",
+      },
+      // Turn 1: Text + 2 PNG images
+      {
+        step_index: 2,
+        type: "USER_INPUT",
+        content: "<USER_REQUEST>\nCheck these screenshots\n</USER_REQUEST>",
+        media: [
+          { mime_type: "image/png", uri: img0 },
+          { mime_type: "image/jpeg", uri: path.join(uploadDir, "custom-shot.jpg") },
+        ],
+      },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        model: "gemini-4-neon",
+        content: "Checked both images.",
+      },
+      // Turn 2: Empty <USER_REQUEST> with non-image media attachments (PDF + Opus audio)
+      {
+        step_index: 4,
+        type: "USER_INPUT",
+        content: "<USER_REQUEST>\n\n</USER_REQUEST>",
+        media: [
+          { mime_type: "application/pdf", uri: pdfPath },
+          { mime_type: "audio/webm;codecs=opus", uri: audioPath },
+        ],
+      },
+      {
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        model: "gemini-4-neon",
+        content: "Reviewed PDF and voice memo.",
+      },
+    ];
+    fs.writeFileSync(
+      path.join(logDir, "transcript_full.jsonl"),
+      rows.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    );
+
+    const page = readTranscriptPageFromDisk(sid, { cwd: "/repo", limit: 20, geminiRoot: root });
+    assert.ok(page);
+    assert.equal(page.messages.length, 6);
+
+    // Turn 0: image-only user turn preserved + assistant turn follows
+    assert.equal(page.messages[0].id, "turn-0-m-0");
+    assert.equal(page.messages[0].role, "user");
+    assert.equal(page.messages[0].text, "");
+    assert.deepEqual(page.messages[0].attachments, []);
+    assert.deepEqual(page.messages[0].media, [
+      {
+        kind: "image",
+        mimeType: "image/png",
+        name: "Image 1",
+        path: "artifacts/.user_uploaded/uploaded_media_0_1797450165012.png",
+      },
+      {
+        kind: "image",
+        mimeType: "image/png",
+        name: "Image 2",
+        path: "artifacts/.user_uploaded/uploaded_media_1_1797450165012.png",
+      },
+      {
+        kind: "image",
+        mimeType: "image/png",
+        name: "Image 3",
+        path: "artifacts/.user_uploaded/uploaded_media_2_1797450165012.png",
+      },
+    ]);
+    assert.equal(page.messages[1].id, "turn-0-m-1");
+    assert.equal(page.messages[1].role, "assistant");
+
+    // Turn 1: text + images
+    assert.equal(page.messages[2].text, "Check these screenshots");
+    assert.equal(page.messages[2].media.length, 2);
+    assert.equal(page.messages[2].media[0].name, "Image 1");
+    assert.equal(page.messages[2].media[1].name, "custom-shot.jpg");
+    assert.equal(page.messages[2].media[1].path, "artifacts/.user_uploaded/custom-shot.jpg");
+
+    // Turn 2: non-image media-only user turn emits attachment chips and keeps message
+    assert.equal(page.messages[4].id, "turn-2-m-0");
+    assert.equal(page.messages[4].role, "user");
+    assert.equal(page.messages[4].text, "");
+    assert.deepEqual(page.messages[4].attachments, ["PDF attachment", "Audio attachment"]);
+    assert.equal(page.messages[4].media, undefined);
+
+    // Secondary <ADDITIONAL_METADATA> fallback when row.media is omitted
+    const fallbackParsed = parseUserInput(
+      `<USER_REQUEST>\n\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 2 image(s):\n- ${img0}\n- ${img1}\nYou can embed these images in an artifact if you need the USER to review them.\n</ADDITIONAL_METADATA>`,
+      null,
+      { brainDir },
+    );
+    assert.equal(fallbackParsed.text, "");
+    assert.equal(fallbackParsed.media.length, 2);
+    assert.equal(fallbackParsed.media[0].path, "artifacts/.user_uploaded/uploaded_media_0_1797450165012.png");
+    assert.equal(fallbackParsed.media[1].path, "artifacts/.user_uploaded/uploaded_media_1_1797450165012.png");
+
+    // cloneTranscriptForLive deep-clones media array
+    const cloned = cloneTranscriptForLive({
+      sessionId: sid,
+      cwd: "/repo",
+      title: "Media",
+      messages: page.messages,
+    });
+    assert.deepEqual(cloned.messages[0].media, page.messages[0].media);
+    assert.notEqual(cloned.messages[0].media, page.messages[0].media);
+    assert.notEqual(cloned.messages[0].media[0], page.messages[0].media[0]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
