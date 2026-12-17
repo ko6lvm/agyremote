@@ -15,6 +15,8 @@ import {
   getClientIp,
   isOriginAllowed,
 } from "./lib/auth.js";
+import { normalizePermissionPolicy } from "./lib/acp_bridge.js";
+import { RunManager, normalizeRunRequest } from "./lib/run_manager.js";
 import { ChatMetaStore } from "./lib/chat_meta.js";
 import {
   SHARED_SETTINGS_KEYS,
@@ -675,6 +677,7 @@ export function createAppServer(opts = {}) {
   const swarmWatcher = opts.swarmWatcher || new SwarmWatcher({ geminiRoot: opts.geminiRoot });
   const acpClients = new Set();
   const terminalClients = new Set();
+  let runManager = null;
 
   function closeClientsForSession({ targetSid = null, excludeSid = null } = {}) {
     for (const group of [acpClients, terminalClients]) {
@@ -718,6 +721,77 @@ export function createAppServer(opts = {}) {
         client.ws.sendJson({ type: "projects_updated" });
       }
     }
+  }
+  function broadcastSessionMetaUpdated(sessionId, meta, projectUpdated = false) {
+    for (const client of acpClients) {
+      if (!client.ws.closed && !client.notificationsOnly) {
+        client.ws.sendJson({
+          type: "session_meta_updated",
+          sessionId,
+          meta,
+          ...(projectUpdated ? { projectUpdated: true } : {}),
+        });
+      }
+    }
+  }
+  function resolveOrCreateRunProject({ projectId = "", folder = "", nodeId = "local" } = {}) {
+    const cleanPid = typeof projectId === "string" ? projectId.trim() : "";
+    const cleanFolder = typeof folder === "string" ? folder.trim() : "";
+    const effNodeId = nodeId || "local";
+    if (cleanPid && cleanFolder) {
+      const err = new Error("Specify either folder or projectId, not both");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (cleanPid) {
+      const proj = resolveSqlProjectForNode(cleanPid, effNodeId);
+      if (!stateStore || !proj) {
+        const err = new Error(`Unknown or inactive project: ${cleanPid}`);
+        err.statusCode = 400;
+        throw err;
+      }
+      return proj;
+    }
+    if (cleanFolder) {
+      if (!stateStore) {
+        const err = new Error("SQLite project registry is unavailable");
+        err.statusCode = 400;
+        throw err;
+      }
+      if (effNodeId === "local") {
+        try {
+          projectStore.refresh();
+        } catch {
+          // Ignore transient scan error
+        }
+      }
+      const activeProjects = stateStore.listProjects({
+        nodeId: effNodeId,
+        includeHidden: false,
+        includeMerged: false,
+      });
+      const lower = cleanFolder.toLowerCase();
+      const match =
+        activeProjects.find((p) => isFolderlessSqlProject(p) && p.name.toLowerCase() === lower) ||
+        activeProjects.find((p) => p.name.toLowerCase() === lower);
+      if (match) return match;
+
+      const nodeLabel =
+        effNodeId === "local"
+          ? nodeRegistry?.getLocalLabel?.() || opts.localLabel || os.hostname()
+          : nodeRegistry?.getNode?.(effNodeId)?.label || effNodeId;
+      const reg = stateStore.registerProject({
+        nodeId: effNodeId,
+        nodeLabel,
+        name: cleanFolder,
+        workspacePaths: [],
+        source: "manual",
+        allowExisting: true,
+      });
+      broadcastProjectsUpdated();
+      return reg.project;
+    }
+    return null;
   }
   function collectBusyAndLoadedIds() {
     const busySessionIds = new Set();
@@ -1645,6 +1719,12 @@ export function createAppServer(opts = {}) {
       if (nodeId !== null && !client.multiNode) continue;
 
       if (client.notificationsOnly) {
+        if (
+          runManager?.isSilentHeadlessSession?.(evt.sessionId) &&
+          (evt.type === "turn_done" || evt.type === "turn_error")
+        ) {
+          continue;
+        }
         if (!notifChecked) {
           notifChecked = true;
           objNotifOnly = buildNotificationOnlyEvent(evt);
@@ -1861,6 +1941,7 @@ export function createAppServer(opts = {}) {
   }
 
   registry.on("session_event", (evt) => {
+    runManager?.handleLocalEvent(evt);
     const thread = evt?.sessionId ? threadStore.getThread(evt.sessionId) : null;
     if (!thread) {
       const evtSid = evt?.sessionId || "";
@@ -2122,32 +2203,8 @@ export function createAppServer(opts = {}) {
 
   const remoteSubCounts = new Map();
 
-  function releaseRemoteSub(client) {
-    if (!client?.remoteSub) return;
-    const { nodeId, sessionId } = client.remoteSub;
-    client.remoteSub = null;
-    client.diskMsgHashes?.delete(`${nodeId}:${sessionId}`);
-    const key = `${nodeId}\0${sessionId}`;
-    const entry = remoteSubCounts.get(key);
-    if (!entry) return;
-    entry.count -= 1;
-    if (entry.count <= 0) {
-      remoteSubCounts.delete(key);
-      nodeRegistry?.sendNodeSubscribe?.(nodeId, { action: "remove", sessionId });
-    }
-  }
-
-  function acquireRemoteSub(client, nodeId, sessionId, cwd = "", provider = null) {
-    if (!client || !nodeId || !sessionId) return;
-    if (
-      client.remoteSub?.nodeId === nodeId &&
-      client.remoteSub?.sessionId === sessionId &&
-      (client.remoteSub?.provider || null) === (provider || null)
-    ) {
-      return;
-    }
-    releaseRemoteSub(client);
-    client.remoteSub = { nodeId, sessionId, provider: provider || null };
+  function acquireRemoteSessionSub(nodeId, sessionId, cwd = "", provider = null) {
+    if (!nodeId || !sessionId) return;
     const key = `${nodeId}\0${sessionId}`;
     const existing = remoteSubCounts.get(key);
     if (existing) {
@@ -2161,6 +2218,40 @@ export function createAppServer(opts = {}) {
         provider: provider || null,
       });
     }
+  }
+
+  function releaseRemoteSessionSub(nodeId, sessionId) {
+    if (!nodeId || !sessionId) return;
+    const key = `${nodeId}\0${sessionId}`;
+    const entry = remoteSubCounts.get(key);
+    if (!entry) return;
+    entry.count -= 1;
+    if (entry.count <= 0) {
+      remoteSubCounts.delete(key);
+      nodeRegistry?.sendNodeSubscribe?.(nodeId, { action: "remove", sessionId });
+    }
+  }
+
+  function releaseRemoteSub(client) {
+    if (!client?.remoteSub) return;
+    const { nodeId, sessionId } = client.remoteSub;
+    client.remoteSub = null;
+    client.diskMsgHashes?.delete(`${nodeId}:${sessionId}`);
+    releaseRemoteSessionSub(nodeId, sessionId);
+  }
+
+  function acquireRemoteSub(client, nodeId, sessionId, cwd = "", provider = null) {
+    if (!client || !nodeId || !sessionId) return;
+    if (
+      client.remoteSub?.nodeId === nodeId &&
+      client.remoteSub?.sessionId === sessionId &&
+      (client.remoteSub?.provider || null) === (provider || null)
+    ) {
+      return;
+    }
+    releaseRemoteSub(client);
+    client.remoteSub = { nodeId, sessionId, provider: provider || null };
+    acquireRemoteSessionSub(nodeId, sessionId, cwd, provider);
   }
 
   let customizationsWatcher = null;
@@ -2236,6 +2327,9 @@ export function createAppServer(opts = {}) {
       liveQuotaStore.removeRemoteStatusline(nodeId);
     });
     nodeRegistry.on("node_status", (evt) => {
+      if (evt?.nodeId && evt.online === false) {
+        runManager?.handleNodeStatus(evt.nodeId, false);
+      }
       for (const client of acpClients) {
         if (!client.ws.closed && !client.notificationsOnly) {
           client.ws.sendJson({ type: "node_status", ...evt });
@@ -2264,6 +2358,7 @@ export function createAppServer(opts = {}) {
           outEvent = { ...event, title: meta.customTitle };
         }
       }
+      runManager?.handleNodeEvent(nodeId, outEvent);
       if (outEvent.type === "disk_update") {
         for (const client of acpClients) {
           if (client.ws.closed || client.notificationsOnly || !client.multiNode) continue;
@@ -2308,6 +2403,25 @@ export function createAppServer(opts = {}) {
     });
     syncCustomizationsWatcherState({ pushIfEnabled: false });
   }
+
+  runManager = spokeMode
+    ? null
+    : new RunManager({
+        registry,
+        nodeRegistry,
+        stateStore,
+        chatMetaStore,
+        threadStore,
+        getConfig: () => currentConfig,
+        resolveRunProject: resolveOrCreateRunProject,
+        acquireRemoteRunSub: acquireRemoteSessionSub,
+        releaseRemoteRunSub: releaseRemoteSessionSub,
+        broadcastSessionMetaUpdated,
+        broadcastProjectsUpdated,
+        clearTitleWatch,
+        expandHome,
+        getLocalHomeDir,
+      });
 
   const pendingSpokeOAuth = new Map();
   const SPOKE_OAUTH_TTL_MS = 10 * 60 * 1000;
@@ -2782,6 +2896,36 @@ export function createAppServer(opts = {}) {
       return;
     }
 
+    if (authRes.authMethod === "api_key") {
+      if (pathname === "/api/auth" || pathname.startsWith("/api/auth/")) {
+        sendJson(res, 403, { error: "API keys cannot manage authentication or keys" });
+        return;
+      }
+      if (authRes.scope === "run") {
+        const permDirectMatch = /^\/api\/permissions\/([^/]+)$/.exec(pathname);
+        const qDirectMatch = /^\/api\/questions\/([^/]+)$/.exec(pathname);
+        const allowedRunScope =
+          (method === "POST" && pathname === "/api/run") ||
+          (method === "GET" && pathname === "/api/runs") ||
+          (method === "GET" && /^\/api\/runs\/[^/]+$/.test(pathname)) ||
+          (method === "POST" && /^\/api\/runs\/[^/]+\/cancel$/.test(pathname)) ||
+          (method === "POST" && /^\/api\/runs\/[^/]+\/(?:permissions|questions)\/[^/]+$/.test(pathname)) ||
+          (method === "GET" && /^\/api\/providers\/[^/]+\/catalog$/.test(pathname)) ||
+          (method === "GET" && pathname === "/api/nodes") ||
+          (method === "GET" && pathname === "/api/projects") ||
+          (method === "POST" &&
+            permDirectMatch &&
+            Boolean(runManager?.canResolveInteraction(authRes, decodeURIComponent(permDirectMatch[1])))) ||
+          (method === "POST" &&
+            qDirectMatch &&
+            Boolean(runManager?.canResolveInteraction(authRes, decodeURIComponent(qDirectMatch[1]))));
+        if (!allowedRunScope) {
+          sendJson(res, 403, { error: "API key scope 'run' does not permit this endpoint" });
+          return;
+        }
+      }
+    }
+
     try {
       // Bootstrap & Session routes
       if (method === "GET" && pathname === "/api/bootstrap") {
@@ -3020,16 +3164,7 @@ export function createAppServer(opts = {}) {
             }
           }
         }
-        for (const client of acpClients) {
-          if (!client.ws.closed && !client.notificationsOnly) {
-            client.ws.sendJson({
-              type: "session_meta_updated",
-              sessionId,
-              meta,
-              ...(hasProjectPatch ? { projectUpdated: true } : {}),
-            });
-          }
-        }
+        broadcastSessionMetaUpdated(sessionId, meta, hasProjectPatch);
         if (hasProjectPatch) {
           broadcastProjectsUpdated();
         }
@@ -3989,6 +4124,7 @@ export function createAppServer(opts = {}) {
               });
             }
           }
+          const runPermPolicy = normalizePermissionPolicy(body.permissionPolicy);
           const result = await registry.sendPrompt(
             sessionId,
             {
@@ -3996,6 +4132,7 @@ export function createAppServer(opts = {}) {
               attachments: Array.isArray(body.attachments) ? body.attachments : [],
               queueIfBusy: Boolean(body.queueIfBusy),
               ...(forkEnvelope ? { handoffEnvelope: forkEnvelope } : {}),
+              ...(runPermPolicy ? { permissionPolicy: runPermPolicy } : {}),
             },
             target.activeProvider || body.provider || null,
           );
@@ -4303,30 +4440,132 @@ export function createAppServer(opts = {}) {
         return;
       }
 
-      const permMatch = /^\/api\/permissions\/([^/]+)$/.exec(pathname);
-      if (permMatch && method === "POST") {
-        const rawReqId = decodeURIComponent(permMatch[1]);
-        const body = await readJsonBody(req);
+      async function dispatchInteractionResolution(kind, rawReqId, body, { explicitNodeId = null } = {}) {
+        const isPerm = kind === "permission";
         const scoped = !spokeMode && nodeRegistry ? parseNodeScopedId(rawReqId) : null;
         const targetNodeId =
-          scoped?.nodeId || resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
+          scoped?.nodeId || resolveTargetNodeId(req, urlObj, { explicitNodeId });
         if (targetNodeId) {
           const innerReqId = scoped ? scoped.innerId : rawReqId;
           const forwardBody = { ...body };
           delete forwardBody.nodeId;
-          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
+          return nodeRegistry.forwardJsonRequest(targetNodeId, {
             method: "POST",
-            path: `/api/permissions/${encodeURIComponent(innerReqId)}`,
+            path: `/api/${isPerm ? "permissions" : "questions"}/${encodeURIComponent(innerReqId)}`,
             body: forwardBody,
           });
-          sendJson(res, forwarded.status, forwarded.data);
+        }
+        const data = isPerm
+          ? registry.resolvePermission(rawReqId, {
+              optionId: body.optionId,
+              cancelled: Boolean(body.cancelled),
+            })
+          : registry.resolveQuestion(rawReqId, {
+              action: body.action,
+              content: body.content,
+              answers: body.answers,
+              cancelled: Boolean(body.cancelled),
+            });
+        return { status: 200, data };
+      }
+
+      if (pathname === "/api/run" || pathname === "/api/runs" || pathname.startsWith("/api/runs/")) {
+        if (spokeMode || !runManager) {
+          sendJson(res, 404, { error: "Not Found" });
           return;
         }
-        const result = registry.resolvePermission(rawReqId, {
-          optionId: body.optionId,
-          cancelled: Boolean(body.cancelled),
+        if (method === "POST" && pathname === "/api/run") {
+          const body = await readJsonBody(req, PROMPT_BODY_LIMIT);
+          const spec = normalizeRunRequest(body, { acceptHeader: req.headers.accept });
+          const run = await runManager.startRun(spec, { authRes });
+          if (res.writableEnded || res.destroyed) {
+            if (!run.settled) {
+              runManager.cancelRun(run.runId, { reason: "Client disconnected" }).catch(() => {});
+            }
+            return;
+          }
+          if (spec.async) {
+            sendJson(res, 202, runManager.serializeRun(run));
+            return;
+          }
+          if (spec.stream) {
+            runManager.attachSseStream(run, res);
+            return;
+          }
+          const onClose = () => {
+            if (!res.writableEnded && !run.settled) {
+              runManager.cancelRun(run.runId, { reason: "Client disconnected" }).catch(() => {});
+            }
+          };
+          res.on("close", onClose);
+          try {
+            const result = await run.promise;
+            if (res.writableEnded || res.destroyed) return;
+            const statusCode =
+              result.status === "completed"
+                ? 200
+                : result.status === "timeout"
+                  ? 504
+                  : result.status === "cancelled"
+                    ? 409
+                    : 502;
+            sendJson(res, statusCode, result, {}, req);
+          } finally {
+            res.off?.("close", onClose);
+          }
+          return;
+        }
+        if (method === "GET" && pathname === "/api/runs") {
+          sendJson(res, 200, { runs: runManager.listRuns(authRes) }, {}, req);
+          return;
+        }
+        const runActionMatch = /^\/api\/runs\/([^/]+)\/(cancel|(?:permissions|questions)\/([^/]+))$/.exec(pathname);
+        if (runActionMatch && method === "POST") {
+          const runId = decodeURIComponent(runActionMatch[1]);
+          const run = runManager.getRun(runId);
+          if (!run || !runManager.canAccessRun(authRes, run)) {
+            sendJson(res, 404, { error: `Run not found: ${runId}` });
+            return;
+          }
+          if (runActionMatch[2] === "cancel") {
+            const result = await runManager.cancelRun(runId);
+            sendJson(res, 200, result, {}, req);
+            return;
+          }
+          const kind = runActionMatch[2].startsWith("permissions/") ? "permission" : "question";
+          const rawReqId = decodeURIComponent(runActionMatch[3]);
+          if (!runManager.hasInteraction(run, rawReqId)) {
+            sendJson(res, 404, { error: "Interaction request not found for this run" });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const resolved = await dispatchInteractionResolution(kind, rawReqId, body, {
+            explicitNodeId: body.nodeId || (run.nodeId !== "local" ? run.nodeId : null),
+          });
+          sendJson(res, resolved.status, resolved.data);
+          return;
+        }
+        const runMatch = /^\/api\/runs\/([^/]+)$/.exec(pathname);
+        if (runMatch && method === "GET") {
+          const runId = decodeURIComponent(runMatch[1]);
+          const run = runManager.getRun(runId);
+          if (!run || !runManager.canAccessRun(authRes, run)) {
+            sendJson(res, 404, { error: `Run not found: ${runId}` });
+            return;
+          }
+          sendJson(res, 200, runManager.serializeRun(run), {}, req);
+          return;
+        }
+      }
+
+      const permMatch = /^\/api\/permissions\/([^/]+)$/.exec(pathname);
+      if (permMatch && method === "POST") {
+        const rawReqId = decodeURIComponent(permMatch[1]);
+        const body = await readJsonBody(req);
+        const resolved = await dispatchInteractionResolution("permission", rawReqId, body, {
+          explicitNodeId: body.nodeId,
         });
-        sendJson(res, 200, result);
+        sendJson(res, resolved.status, resolved.data);
         return;
       }
 
@@ -4334,28 +4573,10 @@ export function createAppServer(opts = {}) {
       if (qMatch && method === "POST") {
         const rawReqId = decodeURIComponent(qMatch[1]);
         const body = await readJsonBody(req);
-        const scoped = !spokeMode && nodeRegistry ? parseNodeScopedId(rawReqId) : null;
-        const targetNodeId =
-          scoped?.nodeId || resolveTargetNodeId(req, urlObj, { explicitNodeId: body.nodeId });
-        if (targetNodeId) {
-          const innerReqId = scoped ? scoped.innerId : rawReqId;
-          const forwardBody = { ...body };
-          delete forwardBody.nodeId;
-          const forwarded = await nodeRegistry.forwardJsonRequest(targetNodeId, {
-            method: "POST",
-            path: `/api/questions/${encodeURIComponent(innerReqId)}`,
-            body: forwardBody,
-          });
-          sendJson(res, forwarded.status, forwarded.data);
-          return;
-        }
-        const result = registry.resolveQuestion(rawReqId, {
-          action: body.action,
-          content: body.content,
-          answers: body.answers,
-          cancelled: Boolean(body.cancelled),
+        const resolved = await dispatchInteractionResolution("question", rawReqId, body, {
+          explicitNodeId: body.nodeId,
         });
-        sendJson(res, 200, result);
+        sendJson(res, resolved.status, resolved.data);
         return;
       }
 
@@ -5806,6 +6027,35 @@ export function createAppServer(opts = {}) {
         return;
       }
 
+      if (method === "GET" && pathname === "/api/auth/api-keys") {
+        sendJson(res, 200, { apiKeys: auth.listApiKeys() }, {}, req);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/auth/api-keys") {
+        const body = await readJsonBody(req, AUTH_BODY_LIMIT);
+        const created = auth.createApiKey({
+          name: body?.name,
+          scope: body?.scope !== undefined ? body.scope : "run",
+          expiresInDays: body?.expiresInDays,
+        });
+        sendJson(res, 201, { ok: true, ...created });
+        return;
+      }
+
+      const apiKeyDelMatch = /^\/api\/auth\/api-keys\/([^/]+)$/.exec(pathname);
+      if (apiKeyDelMatch && method === "DELETE") {
+        const targetId = decodeURIComponent(apiKeyDelMatch[1]);
+        const removed = auth.revokeApiKey(targetId);
+        if (!removed) {
+          sendJson(res, 404, { error: "API key not found" });
+          return;
+        }
+        closeClientsForSession({ targetSid: `apikey:${targetId}` });
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
       // Per-Device Self-Managed MCP Server & OAuth Gateway routes
       if (pathname === "/api/mcp" || pathname.startsWith("/api/mcp/")) {
         const ensureNodeSupportsMcp = (nodeId) => {
@@ -6353,6 +6603,9 @@ export function createAppServer(opts = {}) {
       if (!authRes.authenticated) {
         return { ok: false, status: 401, reason: "Unauthorized" };
       }
+      if (authRes.authMethod === "api_key" && authRes.scope !== "full") {
+        return { ok: false, status: 403, reason: "API key scope insufficient" };
+      }
       if (urlObj.pathname !== "/ws/acp" && urlObj.pathname !== "/ws/terminal") {
         return { ok: false, status: 404, reason: "Not Found" };
       }
@@ -6853,6 +7106,7 @@ export function createAppServer(opts = {}) {
 
   async function shutdown() {
     serverShuttingDown = true;
+    runManager?.shutdown?.();
     agyCliUpdater.stop();
     if (bootSnapshotTimer) {
       clearTimeout(bootSnapshotTimer);
@@ -6913,6 +7167,7 @@ export function createAppServer(opts = {}) {
     mcpStore,
     mcpOAuth,
     mcpGateway,
+    runManager,
     getSpokeInventory,
     hasAnyBusySession,
     restartAcpProviders,

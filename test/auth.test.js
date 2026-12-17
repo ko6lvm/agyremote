@@ -7,11 +7,14 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
+  API_KEY_PREFIX,
+  API_KEY_SCOPES,
   AuthStore,
   COOKIE_NAME,
   LoginRateLimiter,
   NATIVE_SESSION_TTL_SECONDS,
   SESSION_TTL_SECONDS,
+  extractApiKeyHeader,
   extractBearerToken,
   formatDeviceLabel,
   isOriginAllowed,
@@ -288,6 +291,221 @@ test("createAppServer supports Bearer login, refresh, password rotation, and /ws
       headers: { Authorization: `Bearer ${rotJson.token}` },
     });
     assert.equal(afterRot.status, 200);
+  } finally {
+    if (app) await app.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AuthStore API keys: creation, validation, expiry, redaction, password rotation survival, and cap", () => {
+  withTempDir((dir) => {
+    const auth = new AuthStore({ configDir: dir, envPassword: "secret" });
+    const t0 = 1_700_000_000_000;
+
+    assert.equal(API_KEY_PREFIX, "agyk_");
+    assert.deepEqual(API_KEY_SCOPES, ["run", "full"]);
+
+    assert.throws(() => auth.createApiKey({ name: "   ", scope: "run" }, t0), (e) => e.statusCode === 400);
+    assert.throws(() => auth.createApiKey({ name: "k", scope: "admin" }, t0), (e) => e.statusCode === 400);
+    assert.throws(() => auth.createApiKey({ name: "k", scope: "run", expiresInDays: -1 }, t0), (e) => e.statusCode === 400);
+    assert.throws(() => auth.createApiKey({ name: "k", scope: "run", expiresInDays: 9999 }, t0), (e) => e.statusCode === 400);
+
+    const kRun = auth.createApiKey({ name: "gclc-ci", scope: "run", expiresInDays: 30 }, t0);
+    const kFull = auth.createApiKey({ name: "mcp-full", scope: "full" }, t0 + 1000);
+    assert.ok(kRun.key.startsWith("agyk_"));
+    assert.match(kRun.key, /^agyk_[0-9a-f]{16}_[0-9a-f]{64}$/);
+    assert.equal(kRun.apiKey.scope, "run");
+    assert.equal(kFull.apiKey.expiresAt, null);
+
+    // Redaction check
+    const listed = auth.listApiKeys(t0 + 2000);
+    assert.equal(listed.length, 2);
+    assert.equal(listed[0].id, kFull.apiKey.id); // newest first
+    for (const item of listed) {
+      assert.equal(item.salt, undefined);
+      assert.equal(item.secretHash, undefined);
+      assert.equal(item.expired, false);
+    }
+
+    // Verify via Bearer and X-API-Key
+    const vBearer = auth.verifyRequest(
+      { headers: { authorization: `Bearer ${kRun.key}` }, socket: { remoteAddress: "127.0.0.1" } },
+      t0 + 3000,
+    );
+    assert.equal(vBearer.authenticated, true);
+    assert.equal(vBearer.authMethod, "api_key");
+    assert.equal(vBearer.scope, "run");
+    assert.equal(vBearer.keyId, kRun.apiKey.id);
+
+    const vHeader = auth.verifyRequest(
+      { headers: { "x-api-key": kFull.key }, socket: { remoteAddress: "100.64.0.1" } },
+      t0 + 3000,
+    );
+    assert.equal(vHeader.authenticated, true);
+    assert.equal(vHeader.scope, "full");
+    assert.equal(extractApiKeyHeader({ headers: { "x-api-key": `  ${kFull.key}  ` } }), kFull.key);
+
+    // Invalid X-API-Key or Bearer agyk_ must NOT fall back to a valid cookie
+    const cookieSess = auth.createSession({ ip: "127.0.0.1" }, t0);
+    assert.equal(
+      auth.verifyRequest({ headers: { "x-api-key": "agyk_bad", cookie: `${COOKIE_NAME}=${cookieSess.token}` } }, t0 + 3000).authenticated,
+      false,
+    );
+    assert.equal(
+      auth.verifyRequest({ headers: { authorization: "Bearer agyk_bad", cookie: `${COOKIE_NAME}=${cookieSess.token}` } }, t0 + 3000).authenticated,
+      false,
+    );
+
+    // Expiration enforced
+    const after31d = t0 + 31 * 86400 * 1000;
+    assert.equal(auth.verifyRequest({ headers: { "x-api-key": kRun.key } }, after31d).authenticated, false);
+    assert.equal(auth.verifyRequest({ headers: { "x-api-key": kFull.key } }, after31d).authenticated, true);
+    const listedLater = auth.listApiKeys(after31d);
+    assert.equal(listedLater.find((k) => k.id === kRun.apiKey.id).expired, true);
+
+    // Survival across rotatePassword() and setPasswordDirect()
+    const rot = auth.rotatePassword("secret", "new-secret-88", null, after31d);
+    assert.equal(rot.ok, true);
+    assert.equal(auth.verifyRequest({ headers: { "x-api-key": kFull.key } }, after31d).authenticated, true);
+    auth.setPasswordDirect("newer-secret-99");
+    assert.equal(auth.verifyRequest({ headers: { "x-api-key": kFull.key } }, after31d).authenticated, true);
+
+    // Persistence across reload
+    const reloaded = new AuthStore({ configDir: dir, envPassword: "secret" });
+    assert.equal(reloaded.listApiKeys(after31d).length, 2);
+    assert.equal(reloaded.verifyRequest({ headers: { "x-api-key": kFull.key } }, after31d).authenticated, true);
+
+    // Revocation
+    assert.equal(reloaded.revokeApiKey(kRun.apiKey.id), true);
+    assert.equal(reloaded.revokeApiKey("missing-id"), false);
+
+    // Cap at MAX_API_KEYS (50) without evicting existing keys
+    while (reloaded.listApiKeys(after31d).length < 50) {
+      reloaded.createApiKey({ name: `k-${reloaded.listApiKeys(after31d).length}`, scope: "run" }, after31d);
+    }
+    assert.throws(() => reloaded.createApiKey({ name: "overflow", scope: "run" }, after31d), (e) => e.statusCode === 400);
+    assert.equal(reloaded.verifyRequest({ headers: { "x-api-key": kFull.key } }, after31d).authenticated, true);
+  });
+});
+
+test("HTTP /api/auth/api-keys CRUD, API key self-management block (403), and WS 4401 revocation", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agyremote-srv-apikey-"));
+  let app = null;
+  try {
+    const auth = new AuthStore({ configDir: dir, envPassword: "secret" });
+    const fakeAcp = new EventEmitter();
+    fakeAcp.getStatus = () => ({ connected: true, version: "1.0.0", name: "Mock ACP" });
+    fakeAcp.listSessions = async () => [];
+    fakeAcp.getSessionPage = () => null;
+    fakeAcp.getLoadedSession = () => null;
+    fakeAcp.syncTranscriptFromDiskPage = () => false;
+    fakeAcp.chatModelStore = { resolve: () => ({ kind: "single", model: "gemini-4-neon", effort: "high", userMode: "default" }) };
+    fakeAcp.shutdown = async () => {};
+
+    const fakeWatcher = new EventEmitter();
+    fakeWatcher.subscribe = () => {};
+    fakeWatcher.unsubscribe = () => {};
+    fakeWatcher.closeAll = () => {};
+
+    app = createAppServer({
+      host: "127.0.0.1",
+      port: 0,
+      configDir: dir,
+      auth,
+      acpBridge: fakeAcp,
+      transcriptWatcher: fakeWatcher,
+      terminalManager: { shutdownAll() {} },
+    });
+    await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const addr = app.server.address();
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const loginRes = await fetch(`${base}/api/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "secret", returnToken: true, deviceName: "TestCli" }),
+    });
+    const { token: bearer } = await loginRes.json();
+
+    // Create full-scoped API key via HTTP
+    const createRes = await fetch(`${base}/api/auth/api-keys`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${bearer}` },
+      body: JSON.stringify({ name: "full-ci", scope: "full", expiresInDays: 90 }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    assert.equal(created.ok, true);
+    assert.ok(created.key.startsWith("agyk_"));
+    assert.equal(created.apiKey.scope, "full");
+
+    // List API keys
+    const listRes = await fetch(`${base}/api/auth/api-keys`, {
+      headers: { Authorization: `Bearer ${bearer}` },
+    });
+    assert.equal(listRes.status, 200);
+    const listJson = await listRes.json();
+    assert.equal(listJson.apiKeys.length, 1);
+    assert.equal(listJson.apiKeys[0].id, created.apiKey.id);
+
+    // API key itself cannot manage auth or keys (403)
+    const selfListRes = await fetch(`${base}/api/auth/api-keys`, {
+      headers: { "X-API-Key": created.key },
+    });
+    assert.equal(selfListRes.status, 403);
+
+    // Full-scoped API key can upgrade /ws/acp, and revoking closes it with 4401
+    const wsCloseCode = await new Promise((resolve, reject) => {
+      const wsKey = crypto.randomBytes(16).toString("base64");
+      const req = http.request({
+        host: "127.0.0.1",
+        port: addr.port,
+        path: "/ws/acp",
+        headers: {
+          Connection: "Upgrade",
+          Upgrade: "websocket",
+          "Sec-WebSocket-Version": "13",
+          "Sec-WebSocket-Key": wsKey,
+          "X-API-Key": created.key,
+        },
+      });
+      req.on("upgrade", (_res, socket) => {
+        const chunks = [];
+        socket.on("data", (d) => chunks.push(d));
+        socket.on("close", () => {
+          const buf = Buffer.concat(chunks);
+          // Look for WS close frame (opcode 0x88) and 2-byte close code
+          let foundCode = null;
+          for (let i = 0; i + 3 < buf.length; i++) {
+            if ((buf[i] & 0x0f) === 0x08 && (buf[i + 1] & 0x7f) >= 2) {
+              foundCode = buf.readUInt16BE(i + 2);
+              break;
+            }
+          }
+          resolve(foundCode);
+        });
+        // Trigger revocation once upgraded
+        setTimeout(() => {
+          fetch(`${base}/api/auth/api-keys/${encodeURIComponent(created.apiKey.id)}`, {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${bearer}` },
+          }).catch(reject);
+        }, 30);
+      });
+      req.on("response", (res) => {
+        res.resume();
+        reject(new Error(`Unexpected HTTP ${res.statusCode}`));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(wsCloseCode, 4401);
+
+    // Revoked key returns 401
+    const afterRevoke = await fetch(`${base}/api/bootstrap`, {
+      headers: { "X-API-Key": created.key },
+    });
+    assert.equal(afterRevoke.status, 401);
   } finally {
     if (app) await app.shutdown();
     fs.rmSync(dir, { recursive: true, force: true });

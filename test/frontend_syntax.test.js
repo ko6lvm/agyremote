@@ -8271,7 +8271,7 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     vm.runInNewContext(mathJs, win, { filename: "public/math_renderer.js" });
     vm.runInNewContext(
       js +
-        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, sendPromptText, setView, openSettingsView, closeSettingsModal, activateSettingsPanel, syncSettingsNavIndicator, syncSettingsSubpanelSummaries, syncSettingsUIFromState, showToast, applySidebarWidth, clampInspectorWidth, scoreFuzzyMatch, scheduleSessionPrefetch, cancelScheduledSessionPrefetch, saveScrollPositionForSession, restoreScrollPositionForSession, getOrderedVisibleSidebarSessions, refreshEnvironment, renderEnvironmentPane, reconcileCachedSession, switchInspectorTab, normalizeHexColor, getContrastingFg, computeCustomAccentVars, computeCustomBgVars, applyAppearanceColors, isEditableElement, isTextEditableElement, loadMcpPanelData, renderMcpPanel, openMcpServerDialog, openMcpCopyDialog, RECONCILE_FRESH_MS };",
+        "\nglobalThis.__testExports = { state, getEl: (id) => document.getElementById(id), selectSession, sendPromptText, setView, openSettingsView, closeSettingsModal, activateSettingsPanel, syncSettingsNavIndicator, syncSettingsSubpanelSummaries, syncSettingsUIFromState, showToast, applySidebarWidth, clampInspectorWidth, scoreFuzzyMatch, scheduleSessionPrefetch, cancelScheduledSessionPrefetch, saveScrollPositionForSession, restoreScrollPositionForSession, getOrderedVisibleSidebarSessions, refreshEnvironment, renderEnvironmentPane, reconcileCachedSession, switchInspectorTab, normalizeHexColor, getContrastingFg, computeCustomAccentVars, computeCustomBgVars, applyAppearanceColors, isEditableElement, isTextEditableElement, loadMcpPanelData, renderMcpPanel, openMcpServerDialog, openMcpCopyDialog, renderApiKeys, RECONCILE_FRESH_MS };",
       win,
       { filename: "public/app.js" },
     );
@@ -8934,12 +8934,12 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
 
     // 13. Expandable .setting-subpanel markup contract & live summary pills
     const subpanelMatches = [...html.matchAll(/<details\s+id="(settings-subpanel-[^"]+)"\s+class="setting-subpanel"([^>]*)>/g)];
-    assert.equal(subpanelMatches.length, 13);
+    assert.equal(subpanelMatches.length, 14);
     for (const m of subpanelMatches) {
       assert.equal(/\bopen\b/.test(m[2]), false, `${m[1]} should start collapsed`);
     }
     const subpanelSummaries = [...html.matchAll(/<summary\s+class="setting-subpanel-summary">([\s\S]*?)<\/summary>/g)];
-    assert.equal(subpanelSummaries.length, 14); // 13 settings subpanels + 1 #mcp-form-oauth-advanced
+    assert.equal(subpanelSummaries.length, 15); // 14 settings subpanels + 1 #mcp-form-oauth-advanced
     for (const m of subpanelSummaries) {
       assert.equal(/<h[1-6]\b/i.test(m[1]), false, "summary must not contain heading tags");
     }
@@ -8991,6 +8991,17 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
       "set-pw-next",
       "pw-form-status",
       "active-sessions-list",
+      "api-key-form",
+      "api-key-name",
+      "api-key-scope",
+      "api-key-expiry",
+      "api-key-form-status",
+      "api-key-created-box",
+      "api-key-created-secret",
+      "btn-api-key-copy",
+      "btn-api-key-dismiss",
+      "api-keys-list",
+      "settings-summary-api-keys",
     ]) {
       assert.equal(htmlIds.has(preservedId), true, `Missing preserved id ${preservedId}`);
     }
@@ -9012,6 +9023,11 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     ex.state.settings.chatCleanRetentionDays = 90;
     ex.state.usingDefaultPassword = true;
     ex.state.authSessions = [{}, {}];
+    ex.state.apiKeys = [
+      { id: "k1", name: "gclc-ci", scope: "run", prefix: "agyk_1234...", createdAt: Date.now(), lastUsedAt: null, expiresAt: null, expired: false },
+      { id: "k2", name: "old-key", scope: "full", prefix: "agyk_5678...", createdAt: Date.now(), lastUsedAt: null, expiresAt: 1000, expired: true },
+    ];
+    ex.renderApiKeys();
     ex.syncSettingsSubpanelSummaries();
 
     assert.equal(getEl("settings-summary-interface").textContent, "Compact · Expand thinking · Ctrl/Cmd+Enter");
@@ -9025,6 +9041,11 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.equal(getEl("settings-summary-password").classList.contains("is-warn"), true);
     assert.equal(getEl("settings-subpanel-password").open, true);
     assert.equal(getEl("settings-summary-sessions").textContent, "2 active");
+    assert.equal(getEl("settings-summary-api-keys").textContent, "1 key");
+    assert.match(getEl("api-keys-list").textContent, /gclc-ci/);
+    assert.match(getEl("api-keys-list").textContent, /Run only/);
+    assert.match(getEl("api-keys-list").textContent, /Full access/);
+    assert.match(getEl("api-keys-list").textContent, /Expired/);
 
     ex.state.settings.allowlist = ["command(npm test)"];
     ex.state.settings.pricingMode = "standard";
@@ -9034,6 +9055,8 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     ex.state.settings.chatCleanRetentionDays = 0;
     ex.state.usingDefaultPassword = false;
     ex.state.authSessions = [];
+    ex.state.apiKeys = [];
+    ex.renderApiKeys();
     ex.syncSettingsSubpanelSummaries();
 
     assert.equal(getEl("settings-summary-allowlist").textContent, "1 rule");
@@ -9043,6 +9066,8 @@ test("public web desktop ergonomics: native cursors, window focus dimming, sideb
     assert.equal(getEl("settings-summary-password").textContent, "Configured");
     assert.equal(getEl("settings-summary-password").classList.contains("is-warn"), false);
     assert.equal(getEl("settings-summary-sessions").textContent, "0 active");
+    assert.equal(getEl("settings-summary-api-keys").textContent, "0 keys");
+    assert.match(getEl("api-keys-list").textContent, /No API keys created yet\./);
 
     // 14. Settings -> MCP Servers panel, native takeover & shadow warning, Built-in badge, dialog fit-content sizing, and mcp_sign_in_required toast
     assert.match(stylesCss, /\.ui-dialog-wide\[open\],\s*\.ui-dialog-medium\[open\]\s*\{[^}]*height:\s*fit-content;/s);

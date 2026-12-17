@@ -33,6 +33,7 @@ It is built around Google Antigravity CLI, with support for OpenCode and handoff
 - **Web, desktop, and Android.** One host server, and every client stays in sync. Use the web app in any browser, the sandboxed Electron app (macOS, Windows, Linux), or the Android WebView shell app.
 - **Remote and multi-device ready.** Run the main server over SSH, Tailscale, or Cloudflare Tunnel, then pair laptops and workstations outbound as spokes. Cached threads stay readable and organizable even when a machine is asleep.
 - **Built-in workspace inspector.** Review git diffs, browse workspace files and artifacts, open pooled PTY/ConPTY terminals on any host, and watch live Swarm boards and mention graphs right beside your chat.
+- **Programmatic automation API.** Mint scoped revocable API keys in **Settings → Security** and trigger one-shot or streaming agent runs via `POST /api/run` (blocking JSON, SSE, or async jobs) with explicit per-run permissions, folder routing, and automatic close/archive cleanup.
 - **Honest usage and quota tracking for Antigravity.** Inspect per-step token spend, safety monitor burn, and live `agy usage` quotas across every paired machine in SQLite—history survives deleted chats and revoked spokes.
 - **Zero dependencies on the server.** The Hub, Spoke daemon, and Web UI run on plain Node.js 22+, Python 3 stdlib PTY helpers, and vanilla HTML/CSS/ESM. No `node_modules` and no build step in the root package.
 

@@ -8,8 +8,11 @@ import { PassThrough } from "node:stream";
 import readline from "node:readline";
 import {
   AcpBridge,
+  PERMISSION_POLICY_VALUES,
+  QUESTION_POLICY_VALUES,
   isPlanApprovalRequest,
   matchesAllowlist,
+  normalizePermissionPolicy,
   parseElicitationForm,
 } from "../lib/acp_bridge.js";
 import { ChatModelStore } from "../lib/model_state.js";
@@ -4510,5 +4513,156 @@ test("AcpBridge handles image-only sendPrompt, blocks stale disk sync across ima
   } finally {
     fs.rmSync(cfgDir, { recursive: true, force: true });
     fs.rmSync(geminiRoot, { recursive: true, force: true });
+  }
+});
+
+test("AcpBridge per-session permissionPolicy in sendPrompt (deny, allow, allowlist, ask, questions: deny, and post-turn cleanup)", async () => {
+  assert.deepEqual(PERMISSION_POLICY_VALUES, ["deny", "allowlist", "allow", "ask"]);
+  assert.deepEqual(QUESTION_POLICY_VALUES, ["deny", "ask"]);
+  assert.deepEqual(normalizePermissionPolicy({ permissions: "DENY" }), { permissions: "deny", questions: "deny" });
+  assert.deepEqual(normalizePermissionPolicy({ permissions: "ask" }), { permissions: "ask", questions: "ask" });
+  assert.equal(normalizePermissionPolicy({ permissions: "bogus" }), null);
+
+  let srvReqId = 900;
+  const replies = [];
+  const { child } = createControlledPromptChild((msg, io) => {
+    const text = msg.params?.prompt?.[0]?.text || "";
+    const sid = msg.params.sessionId;
+    if (text === "DoDeny" || text === "DoAllow" || text === "DoAsk") {
+      const reqId = srvReqId++;
+      io.send({
+        jsonrpc: "2.0",
+        id: reqId,
+        method: "session/request_permission",
+        params: {
+          sessionId: sid,
+          toolCall: { toolCallId: `tc-${reqId}`, name: "run_command", kind: "execute", args: { CommandLine: "ls -la" } },
+          options: [
+            { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+            { optionId: "reject_once", kind: "reject_once", name: "Deny" },
+          ],
+        },
+      });
+      io.onReply(reqId, (replyMsg) => {
+        replies.push({ text, result: replyMsg.result });
+        io.send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      });
+    } else if (text === "DoAllowlist") {
+      const r1 = srvReqId++;
+      const r2 = srvReqId++;
+      io.send({
+        jsonrpc: "2.0",
+        id: r1,
+        method: "session/request_permission",
+        params: {
+          sessionId: sid,
+          toolCall: { toolCallId: "tc-git", name: "run_command", kind: "execute", args: { CommandLine: "git status" } },
+          options: [
+            { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+            { optionId: "reject_once", kind: "reject_once", name: "Deny" },
+          ],
+        },
+      });
+      io.onReply(r1, (reply1) => {
+        replies.push({ text: "DoAllowlist:git", result: reply1.result });
+        io.send({
+          jsonrpc: "2.0",
+          id: r2,
+          method: "session/request_permission",
+          params: {
+            sessionId: sid,
+            toolCall: { toolCallId: "tc-rm", name: "run_command", kind: "execute", args: { CommandLine: "rm -rf /tmp/z" } },
+            options: [
+              { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+              { optionId: "reject_once", kind: "reject_once", name: "Deny" },
+            ],
+          },
+        });
+        io.onReply(r2, (reply2) => {
+          replies.push({ text: "DoAllowlist:rm", result: reply2.result });
+          io.send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+        });
+      });
+    } else if (text === "DoQuestionDeny") {
+      const reqId = srvReqId++;
+      io.send({
+        jsonrpc: "2.0",
+        id: reqId,
+        method: "elicitation/create",
+        params: {
+          sessionId: sid,
+          mode: "form",
+          message: "Pick a target",
+          requestedSchema: {
+            type: "object",
+            properties: { target: { type: "string", title: "Target?" } },
+            required: ["target"],
+          },
+        },
+      });
+      io.onReply(reqId, (replyMsg) => {
+        replies.push({ text, result: replyMsg.result });
+        io.send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      });
+    }
+  });
+
+  const bridge = new AcpBridge(
+    () => ({ defaultCwd: "/tmp", agyBin: "/bin/echo", allowlist: ["command(git status)"], defaultMode: "default" }),
+    { spawnFn: () => child, useDiskTranscripts: false, useAntigravityModelState: false, idleSessionTtlMs: 0 },
+  );
+  const events = [];
+  bridge.on("session_event", (evt) => events.push(evt));
+
+  const waitForTurnDone = (sid, minCount) =>
+    waitFor(() => events.filter((e) => e.sessionId === sid && e.type === "turn_done").length >= minCount);
+
+  try {
+    const s = await bridge.createSession({ cwd: "/tmp" });
+
+    // 1. deny -> selects reject_once and emits permission_auto_denied
+    await bridge.sendPrompt(s.sessionId, { text: "DoDeny", permissionPolicy: { permissions: "deny" } });
+    await waitForTurnDone(s.sessionId, 1);
+    assert.deepEqual(replies.find((r) => r.text === "DoDeny").result, {
+      outcome: { outcome: "selected", optionId: "reject_once" },
+    });
+    assert.ok(events.some((e) => e.type === "permission_auto_denied" && e.rule === "run(deny)"));
+
+    // 2. allow -> selects allow_once and emits permission_auto_approved with rule: "run(allow)"
+    await bridge.sendPrompt(s.sessionId, { text: "DoAllow", permissionPolicy: { permissions: "allow" } });
+    await waitForTurnDone(s.sessionId, 2);
+    assert.deepEqual(replies.find((r) => r.text === "DoAllow").result, {
+      outcome: { outcome: "selected", optionId: "allow_once" },
+    });
+    assert.ok(events.some((e) => e.type === "permission_auto_approved" && e.rule === "run(allow)"));
+
+    // 3. allowlist -> approves allowlisted git status, denies rm -rf
+    await bridge.sendPrompt(s.sessionId, { text: "DoAllowlist", permissionPolicy: { permissions: "allowlist" } });
+    await waitForTurnDone(s.sessionId, 3);
+    assert.deepEqual(replies.find((r) => r.text === "DoAllowlist:git").result, {
+      outcome: { outcome: "selected", optionId: "allow_once" },
+    });
+    assert.deepEqual(replies.find((r) => r.text === "DoAllowlist:rm").result, {
+      outcome: { outcome: "selected", optionId: "reject_once" },
+    });
+    assert.ok(events.some((e) => e.type === "permission_auto_approved" && e.rule === "command(git status)"));
+    assert.ok(events.some((e) => e.type === "permission_auto_denied" && e.rule === "run(allowlist)"));
+
+    // 4. questions: "deny" -> declines elicitation/create and emits question_auto_declined
+    await bridge.sendPrompt(s.sessionId, { text: "DoQuestionDeny", permissionPolicy: { permissions: "allow", questions: "deny" } });
+    await waitForTurnDone(s.sessionId, 4);
+    assert.deepEqual(replies.find((r) => r.text === "DoQuestionDeny").result, { action: "decline" });
+    assert.ok(events.some((e) => e.type === "question_auto_declined" && e.rule === "run(deny)"));
+
+    // 5. Policy cleared after turn ends -> ask (and subsequent turn without policy) emits permission_request
+    assert.equal(bridge.sessionPermissionPolicies.has(s.sessionId), false);
+    await bridge.sendPrompt(s.sessionId, { text: "DoAsk", permissionPolicy: { permissions: "ask" } });
+    await waitFor(() => events.find((e) => e.sessionId === s.sessionId && e.type === "permission_request"));
+    const permReqEvt = events.find((e) => e.sessionId === s.sessionId && e.type === "permission_request");
+    bridge.resolvePermission(permReqEvt.request.requestId, { optionId: "allow_once" });
+    await waitForTurnDone(s.sessionId, 5);
+    assert.equal(bridge.sessionPermissionPolicies.has(s.sessionId), false);
+  } finally {
+    await bridge.shutdown();
   }
 });

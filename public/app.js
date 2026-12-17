@@ -370,6 +370,7 @@ const state = {
   expandedMetricsMessages: new Map(),
   animatingArchiveIds: new Set(),
   authSessions: [],
+  apiKeys: [],
   settings: {
     theme: "system",
     accentPreset: "violet",
@@ -25435,6 +25436,7 @@ let settingsUserEdited = false;
 
 async function closeSettingsModal() {
   hideUiTooltip({ immediate: true });
+  dismissCreatedApiKeyBox();
   settingsOpenEpoch++;
   state.inSettings = false;
   btnOpenSettingsEl?.setAttribute?.("aria-expanded", "false");
@@ -25934,13 +25936,86 @@ function renderAllowlistChips() {
 }
 
 async function loadSecurityPanelData() {
-  try {
-    const res = await apiFetch("/api/auth/sessions");
-    state.authSessions = Array.isArray(res.sessions) ? res.sessions : [];
+  const [sessRes, keyRes] = await Promise.allSettled([
+    apiFetch("/api/auth/sessions"),
+    apiFetch("/api/auth/api-keys"),
+  ]);
+  if (sessRes.status === "fulfilled") {
+    state.authSessions = Array.isArray(sessRes.value?.sessions) ? sessRes.value.sessions : [];
     renderActiveSessions();
-  } catch {
-    // Ignore transient failure
   }
+  if (keyRes.status === "fulfilled") {
+    state.apiKeys = Array.isArray(keyRes.value?.apiKeys) ? keyRes.value.apiKeys : [];
+    renderApiKeys();
+  }
+}
+
+function dismissCreatedApiKeyBox() {
+  const boxEl = document.getElementById("api-key-created-box");
+  const secretEl = document.getElementById("api-key-created-secret");
+  if (secretEl) secretEl.textContent = "";
+  if (boxEl) boxEl.hidden = true;
+}
+
+function renderApiKeys() {
+  const el = document.getElementById("api-keys-list");
+  if (!el) return;
+  withPreservedScroll(settingsBodyEl, () => {
+    const frag = document.createDocumentFragment();
+    for (const k of state.apiKeys) {
+      const row = document.createElement("div");
+      row.className = "session-row";
+      const info = document.createElement("div");
+      const titleLine = document.createElement("div");
+      titleLine.className = "api-key-title-line";
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = k.name || "API key";
+      const badge = document.createElement("span");
+      badge.className = "api-key-badge";
+      badge.textContent = k.scope === "full" ? "Full access" : "Run only";
+      titleLine.append(nameSpan, badge);
+
+      const meta = document.createElement("div");
+      meta.className = k.expired ? "muted tabular text-danger" : "muted tabular";
+      const expiryLabel = k.expired
+        ? "Expired"
+        : k.expiresAt
+          ? `Expires ${new Date(k.expiresAt * 1000).toLocaleDateString()}`
+          : "No expiry";
+      const usageLabel = k.lastUsedAt
+        ? `Used ${formatRelativeTime(k.lastUsedAt)}`
+        : `Created ${formatRelativeTime(k.createdAt) || "Just now"}`;
+      meta.textContent = [k.prefix || "", usageLabel, expiryLabel].filter(Boolean).join(" · ");
+      info.append(titleLine, meta);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "secondary-btn";
+      btn.textContent = "Revoke";
+      btn.addEventListener("click", async () => {
+        try {
+          await apiFetch(`/api/auth/api-keys/${encodeURIComponent(k.id)}`, {
+            method: "DELETE",
+          });
+          state.apiKeys = state.apiKeys.filter((x) => x.id !== k.id);
+          renderApiKeys();
+          showToast(`Revoked API key (${k.name})`);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+      row.append(info, btn);
+      frag.appendChild(row);
+    }
+    if (!state.apiKeys.length) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "No API keys created yet.";
+      frag.appendChild(empty);
+    }
+    el.replaceChildren(frag);
+  });
+  syncSettingsSubpanelSummaries();
 }
 
 function renderActiveSessions() {
@@ -27136,6 +27211,14 @@ function syncSettingsSubpanelSummaries() {
     const count = Array.isArray(state.authSessions) ? state.authSessions.length : 0;
     sessEl.textContent = `${count} active`;
   }
+
+  const apiKeyEl = document.getElementById("settings-summary-api-keys");
+  if (apiKeyEl) {
+    const activeCount = Array.isArray(state.apiKeys)
+      ? state.apiKeys.filter((k) => !k?.expired).length
+      : 0;
+    apiKeyEl.textContent = activeCount === 1 ? "1 key" : `${activeCount} keys`;
+  }
 }
 
 function syncSettingsUIFromState() {
@@ -27232,6 +27315,7 @@ function syncSettingsUIFromState() {
 
   renderAllowlistChips();
   renderActiveSessions();
+  renderApiKeys();
   renderDevicesPanel();
   syncAndroidSettingsUI();
   syncSettingsSubpanelSummaries();
@@ -28952,6 +29036,61 @@ pwFormEl.addEventListener("submit", async (e) => {
     showToast(err.message || "Could not update password");
     curEl.focus();
     curEl.select();
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+});
+
+const apiKeyFormEl = document.getElementById("api-key-form");
+const apiKeyStatusEl = document.getElementById("api-key-form-status");
+document.getElementById("api-key-name")?.addEventListener("input", () => {
+  if (apiKeyStatusEl) apiKeyStatusEl.hidden = true;
+});
+document.getElementById("btn-api-key-dismiss")?.addEventListener("click", () => {
+  dismissCreatedApiKeyBox();
+});
+document.getElementById("btn-api-key-copy")?.addEventListener("click", (e) => {
+  const secretEl = document.getElementById("api-key-created-secret");
+  if (secretEl?.textContent) {
+    copyTextWithFeedback(e.currentTarget, secretEl.textContent);
+  }
+});
+apiKeyFormEl?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const nameEl = document.getElementById("api-key-name");
+  const scopeEl = document.getElementById("api-key-scope");
+  const expiryEl = document.getElementById("api-key-expiry");
+  const submitBtn = apiKeyFormEl.querySelector?.('button[type="submit"]');
+  if (apiKeyStatusEl) apiKeyStatusEl.hidden = true;
+  if (submitBtn) submitBtn.disabled = true;
+  try {
+    const expiresDays = Number(expiryEl?.value || 0);
+    const res = await apiFetch("/api/auth/api-keys", {
+      method: "POST",
+      body: {
+        name: nameEl?.value || "",
+        scope: scopeEl?.value || "run",
+        expiresInDays: expiresDays > 0 ? expiresDays : null,
+      },
+      redirectOn401: false,
+    });
+    if (nameEl) nameEl.value = "";
+    const boxEl = document.getElementById("api-key-created-box");
+    const secretEl = document.getElementById("api-key-created-secret");
+    if (secretEl && res?.key) secretEl.textContent = res.key;
+    if (boxEl && res?.key) boxEl.hidden = false;
+    if (res?.apiKey) {
+      state.apiKeys = [res.apiKey, ...state.apiKeys.filter((x) => x.id !== res.apiKey.id)];
+      renderApiKeys();
+    }
+    showToast("API key created");
+  } catch (err) {
+    if (apiKeyStatusEl) {
+      apiKeyStatusEl.className = "setting-desc text-danger";
+      apiKeyStatusEl.textContent = err.message || "Could not create API key";
+      apiKeyStatusEl.hidden = false;
+    }
+    showToast(err.message || "Could not create API key");
   } finally {
     if (submitBtn) submitBtn.disabled = false;
   }
